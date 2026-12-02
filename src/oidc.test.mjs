@@ -2,7 +2,7 @@
 // OpenID Connect sign-in against a provider of our own on 127.0.0.1: discovery, a JWKS, and a token endpoint that
 // checks the client, the redirect address and the PKCE verifier, and signs the ID token. What is checked on our side
 // (state, nonce, PKCE, signature, issuer) is openid-client's work; these tests make sure each check is really on.
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import express from 'express'
 import { createHash, createSign, generateKeyPairSync, randomBytes } from 'node:crypto'
 import { createMemoryIdentityStore } from '../server/identity-store.mjs'
@@ -10,6 +10,7 @@ import { createMemoryAccountStore } from '../server/account-store.mjs'
 import { createMemorySessionStore, createWebSessions } from '../server/web-session.mjs'
 import { registerIdentityRoutes } from '../server/identity-routes.mjs'
 import { createOidc, oidcConfigFromEnv, safeNext } from '../server/oidc.mjs'
+import { createOrResetAdmin } from '../server/local-auth.mjs'
 import { FAST_PASSWORD_PARAMS } from '../server/passwords.mjs'
 
 const b64 = value => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url')
@@ -65,7 +66,8 @@ async function provider(t, { clientId = 'potluck', clientSecret = 'provider-secr
 
 async function potluck(t, idp, { autoProvision = false, signup } = {}) {
   const identity = createMemoryIdentityStore(), accounts = createMemoryAccountStore({ identity })
-  const sessions = createWebSessions({ store: createMemorySessionStore(), identity })
+  const sessionStore = createMemorySessionStore()
+  const sessions = createWebSessions({ store: sessionStore, identity })
   const app = express()
   app.use((req, _res, next) => { req.url = req.url.replace(/^\/api\/ov-platform(?=\/|\?|$)/, '/api'); next() })
   let origin = ''
@@ -89,7 +91,7 @@ async function potluck(t, idp, { autoProvision = false, signup } = {}) {
     const back = await get(idp.authorize(started.location, claims), started.tryCookie)
     return { started, back, session: cookieOf(back.setCookie, 'potluck_session') }
   }
-  return { identity, accounts, sessions, origin, get, start, roundTrip, cookieOf }
+  return { identity, accounts, sessions, sessionStore, origin, get, start, roundTrip, cookieOf }
 }
 
 test('the authorization request carries state, nonce and an S256 PKCE challenge, all fresh each time, and remembers them in an HttpOnly cookie', async t => {
@@ -162,6 +164,51 @@ test('with auto provisioning, a first sign-in makes the account, named after the
   // Signing in again makes nothing more.
   await z.roundTrip({ sub: 'sub-new', email: 'wang.wu@example.com', email_verified: true, name: '王五' })
   expect(await z.identity.listUsers()).toHaveLength(2)
+})
+
+test('a callback cannot keep a session after its binding is removed during sign-in', async t => {
+  const idp = await provider(t), z = await potluck(t, idp)
+  const user = await z.accounts.createAccount({ login: 'member', name: 'Member' })
+  await z.accounts.bindOidc(idp.issuer, 'sub-1', user.id)
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const original = z.sessionStore.put.bind(z.sessionStore)
+  const insert = vi.spyOn(z.sessionStore, 'put').mockImplementationOnce(async (...args) => {
+    entered.resolve()
+    await release.promise
+    return original(...args)
+  })
+  const pending = z.roundTrip({ sub: 'sub-1' })
+  try {
+    await entered.promise
+    await createOrResetAdmin({ ...z, login: 'member', password: 'promoted-password',
+      endSessions: id => z.sessions.endAll(id), passwordParams: FAST_PASSWORD_PARAMS })
+    expect(await z.accounts.findOidc(idp.issuer, 'sub-1')).toBeNull()
+  } finally { release.resolve() }
+  const result = await pending
+  expect(result.session).toBeNull()
+  expect(result.back.location).toContain('login_error=oidc_failed')
+  expect(await z.sessionStore.find(insert.mock.calls[0][0])).toBeNull()
+})
+
+test('two first callbacks for the same subject sign in as one bound account', async t => {
+  const idp = await provider(t), z = await potluck(t, idp, { autoProvision: true })
+  const both = Promise.withResolvers(), provision = z.accounts.createOidcAccount.bind(z.accounts)
+  let arrivals = 0
+  vi.spyOn(z.accounts, 'createOidcAccount').mockImplementation(async (...args) => {
+    if (++arrivals === 2) both.resolve()
+    await both.promise
+    return provision(...args)
+  })
+  const callbacks = await Promise.all([z.roundTrip({ sub: 'new-subject' }), z.roundTrip({ sub: 'new-subject' })])
+  const users = await z.identity.listUsers()
+  expect(users).toHaveLength(1)
+  const userId = users[0].id
+  expect((await z.accounts.oidcOf([userId])).get(userId)).toHaveLength(1)
+  expect(await z.accounts.findOidc(idp.issuer, 'new-subject')).toBe(userId)
+  for (const result of callbacks) {
+    expect(result.back.location).toBe('/admin/')
+    expect((await z.sessions.user({ method: 'GET', headers: { cookie: result.session } })).id).toBe(userId)
+  }
 })
 
 test('state: a callback whose state is not this try\'s, or that comes without the try\'s cookie, or with one tampered with, signs nobody in', async t => {

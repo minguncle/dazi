@@ -7,7 +7,8 @@ import { createIdentityStore, migrateIdentity } from '../server/identity-store.m
 import { createAccountStore, createMemoryAccountStore, migrateAccounts } from '../server/account-store.mjs'
 import { createMemoryIdentityStore } from '../server/identity-store.mjs'
 import { createPanelStore, migratePanel } from '../server/panel.mjs'
-import { createWebSessions } from '../server/web-session.mjs'
+import { createMemorySessionStore, createWebSessions } from '../server/web-session.mjs'
+import { sessionCookie } from './test/web-session.mjs'
 import { createOrResetAdmin, ensureFirstAdmin } from '../server/local-auth.mjs'
 import { FAST_PASSWORD_PARAMS, hashPassword, verifyPassword } from '../server/passwords.mjs'
 
@@ -67,15 +68,34 @@ async function contract(identity, accounts) {
   expect(await accounts.findOidc('https://idp.example', 'Sub-1')).toBe(user.id)
   expect(await accounts.findOidc('https://idp.example', 'sub-1')).toBeNull()
   expect((await accounts.oidcOf([user.id])).get(user.id)).toEqual([{ issuer: 'https://idp.example', email: 'zhang@example.com' }])
+  const before = (await identity.listUsers()).length
+  await expect(accounts.createOidcAccount('new-issuer', 'occupied', null, { login: 'zhang.san', name: 'Occupied' })).rejects.toMatchObject({ statusCode: 409 })
+  expect(await accounts.findOidc('new-issuer', 'occupied')).toBeNull()
+  const results = await Promise.all(['first-login', 'second-login'].map(login =>
+    accounts.createOidcAccount('new-issuer', 'new-sub', null, { login, name: login, nameSource: 'login' })))
+  expect(results.map(result => result.created).sort()).toEqual([false, true])
+  expect(results[1].user.id).toBe(results[0].user.id)
+  expect((await identity.listUsers()).length).toBe(before + 1)
+  expect(await accounts.findOidc('new-issuer', 'new-sub')).toBe(results[0].user.id)
+  expect((await accounts.oidcOf([results[0].user.id])).get(results[0].user.id)).toHaveLength(1)
+  const prior = (await accounts.credentialOf(user.id)).passwordHash
+  expect(await accounts.setPasswordIf(user.id, 'stale', 'unexpected')).toBe(false)
+  expect(await accounts.setPasswordIf(user.id, prior, 'replacement')).toBe(true)
+  expect((await accounts.credentialOf(user.id)).passwordHash).toBe('replacement')
   return user
 }
 
-async function promotion(identity, accounts) {
+async function promotion(identity, accounts, sessions) {
   const user = await accounts.createAccount({ login: 'promote', email: 'promote@example.com', emailSource: 'admin', name: 'Promote' })
   await accounts.bindOidc('issuer', 'subject', user.id)
   const token = await identity.createToken(user.id, 'old agent')
   const link = await accounts.createPasswordLink(user.id)
-  const result = await createOrResetAdmin({ identity, accounts, login: 'promote', password: 'new-admin-password', passwordParams: FAST_PASSWORD_PARAMS })
+  const cookie = await sessionCookie(sessions, user)
+  const req = () => ({ method: 'GET', headers: { cookie } })
+  expect((await sessions.user(req())).id).toBe(user.id)
+  const result = await createOrResetAdmin({ identity, accounts, login: 'promote', password: 'new-admin-password',
+    endSessions: id => sessions.endAll(id), passwordParams: FAST_PASSWORD_PARAMS })
+  expect(await sessions.user(req())).toBeNull()
   expect(result).toMatchObject({ user: { id: user.id, isAdmin: true }, revoked: { tokens: 1, bindings: 1, links: 1 } })
   expect(await identity.findToken(token.token)).toBeNull()
   expect(await accounts.findOidc('issuer', 'subject')).toBeNull()
@@ -97,10 +117,10 @@ it('the memory account store keeps the contract', async () => {
   const identity = createMemoryIdentityStore()
   const accounts = createMemoryAccountStore({ identity })
   await contract(identity, accounts)
-  await promotion(identity, accounts)
+  await promotion(identity, accounts, createWebSessions({ store: createMemorySessionStore(), identity }))
 })
 
-it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('keeps local accounts, set-password links and OIDC bindings in MySQL; migrations run twice', async () => {
+async function withDatabase(check) {
   if (process.env.KB_PROJECT_TEST_ENV) dotenv.config({ path: process.env.KB_PROJECT_TEST_ENV, quiet: true })
   const options = { host: process.env.MYSQL_HOST || '127.0.0.1', port: Number(process.env.MYSQL_PORT || 3306), user: process.env.MYSQL_USER || 'root', password: process.env.MYSQL_PASSWORD || '' }
   const database = testDatabase('accounts_test')
@@ -109,6 +129,16 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('keeps local accounts, 
   try {
     await admin.query(`CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4`)
     pool = mysql.createPool({ ...options, database, connectionLimit: 4 })
+    await check(pool)
+  } finally {
+    await pool?.end()
+    await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
+    await admin.end()
+  }
+}
+
+it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('keeps local accounts, set-password links and OIDC bindings in MySQL; migrations run twice', async () => {
+  await withDatabase(async pool => {
     for (let i = 0; i < 2; i++) { await migrateIdentity(pool); await migrateAccounts(pool); await migratePanel(pool) }
     const identity = createIdentityStore(pool), accounts = createAccountStore(pool)
     const user = await contract(identity, accounts)
@@ -138,10 +168,21 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('keeps local accounts, 
     expect(stored.kind).toBe('psession')
     expect(stored.secret_hash).toMatch(/^[0-9a-f]{64}$/)
     expect(JSON.stringify(cookies)).not.toContain(stored.secret_hash)
-    await promotion(identity, accounts)
-  } finally {
-    await pool?.end()
-    await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
-    await admin.end()
-  }
+    await promotion(identity, accounts, sessions)
+  })
 }, 60_000)
+
+it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('only the first email-source migration invalidates legacy password links', async () => withDatabase(async pool => {
+  await migrateAccounts(pool)
+  const accounts = createAccountStore(pool)
+  await accounts.addCredential('legacy', { login: 'legacy' })
+  const old = await accounts.createPasswordLink('legacy')
+  await pool.query('ALTER TABLE kb_user_credentials DROP COLUMN email_source')
+  expect(await accounts.describePasswordLink(old.token)).toMatchObject({ userId: 'legacy' })
+  await migrateAccounts(pool)
+  expect(await accounts.describePasswordLink(old.token)).toBeNull()
+  expect(await accounts.usePasswordLink(old.token, 'unused')).toBeNull()
+  const fresh = await accounts.createPasswordLink('legacy')
+  await migrateAccounts(pool)
+  expect(await accounts.usePasswordLink(fresh.token, 'replacement')).toBe('legacy')
+}), 60_000)

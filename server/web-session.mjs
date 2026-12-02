@@ -83,9 +83,19 @@ export function createWebSessions({ store, identity, publicUrl = () => process.e
   const sessions = {
     cookieName: SESSION_COOKIE,
     /** Opens a session for this person and hands it to the browser. */
-    async issue(req, res, user) {
+    async issue(req, res, user, confirm) {
       const token = SESSION_PREFIX + randomBytes(32).toString('base64url')
-      await store.put(hash(token), PROVEN_SESSION, user.id, ttlMs)
+      const key = hash(token)
+      await store.put(key, PROVEN_SESSION, user.id, ttlMs)
+      // Revokers commit their change before dropping sessions. Recheck after insertion to cover a later insert.
+      if (confirm) {
+        try {
+          if (!await confirm()) throw appError('LOGIN_FAILED', 401)
+        } catch (error) {
+          await store.drop(key)
+          throw error
+        }
+      }
       res.append('Set-Cookie', cookie(req, token, Math.floor(ttlMs / 1000)))
       return token
     },

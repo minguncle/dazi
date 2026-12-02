@@ -85,11 +85,14 @@ export function registerLocalAuthRoutes(app, {
     } catch { /* the account keeps what it had */ }
   }
   /** The one place a sign-in is finished: a fresh session (an old one in this browser is ended first), the person's last sign-in, and what follows. */
-  const finish = async (req, res, user, { entry = 'home', how }) => {
+  const finish = async (req, res, user, { entry = 'home', how, confirm }) => {
     const created = sameTime(user.createdAt, user.lastLoginAt)
     if (sessions.present(req)) await sessions.end(req, res)
-    await identity.touchLogin(user.id)
-    await sessions.issue(req, res, user)
+    await sessions.issue(req, res, user, async () => {
+      if (!await confirm()) return false
+      await identity.touchLogin(user.id)
+      return true
+    })
     await keepLanguage(req, res, user)
     // The language this sign-in came to, for what is later sent to the person with no request (docs/i18n.md).
     noteVisitLocale(identity, user, req)
@@ -107,6 +110,19 @@ export function registerLocalAuthRoutes(app, {
     return user
   }
 
+  const passwordCurrent = (userId, expected) => async () => {
+    const current = await accounts.credentialOf(userId)
+    return current?.passwordHash === expected && !current.mustChange
+  }
+  const reserve = (res, address, key) => {
+    const attempt = limiter.reserve(address, key)
+    if (attempt.wait) {
+      res.set('Retry-After', String(attempt.wait))
+      throw appError('LOGIN_RATE_LIMITED', 429, { count: Math.ceil(attempt.wait / 60) })
+    }
+    return attempt
+  }
+
   app.get(`${auth}/methods`, route(async req => ({
     // The button says what the deployment configured (OIDC_BUTTON_LABEL), otherwise our own words in the request's language.
     methods: [{ type: 'password' }, ...(oidc ? [{ type: 'oidc', label: oidc.label || t(localeOf(req), 'common.signIn.oidcDefault'), url: `${publicBase(req)}/auth/oidc/start` }] : [])],
@@ -121,11 +137,7 @@ export function registerLocalAuthRoutes(app, {
     if (!name || typeof password !== 'string' || !password) throw appError('LOGIN_FIELDS_MISSING')
     const credential = name.length <= 254 ? await accounts.findByLogin(name) : null
     const key = credential ? `user:${credential.userId}` : `login:${name.slice(0, 254)}`
-    const attempt = limiter.reserve(address, key)
-    if (attempt.wait) {
-      res.set('Retry-After', String(attempt.wait))
-      throw appError('LOGIN_RATE_LIMITED', 429, { count: Math.ceil(attempt.wait / 60) })
-    }
+    const attempt = reserve(res, address, key)
     let right = false
     try {
       right = credential?.passwordHash && password.length <= 1024 ? await verifyPassword(password, credential.passwordHash) : await dummy(password)
@@ -138,19 +150,22 @@ export function registerLocalAuthRoutes(app, {
       throw appError('LOGIN_FAILED', 401)
     }
     if (user.disabled) throw appError('ACCOUNT_DISABLED', 403)
+    let expected = credential.passwordHash
     if (credential.mustChange) {
       // Asked to choose a new password before anything else: no session until it is chosen.
       if (newPassword === undefined) throw appError('PASSWORD_CHANGE_REQUIRED', 403)
       const next = checkNewPassword(newPassword, { login: credential.login })
       if (next === password.normalize('NFC')) throw appError('PASSWORD_UNCHANGED')
-      await accounts.setPassword(user.id, await hashPassword(next, passwordParams), { mustChange: false })
+      expected = await hashPassword(next, passwordParams)
+      if (!await accounts.setPasswordIf(user.id, credential.passwordHash, expected)) throw appError('LOGIN_FAILED', 401)
       await sessions.endAll(user.id)
       audit('vault.password.changed', { userId: user.id, by: 'self', at: 'login' })
-    } else if (needsRehash(credential.passwordHash, passwordParams)) {
+    }
+    await finish(req, res, user, { entry, how: 'password', confirm: passwordCurrent(user.id, expected) })
+    if (!credential.mustChange && needsRehash(credential.passwordHash, passwordParams)) {
       // Stronger parameters than this hash was made with: made again now, while the password is at hand.
       hashPassword(password, passwordParams).then(stronger => accounts.rehash(user.id, credential.passwordHash, stronger)).catch(() => {})
     }
-    await finish(req, res, user, { entry, how: 'password' })
     return { user: view(user, credential) }
   }))
 
@@ -166,20 +181,22 @@ export function registerLocalAuthRoutes(app, {
     return { user: view(user, await accounts.credentialOf(user.id)), account: publicCredential(await accounts.credentialOf(user.id)) }
   }))
 
-  app.post(`${auth}/password`, route(async req => {
+  app.post(`${auth}/password`, route(async (req, res) => {
     const user = await current(req)
     const { currentPassword, newPassword } = bodyFields(req.body, ['currentPassword', 'newPassword'])
     const credential = await accounts.credentialOf(user.id)
     if (!credential?.passwordHash) throw appError('PASSWORD_NOT_SET', 409)
-    const address = clientKey(req), wait = limiter.wait(address, credential.login)
-    if (wait) throw appError('LOGIN_RATE_LIMITED', 429, { count: Math.ceil(wait / 60) })
-    if (typeof currentPassword !== 'string' || currentPassword.length > 1024 || !await verifyPassword(currentPassword, credential.passwordHash)) {
-      limiter.failed(address, credential.login)
-      throw appError('WRONG_PASSWORD', 403)
+    const attempt = reserve(res, clientKey(req), `user:${user.id}`)
+    let right = false
+    try {
+      right = typeof currentPassword === 'string' && currentPassword.length <= 1024 && await verifyPassword(currentPassword, credential.passwordHash)
+      if (!right) throw appError('WRONG_PASSWORD', 403)
+      const next = checkNewPassword(newPassword, { login: credential.login })
+      if (next === currentPassword.normalize('NFC')) throw appError('PASSWORD_UNCHANGED')
+      if (!await accounts.setPasswordIf(user.id, credential.passwordHash, await hashPassword(next, passwordParams))) throw appError('WRONG_PASSWORD', 403)
+    } finally {
+      attempt.finish(right)
     }
-    const next = checkNewPassword(newPassword, { login: credential.login })
-    if (next === currentPassword.normalize('NFC')) throw appError('PASSWORD_UNCHANGED')
-    await accounts.setPassword(user.id, await hashPassword(next, passwordParams), { mustChange: false })
     // Every other browser signed in as this person has to sign in again; this one stays.
     await sessions.endAll(user.id, { keep: sessions.hashOf(req) })
     audit('vault.password.changed', { userId: user.id, by: 'self' })
@@ -203,11 +220,12 @@ export function registerLocalAuthRoutes(app, {
     const user = link && await identity.getUser(link.userId)
     if (!user || user.disabled) throw appError('PASSWORD_LINK_INVALID', 404)
     const value = checkNewPassword(password, { login: link.login })
-    const used = await accounts.usePasswordLink(token, await hashPassword(value, passwordParams))
+    const hash = await hashPassword(value, passwordParams)
+    const used = await accounts.usePasswordLink(token, hash)
     if (used !== user.id) throw appError('PASSWORD_LINK_INVALID', 404)
     await sessions.endAll(user.id)
     audit('vault.password.changed', { userId: user.id, by: 'link' })
-    await finish(req, res, user, { how: 'password-link' })
+    await finish(req, res, user, { how: 'password-link', confirm: passwordCurrent(user.id, hash) })
     return { user: view(user, link) }
   }))
 
@@ -220,9 +238,10 @@ export function registerLocalAuthRoutes(app, {
     const loginName = checkLogin(login)
     const mail = email ? checkEmail(email) : looksLikeEmail(loginName) ? loginName : null
     const value = checkNewPassword(password, { login: loginName })
-    const user = await accounts.createAccount({ login: loginName, email: mail, emailSource: mail ? 'signup' : null, name: displayName(name), passwordHash: await hashPassword(value, passwordParams) })
+    const hash = await hashPassword(value, passwordParams)
+    const user = await accounts.createAccount({ login: loginName, email: mail, emailSource: mail ? 'signup' : null, name: displayName(name), passwordHash: hash })
     audit('vault.account.created', { userId: user.id, by: 'signup' })
-    await finish(req, res, user, { how: 'signup' })
+    await finish(req, res, user, { how: 'signup', confirm: passwordCurrent(user.id, hash) })
     res.status(201)
     return { user: view(user, { login: loginName }) }
   }))
@@ -246,7 +265,7 @@ export function registerLocalAuthRoutes(app, {
         const user = await oidcUser(result.claims, { locale: localeOf(req) })
         if (!user) return fail(req, res, 'oidc_not_linked')
         if (user.disabled) return fail(req, res, 'account_disabled')
-        await finish(req, res, user, { how: 'oidc' })
+        await finish(req, res, user, { how: 'oidc', confirm: async () => await accounts.findOidc(result.claims.issuer, result.claims.subject) === user.id })
         res.redirect(303, result.next)
       } catch (error) {
         audit('vault.login.failed', { via: 'oidc', code: 'oidc_account', error: String(error?.message ?? error).slice(0, 200) })
@@ -279,19 +298,17 @@ export function registerLocalAuthRoutes(app, {
     // A local login or unverified address can occupy this name without owning the mailbox.
     const freeEmail = verified && !await accounts.findByLogin(verified) ? verified : null
     const candidates = [freeEmail, preferredUsername && normalizeLogin(preferredUsername), `oidc-${createHash('sha256').update(`${issuer}\u0000${subject}`).digest('hex').slice(0, 10)}`].filter(Boolean)
-    let user = null, lastError = null
+    let lastError = null
     for (const candidate of candidates) {
       let login
       try { login = checkLogin(candidate) } catch { continue }
       try {
-        user = await accounts.createAccount({ login, email: freeEmail, emailSource: freeEmail ? 'oidc' : null, name: providerName({ name, preferredUsername, email: verified }, locale), nameSource: 'login' })
-        break
+        const { user, created } = await accounts.createOidcAccount(issuer, subject, verified, { login, email: freeEmail, emailSource: freeEmail ? 'oidc' : null, name: providerName({ name, preferredUsername, email: verified }, locale), nameSource: 'login' })
+        if (created) audit('vault.account.created', { userId: user.id, by: 'oidc', issuer })
+        return user
       } catch (error) { if (error.statusCode !== 409) throw error; lastError = error }
     }
-    if (!user) throw lastError ?? appError('ACCOUNT_NOT_CREATED', 409)
-    await accounts.bindOidc(issuer, subject, user.id, verified)
-    audit('vault.account.created', { userId: user.id, by: 'oidc', issuer })
-    return user
+    throw lastError ?? appError('ACCOUNT_NOT_CREATED', 409)
   }
   const providerName = ({ name, preferredUsername, email }, locale) => {
     for (const candidate of [name, preferredUsername, email?.split('@')[0]]) {
@@ -336,14 +353,15 @@ export function registerLocalAuthRoutes(app, {
       audit('vault.password.reset', { userId: user.id, by, mode })
       return { mustChangePassword: true, account: publicCredential(await accounts.credentialOf(user.id)) }
     }
-    await sessions.endAll(user.id)
     if (mode === 'temporary') {
       const value = temporaryPassword()
       await accounts.setPassword(user.id, await hashPassword(value, passwordParams), { mustChange: true })
+      await sessions.endAll(user.id)
       audit('vault.password.reset', { userId: user.id, by, mode })
       return { temporaryPassword: value, account: publicCredential(await accounts.credentialOf(user.id)) }
     }
     const issued = await accounts.createPasswordLink(user.id, { createdBy: `user:${by}` })
+    await sessions.endAll(user.id)
     audit('vault.password.reset', { userId: user.id, by, mode })
     return { setupUrl: setupUrl(req, issued.token), expiresAt: issued.expiresAt, account: publicCredential(await accounts.credentialOf(user.id)) }
   }))

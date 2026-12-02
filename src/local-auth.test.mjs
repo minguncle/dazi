@@ -330,6 +330,61 @@ test('reserves hash slots across login aliases and ignores spoofed proxy headers
   }
 })
 
+for (const mustChange of [false, true]) {
+  test(`promotion during password verification invalidates the pending login (mustChange=${mustChange})`, async t => {
+    const w = await world(t)
+    const user = await w.make('candidate', 'previous-password', { mustChange })
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const original = passwords.verifyPassword
+    const verify = vi.spyOn(passwords, 'verifyPassword').mockImplementationOnce(async (...args) => {
+      entered.resolve()
+      await release.promise
+      return original(...args)
+    })
+    const put = vi.spyOn(w.sessionStore, 'put'), touchLogin = vi.spyOn(w.identity, 'touchLogin')
+    const pending = w.signIn('candidate', 'previous-password', mustChange ? { newPassword: 'requested-password' } : {})
+    try {
+      await entered.promise
+      await createOrResetAdmin({ ...w, login: 'candidate', password: 'promoted-password',
+        endSessions: id => w.sessions.endAll(id), passwordParams: FAST_PASSWORD_PARAMS })
+    } finally {
+      release.resolve()
+      verify.mockRestore()
+    }
+    const result = await pending
+    expect(result).toMatchObject({ status: 401, data: { code: 'LOGIN_FAILED' }, cookie: null })
+    expect(put).toHaveBeenCalledTimes(mustChange ? 0 : 1)
+    expect(touchLogin).not.toHaveBeenCalled()
+    for (const [key] of put.mock.calls) expect(await w.sessionStore.find(key)).toBeNull()
+    expect(await verifyPassword('promoted-password', (await w.accounts.credentialOf(user.id)).passwordHash)).toBe(true)
+  })
+}
+
+test('concurrent password changes share the account hash slots with sign-in', async t => {
+  const w = await world(t)
+  await w.make('member', 'member-password')
+  const { cookie } = await w.signIn('member', 'member-password')
+  const change = () => w.call('POST', '/auth/password', { cookie, body: { currentPassword: 'wrong', newPassword: 'replacement-password' } })
+  const release = Promise.withResolvers()
+  const verify = vi.spyOn(passwords, 'verifyPassword').mockImplementation(() => release.promise)
+  const pending = Array.from({ length: 4 }, change)
+  try {
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledTimes(4))
+    for (const request of [change, () => w.signIn('member', 'wrong')]) {
+      const rejected = await request()
+      expect(rejected).toMatchObject({ status: 429, data: { code: 'LOGIN_RATE_LIMITED' } })
+      expect(Number(rejected.headers.get('Retry-After'))).toBeGreaterThan(0)
+    }
+    expect(verify).toHaveBeenCalledTimes(4)
+  } finally {
+    release.resolve(false)
+    const results = await Promise.all(pending)
+    verify.mockRestore()
+    expect(results.map(result => result.status)).toEqual([403, 403, 403, 403])
+  }
+  expect((await w.signIn('member', 'member-password')).status).toBe(200)
+})
+
 test('a trusted proxy chain stops at the nearest untrusted address', () => {
   const key = clientAddress({ POTLUCK_TRUSTED_PROXIES: '127.0.0.1,::1', POTLUCK_CLIENT_IP_HEADER: 'x-forwarded-for' })
   const req = { socket: { remoteAddress: '::ffff:127.0.0.1' }, get: h => h === 'x-forwarded-for' ? '198.51.100.9, 192.0.2.2, ::1' : '203.0.113.9' }

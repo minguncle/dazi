@@ -1,4 +1,5 @@
 {
+  "duty.error.DUTY_SKILL_UPDATE_REQUIRED": "Update the Potluck Skill to version 1.37.0 or later before starting duty.",
   "duty.error.DUTY_GROUP_BUSY": "Another goal is running in your duty group. End it before you start duty.",
   "duty.error.DUTY_UNAVAILABLE": "Duty mode is off. It's an experimental feature that an administrator has to enable on the server.",
   "duty.error.DUTY_AGENT_UNSUPPORTED": "This client can't be on duty yet. Supported: {agents}.",

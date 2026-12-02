@@ -9,6 +9,7 @@ import { validateNewDocument } from './import-validation.mjs'
 import { validateContext } from './context-cache.mjs'
 import { buildProjectSkillArchive, GENERIC_VERSION, skillLocale } from './knowledge-base-project-skill.mjs'
 import { UPGRADE_TEXT, fileLimits, sendStoredFile, startLargeUpload } from './file-store.mjs'
+import { conflictAgent } from './fact-conflicts.mjs'
 import { registerDutyRoutes } from './duty.mjs'
 import { appError, errorMessage, localeOf, t } from './i18n/index.mjs'
 
@@ -93,7 +94,13 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
     if(factConflicts){
       app.get(`${base}/context/conflicts`,read((req,s)=>factConflicts.list(s,{status:req.query.status||'open',here:req.query.here==='1'})))
       app.get(`${base}/context/conflicts/:id`,read((req,s)=>factConflicts.get(s,req.params.id)))
-      app.post(`${base}/context/conflicts/:id/answer`,read((req,s)=>factConflicts.answer(s,req.params.id,bodyFields(req.body||{},['pick','note','statement','fromAgent']))))
+      app.post(`${base}/context/conflicts/:id/answer`,read((req,s)=>{
+        const input = { ...bodyFields(req.body || {}, ['pick','note','statement','fromAgent']) }
+        if (input.fromAgent === undefined || (typeof input.fromAgent === 'string' && !input.fromAgent.trim())) {
+          input.fromAgent = conflictAgent(req.get('X-Potluck-Agent'))
+        }
+        return factConflicts.answer(s, req.params.id, input)
+      }))
     }
     const importFields=['title','content','summary','file','type','kind','author','tags','confirmConflicts','requestId','directory']
     // Large files come as multipart: part "file" plus part "meta" (the JSON fields, with fileName), so nothing is Base64-inflated.

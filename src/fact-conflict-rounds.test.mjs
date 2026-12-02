@@ -8,6 +8,7 @@ import { createFactConflictPush } from '../server/fact-conflict-push.mjs'
 import { createGroups, createMemoryGroupStore } from '../server/groups.mjs'
 import { createMemoryMessageStore, createMessages } from '../server/messages.mjs'
 import { registerPanelRoutes } from '../server/panel.mjs'
+import { openPanelFixture, PANEL } from './panel-open-fixture.mjs'
 import { as, bystander, earlier, owner, project, world, writer } from './fact-conflicts-world.mjs'
 
 const people = [writer, earlier, owner, bystander]
@@ -90,6 +91,31 @@ describe('a conflict, from the write to the closing line', () => {
     expect(w.status(saved.uri)).toBe('已过期'); expect(w.status(existing)).toBe('有效')
     await w.push.idle()
     expect((await w.timeline(owner)).messages.at(-1).body).toBe('【已定】私信现在用甲工具还是乙工具？\n负责人确认：原来的对。新的《私信接待工具现状》已标成已过期。')
+  })
+
+  it('records the authenticated author of conflict answers and still settles agreement', async t => {
+    const w = world(), { id } = await w.dispute()
+    const f = await openPanelFixture({ people: { writer, earlier }, conflicts: w.facts })
+    t.onTestFinished(f.close)
+    const token = await f.installSkill('writer')
+    const ticket = (await f.call(token, 'POST', '../ticket', {})).data.url.split('#t=')[1]
+    const session = (await f.call(null, 'POST', '../session', { ticket })).data.token
+    const url = f.origin + PANEL + '/api/conflicts/' + id + '/answer'
+    const answer = async headers => {
+      const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ pick: 'new' }) })
+      expect(response.status).toBe(200)
+      return (await response.json()).conflict
+    }
+    for (const [name, expected] of [['unrecognised', 'Agent'], ['codex', 'codex']]) {
+      expect((await answer({ Authorization: 'Bearer ' + session, 'X-Potluck-Agent': name })).answers)
+        .toEqual([expect.objectContaining({ fromAgent: expected })])
+    }
+    const result = await answer({ Cookie: await f.signedIn('earlier'), Origin: f.origin, 'X-Potluck-Agent': 'codex' })
+    expect(result.status).toBe('resolved')
+    expect(result.answers.map(a => [a.by.id, a.fromAgent])).toEqual(expect.arrayContaining([
+      [writer.id, 'codex'], [earlier.id, undefined],
+    ]))
+    expect(result.answers).toHaveLength(2)
   })
 
   it('tells the group when the entry that opened a conflict is deleted', async t => {

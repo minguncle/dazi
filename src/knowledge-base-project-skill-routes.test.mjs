@@ -135,6 +135,7 @@ it('serves the conflicts of a project and passes on the points of a write that i
     expect(await (await call('/conflicts/abc/answer',{pick:'not_conflict',note:'说的不是一回事',fromAgent:'claude'})).json()).toEqual({conflict:{id:'abc',pick:'not_conflict',note:'说的不是一回事',fromAgent:'claude'}})
     expect((await call('/conflicts/abc/answer',{pick:'new',resolvedBy:'someone-else'})).status).toBe(400)
     expect(factConflicts.answer).toHaveBeenCalledTimes(1)
+    expect(await (await call('/conflicts/abc/answer',{pick:'new'})).json()).toEqual({conflict:{id:'abc',pick:'new',fromAgent:'Agent'}})
     const sentBack=await call('/import',{title:'私信接待工具现状',content:'已换成乙工具',type:'决策',author:'王小明'})
     expect(sentBack.status).toBe(409)
     expect(await sentBack.json()).toEqual({error:'和项目里现行的说法对不上，请先核对',code:'CONTEXT_CONFLICT',candidates:[{uri:point.existing.uri,score:0.9,abstract:'还用甲工具'}],conflicts:[point]})

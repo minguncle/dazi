@@ -20,7 +20,7 @@ const DSH_PLUGIN_FILES = ['package.json', 'cordis.patch.yml', 'index.mjs']
 const I18N_FILES = ['potluck_i18n.py', 'locales/zh-CN.json', 'locales/en.json']
 const validProjectId = value => value === 'general' || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
 
-export const GENERIC_VERSION = '1.36.0'
+export const GENERIC_VERSION = '1.37.0'
 
 /** The language of a package: any zh or en tag; anything else is English. */
 export const skillPackageLocale = value => normalizeLocale(value) ?? DEFAULT_LOCALE

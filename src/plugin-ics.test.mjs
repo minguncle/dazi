@@ -1,5 +1,7 @@
 // @vitest-environment node
 import http from 'node:http'
+import https from 'node:https'
+import { gzipSync, deflateSync, brotliCompressSync } from 'node:zlib'
 import { expect, test, vi } from 'vitest'
 import express from 'express'
 import { calendarWindow, fetchCalendar, formatInZone, parseIcs, privateAddress, queryCalendar, zoneName, zonedToUtc } from '../server/plugin-ics.mjs'
@@ -175,6 +177,67 @@ test('feeds are fetched over http(s) or webcal, size-capped, redirects followed,
   }
   expect(['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '100.64.1.1', '::1', 'fd00::1', 'fe80::1', '::ffff:10.0.0.1'].filter(a => !privateAddress(a))).toEqual([])
   expect(['8.8.8.8', '1.1.1.1', '172.32.0.1', '2001:4860::8888'].filter(privateAddress)).toEqual([])
+})
+
+test('calendar redirects retain manifest headers only within the original origin', async t => {
+  const requests = []
+  const feed = ics()
+  const original = express(), other = express()
+  for (const app of [original, other]) app.use((req, _res, next) => {
+    requests.push({ path: req.path, key: req.get('X-Calendar-Key'), authorization: req.get('Authorization'), accept: req.get('Accept') })
+    next()
+  })
+  const first = await listen(t, original), second = await listen(t, other)
+  original.get('/start', (_req, res) => res.redirect('/same'))
+  original.get('/same', (_req, res) => res.redirect(second + '/other'))
+  other.get('/other', (_req, res) => res.redirect(first + '/end'))
+  original.get('/end', (_req, res) => res.send(feed))
+  const options = { env: { POTLUCK_ICS_ALLOW_PRIVATE: '1' }, headers: { 'X-Calendar-Key': 'test-key', Authorization: 'test-auth', Accept: 'text/plain' } }
+  expect(await fetchCalendar(first + '/start', options)).toBe(feed)
+  expect(requests.map(r => [r.path, r.key, r.authorization])).toEqual([
+    ['/start','test-key','test-auth'], ['/same','test-key','test-auth'], ['/other',undefined,undefined], ['/end',undefined,undefined],
+  ])
+  expect(requests[2].accept).toContain('text/calendar')
+})
+
+test('a calendar with manifest headers refuses an HTTPS downgrade before the next connection', async t => {
+  const app = express(), base = await listen(t, app)
+  let hits = 0
+  app.get('/start', (_req, res) => res.redirect(base + '/end'))
+  app.get('/end', (_req, res) => { hits++; res.send(ics()) })
+  // Serve the first HTTPS response via the local fixture, keeping the requested origin for redirect policy.
+  const stub = vi.spyOn(https, 'get').mockImplementation((url, options, cb) => http.get(base + url.pathname, options, cb))
+  try {
+    const url = base.replace('http:', 'https:') + '/start', env = { POTLUCK_ICS_ALLOW_PRIVATE: '1' }
+    await expect(fetchCalendar(url, { env, headers: { 'X-Calendar-Key': 'test-key' } })).rejects.toMatchObject({ code: 'PLUGIN_CALENDAR_INSECURE_REDIRECT' })
+    expect(hits).toBe(0)
+    expect(await fetchCalendar(url, { env })).toBe(ics())
+    expect(hits).toBe(1)
+  } finally { stub.mockRestore() }
+})
+
+test('reads compressed calendars and bounds both wire and decoded bytes', async t => {
+  const body = ics(event('UID:x', 'DTSTART:20261201T000000Z')), app = express()
+  const env = { POTLUCK_ICS_ALLOW_PRIVATE: '1' }, base = await listen(t, app)
+  const feeds = new Map([['gzip',gzipSync(body)], ['x-gzip',gzipSync(body)], ['deflate',deflateSync(body)], ['br',brotliCompressSync(body)], ['identity',Buffer.from(body)]])
+  feeds.set('oversized', gzipSync('a'.repeat(16384)))
+  feeds.set('wire-limit', gzipSync('x'))
+  feeds.set('truncated', gzipSync(body).subarray(0, 12))
+  feeds.set('unknown', Buffer.from(body))
+  app.get('/:format', (req, res) => {
+    const format = req.params.format
+    if (req.get('Accept-Encoding') !== 'gzip, deflate, br') return res.sendStatus(406)
+    res.set('Content-Encoding', ['oversized','wire-limit','truncated'].includes(format) ? 'gzip' : format)
+    res.write(feeds.get(format)); res.end() // Chunked transfer exercises the wire limit without Content-Length.
+  })
+  for (const format of ['gzip','x-gzip','deflate','br','identity']) {
+    expect(parseIcs(await fetchCalendar(base + '/' + format, { env })).events).toHaveLength(1)
+  }
+  await expect(fetchCalendar(base + '/oversized', { env, maxBytes: 128 })).rejects.toMatchObject({ code: 'PLUGIN_CALENDAR_TOO_LARGE' })
+  // Only the compressed representation exceeds this limit.
+  await expect(fetchCalendar(base + '/wire-limit', { env, maxBytes: 2 })).rejects.toMatchObject({ code: 'PLUGIN_CALENDAR_TOO_LARGE' })
+  await expect(fetchCalendar(base + '/truncated', { env })).rejects.toMatchObject({ code: 'PLUGIN_CALENDAR_INVALID' })
+  await expect(fetchCalendar(base + '/unknown', { env })).rejects.toMatchObject({ code: 'PLUGIN_CALENDAR_INVALID' })
 })
 
 test('each connection uses the checked DNS answer, including a redirect to the same hostname', async t => {

@@ -19,6 +19,10 @@ Duty mode lets a person's own AI agent answer colleagues for them while they are
 
 ## Turning it on
 
+Skill requests to start or request duty require version 1.37.0 or later. An older or unrecognised version receives
+`DUTY_SKILL_UPDATE_REQUIRED`. Requests without the Skill version header keep the existing behaviour.
+Stopping duty from a personal-token panel session records an agent stop and notifies the owner.
+
 | Setting | Values | Effect |
 |---|---|---|
 | `POTLUCK_DUTY_ENABLED` | `off` (default), `pilot`, `on` | `off`: the panel shows nothing of duty and every duty call answers 503 `DUTY_UNAVAILABLE` (值守模式未开启). `pilot`: the same people as the group, goal and voting pilots, that is administrators and the user IDs in `POTLUCK_PILOT_USERS`, never an account that is switched off. `on`: everyone who has goals. The older spellings `true` and `false` mean `on` and `off`; any other value is read as `off` and logged. |
@@ -69,7 +73,8 @@ A duty without the gate is marked so from start to end: 没有命令限制 (No c
 - The desktop client starts the duty session in a project directory the person trusted in Claude, and turns off `CLAUDE.md` files and automatic memory for it; a duty started by pasting still has them.
 - The 3 answers in a private conversation count over the whole duty, not per topic.
 - When one colleague asks for several things in a row that are declined or handed over, the combined limit on fixed receipts can leave the later ones without a receipt (they are still recorded and the person is still told).
-- Read a claimed item with `duty <item>`. The server can include up to five project context entries referenced by `/contexts/<uuid>` in its original message (4,000 characters each). Both people must be active direct members of the project. In a group, the entry must also belong to that group's project. Personal and department spaces are excluded. Escalate requests for other material to the owner. A session can remember earlier items, so the rule to reply using only the current item also applies to prior conversation history.
+- Read a claimed item with `duty <item>`. The server can include up to five project context entries referenced by `/contexts/<uuid>` in its original message (4,000 characters each). Both people must be active direct members of the project. In a group, the entry must also belong to that group's project. Personal and department spaces are excluded. Escalate requests for other material to the owner.
+- One duty session handles every item that comes in, from every colleague, in one model conversation. What one colleague wrote earlier stays in that conversation and can influence, or appear in, the reply to another. The prompt tells the agent to reply from the current item only, but nothing enforces it. Turn duty on only where that is acceptable; isolating each item in its own session is planned.
 - If the person also has the Doubao watcher installed (`hooks install --client doubao`), the same message reaches Doubao as well.
 - macOS and Linux: starting the agent and its allow rules have not been tested there.
 
@@ -80,4 +85,4 @@ A duty without the gate is marked so from start to end: 没有命令限制 (No c
 - 提醒本人一律用站内私信（系统身份发）：等你定、提醒一次、有人要过敏感的东西、到上限、断了和恢复、被 AI 那边关了；发不出去由定时检查用同一个幂等键补发。
 - 支持情况：Claude、Codex、Antigravity（不建议）、WorkBuddy 能值守；DeepSeek Harness、豆包不支持。只有桌面客户端叫起的 Claude 有命令关卡（`potluck.py hook duty-gate` 加命令白名单）；别家和复制粘贴开的都没有，处处标「没有命令限制」，开之前先出说明卡。复制粘贴的开场句中文是「开始搭伙值守」、英文是「Start Potluck duty」，面板给它自己语言的那句，命令行和钩子两种都认。
 - 安全：首脑凭钥匙办事；答复「等你定」只认本人亲自登录；记录只有本人看得到，同事只看到「AI 值守中」「AI 代回」；值守对话不进本人工作记忆；每小时最多代回 20 次、同一个人最多 3 轮，到上限的留给本人并汇总通知；通知不带同事原文，只带 AI 写的话并打码。
-- 已知限制：复制粘贴开的值守和 Claude 以外的家没有关卡；关卡依赖桌面客户端的值守支持（另行移植）；Codex、Antigravity 当首脑只有单测；用户级 Claude 设置里的宽放行规则查不全、企业托管设置不查；用户自己的钩子不隔离；资料限当前事项引用的共同项目上下文条目，未返回的资料转本人确认；装了豆包看门程序的同一条消息豆包也会拿到；macOS、Linux 没有实测。
+- 已知限制：复制粘贴开的值守和 Claude 以外的家没有关卡；关卡依赖桌面客户端的值守支持（另行移植）；Codex、Antigravity 当首脑只有单测；用户级 Claude 设置里的宽放行规则查不全、企业托管设置不查；用户自己的钩子不隔离；资料限当前事项引用的共同项目上下文条目，未返回的资料转本人确认；同一个值守会话处理所有同事的事，前面一个人说的话会留在对话里，可能影响甚至出现在给另一个人的回复里，提示词要求只依据当前事项但没有硬约束，能接受这点再开（每件事单独开会话在计划里）；装了豆包看门程序的同一条消息豆包也会拿到；macOS、Linux 没有实测。

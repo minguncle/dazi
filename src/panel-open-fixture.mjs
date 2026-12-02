@@ -35,7 +35,7 @@ export const PANEL = '/api/kb-projects/panel/skill-api'
  * `groupOptions` and `messageOptions` go to createGroups and createMessages after the fixture's own, so a caller can put in
  * what it needs instead (the file a message or a report carries, as the README screenshots do: scripts/readme-shots.mjs).
  */
-export async function openPanelFixture({ people, port = 0, before = null, objectStore = null, fileStore = null, context = null, goals = null, duty = null, groupOptions = {}, messageOptions = {}, decisionsEnabled = false } = {}) {
+export async function openPanelFixture({ people, port = 0, before = null, objectStore = null, fileStore = null, context = null, goals = null, duty = null, conflicts = null, groupOptions = {}, messageOptions = {}, decisionsEnabled = false } = {}) {
   const identity = createMemoryIdentityStore(), org = createMemoryOrgStore(), kb = createMemoryKnowledgeBaseProjectStore()
   const live = async () => (await kb.snapshot()).projects.filter(p => !p.deletedAt)
   const policy = createAccessPolicy({ identity, org, projects: live })
@@ -87,7 +87,7 @@ export async function openPanelFixture({ people, port = 0, before = null, object
       return map
     } })
   panel = registerPanelRoutes(app, {
-    parents, decisions: decisionsEnabled ? createDecisions({ enabled: true, store: createMemoryDecisionStore(), messages, messageStore, groups, identity }) : null,
+    parents, conflicts, decisions: decisionsEnabled ? createDecisions({ enabled: true, store: createMemoryDecisionStore(), messages, messageStore, groups, identity }) : null,
     store: panelStore, webSessions: sessions, identity, identityRoutes, policy, messages, groups, goals: goalService, duty: dutyService, agents,
     context: context ?? { keepFile: async () => { throw Object.assign(new Error('本机演示不存文件'), { statusCode: 503 }) } }, objectStore, fileStore,
     publicBase: () => '/api', scopeFor: async (project, principal) => ({ project, principal, config: {} }), locate: async () => null,

@@ -216,6 +216,24 @@ test('votes and messages retain the authentication source across the panel ticke
   expect(reply.message).not.toHaveProperty('fromAgent')
 })
 
+test('stopping duty records the credential source and only an agent stop notifies the owner', async t => {
+  const notified = []
+  const f = await openPanelFixture({ people: { lee: { id: 'li', name: 'Lee' } },
+    duty: () => ({ notifier: { stopped: async row => { notified.push(row.id); return { ok: true } } } }) })
+  t.onTestFinished(f.close)
+  const personal = await f.installSkill('lee')
+  const ticket = (await f.call(personal, 'POST', '../ticket', {})).data.url.split('#t=')[1]
+  const agent = (await f.call(null, 'POST', '../session', { ticket })).data.token
+  const me = { kind: 'user', id: 'li', name: 'Lee' }
+  const start = requestId => f.duty.start(me, { agent: 'claude', session: 's1', requestId })
+  const first = await start('one')
+  expect((await f.call(agent, 'POST', 'duty/stop', {})).data.duty.endReason).toBe('agent')
+  await start('two')
+  const browser = await fetch(f.origin + PANEL + '/api/duty/stop', { method: 'POST', headers: { Cookie: await f.signedIn('lee'), Origin: f.origin } })
+  expect((await browser.json()).duty.endReason).toBe('owner')
+  expect(notified).toEqual([first.duty.id])
+})
+
 test('unproven credentials issued before source token IDs were recorded require a fresh link', async t => {
   const store = createMemoryPanelStore()
   const { call } = await setup(t, { store })

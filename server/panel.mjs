@@ -22,6 +22,7 @@ import { UPGRADE_TEXT, fileLimits, sendStoredFile, startLargeUpload } from './fi
 import { HTML_PREVIEW_CSP, MAX_HTML_PREVIEW, PREVIEW_REFUSALS, PreviewRefused, htmlPreviewIsolated, isHtmlName } from './html-preview.mjs'
 import { AVATARS } from './agent-profiles.mjs'
 import { registerAppPanelRoutes } from './apps.mjs'
+import { conflictAgent } from './fact-conflicts.mjs'
 import { registerDutyRoutes } from './duty.mjs'
 import { noteVisitLocale, personLanguage } from './system-events.mjs'
 
@@ -47,9 +48,14 @@ export async function migratePanel(pool) {
     secret_hash CHAR(64) NOT NULL PRIMARY KEY, kind VARCHAR(8) NOT NULL, user_id VARCHAR(128) NOT NULL,
     created_at DATETIME(3) NOT NULL, expires_at DATETIME(3) NOT NULL, used_at DATETIME(3) NULL,
     source_token_id CHAR(36) NULL, INDEX idx_kb_panel_sessions_expires (expires_at)) CHARACTER SET utf8mb4`)
-  await pool.query('ALTER TABLE kb_panel_sessions ADD COLUMN source_token_id CHAR(36) NULL').catch(error => {
-    if (error.code !== 'ER_DUP_FIELDNAME') throw error
-  })
+  try {
+    await pool.query('ALTER TABLE kb_panel_sessions ADD COLUMN source_token_id CHAR(36) NULL')
+  } catch (error) {
+    if (error.code === 'ER_DUP_FIELDNAME') return
+    throw error
+  }
+  // Only the old schema had untraceable token-derived links. Personal sign-in rows prove their origin by kind.
+  await pool.query("DELETE FROM kb_panel_sessions WHERE kind IN ('view','preview','ticket','session')")
 }
 
 /**
@@ -266,7 +272,7 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
   // Nor may it read an item in full there (the whole of a colleague's message and what came before it).
   if (duty) registerDutyRoutes(app, { base: base+'/api', principal: async req => principalOf(await viewer(req)),
     owner: async req => principalOf(await inPerson(req, 'auth.inPerson.dutyAnswer')),
-    reader: async req => principalOf(await inPerson(req, 'auth.inPerson.dutyRead')), duty, via: 'human' })
+    reader: async req => principalOf(await inPerson(req, 'auth.inPerson.dutyRead')), duty, via })
   if (apps) registerAppPanelRoutes(app, base+'/api', apps, viewer, appCallbacks)
   registerDecisionRoutes(app, base+'/api', decisions, async req => principalOf(await viewer(req)), via, async req => ownSpace(await viewer(req)))
   /** What this person can open; a personal space only when it is their own. */
@@ -375,7 +381,8 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     if (!conflicts?.available) throw appError('FACT_CONFLICT_NOT_FOUND', 404)
     const body = req.body || {}
     if (typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['pick', 'note', 'statement'].includes(key))) throw appError('REQUEST_FIELDS_UNSUPPORTED')
-    return conflicts.person.answer(principalOf(await viewer(req)), req.params.id, body)
+    const me = principalOf(await viewer(req))
+    return conflicts.person.answer(me, req.params.id, via(req) === 'agent' ? { ...body, fromAgent: conflictAgent(req.get('X-Potluck-Agent')) } : body)
   }))
   // Signing out of the panel signs this browser out: the tab's own session and the sign-in cookie both end.
   app.post(`${base}/api/logout`, route(async (req, res) => {

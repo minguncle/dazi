@@ -206,6 +206,9 @@ The parser (`server/plugin-ics.mjs`) is intentionally small, with no dependencie
   once as written with `recurrence.expanded: false` instead of being guessed.
 - Window (`calendarWindow`): `from` defaults to now, `to` to a week later; at most 366 days; `from`/`to` accept
   `2026-12-01`, `2026-12-01T09:00` (project time zone) or a value with an offset.
+- Calendar requests advertise gzip, deflate and Brotli. The size limit applies separately to the wire bytes and decoded calendar.
+  Same-origin redirects preserve manifest headers. A change of origin discards them for the rest of the request.
+  Subscriptions with manifest headers refuse HTTPS-to-HTTP redirects (`PLUGIN_CALENDAR_INSECURE_REDIRECT`).
 - Fetching (`fetchCalendar`): at most three redirects, the private-network guard described above
   (`POTLUCK_ICS_ALLOW_PRIVATE`).
 

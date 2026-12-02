@@ -34,7 +34,7 @@ const check = async store => {
 
 it('内存里的面板会话：两种链接分得开', () => check(createMemoryPanelStore()))
 
-databaseTest('库里的面板会话：两种链接分得开', async () => {
+async function database(work) {
   if (process.env.KB_PROJECT_TEST_ENV) dotenv.config({ path: process.env.KB_PROJECT_TEST_ENV, quiet: true })
   const options = { host: process.env.MYSQL_HOST || '127.0.0.1', port: Number(process.env.MYSQL_PORT || 3306), user: process.env.MYSQL_USER || 'root', password: process.env.MYSQL_PASSWORD || '' }
   const db = testDatabase('panel_store_test'), admin = await mysql.createConnection(options)
@@ -42,15 +42,30 @@ databaseTest('库里的面板会话：两种链接分得开', async () => {
   try {
     await admin.query(`CREATE DATABASE ${db} CHARACTER SET utf8mb4`)
     pool = mysql.createPool({ ...options, database: db, connectionLimit: 4 })
-    await migratePanel(pool)
-    // Simulate an existing installation, then run startup twice against its populated table.
-    await pool.query('ALTER TABLE kb_panel_sessions DROP COLUMN source_token_id')
-    await pool.query("INSERT INTO kb_panel_sessions (secret_hash,kind,user_id,created_at,expires_at) VALUES ('legacy','session','li',NOW(),NOW()+INTERVAL 1 DAY)")
-    await migratePanel(pool); await migratePanel(pool)
-    expect(await createPanelStore(pool).lookup('legacy')).toEqual({ userId: 'li', kind: 'session', sourceTokenId: null })
-    await check(createPanelStore(pool))
+    await work(pool)
   } finally {
     await pool?.end()
     try { await admin.query(`DROP DATABASE IF EXISTS ${db}`) } finally { await admin.end() }
   }
-}, 120000)
+}
+
+databaseTest('库里的面板会话：两种链接分得开', () => database(async pool => {
+  await migratePanel(pool)
+  await check(createPanelStore(pool))
+}), 120000)
+
+databaseTest('only personal sign-in credentials survive the source column upgrade', () => database(async pool => {
+  await migratePanel(pool)
+  await pool.query('ALTER TABLE kb_panel_sessions DROP COLUMN source_token_id')
+  const insert = (hash, kind) => pool.query('INSERT INTO kb_panel_sessions (secret_hash,kind,user_id,created_at,expires_at) VALUES (?,?,?,NOW(),NOW()+INTERVAL 1 DAY)', [hash, kind, 'li'])
+  for (const kind of ['view','preview','ticket','session','pticket','psession']) await insert(kind, kind)
+  await migratePanel(pool)
+  const [remaining] = await pool.query('SELECT kind FROM kb_panel_sessions ORDER BY kind')
+  expect(remaining.map(row => row.kind)).toEqual(['psession', 'pticket'])
+  // Once the schema is current, restarting preserves newly issued rows (including personal views with no token).
+  await insert('new-view', 'view')
+  await insert('legacy', 'session')
+  await migratePanel(pool)
+  expect(await createPanelStore(pool).find('new-view', 'view')).toBe('li')
+  expect(await createPanelStore(pool).lookup('legacy')).toEqual({ userId: 'li', kind: 'session', sourceTokenId: null })
+}), 120000)

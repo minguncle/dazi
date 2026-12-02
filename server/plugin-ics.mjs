@@ -1,6 +1,8 @@
 import { lookup as dnsLookup } from 'node:dns'
 import http from 'node:http'
 import https from 'node:https'
+import { pipeline } from 'node:stream/promises'
+import { createGunzip, createInflate, createBrotliDecompress } from 'node:zlib'
 import { BlockList, isIP } from 'node:net'
 import { appError } from './i18n/index.mjs'
 
@@ -325,10 +327,16 @@ export function privateAddress(address) {
 
 const allowPrivate = env => ['1', 'true', 'yes'].includes(String(env?.POTLUCK_ICS_ALLOW_PRIVATE ?? '').toLowerCase())
 
+const calendarDecoders = new Map([
+  ['gzip', createGunzip], ['x-gzip', createGunzip], ['deflate', createInflate], ['br', createBrotliDecompress],
+])
+
 /** Fetches a calendar feed: http(s) or webcal, at most `maxBytes`, following at most three redirects. */
 export async function fetchCalendar(address, { headers = {}, signal, env = {}, lookup = dnsLookup, maxBytes = 5 * 1024 * 1024 } = {}) {
   let url
   try { url = new URL(String(address).trim().replace(/^webcals?:/i, 'https:')) } catch { throw appError('PLUGIN_CALENDAR_ADDRESS_INVALID', 422) }
+  const hasManifestHeaders = Object.keys(headers).length > 0
+  let manifestHeaders = headers
   for (let hop = 0; ; hop++) {
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw appError('PLUGIN_CALENDAR_ADDRESS_INVALID', 422, null, { key: 'plugins.calendar.protocol' })
     const host = url.hostname.replace(/^\[|\]$/g, '')
@@ -337,7 +345,7 @@ export async function fetchCalendar(address, { headers = {}, signal, env = {}, l
     // As in the callback transport, the socket connects to an address returned by this guarded lookup.
     const response = await new Promise((resolve, reject) => {
       const transport = url.protocol === 'https:' ? https : http
-      transport.get(url, { headers: { Accept: 'text/calendar, text/plain;q=0.8, */*;q=0.1', ...headers }, signal, agent: false,
+      transport.get(url, { headers: { Accept: 'text/calendar, text/plain;q=0.8, */*;q=0.1', 'Accept-Encoding': 'gzip, deflate, br', ...manifestHeaders }, signal, agent: false,
         lookup: (name, options, done) => lookup(name, { ...options, all: true }, (err, answers) => {
           if (err || !answers?.length) return done(appError('PLUGIN_CALENDAR_UNRESOLVED', 502))
           if (guarded && answers.some(({ address }) => privateAddress(address))) return done(appError('PLUGIN_CALENDAR_PRIVATE', 422))
@@ -349,7 +357,12 @@ export async function fetchCalendar(address, { headers = {}, signal, env = {}, l
     if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
       response.destroy()
       if (hop >= 3) throw appError('PLUGIN_CALENDAR_REDIRECTS', 502)
-      try { url = new URL(response.headers.location, url) } catch { throw appError('PLUGIN_CALENDAR_REDIRECT_INVALID', 502) }
+      const previous = url
+      try { url = new URL(response.headers.location, previous) } catch { throw appError('PLUGIN_CALENDAR_REDIRECT_INVALID', 502) }
+      if (hasManifestHeaders && previous.protocol === 'https:' && url.protocol === 'http:') {
+        throw appError('PLUGIN_CALENDAR_INSECURE_REDIRECT', 422)
+      }
+      if (url.origin !== previous.origin) manifestHeaders = {}
       continue
     }
     if (status < 200 || status > 299) {
@@ -358,12 +371,29 @@ export async function fetchCalendar(address, { headers = {}, signal, env = {}, l
     }
     const tooLarge = () => appError('PLUGIN_CALENDAR_TOO_LARGE', 502, { max: Math.round(maxBytes / 1024 / 1024) })
     if (Number(response.headers['content-length']) > maxBytes) { response.destroy(); throw tooLarge() }
+    const encoding = (response.headers['content-encoding'] ?? 'identity').trim().toLowerCase()
+    const decoder = calendarDecoders.get(encoding)
+    if (!decoder && encoding !== 'identity') {
+      response.destroy()
+      throw appError('PLUGIN_CALENDAR_INVALID', 502)
+    }
+    async function* limited(stream) {
+      let size = 0
+      for await (const chunk of stream) {
+        size += chunk.length
+        if (size > maxBytes) throw tooLarge()
+        yield chunk
+      }
+    }
+    const decompress = decoder?.()
     const chunks = []
-    let size = 0
-    for await (const chunk of response) {
-      size += chunk.length
-      if (size > maxBytes) throw tooLarge()
-      chunks.push(chunk)
+    try {
+      await pipeline(response, limited, ...(decompress ? [decompress, limited] : []), async stream => {
+        for await (const chunk of stream) chunks.push(chunk)
+      })
+    } catch (error) {
+      if (decompress?.errored === error && !error.statusCode && !signal?.aborted) throw appError('PLUGIN_CALENDAR_INVALID', 502)
+      throw error
     }
     return Buffer.concat(chunks).toString('utf8')
   }

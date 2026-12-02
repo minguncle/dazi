@@ -1,7 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalProjectUri, isProjectUriWithin } from './knowledge-base-project-access.mjs'
 import { DEFAULT_LOCALE, appError, errorMessage, isAppError, normalizeLocale, t } from './i18n/index.mjs'
+import { AGENTS } from './messages.mjs'
 import { readerLocale, say, words } from './system-events.mjs'
+
+export function conflictAgent(header) {
+  const name = String(header ?? '').trim().toLowerCase()
+  return AGENTS.includes(name) ? name : 'Agent'
+}
 
 /**
  * What the model is asked when something is written into a project (facts.json, facts.prompt.check): one version per

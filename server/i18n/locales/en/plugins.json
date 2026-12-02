@@ -1,4 +1,5 @@
 {
+  "plugins.error.PLUGIN_CALENDAR_INSECURE_REDIRECT": "A calendar request with configured headers cannot redirect from HTTPS to HTTP.",
   "plugins.error.PLUGIN_INPUT_INVALID": "{path} isn't in the right format.",
   "plugins.input.type": "{path} must be of type {type}.",
   "plugins.input.unknownField": "{path} has a field that isn't supported: {field}.",

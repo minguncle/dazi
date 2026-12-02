@@ -1,4 +1,5 @@
 {
+  "plugins.error.PLUGIN_CALENDAR_INSECURE_REDIRECT": "带有配置请求头的日历订阅不能从 HTTPS 跳转到 HTTP。",
   "plugins.error.PLUGIN_INPUT_INVALID": "{path} 格式不对",
   "plugins.input.type": "{path} 必须为 {type}",
   "plugins.input.unknownField": "{path} 包含不支持的字段 {field}",

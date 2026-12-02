@@ -1024,6 +1024,19 @@ describe('值守：接口', () => {
   })
   const asMe = { Authorization: 'Bearer test-me' }
 
+  it('requires the scoped Skill version for both duty entry points', async t => {
+    const f = fixture()
+    const call = await serve(t, routes(f, 'agent'))
+    for (const action of ['request', 'start']) {
+      const body = action === 'request' ? { agent: 'claude' } : { ...lead, requestId: 'v1' }
+      for (const version of ['1.9.9', '1.37.0-beta.1', 'unknown']) {
+        expect(await call('POST', '/x/duty/' + action, { body, headers: { ...asMe, 'X-Potluck-Skill': version } }))
+          .toMatchObject({ status: 409, data: { code: 'DUTY_SKILL_UPDATE_REQUIRED' } })
+      }
+      expect((await call('POST', '/x/duty/' + action, { body, headers: { ...asMe, 'X-Potluck-Skill': action === 'request' ? '1.37.0' : '1.100.0' } })).status).toBe(200)
+    }
+  })
+
   it('面板这一套：GET duty、request、stop、settings；没有 start', async t => {
     const f = fixture()
     const call = await serve(t, routes(f, 'human'))

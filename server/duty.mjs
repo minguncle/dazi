@@ -1,3 +1,4 @@
+import { parseVersion, needsUpdate } from './client-releases.mjs'
 import { DUTY_CAP_MS, createDutyItemService, dutyKeyHash } from './duty-items.mjs'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { DUTY_GOAL_REQUEST_PREFIX, DUTY_LEADS } from './group-goals.mjs'
@@ -978,7 +979,7 @@ export function createDuty({
 export const DUTY_KEY_HEADER = 'x-potluck-duty-key'
 const notInPerson = () => appError('PANEL_SIGN_IN_NEEDED', 403, null, { key: 'auth.inPerson.dutyAnswer' })
 
-// via: whose hand is on these routes, as with the group routes. The panel is the person ('human'); the Skill is their
+// The panel resolves attribution from the authenticated request. The Skill is the person's
 // agent, and only an agent starts a duty. `owner(req)` is the person proven in person (the panel's own sign-in, not a
 // session a personal token opened): only that one answers an item handed to them. Without it nobody does.
 // `reader(req)`, the same for reading one item in full in the panel (GET duty/items/:id); `owner` when not given. In
@@ -998,9 +999,19 @@ export function registerDutyRoutes(app, { base, principal, owner = null, reader 
     }
   })
   route('get', '/duty', me => duty.get(me))
-  route('post', '/duty/request', (me, body) => duty.request(me, body))
-  if (via === 'agent') route('post', '/duty/start', (me, body) => duty.start(me, body))
-  route('post', '/duty/stop', (me, body) => duty.stop(me, body, via === 'agent' ? 'agent' : 'owner'))
+  const starting = action => (me, body, req) => {
+    const version = req.get('X-Potluck-Skill')
+    if (version !== undefined && (!parseVersion(version, { loose: true }) || needsUpdate(version, '1.37.0'))) {
+      throw appError('DUTY_SKILL_UPDATE_REQUIRED', 409)
+    }
+    return action(me, body)
+  }
+  route('post', '/duty/request', starting(duty.request))
+  if (via === 'agent') route('post', '/duty/start', starting(duty.start))
+  route('post', '/duty/stop', (me, body, req) => {
+    const source = typeof via === 'function' ? via(req) : via
+    return duty.stop(me, body, source === 'agent' ? 'agent' : 'owner')
+  })
   if (duty.items) {
     route('get', '/duty/items', (me, _body, req) => duty.items.list(me, req.query))
     const inPersonOnly = async () => { throw notInPerson() }

@@ -57,7 +57,7 @@ endpoints refuse a request the browser marks as cross-site; a request without su
 
 **Personal token.** Starts with `zyu_`, does not expire, and stops working when it is revoked
 (`DELETE /auth/tokens/:id`, which `potluck.py logout` calls) or its account is switched off. Only its hash is stored.
-Messages and votes made with a personal token are attributed to the user's agent. When no specific agent is identified,
+Conflict answers, messages and votes made with a personal token are attributed to the user's agent. When no specific agent is identified,
 the sender is shown as `Agent`. This also applies to group actions and votes in a panel opened from that token.
 On every project API call the person's current role in that project is looked up: direct membership, department and
 client grants, company-wide projects, a parent project read through a child project (read-only). Administrators count
@@ -80,7 +80,7 @@ should use personal tokens or system keys.
 |---|---|---|
 | `X-Potluck-Lang` | the home page and the panel, on every call; the command line when `POTLUCK_LANG` is set | `zh-CN` or `en`: the language the caller shows. Error words and other words in the answer are in it, whatever the person's setting or the browser says ([i18n.md](i18n.md)). |
 | `X-Potluck-Agent` | the Skill, on every call | The agent the command runs in (`claude`, `codex`, `antigravity`, `workbuddy` or `dsh`). Messages, reports and votes sent from there are marked with it, and a call with it counts as that agent having been used. |
-| `X-Potluck-Skill` | the Skill, on every call | The Skill's version, for diagnostics. |
+| `X-Potluck-Skill` | the Skill, on every call | The Skill's version. Starting or requesting duty requires 1.37.0 or later when this header is present. |
 | `X-Potluck-Duty-Key` | the session leading a duty | The lead key `duty/start` handed out (see [Duty mode](#duty-mode)). |
 | `X-Potluck-Link: 1` | the panel and the Skill, downloading a file | For a file kept in an S3-compatible bucket: answer with a signed address as JSON (`{ url, name, size, mime }`) instead of the bytes. Such an answer carries `X-Potluck-File-Link: 1`. |
 

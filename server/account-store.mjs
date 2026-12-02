@@ -35,7 +35,7 @@ export function checkEmail(value) {
 /** A new person's id: never their login name, which they or an administrator may change. */
 export const newUserId = () => `u${randomBytes(8).toString('hex')}`
 
-const credentialView = row => row && ({ userId: row.userId, login: row.login, email: row.email ?? null, passwordHash: row.passwordHash ?? null, mustChange: Boolean(row.mustChange), createdAt: row.createdAt, updatedAt: row.updatedAt, passwordChangedAt: row.passwordChangedAt ?? null })
+const credentialView = row => row && ({ userId: row.userId, login: row.login, email: row.email ?? null, emailSource: row.emailSource ?? null, passwordHash: row.passwordHash ?? null, mustChange: Boolean(row.mustChange), createdAt: row.createdAt, updatedAt: row.updatedAt, passwordChangedAt: row.passwordChangedAt ?? null })
 /** What an administrator's page may see of a credential: never the hash. */
 export const publicCredential = row => row ? { login: row.login, email: row.email ?? null, hasPassword: Boolean(row.passwordHash), mustChangePassword: Boolean(row.mustChange) } : null
 
@@ -45,6 +45,10 @@ export async function migrateAccounts(pool) {
     password_hash VARCHAR(255) NULL, must_change BOOLEAN NOT NULL DEFAULT FALSE,
     created_at DATETIME(3) NOT NULL, updated_at DATETIME(3) NOT NULL, password_changed_at DATETIME(3) NULL,
     UNIQUE KEY uq_kb_user_credentials_login (login), UNIQUE KEY uq_kb_user_credentials_email (email)) CHARACTER SET utf8mb4`)
+  // Older rows have no evidence of who supplied the address.
+  await pool.query('ALTER TABLE kb_user_credentials ADD COLUMN email_source VARCHAR(16) NULL').catch(error => {
+    if (error.code !== 'ER_DUP_FIELDNAME') throw error
+  })
   // Issuer and subject are compared exactly, as the provider wrote them: a binary collation.
   await pool.query(`CREATE TABLE IF NOT EXISTS kb_user_oidc (
     issuer VARCHAR(255) NOT NULL, subject VARCHAR(255) NOT NULL, user_id VARCHAR(128) NOT NULL, email VARCHAR(254) NULL,
@@ -56,6 +60,7 @@ export async function migrateAccounts(pool) {
     INDEX idx_kb_password_links_user (user_id)) CHARACTER SET utf8mb4`)
 }
 
+const trustedEmail = (storedEmail, source, email) => Boolean(email && storedEmail === email && ['admin', 'oidc'].includes(source))
 const taken = what => appError(what === 'email' ? 'EMAIL_TAKEN' : 'LOGIN_NAME_TAKEN', 409)
 
 /** Memory implementation for tests; the reference for the MySQL store below. `identity` is the memory identity store. */
@@ -63,24 +68,32 @@ export function createMemoryAccountStore({ identity }) {
   const credentials = new Map(), oidc = new Map(), links = new Map()
   const byLogin = login => [...credentials.values()].find(c => c.login === login)
   const byEmail = email => email ? [...credentials.values()].find(c => c.email === email) : undefined
+  function invalidateLinks(userId) {
+    let count = 0
+    for (const link of links.values()) if (link.userId === userId && !link.usedAt) {
+      link.usedAt = now()
+      count++
+    }
+    return count
+  }
   const oidcKey = (issuer, subject) => `${issuer}\u0000${subject}`
   const store = {
     /** A new person with a login name, and a password hash or none yet. Login name and e-mail must be free. */
-    async createAccount({ id = newUserId(), login, email = null, name, passwordHash = null, mustChange = false, isAdmin = false, nameSource = 'manual' }) {
+    async createAccount({ id = newUserId(), login, email = null, emailSource = null, name, passwordHash = null, mustChange = false, isAdmin = false, nameSource = 'manual' }) {
       if (byLogin(login) || byEmail(login)) throw taken('login')
       if (email && (byEmail(email) || byLogin(email))) throw taken('email')
       const user = await identity.createUser({ id, name, isAdmin, nameSource })
       const at = now()
-      credentials.set(user.id, { userId: user.id, login, email, passwordHash, mustChange, createdAt: at, updatedAt: at, passwordChangedAt: passwordHash ? at : null })
+      credentials.set(user.id, { userId: user.id, login, email, emailSource, passwordHash, mustChange, createdAt: at, updatedAt: at, passwordChangedAt: passwordHash ? at : null })
       return user
     },
     /** A login name for someone who has none yet (a person from before local accounts, or one an identity provider made). */
-    async addCredential(userId, { login, email = null }) {
+    async addCredential(userId, { login, email = null, emailSource = null }) {
       if (credentials.has(userId)) throw appError('LOGIN_NAME_EXISTS', 409)
       if (byLogin(login) || byEmail(login)) throw taken('login')
       if (email && (byEmail(email) || byLogin(email))) throw taken('email')
       const at = now()
-      credentials.set(userId, { userId, login, email, passwordHash: null, mustChange: false, createdAt: at, updatedAt: at, passwordChangedAt: null })
+      credentials.set(userId, { userId, login, email, emailSource, passwordHash: null, mustChange: false, createdAt: at, updatedAt: at, passwordChangedAt: null })
       return credentialView(credentials.get(userId))
     },
     /** By login name, or by e-mail address: people type either. */
@@ -91,6 +104,7 @@ export function createMemoryAccountStore({ identity }) {
     async setPassword(userId, passwordHash, { mustChange = false } = {}) {
       const row = credentials.get(userId)
       if (!row) throw appError('LOGIN_NAME_MISSING', 404)
+      invalidateLinks(userId)
       Object.assign(row, { passwordHash, mustChange, updatedAt: now(), passwordChangedAt: now() })
     },
     /** Only when the stored hash is still `expected`: a password changed in between is not overwritten by a rehash. */
@@ -101,13 +115,14 @@ export function createMemoryAccountStore({ identity }) {
     async setMustChange(userId, mustChange) {
       const row = credentials.get(userId)
       if (!row?.passwordHash) throw appError('PASSWORD_MISSING', 409)
+      invalidateLinks(userId)
       Object.assign(row, { mustChange: Boolean(mustChange), updatedAt: now() })
     },
 
     /** A one-time link to set a password, good for `ttlMs`; any earlier unused link for the person stops working. */
     async createPasswordLink(userId, { ttlMs = PASSWORD_LINK_TTL_MS, createdBy = null } = {}) {
       if (!credentials.has(userId)) throw appError('LOGIN_NAME_MISSING', 404)
-      for (const link of links.values()) if (link.userId === userId && !link.usedAt) link.usedAt = now()
+      invalidateLinks(userId)
       const token = `${PASSWORD_LINK_PREFIX}${randomBytes(24).toString('base64url')}`, at = now()
       links.set(hash(token), { userId, createdBy, createdAt: at, expiresAt: new Date(at.getTime() + ttlMs), usedAt: null })
       return { token, expiresAt: links.get(hash(token)).expiresAt }
@@ -126,13 +141,28 @@ export function createMemoryAccountStore({ identity }) {
       return link.userId
     },
 
+    async promoteToAdmin(userId, passwordHash, endSessions) {
+      await endSessions(userId)
+      const links = invalidateLinks(userId)
+      let bindings = 0
+      for (const [key, binding] of oidc) if (binding.userId === userId) { oidc.delete(key); bindings++ }
+      const tokens = await identity.listTokens(userId)
+      for (const token of tokens) await identity.revokeToken(userId, token.id)
+      credentials.get(userId).emailSource = null
+      await store.setPassword(userId, passwordHash)
+      await identity.updateUser(userId, { isAdmin: true, disabled: false })
+      return { tokens: tokens.length, bindings, links }
+    },
     async findOidc(issuer, subject) { return oidc.get(oidcKey(issuer, subject))?.userId ?? null },
-    async bindOidc(issuer, subject, userId, email = null) {
+    async bindOidc(issuer, subject, userId, email = null, { requireTrustedEmail = false } = {}) {
+      const credential = credentials.get(userId)
+      if (requireTrustedEmail && !trustedEmail(credential?.email, credential?.emailSource, email)) return false
       const key = oidcKey(issuer, subject)
       const existing = oidc.get(key)
       if (existing && existing.userId !== userId) throw appError('OIDC_ALREADY_BOUND', 409)
       // As in MySQL: a binding once made is kept as it was made.
       oidc.set(key, existing ? { ...existing, lastLoginAt: now() } : { issuer, subject, userId, email, createdAt: now(), lastLoginAt: now() })
+      return true
     },
     async touchOidc(issuer, subject) { const row = oidc.get(oidcKey(issuer, subject)); if (row) row.lastLoginAt = now() },
     async oidcOf(userIds) {
@@ -146,7 +176,7 @@ export function createMemoryAccountStore({ identity }) {
 
 /** MySQL implementation with the same contract. */
 export function createAccountStore(pool) {
-  const row = r => r && credentialView({ userId: r.user_id, login: r.login, email: r.email, passwordHash: r.password_hash, mustChange: r.must_change, createdAt: toDate(r.created_at), updatedAt: toDate(r.updated_at), passwordChangedAt: toDate(r.password_changed_at) })
+  const row = r => r && credentialView({ userId: r.user_id, login: r.login, email: r.email, emailSource: r.email_source, passwordHash: r.password_hash, mustChange: r.must_change, createdAt: toDate(r.created_at), updatedAt: toDate(r.updated_at), passwordChangedAt: toDate(r.password_changed_at) })
   const one = async (sql, args) => (await pool.query(sql, args))[0][0] ?? null
   const duplicate = error => error?.code === 'ER_DUP_ENTRY' ? taken(/email/i.test(error.message) ? 'email' : 'login') : error
   // A login name may not be anyone's e-mail address either, and the other way round: people sign in with either.
@@ -158,15 +188,38 @@ export function createAccountStore(pool) {
     const r = await one('SELECT * FROM kb_users WHERE id=?', [id])
     return r && { id: r.id, name: r.name, nameSource: ['login', 'manual'].includes(r.name_source) ? r.name_source : null, enterprise: r.enterprise, isAdmin: Boolean(r.is_admin), disabled: Boolean(r.disabled), createdAt: toDate(r.created_at), lastLoginAt: toDate(r.last_login_at) }
   }
+  async function withCredential(userId, work) {
+    const connection = await pool.getConnection()
+    try {
+      await connection.beginTransaction()
+      const [[row]] = await connection.query('SELECT user_id,email,email_source FROM kb_user_credentials WHERE user_id=? FOR UPDATE', [userId])
+      if (!row) throw appError('LOGIN_NAME_MISSING', 404)
+      const result = await work(connection, row)
+      await connection.commit()
+      return result
+    } catch (error) {
+      await connection.rollback()
+      throw error
+    } finally { connection.release() }
+  }
+  const invalidateLinks = async (connection, userId) => {
+    const [result] = await connection.query('UPDATE kb_password_links SET used_at=? WHERE user_id=? AND used_at IS NULL', [now(), userId])
+    return result.affectedRows
+  }
+  async function writePassword(connection, userId, passwordHash, mustChange) {
+    const at = now()
+    await connection.query('UPDATE kb_user_credentials SET password_hash=?, must_change=?, updated_at=?, password_changed_at=? WHERE user_id=?', [passwordHash, mustChange, at, at, userId])
+    return invalidateLinks(connection, userId)
+  }
   const store = {
-    async createAccount({ id = newUserId(), login, email = null, name, passwordHash = null, mustChange = false, isAdmin = false, nameSource = 'manual' }) {
+    async createAccount({ id = newUserId(), login, email = null, emailSource = null, name, passwordHash = null, mustChange = false, isAdmin = false, nameSource = 'manual' }) {
       const connection = await pool.getConnection(), at = now()
       try {
         await connection.beginTransaction()
         await clash(connection, login, email)
         await connection.query('INSERT INTO kb_users (id,name,name_source,enterprise,is_admin,disabled,created_at,last_login_at) VALUES (?,?,?,NULL,?,FALSE,?,?)', [id, name, nameSource, isAdmin === true, at, at])
-        await connection.query('INSERT INTO kb_user_credentials (user_id,login,email,password_hash,must_change,created_at,updated_at,password_changed_at) VALUES (?,?,?,?,?,?,?,?)',
-          [id, login, email, passwordHash, Boolean(mustChange), at, at, passwordHash ? at : null])
+        await connection.query('INSERT INTO kb_user_credentials (user_id,login,email,email_source,password_hash,must_change,created_at,updated_at,password_changed_at) VALUES (?,?,?,?,?,?,?,?,?)',
+          [id, login, email, emailSource, passwordHash, Boolean(mustChange), at, at, passwordHash ? at : null])
         await connection.commit()
       } catch (error) {
         await connection.rollback().catch(() => {})
@@ -174,14 +227,14 @@ export function createAccountStore(pool) {
       } finally { connection.release() }
       return getUser(id)
     },
-    async addCredential(userId, { login, email = null }) {
+    async addCredential(userId, { login, email = null, emailSource = null }) {
       const connection = await pool.getConnection(), at = now()
       try {
         await connection.beginTransaction()
         const [mine] = await connection.query('SELECT user_id FROM kb_user_credentials WHERE user_id=? FOR UPDATE', [userId])
         if (mine[0]) throw appError('LOGIN_NAME_EXISTS', 409)
         await clash(connection, login, email)
-        await connection.query('INSERT INTO kb_user_credentials (user_id,login,email,password_hash,must_change,created_at,updated_at) VALUES (?,?,?,NULL,FALSE,?,?)', [userId, login, email, at, at])
+        await connection.query('INSERT INTO kb_user_credentials (user_id,login,email,email_source,password_hash,must_change,created_at,updated_at) VALUES (?,?,?,?,NULL,FALSE,?,?)', [userId, login, email, emailSource, at, at])
         await connection.commit()
       } catch (error) {
         await connection.rollback().catch(() => {})
@@ -198,23 +251,25 @@ export function createAccountStore(pool) {
       return new Map(rows.map(r => [r.user_id, row(r)]))
     },
     async setPassword(userId, passwordHash, { mustChange = false } = {}) {
-      const at = now()
-      const [result] = await pool.query('UPDATE kb_user_credentials SET password_hash=?, must_change=?, updated_at=?, password_changed_at=? WHERE user_id=?', [passwordHash, Boolean(mustChange), at, at, userId])
-      if (!result.affectedRows) throw appError('LOGIN_NAME_MISSING', 404)
+      await withCredential(userId, connection => writePassword(connection, userId, passwordHash, mustChange))
     },
     async rehash(userId, expected, passwordHash) {
       await pool.query('UPDATE kb_user_credentials SET password_hash=?, updated_at=? WHERE user_id=? AND password_hash=?', [passwordHash, now(), userId, expected])
     },
     async setMustChange(userId, mustChange) {
-      const [result] = await pool.query('UPDATE kb_user_credentials SET must_change=?, updated_at=? WHERE user_id=? AND password_hash IS NOT NULL', [Boolean(mustChange), now(), userId])
-      if (!result.affectedRows) throw appError('PASSWORD_MISSING', 409)
+      await withCredential(userId, async connection => {
+        const [result] = await connection.query('UPDATE kb_user_credentials SET must_change=?, updated_at=? WHERE user_id=? AND password_hash IS NOT NULL', [Boolean(mustChange), now(), userId])
+        if (!result.affectedRows) throw appError('PASSWORD_MISSING', 409)
+        await invalidateLinks(connection, userId)
+      })
     },
 
     async createPasswordLink(userId, { ttlMs = PASSWORD_LINK_TTL_MS, createdBy = null } = {}) {
-      if (!await store.credentialOf(userId)) throw appError('LOGIN_NAME_MISSING', 404)
       const at = now(), token = `${PASSWORD_LINK_PREFIX}${randomBytes(24).toString('base64url')}`, expires = new Date(at.getTime() + ttlMs)
-      await pool.query('UPDATE kb_password_links SET used_at=? WHERE user_id=? AND used_at IS NULL', [at, userId])
-      await pool.query('INSERT INTO kb_password_links (token_hash,user_id,created_by,created_at,expires_at) VALUES (?,?,?,?,?)', [hash(token), userId, createdBy, at, expires])
+      await withCredential(userId, async connection => {
+        await invalidateLinks(connection, userId)
+        await connection.query('INSERT INTO kb_password_links (token_hash,user_id,created_by,created_at,expires_at) VALUES (?,?,?,?,?)', [hash(token), userId, createdBy, at, expires])
+      })
       // Old rows are of no use to anyone.
       await pool.query('DELETE FROM kb_password_links WHERE expires_at < ?', [new Date(at.getTime() - 30 * 24 * 60 * 60 * 1000)]).catch(() => {})
       return { token, expiresAt: expires }
@@ -224,27 +279,40 @@ export function createAccountStore(pool) {
       return r && { userId: r.user_id, login: r.login ?? null, expiresAt: toDate(r.expires_at) }
     },
     async usePasswordLink(token, passwordHash) {
-      const connection = await pool.getConnection(), at = now()
-      try {
-        await connection.beginTransaction()
-        const [taken] = await connection.query('UPDATE kb_password_links SET used_at=? WHERE token_hash=? AND used_at IS NULL AND expires_at>?', [at, hash(token), at])
-        if (!taken.affectedRows) { await connection.rollback(); return null }
-        const [[link]] = await connection.query('SELECT user_id FROM kb_password_links WHERE token_hash=?', [hash(token)])
-        await connection.query('UPDATE kb_user_credentials SET password_hash=?, must_change=FALSE, updated_at=?, password_changed_at=? WHERE user_id=?', [passwordHash, at, at, link.user_id])
-        await connection.commit()
+      const tokenHash = hash(token)
+      const link = await one('SELECT user_id FROM kb_password_links WHERE token_hash=?', [tokenHash])
+      if (!link) return null
+      return withCredential(link.user_id, async connection => {
+        const [[usable]] = await connection.query('SELECT token_hash FROM kb_password_links WHERE token_hash=? AND used_at IS NULL AND expires_at>? FOR UPDATE', [tokenHash, now()])
+        if (!usable) return null
+        await writePassword(connection, link.user_id, passwordHash, false)
         return link.user_id
-      } catch (error) {
-        await connection.rollback().catch(() => {})
-        throw error
-      } finally { connection.release() }
+      })
+    },
+    async promoteToAdmin(userId, passwordHash) {
+      return withCredential(userId, async connection => {
+        const links = await writePassword(connection, userId, passwordHash, false)
+        const [tokens] = await connection.query('UPDATE kb_user_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL', [now(), userId])
+        const [bindings] = await connection.query('DELETE FROM kb_user_oidc WHERE user_id=?', [userId])
+        // An old asserted address must not re-establish a binding after promotion.
+        await connection.query('UPDATE kb_user_credentials SET email_source=NULL WHERE user_id=?', [userId])
+        await connection.query('DELETE FROM kb_panel_sessions WHERE user_id=?', [userId])
+        await connection.query('DELETE FROM kb_device_logins WHERE user_id=?', [userId])
+        await connection.query('UPDATE kb_users SET is_admin=TRUE, disabled=FALSE WHERE id=?', [userId])
+        return { tokens: tokens.affectedRows, bindings: bindings.affectedRows, links }
+      })
     },
 
     async findOidc(issuer, subject) { return (await one('SELECT user_id FROM kb_user_oidc WHERE issuer=? AND subject=?', [issuer, subject]))?.user_id ?? null },
-    async bindOidc(issuer, subject, userId, email = null) {
-      const at = now()
-      await pool.query('INSERT IGNORE INTO kb_user_oidc (issuer,subject,user_id,email,created_at,last_login_at) VALUES (?,?,?,?,?,?)', [issuer, subject, userId, email, at, at])
-      const bound = await store.findOidc(issuer, subject)
-      if (bound !== userId) throw appError('OIDC_ALREADY_BOUND', 409)
+    async bindOidc(issuer, subject, userId, email = null, { requireTrustedEmail = false } = {}) {
+      return withCredential(userId, async (connection, row) => {
+        if (requireTrustedEmail && !trustedEmail(row.email, row.email_source, email)) return false
+        const at = now()
+        await connection.query('INSERT IGNORE INTO kb_user_oidc (issuer,subject,user_id,email,created_at,last_login_at) VALUES (?,?,?,?,?,?)', [issuer, subject, userId, email, at, at])
+        const [[bound]] = await connection.query('SELECT user_id FROM kb_user_oidc WHERE issuer=? AND subject=?', [issuer, subject])
+        if (bound?.user_id !== userId) throw appError('OIDC_ALREADY_BOUND', 409)
+        return true
+      })
     },
     async touchOidc(issuer, subject) { await pool.query('UPDATE kb_user_oidc SET last_login_at=? WHERE issuer=? AND subject=?', [now(), issuer, subject]) },
     async oidcOf(userIds) {

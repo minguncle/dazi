@@ -11,6 +11,7 @@ import { registerLocalAuthRoutes } from './local-auth.mjs'
 import { createMemoryAccountStore, publicCredential } from './account-store.mjs'
 import { createMemorySessionStore, createWebSessions } from './web-session.mjs'
 import { PASSWORD_PARAMS } from './passwords.mjs'
+import { clientAddress, addressBucket } from './client-address.mjs'
 import { createLoginLimiter } from './login-limits.mjs'
 import { adoptUserLocale, appError, cookieLocale, errorBody, languageAnswer, LOCALE_SETTINGS, localeForUser, localeOf, sendLangCookie, t, userSetting } from './i18n/index.mjs'
 import { skillLocale } from './knowledge-base-project-skill.mjs'
@@ -30,9 +31,8 @@ export function createRateWindow({ limit, windowMs = 60_000, now = () => Date.no
   return key => {
     const at = now(), entry = seen.get(key)
     if (entry && at - entry.since < windowMs) return ++entry.count <= limit
-    if (seen.size >= maxKeys) for (const [k, v] of seen) if (at - v.since >= windowMs) seen.delete(k)
-    // Still full of live keys: start over rather than grow without bound.
-    if (seen.size >= maxKeys) seen.clear()
+    seen.delete(key)
+    if (seen.size >= maxKeys) seen.delete(seen.keys().next().value)
     seen.set(key, { since: at, count: 1 })
     return true
   }
@@ -55,7 +55,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
   accounts = createMemoryAccountStore({ identity: store }), sessions = createWebSessions({ store: createMemorySessionStore(), identity: store }),
   oidc = null, signup = { enabled: false, inviteCode: '' }, loginLimiter = createLoginLimiter(), passwordParams = PASSWORD_PARAMS,
   // Whose request this counts as, the same way as the client downloads: the entry in front of the own domain rewrites X-Real-IP.
-  clientKey = req => String(req.get?.('x-real-ip') || req.socket?.remoteAddress || 'unknown') }) {
+  clientKey = clientAddress() }) {
   policy ??= createAccessPolicy({ identity: store, org, projects })
   promotions ??= createPromotions({ org, identity: store, policy, projects, viking: async () => { throw appError('PROJECT_KNOWLEDGE_BASE_UNAVAILABLE', 503) }, getConfig: async () => ({}) })
   const auth = '/api/auth'
@@ -154,7 +154,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
   const mayPollDevice = createRateWindow({ limit: limits.poll, windowMs: limits.windowMs })
   app.post(`${auth}/device`, route(async (req, res) => {
     const { label, kind } = bodyFields(req.body || {}, ['label', 'kind'])
-    if (!mayCreateDevice(clientKey(req))) throw appError('DEVICE_RATE_LIMITED', 429)
+    if (!mayCreateDevice(addressBucket(clientKey(req)))) throw appError('DEVICE_RATE_LIMITED', 429)
     if (kind === 'client' && !panelLink) throw appError('PANEL_UNAVAILABLE', 503)
     // Without a label of its own, the login is named in the language of whoever started it.
     const named = String(label ?? '').trim() ? label : t(localeOf(req), kind === 'client' ? 'auth.device.label.client' : 'auth.device.label.cli')
@@ -183,7 +183,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
   app.post(`${auth}/device/token`, route(async (req, res) => {
     const { deviceCode } = bodyFields(req.body, ['deviceCode'])
     // Said as slow_down, which every poller already answers by waiting longer, so a login under way is not lost to it.
-    if (!mayPollDevice(clientKey(req))) { res.status(429); return { status: 'slow_down', ...errorBody(req, appError('RATE_LIMITED', 429)) } }
+    if (!mayPollDevice(addressBucket(clientKey(req)))) { res.status(429); return { status: 'slow_down', ...errorBody(req, appError('RATE_LIMITED', 429)) } }
     const result = await store.pollDevice(String(deviceCode ?? ''))
     if (result.status !== 'approved') { res.status(result.status === 'pending' || result.status === 'slow_down' ? 202 : 410); return { status: result.status } }
     if (result.kind === 'client') {
@@ -206,7 +206,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
   if (panelLink) app.post(`${auth}/client-login`, route(async req => {
     const { state, port } = bodyFields(req.body, ['state', 'port'])
     if (typeof state !== 'string' || !CLIENT_STATE.test(state) || !Number.isInteger(port) || port < 1024 || port > 65535) throw appError('CLIENT_LOGIN_INVALID')
-    if (!mayCreateDevice(clientKey(req))) throw appError('DEVICE_RATE_LIMITED', 429)
+    if (!mayCreateDevice(addressBucket(clientKey(req)))) throw appError('DEVICE_RATE_LIMITED', 429)
     const user = await signedIn(req, 'home')
     // As with the web sign-in: the personal space is made here too, and signing in goes on even if that fails.
     await personalSpace(user, localeOf(req))?.catch(() => null)
@@ -216,7 +216,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
   }))
   if (panelLink) app.post(`${auth}/client-login/token`, route(async (req, res) => {
     const { code, state } = bodyFields(req.body, ['code', 'state'])
-    if (!mayPollDevice(clientKey(req))) throw appError('RATE_LIMITED', 429)
+    if (!mayPollDevice(addressBucket(clientKey(req)))) throw appError('RATE_LIMITED', 429)
     // Unknown, used, run out, made for another state, or its person switched off: one answer for all of them.
     const user = typeof code === 'string' && typeof state === 'string' && CLIENT_STATE.test(state) ? await store.redeemClientLogin(code, state) : null
     if (!user || user.disabled) { res.status(410); return errorBody(req, appError('CLIENT_LOGIN_EXPIRED', 410)) }

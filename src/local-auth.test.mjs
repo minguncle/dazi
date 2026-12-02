@@ -8,12 +8,14 @@ import { createMemoryAccountStore } from '../server/account-store.mjs'
 import { createMemorySessionStore, createWebSessions } from '../server/web-session.mjs'
 import { registerIdentityRoutes } from '../server/identity-routes.mjs'
 import { createPlatformManagementAuth, normalizePlatformPrefix, usesRouteOwnedSkillAuth } from '../server/platform-management-auth.mjs'
+import { clientAddress } from '../server/client-address.mjs'
 import { createLoginLimiter } from '../server/login-limits.mjs'
 import { createOrResetAdmin, ensureFirstAdmin } from '../server/local-auth.mjs'
+import * as passwords from '../server/passwords.mjs'
 import { FAST_PASSWORD_PARAMS, hashPassword, verifyPassword } from '../server/passwords.mjs'
 import { t } from './test/i18n.mjs'
 
-async function world(t, { signup, limiter, publicUrl = '', loginLimits } = {}) {
+async function world(t, { signup, limiter, publicUrl = '', trustedProxies, loginLimits } = {}) {
   const identity = createMemoryIdentityStore(), accounts = createMemoryAccountStore({ identity })
   const sessionStore = createMemorySessionStore()
   const sessions = createWebSessions({ store: sessionStore, identity, publicUrl: () => publicUrl })
@@ -22,7 +24,7 @@ async function world(t, { signup, limiter, publicUrl = '', loginLimits } = {}) {
   app.use(createPlatformManagementAuth({ sessions }))
   app.use((req, res, next) => usesRouteOwnedSkillAuth(req.path) ? next() : express.json()(req, res, next))
   registerIdentityRoutes(app, {
-    store: identity, accounts, sessions, passwordParams: FAST_PASSWORD_PARAMS, signup, loginLimiter: limiter ?? createLoginLimiter(loginLimits),
+    store: identity, accounts, sessions, passwordParams: FAST_PASSWORD_PARAMS, signup, clientKey: trustedProxies === undefined ? undefined : clientAddress({ POTLUCK_TRUSTED_PROXIES: trustedProxies }), loginLimiter: limiter ?? createLoginLimiter(loginLimits),
     projects: async () => [], publicBase: (req, { relative } = {}) => relative ? '/api/ov-platform' : `http://${req.get('host')}/api/ov-platform`,
     notices: { signedIn: async (user, how) => { told.push([user.id, how]) } },
   })
@@ -307,4 +309,30 @@ test('the session tells the panel and the management page who is there; a switch
   expect((await w.call('GET', '/identity/users?q=', { cookie })).status).toBe(403)
   expect((await w.call('GET', '/auth/session', { cookie })).status).toBe(403)
   vi.restoreAllMocks()
+})
+
+test('reserves hash slots across login aliases and ignores spoofed proxy headers', async t => {
+  const w = await world(t, { trustedProxies: '', loginLimits: { account: { limit: 2, windowMs: 60000 }, ip: { limit: 2, windowMs: 60000 } } })
+  await w.make('local.user', 'local-password', { email: 'alias@example.com' })
+  const { promise, resolve } = Promise.withResolvers()
+  const verify = vi.spyOn(passwords, 'verifyPassword').mockImplementation(() => promise)
+  const pending = [w.signIn('local.user', 'wrong'), w.signIn('alias@example.com', 'wrong')]
+  try {
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledTimes(2))
+    const rejected = await Promise.all(['local.user', 'alias@example.com', 'unknown'].map(login =>
+      w.call('POST', '/auth/login', { body: { login, password: 'wrong' }, headers: { 'X-Real-IP': '198.51.100.22' } })))
+    expect(rejected.map(response => response.status)).toEqual([429, 429, 429])
+    expect(verify).toHaveBeenCalledTimes(2)
+  } finally {
+    resolve(false)
+    await Promise.all(pending)
+    verify.mockRestore()
+  }
+})
+
+test('a trusted proxy chain stops at the nearest untrusted address', () => {
+  const key = clientAddress({ POTLUCK_TRUSTED_PROXIES: '127.0.0.1,::1', POTLUCK_CLIENT_IP_HEADER: 'x-forwarded-for' })
+  const req = { socket: { remoteAddress: '::ffff:127.0.0.1' }, get: h => h === 'x-forwarded-for' ? '198.51.100.9, 192.0.2.2, ::1' : '203.0.113.9' }
+  expect(key(req)).toBe('192.0.2.2')
+  expect(clientAddress({ POTLUCK_TRUSTED_PROXIES: '' })(req)).toBe('127.0.0.1')
 })

@@ -249,8 +249,7 @@ login, the person approves a short code in a browser, and the client collects th
 | POST | `/auth/client-login` | The desktop client's sign-in through the system browser: a one-time code for the client's `state` and loopback `port` | session |
 | POST | `/auth/client-login/token` | The desktop client trades `code` and `state` for a one-time panel link | none |
 
-Starting and polling need no credential, so each source address may start 20 and poll 600 times a minute (the address
-is taken from `X-Real-IP`, which the reverse proxy should set).
+Starting and polling need no credential, so each source may start 20 and poll 600 times a minute (IPv4 address or IPv6 /64). Login and client downloads use the same address rules. Only a peer in `POTLUCK_TRUSTED_PROXIES` can supply the selected `POTLUCK_CLIENT_IP_HEADER` (default `x-real-ip`). The proxy must overwrite X-Real-IP or, in XFF mode, append the actual peer. See [self-hosting](self-hosting.md#client-addresses-behind-a-reverse-proxy).
 
 ```http
 POST /api/ov-platform/auth/device

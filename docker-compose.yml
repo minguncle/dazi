@@ -34,6 +34,9 @@ services:
       POTLUCK_PLUGIN_KEY_FILE: /app/data/keys/plugin-secrets.key
       OPENVIKING_URL: "${OPENVIKING_URL:-http://openviking:1933}"
       NODE_ENV: "${NODE_ENV:-production}"
+      # The port is published on loopback only; peers are the host proxy via the Docker gateway or containers on this network.
+      POTLUCK_TRUSTED_PROXIES: "${POTLUCK_TRUSTED_PROXIES:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}"
+      POTLUCK_CLIENT_IP_HEADER: "${POTLUCK_CLIENT_IP_HEADER:-x-real-ip}"
       POTLUCK_PUBLIC_URL: "${POTLUCK_PUBLIC_URL:-http://127.0.0.1:${POTLUCK_PORT:-8787}/api/ov-platform}"
       POTLUCK_DRAIN_TIMEOUT_MS: "${POTLUCK_DRAIN_TIMEOUT_MS:-280000}"
       POTLUCK_BACKGROUND_ENABLED: "${POTLUCK_BACKGROUND_ENABLED:-true}"

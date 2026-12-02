@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import express from 'express'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -282,13 +282,32 @@ describe('有发布', () => {
   it('下载：同一来源同时下的太多回 429', async t => {
     const { call, mounted } = await serve(t, { dir: makeReleases(), perIp: 1 })
     const held = mounted.slots.enter('203.0.113.9')
-    const busy = await call(download('0.10.0', WIN), { headers: { 'X-Real-IP': '203.0.113.9' } })
+    const busy = await call(download('0.10.0', WIN), { headers: { 'X-Real-IP': '203.0.113.9', 'X-Forwarded-For': '198.51.100.44' } })
     expect([busy.status, busy.headers['retry-after'], busy.headers['content-disposition']]).toEqual([429, '10', undefined])
     expect((await call(download('0.10.0', WIN), { headers: { 'X-Real-IP': '203.0.113.10' } })).status).toBe(200)
     held()
     expect((await call(download('0.10.0', WIN), { headers: { 'X-Real-IP': '203.0.113.9' } })).status).toBe(200)
     await new Promise(resolve => setTimeout(resolve, 30))
     expect(mounted.slots.count()).toBe(0)
+  })
+
+  it('download concurrency groups addresses from the selected header by IPv6 /64', async t => {
+    const { call, mounted } = await serve(t, { dir: makeReleases(), perIp: 1 })
+    const release = mounted.slots.enter('2001:db8:1::5')
+    try {
+      expect((await call(download('0.10.0', WIN), { headers: { 'X-Real-IP': '2001:db8:1::99' } })).status).toBe(429)
+      expect((await call(download('0.10.0', WIN), { headers: { 'X-Forwarded-For': '2001:db8:1::99' } })).status).toBe(200)
+    } finally { release() }
+  })
+
+  it('download limits ignore forwarded addresses from an untrusted socket peer', async t => {
+    vi.stubEnv('POTLUCK_TRUSTED_PROXIES', '10.0.0.0/8')
+    t.onTestFinished(() => vi.unstubAllEnvs())
+    const { call, mounted } = await serve(t, { dir: makeReleases(), perIp: 1 })
+    const release = mounted.slots.enter('127.0.0.1')
+    try {
+      expect((await call(download('0.10.0', WIN), { headers: { 'X-Real-IP': '192.0.2.7', 'X-Forwarded-For': '192.0.2.8' } })).status).toBe(429)
+    } finally { release() }
   })
 
   it('更新检查：有新版给出地址和签名', async t => {

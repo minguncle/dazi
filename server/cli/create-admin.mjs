@@ -18,6 +18,7 @@ import { loadEnvironment } from '../environment.mjs'
 import { connect, migrate, pool } from '../database.mjs'
 import { createIdentityStore, migrateIdentity } from '../identity-store.mjs'
 import { createAccountStore, migrateAccounts } from '../account-store.mjs'
+import { migratePanel } from '../panel.mjs'
 import { createOrResetAdmin } from '../local-auth.mjs'
 import { cliLocale, errorMessage, t } from '../i18n/index.mjs'
 
@@ -78,14 +79,15 @@ async function main() {
     await migrate()
     await migrateIdentity(pool)
     await migrateAccounts(pool)
+    await migratePanel(pool)
     const result = await createOrResetAdmin({
       identity: createIdentityStore(pool), accounts: createAccountStore(pool), login: options.login, password, name: options.name, locale,
-      // Signed out everywhere: the panel's session table is there once the server has started at least once.
-      endSessions: userId => pool.query('DELETE FROM kb_panel_sessions WHERE user_id=?', [userId]).catch(() => {}),
+      endSessions: userId => pool.query('DELETE FROM kb_panel_sessions WHERE user_id=?', [userId]),
     })
     console.log(result.created
       ? say('setup.createAdmin.created', { name: result.user.name, id: result.user.id, login: options.login.trim().toLowerCase() })
       : say('setup.createAdmin.reset', { name: result.user.name, id: result.user.id }))
+    if (result.revoked) console.log(say('auth.admin.promotionRevoked', result.revoked))
     return 0
   } finally { await pool.end().catch(() => {}) }
 }

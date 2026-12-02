@@ -13,6 +13,7 @@
  * 这里只读不写；两个都没设、目录不在、清单写坏、地址取不到，都当作「还没有发布」，首页不出下载卡片。
  * 目录结构、清单格式和发版步骤见 docs/self-hosting.md「Desktop client downloads」。
  */
+import { clientAddress, addressBucket } from './client-address.mjs'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { readFile, readdir, realpath, stat } from 'node:fs/promises'
@@ -296,7 +297,8 @@ export function createDownloadSlots({ perIp = 16, total = 64 } = {}) {
   const active = new Map()
   let all = 0
   return {
-    enter(key) {
+    enter(address) {
+      const key = addressBucket(address)
       const mine = active.get(key) ?? 0
       if (all >= total || mine >= perIp) return null
       active.set(key, mine + 1); all++
@@ -314,13 +316,13 @@ export function createDownloadSlots({ perIp = 16, total = 64 } = {}) {
 
 /**
  * 把三个地址挂到 `/client/` 下。`publicBase(req)` 是代码里现成的「对外地址」取法，下载地址用它的来源部分拼，
- * 不看请求的 Host。`clientKey(req)` 说这个请求算谁的：独立实例前面的入口会把 `X-Real-IP` 改写成真实来源。
+ * 不看请求的 Host。`clientKey(req)` 说这个请求算谁的：使用可信代理和配置的来源头。
  */
 export function registerClientReleaseRoutes(app, {
   dir = process.env.POTLUCK_CLIENT_RELEASES_DIR, downloadBase = process.env.POTLUCK_CLIENT_DOWNLOAD_BASE,
   releasesUrl = process.env.POTLUCK_CLIENT_RELEASES_URL, fetch: fetchImpl = globalThis.fetch,
   publicBase, log = console.error, cacheMs = 5000, remoteCacheMs = 5 * 60_000, perIp = 16, total = 64,
-  clientKey = req => String(req.get('x-real-ip') || req.socket?.remoteAddress || 'unknown'),
+  clientKey = clientAddress(),
 } = {}) {
   // 本地目录优先；没有目录才看公开发布地址。地址写错了记一行，当作没配。
   const remoteUrl = String(dir ?? '').trim() ? '' : String(releasesUrl ?? '').trim()

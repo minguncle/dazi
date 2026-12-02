@@ -8,7 +8,7 @@ import { createAccountStore, createMemoryAccountStore, migrateAccounts } from '.
 import { createMemoryIdentityStore } from '../server/identity-store.mjs'
 import { createPanelStore, migratePanel } from '../server/panel.mjs'
 import { createWebSessions } from '../server/web-session.mjs'
-import { ensureFirstAdmin } from '../server/local-auth.mjs'
+import { createOrResetAdmin, ensureFirstAdmin } from '../server/local-auth.mjs'
 import { FAST_PASSWORD_PARAMS, hashPassword, verifyPassword } from '../server/passwords.mjs'
 
 // The same contract in memory and in MySQL: what the routes rely on.
@@ -35,6 +35,15 @@ async function contract(identity, accounts) {
   expect((await accounts.credentialOf(user.id)).passwordHash).toBe(current)
   await accounts.setMustChange(user.id, true)
   expect((await accounts.credentialOf(user.id)).mustChange).toBe(true)
+  const issued = await Promise.all(Array.from({ length: 5 }, () => accounts.createPasswordLink(user.id)))
+  const valid = await Promise.all(issued.map(item => accounts.describePasswordLink(item.token)))
+  expect(valid.filter(Boolean)).toHaveLength(1)
+  const active = issued[valid.findIndex(Boolean)]
+  await accounts.setPassword(user.id, current)
+  expect(await accounts.usePasswordLink(active.token, current)).toBeNull()
+  const beforeForce = await accounts.createPasswordLink(user.id)
+  await accounts.setMustChange(user.id, true)
+  expect(await accounts.usePasswordLink(beforeForce.token, current)).toBeNull()
   // A set-password link is good once; a newer one replaces an older one.
   const older = await accounts.createPasswordLink(user.id)
   const link = await accounts.createPasswordLink(user.id, { createdBy: 'user:boss' })
@@ -61,9 +70,34 @@ async function contract(identity, accounts) {
   return user
 }
 
+async function promotion(identity, accounts) {
+  const user = await accounts.createAccount({ login: 'promote', email: 'promote@example.com', emailSource: 'admin', name: 'Promote' })
+  await accounts.bindOidc('issuer', 'subject', user.id)
+  const token = await identity.createToken(user.id, 'old agent')
+  const link = await accounts.createPasswordLink(user.id)
+  const result = await createOrResetAdmin({ identity, accounts, login: 'promote', password: 'new-admin-password', passwordParams: FAST_PASSWORD_PARAMS })
+  expect(result).toMatchObject({ user: { id: user.id, isAdmin: true }, revoked: { tokens: 1, bindings: 1, links: 1 } })
+  expect(await identity.findToken(token.token)).toBeNull()
+  expect(await accounts.findOidc('issuer', 'subject')).toBeNull()
+  expect(await accounts.describePasswordLink(link.token)).toBeNull()
+  expect((await accounts.credentialOf(user.id)).emailSource).toBeNull()
+  expect(await accounts.bindOidc('issuer', 'subject', user.id, 'promote@example.com', { requireTrustedEmail: true })).toBe(false)
+  // Recovery of an existing administrator leaves intentionally issued alternate logins in place.
+  const kept = await identity.createToken(user.id, 'new agent')
+  await accounts.bindOidc('issuer', 'new-subject', user.id)
+  const beforeRecovery = await accounts.createPasswordLink(user.id)
+  const recovered = await createOrResetAdmin({ identity, accounts, login: 'promote', password: 'recovered-password', passwordParams: FAST_PASSWORD_PARAMS })
+  expect(recovered.revoked).toBeUndefined()
+  expect((await identity.findToken(kept.token)).user.id).toBe(user.id)
+  expect(await accounts.findOidc('issuer', 'new-subject')).toBe(user.id)
+  expect(await accounts.describePasswordLink(beforeRecovery.token)).toBeNull()
+}
+
 it('the memory account store keeps the contract', async () => {
   const identity = createMemoryIdentityStore()
-  await contract(identity, createMemoryAccountStore({ identity }))
+  const accounts = createMemoryAccountStore({ identity })
+  await contract(identity, accounts)
+  await promotion(identity, accounts)
 })
 
 it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('keeps local accounts, set-password links and OIDC bindings in MySQL; migrations run twice', async () => {
@@ -104,6 +138,7 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('keeps local accounts, 
     expect(stored.kind).toBe('psession')
     expect(stored.secret_hash).toMatch(/^[0-9a-f]{64}$/)
     expect(JSON.stringify(cookies)).not.toContain(stored.secret_hash)
+    await promotion(identity, accounts)
   } finally {
     await pool?.end()
     await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)

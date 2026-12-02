@@ -17,6 +17,8 @@
   "BUILD_REVISION": {"default": "", "required": false, "description": "Fallback revision label for diagnostics."},
   "POTLUCK_ADMIN_EMAIL": {"default": "", "required": false, "description": "Login name (usually an e-mail) of the first administrator, created at start-up only while no administrator exists."},
   "POTLUCK_ADMIN_PASSWORD": {"default": "", "required": false, "description": "Password of that first administrator (8 to 128 characters). Never logged; ignored once an administrator exists."},
+  "POTLUCK_TRUSTED_PROXIES": {"default": "127.0.0.0/8,::1/128", "required": false, "description": "Comma-separated trusted proxy IPs or CIDRs for source-based rate limits."},
+  "POTLUCK_CLIENT_IP_HEADER": {"default": "x-real-ip", "required": false, "description": "Source address header from trusted proxies: x-real-ip or x-forwarded-for."},
   "POTLUCK_ALLOW_SIGNUP": {"default": "false", "required": false, "description": "Let people create their own account on the sign-in page (true or false)."},
   "POTLUCK_SIGNUP_INVITE_CODE": {"default": "", "required": false, "description": "Optional code people must enter to sign up when self sign-up is on."},
   "OIDC_ISSUER": {"default": "", "required": false, "description": "OpenID Connect issuer URL. OIDC sign-in is on when issuer, client ID and secret are all set."},

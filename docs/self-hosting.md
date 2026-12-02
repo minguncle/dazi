@@ -20,11 +20,35 @@ Health exposes configuration flags for OpenViking, the model, object storage, th
 
 People sign in with a local account: a login name (usually an e-mail address) and a password, on the home page (`/`), on the management page (`/admin`) and on the confirmation page the command line opens (`potluck.py login` / `potluck.py start`). One sign-in serves all of them. An OpenID Connect provider can be added as a second way in.
 
-- **First administrator.** On start-up, while the database has no administrator at all, `POTLUCK_ADMIN_EMAIL` and `POTLUCK_ADMIN_PASSWORD` create one. The password is never logged. Once an administrator exists (even a switched-off one) the variables are ignored; you may remove them. To create or recover an administrator later, run `node server/cli/create-admin.mjs` (Compose: `docker compose exec app node server/cli/create-admin.mjs --login admin@example.com`). It asks for the password, or reads it with `--password-stdin`. An existing login name is made an administrator again, switched back on, given the new password and signed out everywhere.
+- **First administrator.** On start-up, while the database has no administrator at all, `POTLUCK_ADMIN_EMAIL` and `POTLUCK_ADMIN_PASSWORD` create one. The password is never logged. Once an administrator exists (even a switched-off one) the variables are ignored; you may remove them. To create or recover an administrator later, run `node server/cli/create-admin.mjs` (Compose: `docker compose exec app node server/cli/create-admin.mjs --login admin@example.com`). It asks for the password, or reads it with `--password-stdin`. Recovering an existing administrator replaces the password and clears browser sessions and outstanding password links. Promoting an ordinary account additionally revokes personal tokens, OIDC bindings and outstanding device approvals; its former email loses its trust status. The command reports the revocation counts.
 - **Adding people.** Administrators add people on the management page under 用户: a login name, a display name, and either an initial password (changed at the first sign-in) or a one-time link that lets the person set their own password (valid for three days). The same page switches people off (they are signed out at once and their personal tokens stop working) and resets passwords (a temporary password shown once, a new link, or "change it at the next sign-in"). Project invitations work for anyone who can sign in.
 - **Self sign-up** is off by default. `POTLUCK_ALLOW_SIGNUP=true` shows a sign-up form; `POTLUCK_SIGNUP_INVITE_CODE` makes it ask for that code.
-- **OIDC.** Set `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET` to add a button for the provider (authorization code flow with PKCE, state, nonce and ID token signature checks, via [openid-client](https://github.com/panva/openid-client)). Register `<POTLUCK_PUBLIC_URL>/auth/oidc/callback` as the redirect URI, for example `https://potluck.example.com/api/ov-platform/auth/oidc/callback`. A provider account is tied to a person by issuer and subject. The first time, it is matched to an existing account with the same e-mail address only if the provider says the address is verified. With `OIDC_AUTO_PROVISION=true` anyone the provider signs in gets a new account; otherwise only matched accounts get in. `GET /api/auth/methods` lists the ways to sign in (the desktop client reads it).
-- **Sessions and cookies.** A sign-in sets a 30-day `potluck_session` cookie (`HttpOnly`, `SameSite=Lax`, and `Secure` when the site is served over HTTPS: set `POTLUCK_PUBLIC_URL` to an `https://` address or let the proxy send `X-Forwarded-Proto: https`). Requests that change something with that cookie must come from a page of the same site (`Sec-Fetch-Site` or `Origin`). Failed sign-ins are slowed per address and per login name, in each process's memory. The address is taken from `X-Real-IP`, so the reverse proxy should set it. Changing a password signs out the person's other browsers.
+- **OIDC.** Set `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET` to add a button for the provider (authorization code flow with PKCE, state, nonce and ID token signature checks, via [openid-client](https://github.com/panva/openid-client)). Register `<POTLUCK_PUBLIC_URL>/auth/oidc/callback` as the redirect URI, for example `https://potluck.example.com/api/ov-platform/auth/oidc/callback`. A provider account is tied to a person by issuer and subject. The first time, it is matched to an existing account with the same e-mail address only if the provider verified the address and the local address was supplied by an administrator or previously verified by OIDC. Self-registration and pre-upgrade rows have no trusted email source. Existing issuer/subject bindings continue to work. If self-registration and OIDC were both enabled before this upgrade, review existing bindings; the migration cannot establish how they were originally authorized. On a collision with an untrusted account, automatic provisioning creates a separate identity without storing the occupied address; when provisioning is off, sign-in is refused. With `OIDC_AUTO_PROVISION=true` anyone the provider signs in gets a new account; otherwise only matched accounts get in. `GET /api/auth/methods` lists the ways to sign in (the desktop client reads it).
+- **Sessions and cookies.** A sign-in sets a 30-day `potluck_session` cookie (`HttpOnly`, `SameSite=Lax`, and `Secure` when the site is served over HTTPS: set `POTLUCK_PUBLIC_URL` to an `https://` address or let the proxy send `X-Forwarded-Proto: https`). Requests that change something with that cookie must come from a page of the same site (`Sec-Fetch-Site` or `Origin`). Failed sign-ins are slowed per address and per login name, in each process's memory. Failed and in-flight checks count together, with at most four concurrent password checks per account and 32 per process. Changing a password signs out the person's other browsers.
+
+### Client addresses behind a reverse proxy
+
+Login, device authorization and desktop downloads use the socket peer unless it matches `POTLUCK_TRUSTED_PROXIES`. List individual IPv4 or IPv6 addresses or CIDRs, separated by commas. Standalone deployments trust loopback by default. Compose also trusts private peers because the published port is bound to host loopback and the host proxy reaches the app via the Docker gateway. Restrict the list to the proxy addresses if other containers on that network are untrusted. IPv4-mapped peers count as IPv4. Rate limits count individual IPv4 addresses and IPv6 /64 prefixes.
+
+The proxy must set the configured header from the actual connection. Passing a client-supplied value unchanged lets the client choose its rate-limit bucket. Only `POTLUCK_CLIENT_IP_HEADER` is read; the other header is ignored. With the default `x-real-ip`, overwrite it at the proxy:
+
+```nginx
+proxy_set_header X-Real-IP $remote_addr;
+```
+
+In a Caddy `reverse_proxy` block:
+
+```caddyfile
+header_up X-Real-IP {remote_host}
+```
+
+For a chain of trusted proxies, select `x-forwarded-for` and have each proxy append its actual peer. For nginx:
+
+```nginx
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+The server walks the chain from the right to the first untrusted address, or uses the leftmost address if every hop is trusted. A missing or malformed selected header, including any invalid XFF hop, falls back to the socket peer.
 
 ## Full deployment (knowledge base)
 
@@ -230,6 +254,8 @@ For a direct Node deployment, install the locked packages using `npm ci --regist
 | `POTLUCK_ADMIN_PASSWORD` | unset | no | Password of that first administrator (8 to 128 characters). Never logged; ignored once an administrator exists. |
 | `POTLUCK_ALLOW_SIGNUP` | `false` | no | Let people create their own account on the sign-in page (true or false). |
 | `POTLUCK_SIGNUP_INVITE_CODE` | unset | no | Optional code people must enter to sign up when self sign-up is on. |
+| `POTLUCK_TRUSTED_PROXIES` | standalone `127.0.0.0/8,::1/128`; Compose `127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` | no | Trusted proxy IPs or CIDRs for address-based rate limits. |
+| `POTLUCK_CLIENT_IP_HEADER` | `x-real-ip` | no | Select `x-real-ip` or `x-forwarded-for`; only trusted peers may supply it. |
 | `OIDC_ISSUER` | unset | no | OpenID Connect issuer URL. OIDC sign-in is on when issuer, client ID and secret are all set. |
 | `OIDC_CLIENT_ID` | unset | no | OpenID Connect client ID. Register <POTLUCK_PUBLIC_URL>/auth/oidc/callback as its redirect URI. |
 | `OIDC_CLIENT_SECRET` | unset | no | OpenID Connect client secret. |
@@ -302,4 +328,4 @@ The Compose file names the project `potluck`, so its volumes are `potluck_mysql-
 
 对象存储直传会校验每个分片的签名字节数。请为上传前缀配置 `AbortIncompleteMultipartUpload` 生命周期规则，自动清理中断上传留下的分片。
 
-轻量版只需设置数据库密码，即可从空库启动，大文件默认存本地数据卷（分片经服务端中转、断点续传、下载由服务端鉴权）。配了 `S3_BUCKET` 和两把 key 就改存任意 S3 兼容对象存储（AWS S3、MinIO、R2、阿里云 OSS 的 S3 端点），浏览器和 Skill 按预签名地址直传直取，桶要私有、开 CORS、加未完成分片的生命周期规则。完整资料检索要另起独立的 OpenViking 服务（AGPL-3.0，本项目不含其代码），它需要嵌入模型和多模态模型的 key；没有 key 时它起不来，key 无效时它能起来但写入和检索都失败，服务会明确回「资料库暂不可用」，私聊、群聊和附件不受影响。桌面客户端安装包可用本地发布目录或公开发布地址（如 GitHub Releases），都没配时首页不出下载入口。登录用本地账号：首次启动时按 `POTLUCK_ADMIN_EMAIL`、`POTLUCK_ADMIN_PASSWORD` 建第一个管理员（只在没有管理员时建一次，日志不打密码），之后也可以用 `node server/cli/create-admin.mjs` 建或重置管理员；管理员在管理页「用户」里加人、停用、重置密码。可选开放自助注册（`POTLUCK_ALLOW_SIGNUP`，可配邀请码）和接入任意 OIDC 身份提供方（`OIDC_*`）。登录会话是 30 天的 HttpOnly Cookie，HTTPS 下带 Secure。健康接口只返回启用状态。值守模式是试验功能，默认关（`POTLUCK_DUTY_ENABLED=off`）；`pilot` 和群、目标的试点一样，对管理员和 `POTLUCK_PILOT_USERS` 里的人开，`on` 对所有能用目标的人开，开之前先读 [duty-mode.md](duty-mode.md) 的安全模型和已知限制。变更部署配置后需要重建容器或重启进程。备份应同时覆盖数据库、附件（数据卷或对象存储的前缀，和数据库取同一时间点）、插件加密密钥和 OpenViking 数据卷。
+轻量版只需设置数据库密码，即可从空库启动，大文件默认存本地数据卷（分片经服务端中转、断点续传、下载由服务端鉴权）。配了 `S3_BUCKET` 和两把 key 就改存任意 S3 兼容对象存储（AWS S3、MinIO、R2、阿里云 OSS 的 S3 端点），浏览器和 Skill 按预签名地址直传直取，桶要私有、开 CORS、加未完成分片的生命周期规则。完整资料检索要另起独立的 OpenViking 服务（AGPL-3.0，本项目不含其代码），它需要嵌入模型和多模态模型的 key；没有 key 时它起不来，key 无效时它能起来但写入和检索都失败，服务会明确回「资料库暂不可用」，私聊、群聊和附件不受影响。桌面客户端安装包可用本地发布目录或公开发布地址（如 GitHub Releases），都没配时首页不出下载入口。登录用本地账号：首次启动时按 `POTLUCK_ADMIN_EMAIL`、`POTLUCK_ADMIN_PASSWORD` 建第一个管理员（只在没有管理员时建一次，日志不打密码），之后也可以用 `node server/cli/create-admin.mjs` 建或重置管理员；管理员在管理页「用户」里加人、停用、重置密码。可选开放自助注册（`POTLUCK_ALLOW_SIGNUP`，可配邀请码）和接入任意 OIDC 身份提供方（`OIDC_*`）。登录会话是 30 天的 HttpOnly Cookie，HTTPS 下带 Secure。登录、设备授权和客户端下载按来源限速（IPv6 按 /64）。独立运行默认只信任回环代理，Compose 默认也信任私网网关；代理必须覆盖所选的 X-Real-IP，或在 XFF 模式追加实际对端地址，否则客户端可以自选来源。健康接口只返回启用状态。值守模式是试验功能，默认关（`POTLUCK_DUTY_ENABLED=off`）；`pilot` 和群、目标的试点一样，对管理员和 `POTLUCK_PILOT_USERS` 里的人开，`on` 对所有能用目标的人开，开之前先读 [duty-mode.md](duty-mode.md) 的安全模型和已知限制。变更部署配置后需要重建容器或重启进程。备份应同时覆盖数据库、附件（数据卷或对象存储的前缀，和数据库取同一时间点）、插件加密密钥和 OpenViking 数据卷。

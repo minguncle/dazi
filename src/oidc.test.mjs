@@ -63,7 +63,7 @@ async function provider(t, { clientId = 'potluck', clientSecret = 'provider-secr
   return idp
 }
 
-async function potluck(t, idp, { autoProvision = false } = {}) {
+async function potluck(t, idp, { autoProvision = false, signup } = {}) {
   const identity = createMemoryIdentityStore(), accounts = createMemoryAccountStore({ identity })
   const sessions = createWebSessions({ store: createMemorySessionStore(), identity })
   const app = express()
@@ -71,7 +71,7 @@ async function potluck(t, idp, { autoProvision = false } = {}) {
   let origin = ''
   const oidc = createOidc({ issuer: idp.issuer, clientId: 'potluck', clientSecret: 'provider-secret', label: '用公司账号登录', autoProvision, insecure: true,
     redirectUri: () => `${origin}/api/ov-platform/auth/oidc/callback`, secret: async () => 'state-signing-secret' })
-  registerIdentityRoutes(app, { store: identity, accounts, sessions, oidc, passwordParams: FAST_PASSWORD_PARAMS, projects: async () => [], publicBase: (_req, { relative } = {}) => relative ? '/api/ov-platform' : `${origin}/api/ov-platform` })
+  registerIdentityRoutes(app, { store: identity, accounts, sessions, oidc, signup, passwordParams: FAST_PASSWORD_PARAMS, projects: async () => [], publicBase: (_req, { relative } = {}) => relative ? '/api/ov-platform' : `${origin}/api/ov-platform` })
   origin = await listen(t, app)
   const get = async (url, cookie) => {
     const response = await fetch(url, { redirect: 'manual', headers: cookie ? { Cookie: cookie } : {} })
@@ -115,7 +115,7 @@ test('the authorization request carries state, nonce and an S256 PKCE challenge,
 
 test('a provider-verified e-mail binds the existing local account; from then on the subject alone signs in', async t => {
   const idp = await provider(t), z = await potluck(t, idp)
-  const user = await z.accounts.createAccount({ login: 'zhang', email: 'zhang@example.com', name: '张三（本地）' })
+  const user = await z.accounts.createAccount({ emailSource: 'admin', login: 'zhang', email: 'zhang@example.com', name: '张三（本地）' })
   const first = await z.roundTrip({ sub: 'sub-1', email: 'zhang@example.com', email_verified: true, name: '张三' })
   expect(first.back.status).toBe(303)
   expect(first.back.location).toBe('/admin/')
@@ -135,7 +135,7 @@ test('a provider-verified e-mail binds the existing local account; from then on 
 
 test('without auto provisioning, nobody else gets in: an unknown subject, or an e-mail the provider has not verified', async t => {
   const idp = await provider(t), z = await potluck(t, idp)
-  await z.accounts.createAccount({ login: 'li', email: 'li@example.com', name: '李四' })
+  await z.accounts.createAccount({ emailSource: 'admin', login: 'li', email: 'li@example.com', name: '李四' })
   for (const claims of [{ sub: 'sub-x', email: 'nobody@example.com', email_verified: true }, { sub: 'sub-y', email: 'li@example.com', email_verified: false }, { sub: 'sub-z', email: 'li@example.com', email_verified: 'true' }, { sub: 'sub-w' }]) {
     const { back, session } = await z.roundTrip(claims)
     expect(back.status).toBe(303)
@@ -223,7 +223,7 @@ test('a provider whose discovery names another issuer is not used at all', async
 
 test('a person switched off is not signed in through the provider either', async t => {
   const idp = await provider(t), z = await potluck(t, idp)
-  const user = await z.accounts.createAccount({ login: 'gone', email: 'zhang@example.com', name: '离职' })
+  const user = await z.accounts.createAccount({ emailSource: 'admin', login: 'gone', email: 'zhang@example.com', name: '离职' })
   await z.identity.updateUser(user.id, { disabled: true })
   const { back, session } = await z.roundTrip()
   expect(back.location).toBe('/api/ov-platform/auth/login?login_error=account_disabled')
@@ -250,4 +250,27 @@ test('the sign-in methods say OIDC is there, with its words and where it starts'
   const idp = await provider(t), z = await potluck(t, idp)
   const methods = await (await fetch(`${z.origin}/api/ov-platform/auth/methods`)).json()
   expect(methods.methods).toEqual([{ type: 'password' }, { type: 'oidc', label: '用公司账号登录', url: `${z.origin}/api/ov-platform/auth/oidc/start` }])
+})
+
+for (const autoProvision of [false, true]) test(`a verified provider address cannot claim an unverified local account (autoProvision=${autoProvision})`, async t => {
+  const idp = await provider(t), z = await potluck(t, idp, { autoProvision, signup: { enabled: true } })
+  const email = 'shared@example.com'
+  const registered = await fetch(`${z.origin}/api/auth/signup`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ login: email, name: 'Local', password: 'local-only-password' }),
+  })
+  expect(registered.status).toBe(201)
+  const { user: existing } = await registered.json()
+  expect((await z.accounts.credentialOf(existing.id)).emailSource).toBe('signup')
+  const { session } = await z.roundTrip({ sub: 'verified-person', email, email_verified: true })
+  const linked = await z.accounts.findOidc(idp.issuer, 'verified-person')
+  if (autoProvision) {
+    expect(session).toBeTruthy()
+    expect(linked).toBeTruthy()
+    expect(linked).not.toBe(existing.id)
+    expect((await z.accounts.credentialOf(linked)).email).toBeNull()
+  } else {
+    expect(session).toBeNull()
+    expect(linked).toBeNull()
+  }
 })

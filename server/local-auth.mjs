@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { DEFAULT_LOCALE, adoptUserLocale, appError, cookieLocale, errorBody, localeOf, sendLangCookie, t, userLocale } from './i18n/index.mjs'
 import { checkEmail, checkLogin, looksLikeEmail, normalizeLogin, publicCredential } from './account-store.mjs'
 import { PASSWORD_MIN, PASSWORD_PARAMS, checkNewPassword, createDummyCheck, hashPassword, needsRehash, temporaryPassword, verifyPassword } from './passwords.mjs'
+import { clientAddress, addressBucket } from './client-address.mjs'
 import { createLoginLimiter } from './login-limits.mjs'
 import { noteVisitLocale } from './system-events.mjs'
 
@@ -39,7 +40,8 @@ function countWindow({ limit, windowMs }, now = () => Date.now()) {
   return key => {
     const at = now(), entry = seen.get(key)
     if (entry && at - entry.since < windowMs) return ++entry.count <= limit
-    if (seen.size > 20_000) seen.clear()
+    seen.delete(key)
+    if (seen.size >= 20_000) seen.delete(seen.keys().next().value)
     seen.set(key, { since: at, count: 1 })
     return true
   }
@@ -52,7 +54,7 @@ function countWindow({ limit, windowMs }, now = () => Date.now()) {
  */
 export function registerLocalAuthRoutes(app, {
   identity, accounts, sessions, oidc = null, signup = { enabled: false, inviteCode: '' }, limiter = createLoginLimiter(),
-  publicBase, clientKey = req => String(req.get?.('x-real-ip') || req.socket?.remoteAddress || 'unknown'), passwordParams = PASSWORD_PARAMS,
+  publicBase, clientKey = clientAddress(), passwordParams = PASSWORD_PARAMS,
   signedIn = async () => {}, displayName = name => String(name ?? '').trim(), log = line => console.info(line),
 }) {
   const auth = '/api/auth'
@@ -117,22 +119,25 @@ export function registerLocalAuthRoutes(app, {
     notCrossSite(req)
     const name = normalizeLogin(login), address = clientKey(req)
     if (!name || typeof password !== 'string' || !password) throw appError('LOGIN_FIELDS_MISSING')
-    const wait = limiter.wait(address, name)
-    if (wait) {
-      res.set('Retry-After', String(wait))
-      throw appError('LOGIN_RATE_LIMITED', 429, { count: Math.ceil(wait / 60) })
-    }
     const credential = name.length <= 254 ? await accounts.findByLogin(name) : null
-    // An unknown login name costs the same as a wrong password, and is answered the same.
-    const right = credential?.passwordHash && password.length <= 1024 ? await verifyPassword(password, credential.passwordHash) : await dummy(password)
+    const key = credential ? `user:${credential.userId}` : `login:${name.slice(0, 254)}`
+    const attempt = limiter.reserve(address, key)
+    if (attempt.wait) {
+      res.set('Retry-After', String(attempt.wait))
+      throw appError('LOGIN_RATE_LIMITED', 429, { count: Math.ceil(attempt.wait / 60) })
+    }
+    let right = false
+    try {
+      right = credential?.passwordHash && password.length <= 1024 ? await verifyPassword(password, credential.passwordHash) : await dummy(password)
+    } finally {
+      attempt.finish(right)
+    }
     const user = right ? await identity.getUser(credential.userId) : null
     if (!user) {
-      limiter.failed(address, name)
       audit('vault.login.failed', { via: 'password' })
       throw appError('LOGIN_FAILED', 401)
     }
     if (user.disabled) throw appError('ACCOUNT_DISABLED', 403)
-    limiter.succeeded(name)
     if (credential.mustChange) {
       // Asked to choose a new password before anything else: no session until it is chosen.
       if (newPassword === undefined) throw appError('PASSWORD_CHANGE_REQUIRED', 403)
@@ -184,7 +189,7 @@ export function registerLocalAuthRoutes(app, {
   const linkOf = async token => typeof token === 'string' && token.length < 200 ? accounts.describePasswordLink(token) : null
   app.post(`${auth}/password-link/describe`, route(async req => {
     const { token } = bodyFields(req.body, ['token'])
-    if (!mayUseLink(clientKey(req))) throw appError('RATE_LIMITED', 429)
+    if (!mayUseLink(addressBucket(clientKey(req)))) throw appError('RATE_LIMITED', 429)
     const link = await linkOf(token)
     const user = link && await identity.getUser(link.userId)
     if (!user || user.disabled) throw appError('PASSWORD_LINK_INVALID', 404)
@@ -193,7 +198,7 @@ export function registerLocalAuthRoutes(app, {
   app.post(`${auth}/password-link`, route(async (req, res) => {
     const { token, password } = bodyFields(req.body, ['token', 'password'])
     notCrossSite(req)
-    if (!mayUseLink(clientKey(req))) throw appError('RATE_LIMITED', 429)
+    if (!mayUseLink(addressBucket(clientKey(req)))) throw appError('RATE_LIMITED', 429)
     const link = await linkOf(token)
     const user = link && await identity.getUser(link.userId)
     if (!user || user.disabled) throw appError('PASSWORD_LINK_INVALID', 404)
@@ -210,12 +215,12 @@ export function registerLocalAuthRoutes(app, {
     if (!signup.enabled) throw appError('SIGNUP_CLOSED', 404)
     const { login, name, password, email, inviteCode } = bodyFields(req.body, ['login', 'name', 'password', 'email', 'inviteCode'])
     notCrossSite(req)
-    if (!maySignUp(clientKey(req))) throw appError('SIGNUP_RATE_LIMITED', 429)
+    if (!maySignUp(addressBucket(clientKey(req)))) throw appError('SIGNUP_RATE_LIMITED', 429)
     if (signup.inviteCode && (typeof inviteCode !== 'string' || !sameSecret(inviteCode.trim(), signup.inviteCode))) throw appError('INVITE_CODE_WRONG', 403)
     const loginName = checkLogin(login)
     const mail = email ? checkEmail(email) : looksLikeEmail(loginName) ? loginName : null
     const value = checkNewPassword(password, { login: loginName })
-    const user = await accounts.createAccount({ login: loginName, email: mail, name: displayName(name), passwordHash: await hashPassword(value, passwordParams) })
+    const user = await accounts.createAccount({ login: loginName, email: mail, emailSource: mail ? 'signup' : null, name: displayName(name), passwordHash: await hashPassword(value, passwordParams) })
     audit('vault.account.created', { userId: user.id, by: 'signup' })
     await finish(req, res, user, { how: 'signup' })
     res.status(201)
@@ -251,7 +256,7 @@ export function registerLocalAuthRoutes(app, {
   }
   /**
    * Who an identity provider's sign-in is: whoever (issuer, subject) is bound to; else the account with that e-mail
-   * address, if the provider says it has verified it (and the binding is made); else, with OIDC_AUTO_PROVISION, a new
+   * address, if both the local record and the provider attest to it; else, with OIDC_AUTO_PROVISION, a new
    * account. Anyone else gets in nowhere. `locale` is the language of the sign-in, for a name made up when the provider gives none.
    */
   async function oidcUser({ issuer, subject, email, emailVerified, name, preferredUsername }, { locale = DEFAULT_LOCALE } = {}) {
@@ -266,19 +271,20 @@ export function registerLocalAuthRoutes(app, {
     }
     const verified = email && emailVerified && looksLikeEmail(email) ? email : null
     const byEmail = verified ? await accounts.findByEmail(verified) : null
-    if (byEmail) {
-      await accounts.bindOidc(issuer, subject, byEmail.userId, verified)
+    if (byEmail && await accounts.bindOidc(issuer, subject, byEmail.userId, verified, { requireTrustedEmail: true })) {
       audit('vault.oidc.bound', { userId: byEmail.userId, issuer })
       return identity.getUser(byEmail.userId)
     }
     if (!oidc.autoProvision) return null
-    const candidates = [verified, preferredUsername && normalizeLogin(preferredUsername), `oidc-${createHash('sha256').update(`${issuer}\u0000${subject}`).digest('hex').slice(0, 10)}`].filter(Boolean)
+    // A local login or unverified address can occupy this name without owning the mailbox.
+    const freeEmail = verified && !await accounts.findByLogin(verified) ? verified : null
+    const candidates = [freeEmail, preferredUsername && normalizeLogin(preferredUsername), `oidc-${createHash('sha256').update(`${issuer}\u0000${subject}`).digest('hex').slice(0, 10)}`].filter(Boolean)
     let user = null, lastError = null
     for (const candidate of candidates) {
       let login
       try { login = checkLogin(candidate) } catch { continue }
       try {
-        user = await accounts.createAccount({ login, email: verified, name: providerName({ name, preferredUsername, email: verified }, locale), nameSource: 'login' })
+        user = await accounts.createAccount({ login, email: freeEmail, emailSource: freeEmail ? 'oidc' : null, name: providerName({ name, preferredUsername, email: verified }, locale), nameSource: 'login' })
         break
       } catch (error) { if (error.statusCode !== 409) throw error; lastError = error }
     }
@@ -306,7 +312,7 @@ export function registerLocalAuthRoutes(app, {
     if ((password === undefined || password === '') === (link !== true)) throw appError('PASSWORD_OR_LINK')
     const passwordHash = link === true ? null : await hashPassword(checkNewPassword(password, { login: loginName }), passwordParams)
     // An initial password someone else chose is changed at the first sign-in.
-    const user = await accounts.createAccount({ login: loginName, email: mail, name: displayName(name), passwordHash, mustChange: Boolean(passwordHash), isAdmin: isAdmin === true })
+    const user = await accounts.createAccount({ login: loginName, email: mail, emailSource: mail ? 'admin' : null, name: displayName(name), passwordHash, mustChange: Boolean(passwordHash), isAdmin: isAdmin === true })
     audit('vault.account.created', { userId: user.id, by: actorOf(req), isAdmin: user.isAdmin })
     const issued = link === true ? await accounts.createPasswordLink(user.id, { createdBy: `user:${actorOf(req)}` }) : null
     res.status(201)
@@ -322,7 +328,7 @@ export function registerLocalAuthRoutes(app, {
     if (!credential) {
       if (login === undefined) throw appError('LOGIN_NAME_NEEDED')
       const loginName = checkLogin(login)
-      credential = await accounts.addCredential(user.id, { login: loginName, email: email ? checkEmail(email) : looksLikeEmail(loginName) ? loginName : null })
+      credential = await accounts.addCredential(user.id, { login: loginName, email: email ? checkEmail(email) : looksLikeEmail(loginName) ? loginName : null, emailSource: email || looksLikeEmail(loginName) ? 'admin' : null })
     } else if (login !== undefined || email !== undefined) throw appError('LOGIN_NAME_KEPT')
     const by = actorOf(req)
     if (mode === 'force') {
@@ -356,8 +362,13 @@ export async function createOrResetAdmin({ identity, accounts, login, password, 
   const passwordHash = await hashPassword(value, passwordParams)
   const existing = await accounts.findByLogin(loginName)
   if (!existing) {
-    const user = await accounts.createAccount({ login: loginName, email: looksLikeEmail(loginName) ? loginName : null, name: String(name || '').trim().slice(0, 32) || t(locale, 'auth.firstAdmin.defaultName'), passwordHash, isAdmin: true })
+    const user = await accounts.createAccount({ login: loginName, email: looksLikeEmail(loginName) ? loginName : null, emailSource: looksLikeEmail(loginName) ? 'admin' : null, name: String(name || '').trim().slice(0, 32) || t(locale, 'auth.firstAdmin.defaultName'), passwordHash, isAdmin: true })
     return { created: true, user }
+  }
+  const prior = await identity.getUser(existing.userId)
+  if (!prior.isAdmin) {
+    const revoked = await accounts.promoteToAdmin(existing.userId, passwordHash, endSessions)
+    return { created: false, user: await identity.getUser(existing.userId), revoked }
   }
   await accounts.setPassword(existing.userId, passwordHash, { mustChange: false })
   const user = await identity.updateUser(existing.userId, { isAdmin: true, disabled: false })
@@ -385,7 +396,7 @@ export async function ensureFirstAdmin({ identity, accounts, email, password, na
     log(JSON.stringify({ event: 'potluck.first_admin.skipped', reason: 'someone already has this login name; use node server/cli/create-admin.mjs to make an administrator' }))
     return { created: false, reason: 'login-taken' }
   }
-  const user = await accounts.createAccount({ login: loginName, email: looksLikeEmail(loginName) ? loginName : null, name, passwordHash: await hashPassword(secret, passwordParams), isAdmin: true })
+  const user = await accounts.createAccount({ login: loginName, email: looksLikeEmail(loginName) ? loginName : null, emailSource: looksLikeEmail(loginName) ? 'admin' : null, name, passwordHash: await hashPassword(secret, passwordParams), isAdmin: true })
   log(JSON.stringify({ event: 'potluck.first_admin.created', userId: user.id, login: loginName }))
   return { created: true, user }
 }

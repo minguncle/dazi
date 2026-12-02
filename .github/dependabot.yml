@@ -1,17 +1,20 @@
 version: 2
+# Version-update pull requests are paused (limit 0) while the repository is private: every pull request runs CI, and
+# private repositories pay for Actions minutes (the desktop build runs on macOS). Raise the limits once it is public.
 updates:
   - package-ecosystem: npm
     directory: /
     schedule: { interval: weekly }
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
   - package-ecosystem: npm
     directory: /desktop
     schedule: { interval: weekly }
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
   - package-ecosystem: cargo
     directory: /desktop/src-tauri
     schedule: { interval: weekly }
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }
+    open-pull-requests-limit: 0

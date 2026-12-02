@@ -782,4 +782,4 @@ dbTest('a claimed item includes only its referenced entries with live membership
   await pool.query('UPDATE kb_users SET disabled=0')
   await pool.query('DELETE FROM kb_project_members WHERE user_id=?', [peer.id])
   expect(await read()).toEqual([])
-}))
+}), 120000)

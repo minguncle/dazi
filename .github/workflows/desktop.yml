@@ -39,6 +39,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Windows runners keep TEMP under an 8.3 short name (C:\Users\RUNNER~1\...); some tests compare the paths they
+      # start programs in literally, so they get the runner's own temporary folder instead.
+      - name: Use a temporary folder without short names
+        if: runner.os == 'Windows'
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

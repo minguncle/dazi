@@ -1808,7 +1808,7 @@ mod tests {
         let stub = dir.join("fake-agent.cmd");
         fs::write(
             &stub,
-            "@echo off\r\nset /p request=\r\n>received.txt echo %request%\r\n",
+            "@echo off\r\nchcp 65001>nul\r\nset /p request=\r\n>received.txt echo %request%\r\n",
         )
         .unwrap();
         let mut worker = Worker::default();
@@ -1856,7 +1856,7 @@ mod tests {
     #[test]
     fn the_variables_a_plan_sets_reach_the_program() {
         let dir = env::temp_dir().join(format!("wake-env-{}", std::process::id()));
-        let mut plan = stub_plan(&dir, "claude.cmd", "@echo off\r\nset /p request=\r\n>env.txt echo [%CLAUDE_CODE_DISABLE_CLAUDE_MDS%][%CLAUDE_CODE_DISABLE_AUTO_MEMORY%]\r\n", "claude", &[]);
+        let mut plan = stub_plan(&dir, "claude.cmd", "@echo off\r\nchcp 65001>nul\r\nset /p request=\r\n>env.txt echo [%CLAUDE_CODE_DISABLE_CLAUDE_MDS%][%CLAUDE_CODE_DISABLE_AUTO_MEMORY%]\r\n", "claude", &[]);
         plan.env = crate::wake::DUTY_ENV.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
         let mut worker = Worker::default();
         worker.execute(&|_| {}, &plan, "s", &dir).unwrap();
@@ -1868,14 +1868,14 @@ mod tests {
     #[test]
     fn a_failed_wake_is_recorded_as_failed_with_its_reason() {
         let dir = env::temp_dir().join(format!("wake-fail-{}", std::process::id()));
-        let plan = stub_plan(&dir, "codex.cmd", "@echo off\r\nset /p request=\r\necho Not inside a trusted directory and --skip-git-repo-check was not specified. 1>&2\r\nexit /b 1\r\n", "codex", &["exec", "resume", "s", "-"]);
+        let plan = stub_plan(&dir, "codex.cmd", "@echo off\r\nchcp 65001>nul\r\nset /p request=\r\necho Not inside a trusted directory and --skip-git-repo-check was not specified. 1>&2\r\nexit /b 1\r\n", "codex", &["exec", "resume", "s", "-"]);
         let said = std::cell::RefCell::new(Vec::new());
         let mut worker = Worker::default();
         let error = worker.execute(&|m| said.borrow_mut().push(m.to_owned()), &plan, "s", &dir).unwrap_err().to_string();
         assert_eq!(error, "Codex 退出码 1：Not inside a trusted directory and --skip-git-repo-check was not specified.");
         assert!(worker.children.is_empty());
         assert_eq!(said.borrow().as_slice(), [format!("Codex 没叫醒：{error}")]);
-        let plan = stub_plan(&dir, "claude.cmd", "@echo off\r\necho Workspace not trusted. Run `claude` in this folder once and accept the trust prompt, then retry. 1>&2\r\nexit /b 1\r\n", "claude", &["--bg", "--resume", "s", "x"]);
+        let plan = stub_plan(&dir, "claude.cmd", "@echo off\r\nchcp 65001>nul\r\necho Workspace not trusted. Run `claude` in this folder once and accept the trust prompt, then retry. 1>&2\r\nexit /b 1\r\n", "claude", &["--bg", "--resume", "s", "x"]);
         let error = worker.execute(&|_| {}, &WakePlan { stdin: None, ..plan }, "s", &dir).unwrap_err().to_string();
         // Said in words the person can act on, with the folder to go to; not Claude's own English line.
         assert!(error.starts_with("Claude 在后台叫不动这个会话") && error.contains(&dir.display().to_string()) && !error.contains("Workspace not trusted") && !error.contains("终端"), "{error}");
@@ -1885,7 +1885,7 @@ mod tests {
     #[test]
     fn a_codex_that_refuses_skip_git_is_called_again_without_it() {
         let dir = env::temp_dir().join(format!("wake-refuse-{}", std::process::id()));
-        let plan = stub_plan(&dir, "codex.cmd", "@echo off\r\nset /p request=\r\n>>args.txt echo [%*]\r\necho %* | findstr /c:\"--skip-git-repo-check\" >nul && (echo error: unexpected argument '--skip-git-repo-check' found 1>&2 & exit /b 2)\r\nexit /b 0\r\n", "codex", &["exec", "resume", SKIP_GIT, "s", "-"]);
+        let plan = stub_plan(&dir, "codex.cmd", "@echo off\r\nchcp 65001>nul\r\nset /p request=\r\n>>args.txt echo [%*]\r\necho %* | findstr /c:\"--skip-git-repo-check\" >nul && (echo error: unexpected argument '--skip-git-repo-check' found 1>&2 & exit /b 2)\r\nexit /b 0\r\n", "codex", &["exec", "resume", SKIP_GIT, "s", "-"]);
         let mut worker = Worker::default();
         let program = plan.program.clone().unwrap();
         assert!(worker.codex_skips_git(&program));
@@ -1901,8 +1901,8 @@ mod tests {
     fn only_clap_refusing_the_flag_counts_as_an_old_codex() {
         // Exit 2 that merely mentions the flag, and clap's own line with another exit code: both plain failures.
         for (n, body) in [
-            "@echo off\r\nset /p request=\r\n>>args.txt echo [%*]\r\necho wrapper: unexpected argument near --skip-git-repo-check 1>&2\r\nexit /b 2\r\n",
-            "@echo off\r\nset /p request=\r\n>>args.txt echo [%*]\r\necho error: unexpected argument '--skip-git-repo-check' found 1>&2\r\nexit /b 1\r\n",
+            "@echo off\r\nchcp 65001>nul\r\nset /p request=\r\n>>args.txt echo [%*]\r\necho wrapper: unexpected argument near --skip-git-repo-check 1>&2\r\nexit /b 2\r\n",
+            "@echo off\r\nchcp 65001>nul\r\nset /p request=\r\n>>args.txt echo [%*]\r\necho error: unexpected argument '--skip-git-repo-check' found 1>&2\r\nexit /b 1\r\n",
         ]
         .iter()
         .enumerate()
@@ -2005,8 +2005,8 @@ mod tests {
         fs::create_dir_all(&work).unwrap();
         fs::create_dir_all(home.join("goals")).unwrap();
         fs::write(home.join("goals/seat.json"), serde_json::json!({"agent":"claude","cwd":work}).to_string()).unwrap();
-        fs::write(dir.join("claude.cmd"), "@echo off\r\nif \"%~1\"==\"agents\" exit /b 0\r\n>>claude-args.txt echo [%*] home=[%POTLUCK_HOME%]\r\nexit /b 0\r\n").unwrap();
-        fs::write(dir.join("codex.cmd"), "@echo off\r\nset /p request=\r\n>>codex-args.txt echo [%*] stdin=[%request%]\r\necho Not inside a trusted directory 1>&2\r\nexit /b 1\r\n").unwrap();
+        fs::write(dir.join("claude.cmd"), "@echo off\r\nchcp 65001>nul\r\nif \"%~1\"==\"agents\" exit /b 0\r\n>>claude-args.txt echo [%*] home=[%POTLUCK_HOME%]\r\nexit /b 0\r\n").unwrap();
+        fs::write(dir.join("codex.cmd"), "@echo off\r\nchcp 65001>nul\r\nset /p request=\r\n>>codex-args.txt echo [%*] stdin=[%request%]\r\necho Not inside a trusted directory 1>&2\r\nexit /b 1\r\n").unwrap();
         let ctx = PlanCtx { claude_bin: Some(dir.join("claude.cmd")), codex_bin: Some(dir.join("codex.cmd")), ..Default::default() };
         let said = std::cell::RefCell::new(Vec::new());
         let tell = |m: &str| said.borrow_mut().push(m.to_owned());
@@ -2090,7 +2090,7 @@ mod tests {
             for folder in [&first, &second] { fs::create_dir_all(folder).unwrap(); }
             let program = root.join("claude.cmd");
             fs::write(&program, concat!(
-                "@echo off\r\nif \"%~1\"==\"agents\" goto agents\r\n",
+                "@echo off\r\nchcp 65001>nul\r\nif \"%~1\"==\"agents\" goto agents\r\n",
                 ">>\"%~dp0calls.txt\" echo %CD%\r\n>args.txt echo %*\r\n",
                 "if exist refused.flag goto refused\r\nif exist broken.flag goto broken\r\nif exist slow.flag goto slow\r\n",
                 ">started.txt echo started\r\nexit /b 0\r\n",
@@ -2217,11 +2217,11 @@ mod tests {
     #[test]
     fn timed_handoff_continues_while_descendant_holds_stderr() {
         let mut stage = TimedHandoff::new("stderr", concat!(
-            "@echo off\r\nif \"%~1\"==\"agents\" exit /b 0\r\nif exist trusted.flag exit /b 0\r\n",
+            "@echo off\r\nchcp 65001>nul\r\nif \"%~1\"==\"agents\" exit /b 0\r\nif exist trusted.flag exit /b 0\r\n",
             // `.\`: with NoDefaultCurrentDirectoryInExePath set, cmd does not look in the current folder on its own.
             "start \"\" /b cmd.exe /d /c .\\holder.cmd\r\necho retained error 1>&2\r\nexit /b 2\r\n"
         ));
-        fs::write(stage.project.join("holder.cmd"), "@echo off\r\nping -n 9 127.0.0.1 >nul\r\n>finished.flag echo done\r\n").unwrap();
+        fs::write(stage.project.join("holder.cmd"), "@echo off\r\nchcp 65001>nul\r\nping -n 9 127.0.0.1 >nul\r\n>finished.flag echo done\r\n").unwrap();
         let means = HandoffMeans { temp: stage.root.join("excluded"), ..HandoffMeans::here() };
         let (elapsed, _) = stage.run(&means);
         let result = stage.status.recent[0].result.clone();
@@ -2259,7 +2259,7 @@ mod tests {
             ("candidate", Duration::from_secs(8), Some(true)),
         ] {
             let mut stage = TimedHandoff::new(name, concat!(
-                "@echo off\r\nif \"%~1\"==\"agents\" goto probe\r\n",
+                "@echo off\r\nchcp 65001>nul\r\nif \"%~1\"==\"agents\" goto probe\r\n",
                 "ping -n 10 127.0.0.1 >nul 2>start.lock\r\nexit /b 0\r\n",
                 ":probe\r\nping -n 10 127.0.0.1 >nul 2>\"%~dp0probe.lock\"\r\nexit /b 0\r\n"
             ));
@@ -2316,7 +2316,7 @@ mod tests {
     #[test]
     fn failed_agent_links_report_failure_once() {
         let mut stage = TimedHandoff::new("link-failure", concat!(
-            "@echo off\r\nif \"%~1\"==\"agents\" exit /b 0\r\n",
+            "@echo off\r\nchcp 65001>nul\r\nif \"%~1\"==\"agents\" exit /b 0\r\n",
             "echo Workspace not trusted 1>&2\r\nexit /b 1\r\n"
         ));
         let means = HandoffMeans { temp: stage.root.join("excluded"), ..HandoffMeans::here() };
@@ -2344,7 +2344,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_note_cmd_cannot_carry_goes_to_the_prefilled_conversation_with_nothing_run() {
-        let mut stage = TimedHandoff::new("unsafe-note", "@echo off\r\n>>\"%~dp0calls.txt\" echo %1\r\nexit /b 0\r\n");
+        let mut stage = TimedHandoff::new("unsafe-note", "@echo off\r\nchcp 65001>nul\r\n>>\"%~dp0calls.txt\" echo %1\r\nexit /b 0\r\n");
         let means = HandoffMeans { temp: stage.root.join("excluded"), ..HandoffMeans::here() };
         let (calls, log) = (stage.root.join("calls.txt"), stage.root.join("log.jsonl"));
         let note = "他说\"好 再处理";
@@ -2437,7 +2437,7 @@ mod tests {
     // started in says. No real Claude is started, and none is asked anything.
     #[cfg(windows)]
     const DUTY_STAND_IN: &str = concat!(
-        "@echo off\r\n",
+        "@echo off\r\nchcp 65001>nul\r\n",
         "if \"%~1\"==\"agents\" goto agents\r\n",
         ">>\"%~dp0calls.txt\" echo [%*] cwd=[%CD%] home=[%POTLUCK_HOME%]\r\n",
         "if exist untrusted.flag goto untrusted\r\n",
@@ -2468,7 +2468,7 @@ mod tests {
     /// read with delayed expansion and looked at in a file, so nothing in it is acted on by cmd.
     #[cfg(windows)]
     const GATE_STAND_IN: &str = concat!(
-        "@echo off\r\n",
+        "@echo off\r\nchcp 65001>nul\r\n",
         "setlocal enabledelayedexpansion\r\n",
         ">>\"%~dp0gate-calls.txt\" echo [%*]\r\n",
         "set \"probe=\"\r\n",
@@ -3014,7 +3014,7 @@ mod tests {
     /// A stand-in that writes down the very line cmd.exe was started with (`%CMDCMDLINE%`), one line a call, and
     /// nothing else. Read with delayed expansion, so nothing in it is acted on; written in UTF-8.
     #[cfg(windows)]
-    const LINE_RECORDER: &str = "@echo off\r\nchcp 65001 >nul\r\nsetlocal enabledelayedexpansion\r\n>>\"%~dp0lines.txt\" echo(!CMDCMDLINE!\r\nexit /b 0\r\n";
+    const LINE_RECORDER: &str = "@echo off\r\nchcp 65001>nul\r\nchcp 65001 >nul\r\nsetlocal enabledelayedexpansion\r\n>>\"%~dp0lines.txt\" echo(!CMDCMDLINE!\r\nexit /b 0\r\n";
     #[cfg(windows)]
     fn recorded_lines(dir: &Path) -> Vec<String> {
         String::from_utf8(fs::read(dir.join("lines.txt")).unwrap_or_default()).unwrap().lines().map(str::to_owned).collect()
@@ -3164,7 +3164,7 @@ mod tests {
         let stage = DutyStage::new("env");
         stage.seat_folder("work", None);
         fs::write(stage.dir.join("claude.cmd"), concat!(
-            "@echo off\r\n",
+            "@echo off\r\nchcp 65001>nul\r\n",
             "if \"%~1\"==\"agents\" exit /b 0\r\n",
             ">>\"%~dp0env.txt\" echo token=[%POTLUCK_TOKEN%] url=[%POTLUCK_URL%] project=[%POTLUCK_PROJECT%] duty=[%POTLUCK_DUTY_ID%] session=[%POTLUCK_SESSION_ID%] home=[%POTLUCK_HOME%] origin=[%POTLUCK_SERVER_ORIGIN%]\r\n",
             "exit /b 0\r\n",
@@ -3482,7 +3482,7 @@ mod tests {
     fn duty_through_a_cmd_that_ends_silently_with_255_says_the_line_was_too_long() {
         let stage = DutyStage::new("silent");
         stage.seat_folder("work", None);
-        fs::write(stage.dir.join("claude.cmd"), "@echo off\r\nexit /b 255\r\n").unwrap();
+        fs::write(stage.dir.join("claude.cmd"), "@echo off\r\nchcp 65001>nul\r\nexit /b 255\r\n").unwrap();
         let mut w = Worker::default();
         let mut status = WakeStatus::default();
         let result = w.duty(&stage.request("claude"), &stage.means(), false, &stage.log, &mut status);

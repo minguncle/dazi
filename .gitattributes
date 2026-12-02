@@ -1,0 +1,3 @@
+# Check out text files with LF on every platform. Some tests read source files and expect LF line endings, and
+# Git for Windows would otherwise turn them into CRLF.
+* text=auto eol=lf

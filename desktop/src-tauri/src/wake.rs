@@ -2948,10 +2948,19 @@ mod tests {
         for f in ["cc.exe", "cc.cmd"] {
             fs::write(g.join(f), "").unwrap()
         }
+        // Windows takes the .exe over the .cmd beside it. Elsewhere a program is found by its bare name first, and
+        // only then by the extensions listed.
+        #[cfg(windows)]
         assert_eq!(
             find_on_path("cc", &g.to_string_lossy(), ".CMD;.EXE"),
             Some(g.join("cc.exe"))
         );
+        #[cfg(not(windows))]
+        {
+            assert_eq!(find_on_path("cc", &g.to_string_lossy(), ".CMD;.EXE"), Some(g.join("cc.cmd")));
+            fs::write(g.join("cc"), "").unwrap();
+            assert_eq!(find_on_path("cc", &g.to_string_lossy(), ".CMD;.EXE"), Some(g.join("cc")));
+        }
         fs::remove_dir_all(d).unwrap();
     }
     // ---- GPT 客户端评审（12-01）：值守只对着配置的那个服务器、只续客户端起的值守、续接带上值守编号 ----

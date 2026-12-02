@@ -19,8 +19,9 @@ export default defineConfig({
     ],
   },
   test: {
-    // Agent worktrees (Claude Code keeps them under .claude/worktrees) hold whole copies of the repository.
-    exclude: [...configDefaults.exclude, '**/.claude/**', '**/.worktrees/**'],
+    // Agent worktrees (Claude Code keeps them under .claude/worktrees) hold whole copies of the repository, and the
+    // desktop app (desktop/ in the published repository) runs its own tests with node --test.
+    exclude: [...configDefaults.exclude, '**/.claude/**', '**/.worktrees/**', 'desktop/**'],
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts', './src/admin/test-setup.ts'],
   },

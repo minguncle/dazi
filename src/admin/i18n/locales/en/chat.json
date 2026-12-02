@@ -1,0 +1,17 @@
+{
+  "chat.title": "Library test chat",
+  "chat.library": "Search in",
+  "chat.choose": "Choose a library",
+  "chat.allLibraries": "All libraries",
+  "chat.pickLibrary": "Choose a library",
+  "chat.refreshLibraries": "Refresh the list of libraries",
+  "chat.libraryGone": "That library no longer exists, so the conversation was cleared. Choose what to search again.",
+  "chat.librariesFailed": "Couldn't load the libraries.",
+  "chat.hint": "Each question first searches OpenViking; then the configured model answers and lists the resources it found.",
+  "chat.scope": "Searching: {scope}. Switching libraries clears the conversation, and when nothing matches it won't search everything instead.",
+  "chat.empty": "Ask a question to check that the model can use the library.",
+  "chat.sources": "Sources: ",
+  "chat.thinking": "Searching and writing an answer…",
+  "chat.placeholder": "For example: from the library's material, list what's still open",
+  "chat.failed": "The request failed: {detail}. Check the settings and try again."
+}

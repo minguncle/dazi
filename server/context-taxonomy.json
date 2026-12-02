@@ -1,0 +1,248 @@
+{
+  "name": "示例知识分类",
+  "version": "1.0",
+  "types": [
+    {
+      "value": "规范",
+      "question": "应该怎么做、不能怎么做",
+      "examples": [
+        "工作规范"
+      ],
+      "storage": "ov",
+      "ingest": [
+        "skill"
+      ]
+    },
+    {
+      "value": "实体",
+      "question": "某个对象现在是什么情况",
+      "examples": [
+        "项目概况"
+      ],
+      "storage": "ov",
+      "ingest": [
+        "skill"
+      ]
+    },
+    {
+      "value": "决策",
+      "question": "现在按什么做、谁定的、哪天定的",
+      "examples": [
+        "决策记录"
+      ],
+      "storage": "ov",
+      "ingest": [
+        "skill"
+      ]
+    },
+    {
+      "value": "案例",
+      "question": "以前怎么做的、结果怎样",
+      "examples": [
+        "复盘报告"
+      ],
+      "storage": "ov",
+      "ingest": [
+        "skill"
+      ]
+    },
+    {
+      "value": "状态",
+      "question": "做到哪了",
+      "examples": [
+        "进度表"
+      ],
+      "storage": "ov",
+      "ingest": [
+        "system_api"
+      ]
+    },
+    {
+      "value": "原料",
+      "question": "非结构化的原始记录，没加工过",
+      "examples": [
+        "会议记录"
+      ],
+      "storage": "ov",
+      "ingest": [
+        "skill"
+      ],
+      "append_only": true
+    },
+    {
+      "value": "数据",
+      "question": "结构化的原始数据，可以按条件查",
+      "examples": [
+        "统计表"
+      ],
+      "storage": "source_system",
+      "ingest": [
+        "query_tool_registration"
+      ],
+      "note": "不进 OV；在搭伙登记查询工具（skill / CLI / MCP）"
+    }
+  ],
+  "kinds": [
+    {
+      "value": "SOP",
+      "default_type": "规范"
+    },
+    {
+      "value": "项目概况",
+      "default_type": "实体"
+    },
+    {
+      "value": "会议决议",
+      "default_type": "决策"
+    },
+    {
+      "value": "复盘",
+      "default_type": "案例"
+    },
+    {
+      "value": "进度表",
+      "default_type": "状态"
+    },
+    {
+      "value": "会议记录",
+      "default_type": "原料"
+    },
+    {
+      "value": "统计表",
+      "default_type": "数据"
+    }
+  ],
+  "tags": {
+    "required": [
+      {
+        "key": "type",
+        "values": "types[].value",
+        "filled_by": "选了 kind 后自动带出"
+      },
+      {
+        "key": "项目",
+        "values": "项目标准名；没有项目的写客户名",
+        "filled_by": "写入通道按来源自动带出"
+      },
+      {
+        "key": "来源人",
+        "values": "产出或存入的人",
+        "filled_by": "写入通道自动填"
+      }
+    ],
+    "optional": [
+      {
+        "key": "kind",
+        "values": "kinds[].value",
+        "use": "决定默认分类"
+      },
+      {
+        "key": "客户",
+        "values": "客户标准名",
+        "use": "跨项目查询"
+      },
+      {
+        "key": "行业",
+        "values": "行业标准名",
+        "use": "跨项目查询；可由客户自动带出"
+      },
+      {
+        "key": "范围",
+        "values": [
+          "项目",
+          "客户",
+          "行业",
+          "公司"
+        ],
+        "default": "项目",
+        "use": "这条知识适用多广；扩大由人决定"
+      },
+      {
+        "key": "状态",
+        "values": [
+          "有效",
+          "待确认",
+          "已过期",
+          "有冲突"
+        ],
+        "default": "有效"
+      },
+      {
+        "key": "敏感",
+        "values": [
+          "是",
+          "否"
+        ],
+        "default": "否",
+        "use": "敏感内容放受限目录"
+      },
+      {
+        "key": "产品",
+        "values": "产品标准名",
+        "use": "审稿按 产品 × 场景 匹配规则"
+      },
+      {
+        "key": "场景",
+        "values": "场景标准名",
+        "use": "同上"
+      },
+      {
+        "key": "部门",
+        "values": "部门名",
+        "use": "只用于统计，不限制权限"
+      },
+      {
+        "key": "日期",
+        "values": "YYYY-MM-DD",
+        "use": "业务发生的日期"
+      }
+    ],
+    "rules": [
+      "标签值用中文标准名，不用编码。",
+      "一个键只能有一个值；要同时适用于两个项目时，把 范围 提到 客户 或 行业。",
+      "缺必填标签或值不在标准名表里：搭伙补建议值并标 状态=待确认，通知存的一方；确认前不参与精准查询，浏览时可见。"
+    ]
+  },
+  "standard_names": {
+    "entries": [
+      {
+        "kind": "客户",
+        "name": "示例咖啡",
+        "aliases": [
+          "DemoCoffee"
+        ]
+      },
+      {
+        "kind": "项目",
+        "name": "示例咖啡",
+        "aliases": [
+          "示例咖啡试点",
+          "示例咖啡项目"
+        ]
+      },
+      {
+        "kind": "产品",
+        "name": "标准版"
+      },
+      {
+        "kind": "产品",
+        "name": "组合装"
+      },
+      {
+        "kind": "产品",
+        "name": "基础版"
+      },
+      {
+        "kind": "产品",
+        "name": "示例客服"
+      }
+    ]
+  },
+  "directories": {
+    "project": "viking://resources/客户/<客户>/<项目>/{知识库/<资料库名>,群聊/<群名>,邮件,会议,系统/<系统名>,沉淀,受限}/",
+    "client_common": "viking://resources/客户/<客户>/_客户通用/",
+    "industry": "viking://resources/行业/<行业>/",
+    "company": "viking://resources/公司/{产品/<产品>,方法,会议,知识,技术,通知}/",
+    "personal": "viking://user/<用户>/"
+  }
+}

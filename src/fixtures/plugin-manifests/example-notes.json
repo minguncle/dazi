@@ -1,0 +1,174 @@
+{
+  "id": "example-notes",
+  "version": 1,
+  "name": "示例笔记",
+  "description": "用于验证项目绑定和参数过滤",
+  "owner": "测试",
+  "projectKey": "tenantId",
+  "type": "数据",
+  "keywords": [
+    "笔记",
+    "稿件",
+    "审核",
+    "笔记服务",
+    "过审"
+  ],
+  "adapter": {
+    "kind": "http",
+    "baseUrl": "${EXAMPLE_NOTES_URL}",
+    "headers": {}
+  },
+  "projectParams": {
+    "tenantId": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "applicationId": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "tools": [
+    {
+      "name": "list_notes",
+      "description": "按状态、工作流或批次查询笔记，按创建时间倒序，页码从 1 开始。",
+      "request": {
+        "method": "GET",
+        "path": "/api/example-notes",
+        "query": {
+          "tenantId": "{{project.tenantId}}",
+          "applicationId": "{{project.applicationId}}",
+          "status": "{{input.status}}",
+          "workflowId": "{{input.workflowId}}",
+          "batchId": "{{input.batchId}}",
+          "page": "{{input.page}}",
+          "size": "{{input.size}}"
+        }
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "笔记服务状态，例如 FAILED、PASSED、PENDING_REVIEW"
+          },
+          "workflowId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "batchId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 10
+          }
+        }
+      },
+      "output": {
+        "rows": "items",
+        "fields": [
+          "id",
+          "title",
+          "content",
+          "poolStatus",
+          "reviewStatus",
+          "reviewDecision",
+          "reviewSummary",
+          "failureReason",
+          "hashtags",
+          "workflowId",
+          "batchId",
+          "createdAt",
+          "updatedAt"
+        ]
+      },
+      "examples": [
+        {
+          "ask": "最近没过审的笔记",
+          "input": {
+            "status": "FAILED",
+            "size": 5
+          }
+        }
+      ]
+    },
+    {
+      "name": "get_note",
+      "description": "按笔记 ID 读取正文和审核结果，仅返回属于本项目租户和应用的笔记。",
+      "request": {
+        "method": "GET",
+        "path": "/api/example-notes/{{input.id}}",
+        "query": {
+          "tenantId": "{{project.tenantId}}",
+          "applicationId": "{{project.applicationId}}"
+        }
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "output": {
+        "rows": "note",
+        "single": true,
+        "scopeFields": [
+          "tenantId",
+          "applicationId"
+        ],
+        "fields": [
+          "id",
+          "title",
+          "content",
+          "poolStatus",
+          "reviewStatus",
+          "reviewDecision",
+          "reviewSummary",
+          "failureReason",
+          "hashtags",
+          "workflowId",
+          "batchId",
+          "createdAt",
+          "updatedAt"
+        ]
+      },
+      "examples": [
+        {
+          "ask": "查看某篇笔记的正文和审核状态",
+          "input": {
+            "id": 123
+          }
+        }
+      ]
+    }
+  ],
+  "limits": {
+    "maxRows": 50,
+    "timeoutMs": 15000
+  },
+  "sensitive": {
+    "dropFields": [
+      "phone",
+      "wechat",
+      "price",
+      "cost"
+    ]
+  }
+}

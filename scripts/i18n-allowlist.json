@@ -1,0 +1,66 @@
+{
+  "$about": "The Chinese that may stay in the code of the pages, the management page and the Skill's Python, because a program reads it, a log keeps it or it is a name said in its own language. Words people read go into the dictionaries instead. Each entry takes in literals by their words (text exactly, or match, a pattern of the whole literal) and where they sit (call: inside a call of that name; within: inside an element with that #id or .class), and says its kind (scripts/i18n-check.mjs, ALLOWLIST_KINDS) and why in one sentence. node scripts/i18n-check.mjs fails on a Chinese literal no entry takes in and on an entry that takes in nothing any more (docs/i18n.md, Chinese left in the code).",
+  "server/skill-assets/home.html": [
+    { "within": ".typecase", "kind": "decoration", "why": "The case of movable type on the desktop client's gate: characters drawn as a picture and hidden from screen readers, the same in both languages; home.client.pressLabel says it in words." },
+    { "within": ".press-bed", "kind": "decoration", "why": "The type set in the press of the same picture, hidden from screen readers the same way." },
+    { "text": "中", "within": "#langSwitch", "kind": "name", "why": "The language switch names Chinese in Chinese whatever the page is in; its title says it in the page's language." }
+  ],
+  "server/skill-assets/panel.html": [
+    { "call": "noteDiagnosticEvent", "kind": "log", "why": "A page error's fallback words in the diagnostic record a person hands in with a log." },
+    { "call": "finished", "kind": "log", "why": "A failed request's fallback words in the same diagnostic record; api() shows the person panel.a.request.* instead." },
+    { "match": "/.*背景.*/", "kind": "marker", "why": "The line that opens the part written for the reader's Agent as agents write it in Chinese (—— 背景（给你的 AI 看）—— and its variants), folded by it next to the English rules." },
+    { "text": "所有人", "kind": "marker", "why": "An @ that names everyone as people write it in Chinese, recognised in the text and offered in the picker next to everyone." },
+    { "text": "全体成员", "kind": "marker", "why": "The other Chinese way people write an @ for everyone (ALL_MENTION_WORDS)." },
+    { "text": "的", "call": "startsWith", "kind": "marker", "why": "An @ of one's own Agent written the Chinese way (@小明的 Codex); the English way (@Dana's Codex) is read just before it." },
+    { "match": "/.*屏幕截图.*/i", "kind": "marker", "why": "The names a Chinese system gives a pasted screenshot (屏幕截图, 截屏, 未命名), recognised to give the picture the page's own name." },
+    { "text": "/^(?:【决策】|\\[Decision\\])\\s*/", "kind": "marker", "why": "The head the server puts before a decision's question in the sender's language, taken off in either to show the question." },
+    { "text": "/^(?:值守已关|Duty is off)[：:.]?\\s*/", "kind": "marker", "why": "The opening words of a duty's summary in either language, taken off to show the rest." },
+    { "text": "/(?:文件 ID|file ID) `([0-9a-f]{32})`/i", "kind": "marker", "why": "The original-file line the server writes into an entry (context.entry.original) in either language, read for the file's id." },
+    { "text": "本项目", "kind": "protocol", "why": "How the server marks a search hit from the space itself (origin in server/context-api.mjs); any other origin is a project's name." },
+    { "text": "/沉淀/", "kind": "stored", "why": "Entries are kept in a folder named 沉淀 in storage (docs/i18n.md, Never translated), and their addresses are checked for it." },
+    { "text": "沉淀", "kind": "stored", "why": "The same folder by its stored name, as the tree and the breadcrumbs show every folder." },
+    { "text": "知识库", "kind": "stored", "why": "The other top folder a space may keep entries in, opened first in the tree by its stored name." },
+    { "match": "规范|决策|案例|实体|状态|原料|偏好|卡点", "kind": "stored", "why": "The kinds an entry is filed as (KB_QUICK_KINDS, KB_KIND_KEYS), stored values the server and the Skill compare; each is shown through panel.c.kb.kind.*." },
+    { "text": "来源人", "call": "tagLookup", "kind": "stored", "why": "The tag key an entry's author is kept under (server/context-tags.mjs)." },
+    { "text": "日期", "call": "tagLookup", "kind": "stored", "why": "The tag key an entry's date is kept under." },
+    { "text": "不处理", "kind": "compat", "why": "A report declined before system events was stored with 不处理 as its text, and is shown as a plain decline like groups.event.reportDeclined." },
+    { "text": "/^【目标】(.+?) 的 (claude|codex|antigravity|dsh|workbuddy) /", "kind": "compat", "why": "A seat's offline record from before records named the seat has only its Chinese sentence, and the seat is found by it." },
+    { "text": "/个人空间|potluck\\.py start/", "kind": "compat", "why": "An older server still running while instances are replaced answers a file with Chinese words about the personal space; recognised to say what is really going on (panel.a.upload.spaceNotReady)." }
+  ],
+  "server/skill-assets/potluck.py": [
+    { "text": "[已隐藏]", "kind": "log", "why": "What a secret is replaced with in the diagnostic report and cli.log, which src/diagnostics.test.mjs and src/vault-report.test.mjs check." },
+    { "text": "\\1[标题已隐藏]", "kind": "log", "why": "What a title is replaced with in the hooks.log lines a diagnostic report carries." },
+    { "text": "退出码 {code}", "kind": "log", "why": "A failed command's line in cli.log when it said nothing else." },
+    { "call": "goal_log", "kind": "log", "why": "Lines of goal-watch.log, which the goal tests read." },
+    { "call": "_stop_codex_resume", "kind": "log", "why": "Why a Codex fallback was ended, written only into goal-watch.log." },
+    { "text": "开始搭伙值守", "kind": "protocol", "why": "The words the desktop client sends to start a duty when its interface is Chinese (DUTY_START_PHRASES); the English one is Start Potluck duty." },
+    { "text": "搭伙值守", "kind": "protocol", "why": "The name the desktop client gives a duty's session when its interface is Chinese (DUTY_SESSION_NAMES)." },
+    { "match": "负责人|成员|只读|只读成员", "kind": "protocol", "why": "Role words the commands take in Chinese as well as owner, member, viewer and head (ROLE_ALIASES, dept_role)." },
+    { "match": "个人|部门|公司|不公开", "kind": "protocol", "why": "Words share --to and listing take in Chinese as well as user, department, company and hidden." },
+    { "text": "所有人", "kind": "protocol", "why": "group-send --at takes 所有人 as well as everyone; only the command line reads it and the server gets all." },
+    { "match": "原料|实体|决策|规范|案例", "kind": "stored", "why": "The entry types an import batch may file under (BATCH_TYPES), stored values the server checks." },
+    { "text": "桌面", "kind": "stored", "why": "The Desktop folder's name on a Chinese system, where the panel's shortcut is put." },
+    { "match": "报价\\|.*", "call": "compile", "kind": "marker", "why": "Words in a file's name that suggest money, contracts, pay or secrets (SENSITIVE_NAME), recognised in Chinese names and English ones alike." },
+    { "match": "不支持的字段|请求包含不支持的字段", "kind": "compat", "why": "An older server refuses a field it does not know only in Chinese words; the code REQUEST_FIELDS_UNSUPPORTED is read first." },
+    { "text": "转不出文字", "kind": "compat", "why": "An older server says a picture, recording or video has no words only in Chinese; the code CONTEXT_MEDIA_NEEDS_TEXT is read first." }
+  ],
+  "server/skill-assets/potluck_hooks.py": [
+    { "text": "用户：", "kind": "protocol", "why": "The mark of a person's turn in what capture hands the server, which parses it (docs/i18n.md, Command line); the Agent's is AI：." },
+    { "text": "(?:（编号 ([^）]+)）| \\(ID ([^()]+)\\))$", "kind": "marker", "why": "A rule line's id at its end, （编号 a） in Chinese and (ID a) in English, read back from a transcript written in either language." },
+    { "call": "log", "kind": "log", "why": "Lines of hooks.log: what capture saved and what it left alone." },
+    { "call": "_failed", "kind": "log", "why": "Why a Doubao task failed, written only into hooks.log; the person is told with hooks.doubao.*." },
+    { "text": "搭伙暂时连不上或没登录", "call": "RuntimeError", "kind": "log", "why": "A failed look of the Doubao watcher, caught and written only into hooks.log." },
+    { "match": "偏好|边界|经验|卡点|决策|产物|进展|规范|案例|实体", "kind": "stored", "why": "A memory's kind and the entry type it is filed as when it is accepted (kind_type), stored values the server compares." },
+    { "text": "日期={day}", "kind": "stored", "why": "The date tag an accepted memory is kept with, read by the tag search." }
+  ],
+  "src/admin/components/LanguageSwitch.vue": [
+    { "text": "中", "kind": "name", "why": "The switch names Chinese in Chinese whatever the page is in; its title says it in the page's language." }
+  ],
+  "src/admin/components/assistantMarkdownNormalize.ts": [
+    { "match": "/.*(?:标题|标签).*/g?", "kind": "marker", "why": "Headings a model writes in Chinese drafts (标题, 正文, 标签, 结尾文案, 话题标签), recognised to part a heading from the text run into it; the words are not changed." }
+  ],
+  "src/admin/ov-platform/ProjectNotesPanel.vue": [
+    { "match": "会议纪要|逐字稿|项目脉络|客户要求|方案|复盘|数据报告|规范|经验|卡点", "kind": "stored", "why": "The kinds an entry can be filed as (KINDS), stored values the Skill and the tag search use (server/context-tags.mjs), shown and sent as they are." },
+    { "match": "来源人|状态", "kind": "stored", "why": "The tag keys an entry's source person and status are kept under, read with tagValue()." }
+  ]
+}

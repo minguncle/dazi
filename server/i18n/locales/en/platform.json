@@ -1,0 +1,18 @@
+{
+  "platform.error.PLATFORM_CONFIG_READ_ONLY": "Change the deployment settings and restart the service.",
+  "platform.error.PLATFORM_RESOURCE_URI_INVALID": "A valid resource URI is missing.",
+  "platform.error.PLATFORM_RESOURCE_URI_MISSING": "The resource URI is missing.",
+  "platform.error.PLATFORM_QUERY_MISSING": "Please enter a search term.",
+  "platform.error.PLATFORM_RESOURCE_SETTINGS_INVALID": "Please enter a valid resource URI and number of minutes.",
+  "platform.error.PLATFORM_MODEL_UNAVAILABLE": "The model isn't enabled.",
+  "platform.error.PLATFORM_USER_UNAVAILABLE": "This user isn't available.",
+  "platform.error.PLATFORM_ENTRY_FORBIDDEN": "You don't have access to this entry.",
+  "platform.error.PLATFORM_FILE_NOT_FOUND": "The file doesn't exist.",
+  "platform.error.PLATFORM_FILE_GONE": "The file no longer exists.",
+  "platform.health.ovService": "OV service",
+  "platform.health.ovServiceImpact": "Nothing can be read from or written to Potluck.",
+  "platform.health.ovSearch": "OV search",
+  "platform.health.ovSearchImpact": "Searches fail and Potluck answers 503.",
+  "platform.health.database": "Potluck database",
+  "platform.health.databaseImpact": "Projects, permissions and original files are unavailable."
+}

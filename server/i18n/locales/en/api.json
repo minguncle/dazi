@@ -1,0 +1,9 @@
+{
+  "api.error.REQUEST_INVALID": "This request isn't valid.",
+  "api.error.REQUEST_FIELDS_UNSUPPORTED": "This request contains fields that aren't supported.",
+  "api.error.REQUEST_CROSS_SITE": "This request didn't come from a Potluck page. Please do this from Potluck itself.",
+  "api.error.PATH_INVALID": "This request path isn't valid.",
+  "api.error.RATE_LIMITED": "Too many requests. Please try again shortly.",
+  "api.error.SERVER_ERROR": "That didn't work. Please try again later.",
+  "api.error.LOCALE_INVALID": "The language must be auto (follow the browser), zh-CN or en."
+}

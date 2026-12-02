@@ -1,0 +1,2536 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 页面上的字都在 server/i18n/locales/<语言>/home.json 和 common.json：带 data-i18n 的节点由服务端按语言填好，切换语言时脚本重填（docs/i18n.md） -->
+<title data-i18n="home.meta.title"></title>
+<meta name="description" content="" data-i18n-content="home.meta.description">
+__TAB_ICONS__
+<script type="application/json" id="potluck-i18n">__I18N_DATA__</script>
+<style nonce="__NONCE__">
+/* ==========================================================================
+   Panel 3.0 Unified Design Tokens (Light & Dark)
+   ========================================================================== */
+:root,
+html[data-theme="light"] {
+  color-scheme: light;
+  --frame: #f1f1f3;
+  --stage: #ffffff;
+  --stage-rim: rgba(0, 0, 0, .06);
+  --elevated: #f7f7f9;
+  --surface: #f3f3f6;
+  --surface-hover: #ebebf0;
+  --ink: #111113;
+  --ink-2: #4a4a52;
+  --ink-3: #868692;
+  --ink-4: #b0b0ba;
+  --hairline: rgba(0, 0, 0, .065);
+  --hairline-strong: rgba(0, 0, 0, .115);
+  --hover: rgba(0, 0, 0, .038);
+  --selected: rgba(0, 0, 0, .06);
+  --cta-bg: #141416;
+  --cta-fg: #ffffff;
+  --teal: #0d9488;
+  --teal-soft: rgba(13, 148, 136, .09);
+  --amber: #b45309;
+  --amber-soft: rgba(217, 119, 6, .10);
+  --emerald: #15803d;
+  --emerald-soft: rgba(22, 163, 74, .09);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, .09);
+  --nav-bg: rgba(241, 241, 243, .86);
+  --sheen: inset 0 1px 0 rgba(255, 255, 255, .88);
+  --stage-shadow: 0 1px 2px rgba(0, 0, 0, .025), 0 14px 36px rgba(0, 0, 0, .038);
+  --pop-shadow: 0 22px 54px rgba(0, 0, 0, .15), 0 2px 8px rgba(0, 0, 0, .05);
+  --ring: 0 0 0 2px rgba(0, 0, 0, .16);
+  --scrim: rgba(17, 17, 19, .34);
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --frame: #09090b;
+  --stage: #121215;
+  --stage-rim: rgba(255, 255, 255, .07);
+  --elevated: #18181c;
+  --surface: #1a1a1f;
+  --surface-hover: #222228;
+  --ink: #f3f3f6;
+  --ink-2: #a8a8b3;
+  --ink-3: #72727e;
+  --ink-4: #484852;
+  --hairline: rgba(255, 255, 255, .065);
+  --hairline-strong: rgba(255, 255, 255, .12);
+  --hover: rgba(255, 255, 255, .045);
+  --selected: rgba(255, 255, 255, .08);
+  --cta-bg: #f4f4f6;
+  --cta-fg: #0c0c0e;
+  --teal: #2dd4bf;
+  --teal-soft: rgba(45, 212, 191, .12);
+  --amber: #fbbf24;
+  --amber-soft: rgba(245, 158, 11, .13);
+  --emerald: #4ade80;
+  --emerald-soft: rgba(74, 222, 128, .12);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, .13);
+  --nav-bg: rgba(9, 9, 11, .84);
+  --sheen: inset 0 1px 0 rgba(255, 255, 255, .055);
+  --stage-shadow: 0 20px 48px rgba(0, 0, 0, .44);
+  --pop-shadow: 0 26px 64px rgba(0, 0, 0, .7), 0 0 0 1px rgba(255, 255, 255, .09);
+  --ring: 0 0 0 2px rgba(255, 255, 255, .2);
+  --scrim: rgba(0, 0, 0, .62);
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { overflow-x: hidden; scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--frame);
+  color: var(--ink);
+  font: 15px/1.7 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -.008em;
+  overflow-x: hidden;
+}
+body.sheet-open { overflow: hidden; }
+a { color: inherit; text-decoration: none; }
+code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+button {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  border-radius: 999px;
+  padding: 6px 14px;
+  transition: color .14s ease, background-color .14s ease, opacity .14s ease, transform .12s ease, border-color .14s ease;
+}
+button:hover { background: var(--hover); }
+button:active { transform: scale(.985); }
+button:disabled { opacity: .52; cursor: default; transform: none; }
+button:focus-visible, a:focus-visible, summary:focus-visible { outline: none; box-shadow: var(--ring); }
+
+.btn-primary {
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  font-weight: 600;
+  font-size: 14px;
+  padding: 10px 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.btn-primary:hover { background: var(--cta-bg); opacity: .88; }
+.btn-primary.is-copied {
+  background: var(--teal);
+  color: #ffffff;
+}
+html[data-theme="dark"] .btn-primary.is-copied { color: #09090b; }
+
+.btn-ghost {
+  border: 1px solid var(--hairline-strong);
+  background: var(--stage);
+  color: var(--ink-2);
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 9px 16px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-shadow: var(--sheen);
+}
+.btn-ghost:hover { color: var(--ink); background: var(--surface); }
+
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+}
+.icon-btn:hover { color: var(--ink); background: var(--hover); }
+
+.wrap { width: 100%; max-width: 980px; margin: 0 auto; padding: 0 24px; }
+
+/* ---- Top Bar ---- */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: var(--nav-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--hairline);
+}
+.topbar-inner {
+  height: 58px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.brand-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 650;
+  font-size: 15.5px;
+  letter-spacing: -.015em;
+}
+.brand-sub { font-weight: 400; font-size: 12.5px; color: var(--ink-3); margin-left: 2px; }
+.nav-actions { display: flex; align-items: center; gap: 8px; }
+.theme-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--hairline-strong);
+  background: var(--stage);
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
+}
+.theme-btn:hover { color: var(--ink); background: var(--surface); }
+html[data-theme="light"] .ico-sun { display: none; }
+html[data-theme="dark"] .ico-moon { display: none; }
+
+/* ==========================================================================
+   Beat 1: Focused First Screen (One Primary Stage, Clear Wayfinding for All 3 Visitors)
+   ========================================================================== */
+.hero {
+  padding: 50px 0 20px;
+  text-align: center;
+}
+.hero h1 {
+  margin: 0 auto;
+  max-width: 880px;
+  font-size: clamp(24px, 3.3vw, 38px);
+  line-height: 1.22;
+  font-weight: 720;
+  letter-spacing: -.03em;
+  text-wrap: balance;
+}
+.hero-lead {
+  margin: 14px auto 0;
+  max-width: 570px;
+  font-size: 16px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+.hero-lead strong { color: var(--ink); font-weight: 600; }
+
+/* Single Focused Install Stage (Centered 680px instead of 2 competing columns) */
+.install-stage {
+  max-width: 680px;
+  margin: 28px auto 0;
+  background: var(--stage);
+  border-radius: 22px;
+  box-shadow: 0 0 0 1px var(--stage-rim), var(--sheen), var(--stage-shadow);
+  overflow: hidden;
+  text-align: left;
+}
+.inst-top {
+  padding: 18px 26px 14px;
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.inst-top-title {
+  font-size: 15px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.clients-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+.clients-inline span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-2);
+}
+.clients-inline i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink-4);
+}
+
+.inst-body {
+  padding: 20px 26px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.inst-explain {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
+/* Mobile-only gentle context bar for people who opened the link on a phone */
+.mobile-tip {
+  display: none;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--teal-soft);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.mobile-tip .tip-txt { color: var(--teal); }
+.mobile-tip .tip-btn {
+  flex: none;
+  background: var(--teal);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 11px;
+  border-radius: 999px;
+}
+html[data-theme="dark"] .mobile-tip .tip-btn { color: #09090b; }
+
+.prompt-card {
+  background: var(--surface);
+  border-radius: 13px;
+  padding: 12px 15px;
+  font-size: 13px;
+  line-height: 1.72;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.prompt-card .url {
+  color: var(--teal);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+}
+
+.inst-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+/* Post-Copy Follow-up Strip (What the user sees after copying & when switching back!) */
+.next-step-bar {
+  background: var(--elevated);
+  border-top: 1px solid var(--hairline);
+  padding: 13px 26px;
+  font-size: 13px;
+  color: var(--ink-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  transition: background-color .25s ease;
+}
+.next-step-bar.is-active {
+  background: var(--teal-soft);
+  color: var(--ink);
+}
+.step-track {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.step-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--teal);
+  color: #ffffff;
+}
+html[data-theme="dark"] .step-pill { color: #09090b; }
+
+/* Clear Bypass Entrance right under the card for Message-Checkers & Returning Users */
+.panel-bypass {
+  max-width: 680px;
+  margin: 16px auto 0;
+  padding: 18px 22px;
+  text-align: left;
+  font-size: 13.5px;
+  color: var(--ink-2);
+  background: var(--stage);
+  border-radius: 18px;
+  box-shadow: 0 0 0 1px var(--stage-rim), var(--sheen);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.bypass-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 260px; }
+.bypass-copy strong { font-size: 16px; font-weight: 700; color: var(--ink); }
+.bypass-btn {
+  font-weight: 600;
+  font-size: 14.5px;
+  color: var(--ink);
+  padding: 10px 18px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.bypass-btn:hover { background: var(--hover); }
+
+/* 桌面客户端下载：和上面那张卡同一个样子，按钮是下载链接；没有已发布的安装包时服务端不输出这张卡 */
+.client-dl .dl-btns { display: flex; gap: 10px; flex-wrap: wrap; }
+.client-dl a.bypass-btn { text-decoration: none; }
+.client-dl .dl-note { color: var(--ink-3); font-size: 12.5px; }
+html[data-client="1"] .client-dl { display: none; }
+
+/* ==========================================================================
+   页内浮层卡片：登录、命令行登录确认、接受邀请都在这一张卡上，不另开页面
+   ========================================================================== */
+.sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--scrim);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  overflow-y: auto;
+}
+.sheet-card {
+  position: relative;
+  width: min(408px, 100%);
+  background: var(--stage);
+  border-radius: 22px;
+  box-shadow: 0 0 0 1px var(--stage-rim), var(--pop-shadow);
+  padding: 28px 28px 22px;
+  text-align: center;
+}
+.sheet-close { position: absolute; right: 12px; top: 12px; }
+.sheet-card .mark { margin: 0 auto 12px; display: block; width: 40px; height: 40px; }
+.sheet-card .mark svg { display: block; }
+.sheet-card h2 { margin: 0; font-size: 19px; font-weight: 660; letter-spacing: -.015em; overflow-wrap: anywhere; }
+.sheet-card .sub { margin: 5px 0 0; font-size: 13.8px; color: var(--ink-2); line-height: 1.6; overflow-wrap: anywhere; }
+.sheet-hint { margin: 12px 0 0; font-size: 13px; color: var(--ink-2); }
+.sheet-foot {
+  margin-top: 20px;
+  padding-top: 13px;
+  border-top: 1px solid var(--hairline);
+  font-size: 12px;
+  color: var(--ink-3);
+  text-align: left;
+}
+.code-big {
+  font: 650 26px/1.2 ui-monospace, "Cascadia Code", Consolas, monospace;
+  letter-spacing: 5px;
+  text-align: center;
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  margin: 14px 0 0;
+  color: var(--ink);
+}
+.kv { margin-top: 16px; border-radius: 14px; background: var(--surface); padding: 4px 14px; text-align: left; }
+.kv div { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; font-size: 13.5px; }
+.kv div + div { border-top: 1px solid var(--hairline); }
+.kv span { color: var(--ink-3); flex: none; }
+.kv strong { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+.sheet-card .full { width: 100%; margin-top: 18px; padding: 11px 16px; font-size: 14.5px; }
+.note-line { margin: 12px 0 0; font-size: 12.5px; color: var(--ink-3); line-height: 1.6; }
+.sheet-msg { margin: 10px 0 0; font-size: 13px; color: var(--danger); min-height: 0; }
+.sheet-msg:empty { display: none; }
+/* 登录、注册、设密码的表单：一列输入框，按钮在最下面 */
+.sheet-form { margin-top: 18px; display: grid; gap: 12px; text-align: left; }
+.sheet-form .field { display: grid; gap: 6px; font-size: 13px; color: var(--ink-2); }
+.sheet-form input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14.5px;
+}
+.sheet-form input:focus { outline: 2px solid var(--ink-3); outline-offset: 1px; }
+.sheet-form .full { margin-top: 6px; }
+.sheet-or { margin: 14px 0 0; font-size: 12px; color: var(--ink-3); }
+.sheet-card .sheet-or + .full { margin-top: 8px; }
+.sheet-link { margin-top: 12px; padding: 4px 8px; font-size: 13px; color: var(--ink-2); background: none; border: 0; cursor: pointer; }
+.sheet-link:hover { color: var(--ink); text-decoration: underline; }
+.ok-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  margin: 0 auto 12px;
+  display: grid;
+  place-items: center;
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+.spinner {
+  width: 30px;
+  height: 30px;
+  margin: 22px auto 4px;
+  border-radius: 50%;
+  border: 2.5px solid var(--hairline-strong);
+  border-top-color: var(--ink);
+  animation: spin .9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  z-index: 120;
+  padding: 9px 18px;
+  border-radius: 999px;
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  font-size: 13px;
+  font-weight: 550;
+  box-shadow: var(--pop-shadow);
+}
+
+/* ==========================================================================
+   v2 · 以下为第二轮新增与覆盖（上面是沿用 v1 的设计变量、按钮、安装卡、登录浮层）
+   ========================================================================== */
+:root {
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --you-bg: #18181b;
+  --you-fg: #ffffff;
+  --ink-25: #686872;
+  --teal-line: rgba(13, 148, 136, .34);
+  --teal-glow: rgba(13, 148, 136, .13);
+}
+html[data-theme="dark"] {
+  --you-bg: #2d2d35;
+  --you-fg: #f3f3f6;
+  --ink-25: #8d8d99;
+  --teal-line: rgba(45, 212, 191, .34);
+  --teal-glow: rgba(45, 212, 191, .10);
+}
+
+.wrap { max-width: 1068px; }
+
+/* 切换浅深色时，主要的面一起过渡，不逐个跳 */
+html.theme-fade :is(body, .topbar, .install-stage, .prompt-card, .next-step-bar, .footer, .btn-ghost, .theme-btn) {
+  transition: background-color .3s ease, color .3s ease, border-color .3s ease, box-shadow .3s ease !important;
+}
+
+/* ---- 页头：滚动以后才出现底线 ---- */
+.topbar {
+  background: transparent;
+  border-bottom-color: transparent;
+  transition: background-color .3s ease, border-color .3s ease;
+}
+.topbar.is-scrolled {
+  background: var(--nav-bg);
+  border-bottom-color: var(--hairline);
+}
+
+/* ---- 首屏：依次淡入上移，总时长 620ms ---- */
+@keyframes rise {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+.enter { animation: rise .46s var(--ease) both; }
+.enter-2 { animation-delay: 80ms; }
+.enter-3 { animation-delay: 160ms; }
+
+.hero { padding: 58px 0 0; }
+.hero-lead { max-width: 620px; text-wrap: balance; }
+
+/* 主按钮：图标在「复制」和「对勾」之间换，宽度由脚本顺着过渡 */
+.btn-primary {
+  white-space: nowrap;
+  overflow: hidden;
+  transition: background-color .28s var(--ease), color .28s var(--ease), opacity .14s ease, transform .12s ease;
+}
+.btn-primary:active { transform: scale(.97); }
+.btn-ico {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.btn-ico svg {
+  position: absolute;
+  inset: 0;
+  transition: opacity .22s ease, transform .3s var(--ease);
+}
+.btn-ico .ico-check { opacity: 0; transform: scale(.6); }
+.btn-primary.is-copied .ico-copy { opacity: 0; transform: scale(.6); }
+.btn-primary.is-copied .ico-check { opacity: 1; transform: none; }
+
+/* 安装卡底栏：高度跟着字走，换话时先淡出再淡入 */
+.next-step-bar {
+  display: block;
+  overflow: hidden;
+  line-height: 1.62;
+  transition: background-color .3s var(--ease), color .3s var(--ease);
+}
+.step-track {
+  display: block;
+  transition: opacity .15s ease;
+}
+.step-track.is-swapping { opacity: 0; }
+.step-pill {
+  display: inline-block;
+  margin-right: 8px;
+  line-height: 1.5;
+  vertical-align: 1px;
+}
+
+.panel-bypass { margin-top: 18px; }
+.bypass-btn .arr {
+  display: inline-block;
+  transition: transform .26s var(--ease);
+}
+.bypass-btn:hover .arr { transform: translateX(3px); }
+
+/* 滚进视口时淡入 */
+.reveal {
+  opacity: 0;
+  transform: translateY(14px);
+  transition: opacity .5s var(--ease), transform .6s var(--ease);
+}
+.reveal.is-in { opacity: 1; transform: none; }
+
+/* ==========================================================================
+   v2 · 信任条：三句让人放心的话，没有卡片框
+   ========================================================================== */
+.trust { padding: 72px 0 0; }
+.trust-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 30px;
+}
+.trust-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.trust-item:nth-child(2) { transition-delay: 70ms; }
+.trust-item:nth-child(3) { transition-delay: 140ms; }
+.trust-ico {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  margin-top: 1px;
+  border-radius: 9px;
+  background: var(--teal-soft);
+  color: var(--teal);
+  display: grid;
+  place-items: center;
+}
+.trust-item h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+.trust-item p {
+  margin: 3px 0 0;
+  font-size: 13.3px;
+  line-height: 1.66;
+  color: var(--ink-2);
+  text-wrap: balance;
+}
+.inst-explain, .sheet-sub, .sheet-note, .cap > span { text-wrap: balance; }
+
+.footer {
+  margin-top: 64px;
+  padding: 26px 0 44px;
+  border-top: 1px solid var(--hairline);
+  color: var(--ink-3);
+  font-size: 13px;
+}
+.footer-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.footer-inner strong { color: var(--ink-2); font-weight: 600; }
+.footer-links { display: flex; align-items: center; gap: 16px; }
+.footer-links button, .footer-links a {
+  padding: 0;
+  font-size: 13px;
+  color: var(--ink-3);
+  transition: color .2s ease;
+}
+.footer-links button:hover, .footer-links a:hover { color: var(--ink); background: transparent; }
+
+/* 登录浮层出现时轻轻浮上来 */
+@keyframes scrim-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pop {
+  from { opacity: 0; transform: translateY(8px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+.sheet:not([hidden]) { animation: scrim-in .2s ease both; }
+.sheet:not([hidden]) .sheet-card { animation: pop .3s var(--ease) both; }
+.toast:not([hidden]) { animation: scrim-in .2s ease both; }
+
+/* ==========================================================================
+   v2 · 窄一点的屏：三块竖排，连接线竖过来，中间收成一条
+   ========================================================================== */
+@media (max-width: 880px) {
+  .trust-row { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .trust-item:nth-child(n) { transition-delay: 0ms; }
+}
+
+@media (max-width: 600px) {
+  .wrap { padding: 0 16px; }
+  .brand-sub { display: none; }
+  .hero { padding: 24px 0 0; }
+  .hero h1 { font-size: 23.5px; line-height: 1.3; }
+  .hero-lead { margin-top: 10px; font-size: 14px; line-height: 1.6; }
+  .install-stage { margin-top: 18px; border-radius: 18px; }
+  .inst-top { padding: 13px 16px 11px; gap: 6px; }
+  .inst-body { padding: 14px 16px 16px; gap: 11px; }
+  .next-step-bar { padding: 11px 16px; }
+  .inst-explain { font-size: 13px; line-height: 1.55; }
+  .prompt-card { padding: 10px 12px; font-size: 12px; line-height: 1.6; }
+  .prompt-card .url { font-size: 11px; }
+  .mobile-tip { display: flex; }
+  .panel-bypass { margin-top: 14px; font-size: 13px; }
+  .trust { padding-top: 44px; }
+  .footer { margin-top: 44px; padding-bottom: 64px; }
+}
+
+/* ==========================================================================
+   减少动效（脚本给 html 加 .rm）：照样一步一步自动演、照样能暂停，
+   只是不再有任何位移、缩放和飞行，全部换成 200ms 左右的淡入淡出。
+   很多人关系统动画是为了省资源，不是不想看内容；停成一张静态图他就什么都看不到了。
+   ========================================================================== */
+html.rm { scroll-behavior: auto; }
+html.rm .enter { animation: scrim-in .2s ease both; }
+html.rm .reveal { transform: none; transition: opacity .2s ease; }
+html.rm .trust-item:nth-child(n) { transition-delay: 0ms; }
+html.rm .btn-ico svg { transform: none !important; transition: opacity .2s ease; }
+html.rm .sheet:not([hidden]) .sheet-card { animation: scrim-in .2s ease both; }
+html.rm button:active, html.rm .btn-primary:active { transform: none; }
+html.rm .bypass-btn:hover .arr { transform: none; }
+
+/* ==========================================================================
+   安装卡：全页唯一要人动手的地方，做大。安装只有一条路：复制这段话发给 AI 助手
+   ========================================================================== */
+.btn-sm { padding: 7px 15px; }
+.install-stage { max-width: 820px; margin-top: 34px; border-radius: 26px; }
+.inst-top { padding: 22px 32px 18px; }
+.inst-h { margin: 0; font-size: 19px; font-weight: 680; line-height: 1.4; letter-spacing: -.02em; }
+.inst-body { padding: 24px 32px 28px; gap: 18px; }
+.inst-explain { font-size: 15.5px; line-height: 1.7; }
+.prompt-card {
+  padding: 20px 24px;
+  border-radius: 16px;
+  font-size: 14.5px;
+  line-height: 1.85;
+  white-space: normal;
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  transition: box-shadow .5s var(--ease);
+}
+.prompt-card .url { font-size: 13.5px; }
+/* 那段话一步一行：带序号的行悬挂缩进，折行时字对齐在序号后面 */
+.pl { display: block; }
+.pl + .pl { margin-top: 3px; }
+.pl.is-step { padding-left: 1.6em; text-indent: -1.6em; }
+.prompt-card.is-copied { box-shadow: inset 0 0 0 1.5px var(--teal-line); }
+/* 安装指令默认只露开头：这段话是给助手看的，人只要知道它大概说什么。复制出去的始终是全文。 */
+.prompt-fold { position: relative; }
+.prompt-fold.is-folded .prompt-card {
+  max-height: 8.2em;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 45%, transparent 96%);
+  mask-image: linear-gradient(#000 45%, transparent 96%);
+}
+.fold-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 8px auto 0;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.fold-btn:hover { color: var(--ink); background: var(--hover); }
+.fold-btn svg { transition: transform .2s var(--ease); }
+.prompt-fold:not(.is-folded) .fold-btn svg { transform: rotate(180deg); }
+html.rm .fold-btn svg { transition: none; }
+/* 桌面客户端的入口：整页只留一张登录卡，首页的导航、安装区、介绍和页脚都不出现 */
+html[data-client] :is(.topbar, main, .footer) { display: none; }
+html[data-client] body { min-height: 100vh; }
+.client-gate { min-height: 100vh; display: grid; place-items: center; padding: 32px 20px; }
+.client-gate[hidden] { display: none; }
+/* 整页就一件东西：一张卡。上半是下沉的排字槽，下半是标题和登录按钮 */
+.client-card {
+  width: min(404px, 100%); display: grid; justify-items: stretch; text-align: center;
+  padding: 18px 18px 22px; border-radius: 28px; background: var(--rig-face);
+  box-shadow: 0 0 0 1px var(--hairline-strong), inset 0 1px 0 rgba(255, 255, 255, .55), 0 30px 60px -34px rgba(0, 0, 0, .38), 0 2px 8px -3px rgba(0, 0, 0, .1);
+}
+html[data-theme="dark"] .client-card { box-shadow: 0 0 0 1px var(--hairline-strong), inset 0 1px 0 rgba(255, 255, 255, .06), 0 30px 60px -34px rgba(0, 0, 0, .8); }
+/* 活字印刷：9 秒一轮，三句各 3 秒。字模依次落下（每枚晚 0.14 秒），反字压一下，翻成正字，青色的墨慢慢干成正文色。
+   这页只有这一处在动，幅度很小，所以系统关了动画也照样播。 */
+/* 字盘：三排小字模，字是反的（字模上的字本来就是反的），手排的，所以高低、角度都差一点点，底边留着厚度。
+   轮到哪句，那四枚先弹起来亮一下，再落下去被拣走；印完又回到盘里。 */
+.client-gate { --type-face: var(--stage); --type-edge: rgba(0, 0, 0, .26); --type-ink: var(--ink); }
+html[data-theme="light"] .client-gate { --type-face: #fbfaf6; --type-edge: rgba(60, 50, 30, .16); --type-ink: #1d1b16; }
+/* 排印台：一个外壳，四角各一颗螺钉；里面两个下沉的槽，上面是字盘，下面是印框 */
+.client-gate { --rig-face: var(--stage); --rig-well: rgba(0, 0, 0, .3); --rig-screw: var(--hairline-strong); }
+html[data-theme="light"] .client-gate { --rig-face: #f8f6f0; --rig-well: #eceae2; --rig-screw: rgba(60, 50, 30, .28); }
+.rig {
+  position: relative; display: grid; justify-items: center; padding: 16px 14px 18px; border-radius: 16px;
+  background: var(--rig-well); box-shadow: inset 0 2px 6px -1px rgba(0, 0, 0, .2), inset 0 0 0 1px var(--hairline);
+}
+.typecase { display: grid; grid-template-columns: repeat(12, 22px); gap: 5px 4px; }
+/* 字盘和排好的那一行之间只隔一条细线：同一个槽里的两层 */
+.press { margin-top: 15px; padding-top: 17px; width: 100%; box-shadow: inset 0 1px 0 var(--hairline-strong); }
+.typecase i {
+  --r: 0deg; --y: 0px; --rest: translateY(var(--y)) rotate(var(--r)) scaleX(-1);
+  width: 22px; height: 23px; border-radius: 4px; display: grid; place-items: center; font-style: normal; padding-bottom: 2px;
+  font: 600 12px/1 "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+  color: var(--ink-2); opacity: .5; background: var(--type-face);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong), inset 0 -3px 0 var(--type-edge);
+  transform: var(--rest);
+}
+.typecase i:nth-child(3n) { --r: 1.2deg; } .typecase i:nth-child(4n+1) { --r: -1.4deg; } .typecase i:nth-child(7n+2) { --r: .7deg; }
+.typecase i:nth-child(5n) { --y: 1px; } .typecase i:nth-child(6n+2) { --y: -1px; } .typecase i:nth-child(11n+4) { --y: 1.5px; }
+.typecase i:nth-child(9n+5) { opacity: .36; } .typecase i:nth-child(8n+3) { opacity: .62; }
+.typecase .pick { animation: case-pick 9s linear infinite; }
+.typecase .p2 { animation-delay: 3s; } .typecase .p3 { animation-delay: 6s; }
+.typecase .k1 { animation-delay: .11s; } .typecase .k2 { animation-delay: .26s; } .typecase .k3 { animation-delay: .37s; }
+.typecase .p2.k1 { animation-delay: 3.11s; } .typecase .p2.k2 { animation-delay: 3.26s; } .typecase .p2.k3 { animation-delay: 3.37s; }
+.typecase .p3.k1 { animation-delay: 6.11s; } .typecase .p3.k2 { animation-delay: 6.26s; } .typecase .p3.k3 { animation-delay: 6.37s; }
+@keyframes case-pick {
+  0% { opacity: .5; color: var(--ink-2); transform: var(--rest); box-shadow: inset 0 0 0 1px var(--hairline-strong), inset 0 -3px 0 var(--type-edge); animation-timing-function: cubic-bezier(.34, 1.56, .64, 1); }
+  3.2% { opacity: 1; color: var(--teal); transform: translateY(-6px) rotate(0deg) scaleX(-1) scale(1.14); box-shadow: inset 0 0 0 1px var(--teal-line), inset 0 -3px 0 var(--type-edge); animation-timing-function: cubic-bezier(.5, 0, .9, .4); }
+  7% { opacity: 0; color: var(--teal); transform: translateY(16px) rotate(0deg) scaleX(-1) scale(.7); box-shadow: inset 0 0 0 1px var(--teal-line), inset 0 -3px 0 var(--type-edge); }
+  26% { opacity: 0; color: var(--ink-2); transform: translateY(-5px) rotate(var(--r)) scaleX(-1); box-shadow: inset 0 0 0 1px var(--hairline-strong), inset 0 -3px 0 var(--type-edge); animation-timing-function: cubic-bezier(.34, 1.56, .64, 1); }
+  30%, 100% { opacity: .5; color: var(--ink-2); transform: var(--rest); box-shadow: inset 0 0 0 1px var(--hairline-strong), inset 0 -3px 0 var(--type-edge); }
+}
+.press { position: relative; overflow: hidden; display: grid; justify-items: center; padding-bottom: 2px; }
+/* 墨辊：每句开头从左到右扫一遍，字翻正的时候正好扫完 */
+.press-roller {
+  position: absolute; top: 14px; bottom: 0; left: 0; width: 26px; border-radius: 13px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--teal-glow) 40%, var(--teal-line) 50%, var(--teal-glow) 60%, transparent);
+  opacity: 0; animation: press-roll 3s cubic-bezier(.45, .05, .35, 1) infinite;
+}
+@keyframes press-roll {
+  0%, 12% { opacity: 0; transform: translateX(-30px); }
+  16% { opacity: 1; transform: translateX(-10px); }
+  36% { opacity: 1; transform: translateX(350px); }
+  40%, 100% { opacity: 0; transform: translateX(370px); }
+}
+.press-bed { display: flex; gap: 10px; }
+.type { --i: 0; } .type:nth-child(2) { --i: 1; } .type:nth-child(3) { --i: 2; } .type:nth-child(4) { --i: 3; }
+.type {
+  position: relative; width: 62px; height: 62px; border-radius: 10px;
+  background: var(--type-face);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong), inset 0 -5px 0 var(--type-edge);
+  animation: type-press 3s linear infinite;
+  animation-delay: calc(var(--i) * .13s);
+}
+.type:nth-child(2) { rotate: -.6deg; } .type:nth-child(3) { rotate: .5deg; translate: 0 1px; } .type:nth-child(4) { rotate: -.3deg; }
+.type b {
+  position: absolute; inset: 0 0 5px 0; display: grid; place-items: center;
+  font: 600 30px/1 "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Source Han Serif SC", serif;
+  color: var(--type-ink); opacity: 0;
+  animation: type-print 9s linear infinite;
+  animation-delay: calc(var(--i) * .13s);
+}
+.type b:nth-child(2) { animation-delay: calc(3s + var(--i) * .13s); }
+.type b:nth-child(3) { animation-delay: calc(6s + var(--i) * .13s); }
+/* 一个字的一生（占 9 秒里的前三分之一）：反字落进来（带回弹）→ 压下 → 翻正上墨（冲过头再回来）→ 墨干 → 抬走 */
+@keyframes type-print {
+  0% { opacity: 0; transform: translateY(-16px) scaleX(-1) scale(.8); color: var(--ink-2); animation-timing-function: cubic-bezier(.34, 1.56, .64, 1); }
+  5% { opacity: .5; transform: translateY(0) scaleX(-1); color: var(--ink-2); animation-timing-function: cubic-bezier(.6, 0, .9, .5); }
+  8% { opacity: .5; transform: translateY(2px) scaleX(-1) scale(.88); color: var(--ink-2); animation-timing-function: cubic-bezier(.3, 0, .7, 1); }
+  9.6% { opacity: .8; transform: translateY(2px) scaleX(0) scale(.88); color: var(--teal); animation-timing-function: cubic-bezier(.34, 1.56, .64, 1); }
+  14% { opacity: 1; transform: none; color: var(--teal); animation-timing-function: ease-out; }
+  22%, 25.5% { opacity: 1; transform: none; color: var(--type-ink); animation-timing-function: cubic-bezier(.5, 0, .8, .3); }
+  28% { opacity: 0; transform: translateY(-10px) scale(.92); color: var(--type-ink); }
+  100% { opacity: 0; transform: translateY(-10px) scale(.92); color: var(--type-ink); }
+}
+/* 字模本身跟着压一下：往下沉 3px，底边的厚度被压没 */
+@keyframes type-press {
+  0%, 20% { transform: none; box-shadow: inset 0 0 0 1px var(--hairline-strong), inset 0 -5px 0 var(--type-edge); animation-timing-function: cubic-bezier(.6, 0, .9, .5); }
+  25% { transform: translateY(4px); box-shadow: inset 0 0 0 1px var(--teal-line), inset 0 -1px 0 var(--type-edge); animation-timing-function: cubic-bezier(.34, 1.56, .64, 1); }
+  36%, 100% { transform: none; box-shadow: inset 0 0 0 1px var(--hairline-strong), inset 0 -5px 0 var(--type-edge); }
+}
+.client-title { margin: 22px 0 0; font-size: 21px; font-weight: 700; letter-spacing: .01em; color: var(--ink); }
+.client-go { margin-top: 16px; width: 100%; justify-content: center; box-shadow: none; }
+/* 登录交给系统浏览器时，卡片下半换成这一块：一句要做的事，一个用来核对的验证码（和上面的槽同一种下沉），两个不抢眼的退路 */
+.client-card [hidden] { display: none; }
+/* 下半区定一个高度：欢迎、等确认、超时三种状态一样高，切换时卡片上沿不跳 */
+.client-lower { min-height: 244px; display: grid; align-content: center; justify-items: stretch; }
+.client-lower > .client-title:first-child, .client-wait > .client-title { margin-top: 0; }
+.client-wait { display: grid; justify-items: center; }
+.client-sub { margin: 8px 0 0; font-size: 13.5px; line-height: 1.6; color: var(--ink-2); }
+.client-code {
+  justify-self: stretch; margin: 16px 0 0; padding: 12px 14px 11px 19px; border-radius: 12px;
+  background: var(--rig-well); box-shadow: inset 0 2px 6px -1px rgba(0, 0, 0, .2), inset 0 0 0 1px var(--hairline);
+  font: 650 22px/1.2 ui-monospace, "Cascadia Code", Consolas, monospace; letter-spacing: 5px; color: var(--type-ink);
+}
+/* 深色下槽和卡片底色接近：压深一点，再描一圈看得见的细边 */
+html[data-theme="dark"] .client-code { background: rgba(0, 0, 0, .46); box-shadow: inset 0 2px 6px -1px rgba(0, 0, 0, .5), inset 0 0 0 1px rgba(255, 255, 255, .17); }
+/* 核对验证码是安全提示，不能淡：正文次级色，13px */
+.client-code-note { margin: 9px 0 0; font-size: 13px; line-height: 1.6; color: var(--ink-2); }
+.note-line.is-strong { font-size: 13px; color: var(--ink-2); }
+/* 已确认：和确认卡差不多高，标志和页脚都在，不缩成一小块 */
+.done-slot { min-height: 150px; display: grid; place-items: center; }
+.done-slot .ok-badge { margin: 0; width: 56px; height: 56px; }
+.client-alt { margin-top: 14px; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 2px; font-size: 13px; color: var(--ink-3); }
+.client-alt button { padding: 5px 10px; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.client-alt button:hover { color: var(--ink); }
+.client-msg { margin: 16px 0 0; font-size: 14px; font-weight: 500; line-height: 1.6; color: var(--danger); }
+.client-msg:empty { display: none; }
+@media (max-width: 380px) { .typecase { grid-template-columns: repeat(12, 19px); gap: 4px 3px; } .typecase i { width: 19px; height: 20px; font-size: 10.5px; } .type { width: 52px; height: 52px; } .type b { font-size: 25px; } .press-bed { gap: 8px; } }
+/* 复制按钮旁的小舞台：10 秒一轮，演一遍装的过程。全是装饰，读屏跳过；减少动效时停在一张静态画面。 */
+.inst-grid { display: flex; align-items: stretch; gap: 22px; flex-wrap: wrap; }
+.inst-copy { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; }
+.inst-copy .btn-xl { width: 100%; justify-content: center; border-radius: 16px 16px 6px 6px; box-shadow: none; }
+.inst-copy .prompt-fold { flex: 1; display: flex; flex-direction: column; margin-top: 4px; }
+.inst-copy .prompt-card { margin: 0; border-radius: 6px 6px 16px 16px; flex: 1; }
+.inst-copy .prompt-fold.is-folded .prompt-card { max-height: 7.4em; }
+.inst-demo { flex: 0 1 340px; min-width: 260px; display: flex; flex-direction: column; gap: 12px; }
+.inst-demo .inst-steps { --step-on-ink: #fff; justify-content: space-between; gap: 6px 8px; font-size: 12.5px; flex-wrap: nowrap; }
+html[data-theme="dark"] .inst-demo .inst-steps { --step-on-ink: #09090b; }
+.inst-steps li { animation: step-word-1 10s var(--ease) infinite; }
+.inst-steps li b { animation: step-dot-1 10s var(--ease) infinite; }
+.inst-steps li:nth-child(2) { animation-name: step-word-2; }
+.inst-steps li:nth-child(2) b { animation-name: step-dot-2; }
+.inst-steps li:nth-child(3) { animation-name: step-word-3; }
+.inst-steps li:nth-child(3) b { animation-name: step-dot-3; }
+@keyframes step-dot-1 { 0%, 2% { background: var(--surface); color: inherit; } 6%, 94% { background: var(--teal); color: var(--step-on-ink); box-shadow: none; } 100% { background: var(--surface); color: inherit; } }
+@keyframes step-dot-2 { 0%, 16% { background: var(--surface); color: inherit; } 22%, 94% { background: var(--teal); color: var(--step-on-ink); box-shadow: none; } 100% { background: var(--surface); color: inherit; } }
+@keyframes step-dot-3 { 0%, 66% { background: var(--surface); color: inherit; } 72%, 94% { background: var(--teal); color: var(--step-on-ink); box-shadow: none; } 100% { background: var(--surface); color: inherit; } }
+@keyframes step-word-1 { 0%, 2% { color: var(--ink-2); } 6%, 94% { color: var(--ink); } 100% { color: var(--ink-2); } }
+@keyframes step-word-2 { 0%, 16% { color: var(--ink-2); } 22%, 94% { color: var(--ink); } 100% { color: var(--ink-2); } }
+@keyframes step-word-3 { 0%, 66% { color: var(--ink-2); } 72%, 94% { color: var(--ink); } 100% { color: var(--ink-2); } }
+
+.mini {
+  flex: none;
+  height: 186px;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  overflow: hidden;
+  position: relative;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--ink-2);
+  -webkit-user-select: none; user-select: none;
+  animation: mi-win 10s var(--ease) infinite;
+}
+.mini-bar { height: 26px; display: flex; align-items: center; gap: 5px; padding: 0 10px; border-bottom: 1px solid var(--hairline); font-weight: 600; color: var(--ink-2); }
+.mini-bar i { width: 7px; height: 7px; border-radius: 50%; background: var(--hairline-strong); }
+.mini-bar span { margin-left: 5px; }
+.mini-body { position: absolute; left: 0; right: 0; top: 27px; bottom: 34px; overflow: hidden; }
+.mini-stream { position: absolute; left: 10px; right: 10px; bottom: 6px; display: flex; flex-direction: column; gap: 5px; animation: mi-scroll 10s var(--ease) infinite; }
+.mi-user { align-self: flex-end; max-width: 78%; padding: 4px 9px; border-radius: 10px 10px 3px 10px; background: var(--cta-bg, var(--ink)); color: var(--cta-fg, var(--stage)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; animation: mi-user 10s var(--ease) infinite; }
+.mi-log { display: flex; align-items: center; gap: 6px; animation: mi-log-1 10s var(--ease) infinite; }
+.mi-log + .mi-log { animation-name: mi-log-2; }
+.mi-log + .mi-log + .mi-log { animation-name: mi-log-3; }
+.mi-log svg, .mi-ok svg { flex: none; color: var(--teal); }
+.mi-link { align-self: flex-start; padding: 4px 9px; border-radius: 10px 10px 10px 3px; background: var(--teal-soft); box-shadow: inset 0 0 0 1px var(--teal-line); color: var(--teal); font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; transform-origin: left bottom; animation: mi-link 10s var(--ease) infinite; }
+.mini-input { position: absolute; left: 8px; right: 8px; bottom: 7px; height: 24px; border-radius: 12px; background: var(--stage); box-shadow: inset 0 0 0 1px var(--hairline-strong); display: flex; align-items: center; padding: 0 4px 0 10px; }
+.mi-typed { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); animation: mi-typed 10s var(--ease) infinite; }
+.mi-send { width: 18px; height: 18px; border-radius: 50%; background: var(--ink); color: var(--stage); display: grid; place-items: center; animation: mi-send 10s var(--ease) infinite; }
+.mi-dots { position: absolute; left: 12px; bottom: 8px; display: flex; gap: 4px; opacity: 0; animation: mi-dots 10s var(--ease) infinite; }
+.mi-dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--ink-2); animation: mi-dot .9s ease-in-out infinite; }
+.mi-dots i:nth-child(2) { animation-delay: .15s; }
+.mi-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes mi-dots { 0%, 24% { opacity: 0; } 26%, 29% { opacity: 1; } 31%, 100% { opacity: 0; } }
+@keyframes mi-dot { 0%, 100% { transform: none; opacity: .45; } 50% { transform: translateY(-3px); opacity: 1; } }
+.mi-prog { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--teal); transform-origin: left; opacity: .7; animation: mi-prog 10s linear infinite; }
+@keyframes mi-prog { 0% { transform: scaleX(0); } 90% { transform: scaleX(1); opacity: .7; } 100% { transform: scaleX(1); opacity: 0; } }
+.mi-chip { position: absolute; left: 10px; bottom: 9px; padding: 2px 8px; border-radius: 999px; background: var(--teal); color: var(--step-on-ink, #fff); font-weight: 600; font-size: 10.5px; opacity: 0; animation: mi-chip 10s var(--ease) infinite; }
+html[data-theme="dark"] .mi-chip { color: #09090b; }
+.mi-scan { position: absolute; inset: 27px 0 0 0; background: var(--surface); background: color-mix(in srgb, var(--surface) 88%, transparent); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); display: grid; place-items: center; opacity: 0; animation: mi-scan 10s var(--ease) infinite; }
+.mi-card { width: 132px; padding: 10px 10px 9px; border-radius: 12px; background: var(--stage); box-shadow: 0 0 0 1px var(--hairline-strong), 0 10px 26px -12px rgba(0, 0, 0, .28); display: grid; justify-items: center; gap: 6px; animation: mi-card 10s var(--ease) infinite; }
+.mi-qr { width: 46px; height: 46px; position: relative; color: var(--ink); overflow: hidden; border-radius: 4px; animation: mi-qr 10s var(--ease) infinite; }
+.mi-qr::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--teal); box-shadow: 0 0 8px 2px var(--teal-glow); animation: mi-beam 10s linear infinite; }
+.mi-ok { position: absolute; top: 10px; width: 46px; height: 46px; border-radius: 50%; background: var(--teal); display: grid; place-items: center; opacity: 0; animation: mi-ok 10s var(--ease) infinite; }
+.mi-ok svg { color: var(--step-on-ink, #fff); }
+html[data-theme="dark"] .mi-ok svg { color: #09090b; }
+.mi-card { position: relative; }
+.mi-cap { font-weight: 600; color: var(--ink); height: 16px; position: relative; width: 100%; text-align: center; }
+.mi-cap span { position: absolute; inset: 0; }
+.mi-cap .a { animation: mi-cap-a 10s var(--ease) infinite; }
+.mi-cap .b { opacity: 0; color: var(--teal); animation: mi-cap-b 10s var(--ease) infinite; }
+
+@keyframes mi-win { 0% { opacity: .0; transform: translateY(6px) scale(.985); } 5%, 95% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-4px) scale(.99); } }
+@keyframes mi-chip { 0%, 3% { opacity: 0; transform: translate(-46px, -70px) scale(.9); } 7% { opacity: 1; transform: translate(-20px, -40px) scale(1); } 12% { opacity: 1; transform: none; } 15%, 100% { opacity: 0; transform: none; } }
+@keyframes mi-typed { 0%, 12% { opacity: 0; } 15%, 19% { opacity: 1; } 22%, 100% { opacity: 0; } }
+@keyframes mi-send { 0%, 17% { transform: none; background: var(--ink); } 19.5% { transform: scale(.82); background: var(--teal); } 23%, 100% { transform: none; background: var(--ink); } }
+@keyframes mi-scroll { 0%, 29% { transform: translateY(82px); } 32%, 34% { transform: translateY(61px); } 38%, 42% { transform: translateY(40px); } 46%, 52% { transform: translateY(19px); } 58%, 100% { transform: none; } }
+@keyframes mi-user { 0%, 20% { opacity: 0; transform: translateY(14px) scale(.96); } 24%, 100% { opacity: 1; transform: none; } }
+@keyframes mi-log-1 { 0%, 28% { opacity: 0; transform: translateY(6px); } 32%, 100% { opacity: 1; transform: none; } }
+@keyframes mi-log-2 { 0%, 36% { opacity: 0; transform: translateY(6px); } 40%, 100% { opacity: 1; transform: none; } }
+@keyframes mi-log-3 { 0%, 44% { opacity: 0; transform: translateY(6px); } 48%, 100% { opacity: 1; transform: none; } }
+@keyframes mi-link { 0%, 55% { opacity: 0; transform: scale(.8); } 59% { opacity: 1; transform: scale(1.05); } 62%, 100% { opacity: 1; transform: none; } }
+@keyframes mi-scan { 0%, 67% { opacity: 0; } 71%, 100% { opacity: 1; } }
+@keyframes mi-card { 0%, 67% { transform: translateY(10px) scale(.94); } 72%, 100% { transform: none; } }
+@keyframes mi-beam { 0%, 71% { transform: translateY(0); opacity: 0; } 73% { opacity: 1; } 81% { transform: translateY(44px); opacity: 1; } 83%, 100% { transform: translateY(44px); opacity: 0; } }
+@keyframes mi-qr { 0%, 82% { opacity: 1; transform: none; } 85%, 100% { opacity: 0; transform: scale(.7); } }
+@keyframes mi-ok { 0%, 83% { opacity: 0; transform: scale(.5); } 87% { opacity: 1; transform: scale(1.1); } 90%, 100% { opacity: 1; transform: none; } }
+@keyframes mi-cap-a { 0%, 83% { opacity: 1; } 86%, 100% { opacity: 0; } }
+@keyframes mi-cap-b { 0%, 84% { opacity: 0; } 88%, 100% { opacity: 1; } }
+
+/* 减少动效（很多人是为了省电把系统动画关了）：照样一轮轮演，但只淡入淡出，不位移、不缩放、不扫描。 */
+@keyframes mi-win-f { 0% { opacity: 0; } 5%, 95% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes mi-chip-f { 0%, 5% { opacity: 0; } 8%, 12% { opacity: 1; } 15%, 100% { opacity: 0; } }
+@keyframes mi-send-f { 0%, 17% { background: var(--ink); } 19.5% { background: var(--teal); } 23%, 100% { background: var(--ink); } }
+@keyframes mi-user-f { 0%, 20% { opacity: 0; } 24%, 100% { opacity: 1; } }
+@keyframes mi-log-1f { 0%, 31% { opacity: 0; } 34%, 100% { opacity: 1; } }
+@keyframes mi-log-2f { 0%, 38% { opacity: 0; } 41%, 100% { opacity: 1; } }
+@keyframes mi-log-3f { 0%, 45% { opacity: 0; } 48%, 100% { opacity: 1; } }
+@keyframes mi-link-f { 0%, 55% { opacity: 0; } 60%, 100% { opacity: 1; } }
+@keyframes mi-qr-f { 0%, 82% { opacity: 1; } 85%, 100% { opacity: 0; } }
+@keyframes mi-ok-f { 0%, 83% { opacity: 0; } 88%, 100% { opacity: 1; } }
+html.rm .mini { animation-name: mi-win-f; }
+html.rm .mini-stream { animation: none; }
+html.rm .mi-chip { animation-name: mi-chip-f; }
+html.rm .mi-send { animation-name: mi-send-f; }
+html.rm .mi-user { animation-name: mi-user-f; }
+html.rm .mi-log { animation-name: mi-log-1f; }
+html.rm .mi-log + .mi-log { animation-name: mi-log-2f; }
+html.rm .mi-log + .mi-log + .mi-log { animation-name: mi-log-3f; }
+html.rm .mi-link { animation-name: mi-link-f; }
+html.rm .mi-card { animation: none; }
+html.rm .mi-qr { animation-name: mi-qr-f; }
+html.rm .mi-qr::after { animation: none; opacity: 0; }
+html.rm .mi-ok { animation-name: mi-ok-f; }
+html.rm .mi-dots i { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .mini { animation-name: mi-win-f; }
+  .mini-stream { animation: none; }
+  .mi-chip { animation-name: mi-chip-f; }
+  .mi-send { animation-name: mi-send-f; }
+  .mi-user { animation-name: mi-user-f; }
+  .mi-log { animation-name: mi-log-1f; }
+  .mi-log + .mi-log { animation-name: mi-log-2f; }
+  .mi-log + .mi-log + .mi-log { animation-name: mi-log-3f; }
+  .mi-link { animation-name: mi-link-f; }
+  .mi-card { animation: none; }
+  .mi-qr { animation-name: mi-qr-f; }
+  .mi-qr::after { animation: none; opacity: 0; }
+  .mi-ok { animation-name: mi-ok-f; }
+  .mi-dots i { animation: none; }
+}
+@media (max-width: 720px) {
+  .inst-demo { flex: 1 1 100%; }
+}
+/* 复制成功：边框亮一下再褪 */
+.prompt-card.is-flash { animation: card-flash 1.3s var(--ease) both; }
+@keyframes card-flash {
+  0% { box-shadow: inset 0 0 0 1.5px var(--teal), 0 0 0 0 var(--teal-glow); }
+  35% { box-shadow: inset 0 0 0 1.5px var(--teal), 0 0 0 7px var(--teal-glow); }
+  100% { box-shadow: inset 0 0 0 1.5px var(--teal-line), 0 0 0 0 transparent; }
+}
+.inst-actions { gap: 16px 24px; padding-top: 4px; }
+/* 主按钮：大一号。载入后光晕扩散一次引人看过来，之后静止；悬停抬起一点，按下收回 */
+.btn-xl {
+  --btn-shadow: 0 1px 2px rgba(0, 0, 0, .14), 0 10px 24px -10px rgba(0, 0, 0, .42);
+  padding: 15px 30px;
+  font-size: 16px;
+  font-weight: 650;
+  gap: 10px;
+  box-shadow: var(--btn-shadow);
+  transition: background-color .28s var(--ease), color .28s var(--ease), box-shadow .28s var(--ease), transform .2s var(--ease);
+}
+.btn-xl .btn-ico, .btn-xl .btn-ico svg { width: 17px; height: 17px; }
+.btn-xl:hover { opacity: 1; transform: translateY(-1px); box-shadow: var(--btn-shadow), 0 0 0 5px var(--teal-glow); }
+.btn-xl:active { transform: scale(.97); box-shadow: var(--btn-shadow); }
+.btn-xl:focus-visible { box-shadow: var(--ring), var(--btn-shadow); }
+.btn-xl.is-hint { animation: halo 1.3s var(--ease) 1 both; }
+@keyframes halo {
+  0% { box-shadow: var(--btn-shadow), 0 0 0 0 var(--teal-line); }
+  100% { box-shadow: var(--btn-shadow), 0 0 0 18px transparent; }
+}
+/* 三步：复制、发给助手、登录确认 */
+.inst-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px 18px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+.inst-steps li { display: inline-flex; align-items: center; gap: 7px; }
+.inst-steps b {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+.next-step-bar { padding: 16px 32px; font-size: 14px; }
+.panel-bypass { max-width: 820px; }
+
+@media (max-width: 600px) {
+  .install-stage { margin-top: 20px; border-radius: 20px; }
+  .inst-top { padding: 16px 18px 13px; }
+  .inst-h { font-size: 17px; }
+  .inst-body { padding: 16px 18px 20px; gap: 14px; }
+  .inst-explain { font-size: 14px; line-height: 1.6; }
+  .prompt-card { padding: 14px 15px; font-size: 13px; line-height: 1.75; }
+  .prompt-card .url { font-size: 12px; }
+  .inst-actions { flex-direction: column; align-items: stretch; }
+  .btn-xl { width: 100%; padding: 14px 18px; }
+  .inst-steps { justify-content: center; font-size: 12.5px; gap: 6px 12px; }
+  .next-step-bar { padding: 12px 18px; font-size: 13px; }
+}
+
+/* 减少动效：强调都换成不动的样式。主按钮常驻一圈淡青，复制成功后边框保持青色到按钮还原 */
+html.rm .btn-xl { box-shadow: var(--btn-shadow), 0 0 0 4px var(--teal-glow); transition: background-color .2s ease, color .2s ease; }
+html.rm .btn-xl:hover, html.rm .btn-xl:active { transform: none; }
+html.rm .btn-xl.is-hint, html.rm .prompt-card.is-flash { animation: none; }
+html.rm .prompt-card { transition: none; }
+
+.ft { padding: 56px 0 24px; }
+.ft-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 26px 0 0; }
+.ft-tab { position: relative; overflow: hidden; text-align: left; border-radius: 16px; padding: 13px 16px 15px; display: grid; gap: 2px; background: transparent; box-shadow: inset 0 0 0 1px var(--hairline-strong); color: var(--ink-3); transition: background-color .2s ease, color .2s ease, box-shadow .2s ease, transform .12s ease; }
+.ft-tab b { font-size: 15px; font-weight: 700; color: var(--ink-2); letter-spacing: -.01em; transition: color .2s ease; }
+.ft-tab span { font-size: 12.5px; line-height: 1.5; }
+.ft-tab:hover { background: var(--hover); }
+.ft-tab.is-active { background: var(--stage); color: var(--ink-2); box-shadow: 0 0 0 1px var(--stage-rim), var(--sheen), var(--stage-shadow); }
+.ft-tab.is-active b { color: var(--ink); }
+/* 倒计时：当前标签底下一条线从左走到右，走完换下一个；停着的时候线也停 */
+.ft-tab i { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--teal); transform: scaleX(0); transform-origin: 0 50%; }
+.ft-tab.is-run i { animation: ftCount 9s linear forwards; }
+.ft-tabs.is-paused .ft-tab i { animation-play-state: paused; }
+@keyframes ftCount { to { transform: scaleX(1); } }
+
+/* 四块叠在同一格里：舞台的高度按最高的那块算，切换时下面的内容不跳 */
+.ft-stage { display: grid; margin-top: 18px; }
+.ft-item { grid-area: 1 / 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr); gap: 44px; align-items: center; align-self: start; padding: 30px 0 8px; visibility: hidden; opacity: 0; pointer-events: none; }
+.ft-item.is-active { visibility: visible; opacity: 1; pointer-events: auto; }
+
+/* 进场：左边的字一行行浮上来，右边的示意图滑进来，图里的东西再按事情发生的先后一件件出现 */
+@keyframes ftUp { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+@keyframes ftSlide { from { opacity: 0; transform: translateX(26px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes ftPop { from { opacity: 0; transform: scale(.82); } to { opacity: 1; transform: none; } }
+@keyframes ftGrow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.ft-item.is-active :is(.ft-kicker, .ft-title, .ft-desc, .ft-how li, .ft-soon) { animation: ftUp .5s cubic-bezier(.2, .7, .2, 1) both; }
+.ft-item.is-active .ft-title { animation-delay: .06s; }
+.ft-item.is-active .ft-desc { animation-delay: .12s; }
+.ft-item.is-active .ft-how li:nth-child(1) { animation-delay: .2s; }
+.ft-item.is-active .ft-how li:nth-child(2) { animation-delay: .28s; }
+.ft-item.is-active .ft-how li:nth-child(3) { animation-delay: .36s; }
+.ft-item.is-active .ft-how li:nth-child(4) { animation-delay: .44s; }
+.ft-item.is-active .ft-soon { animation-delay: .52s; }
+.ft-item.is-active .ft-mock { animation: ftSlide .6s cubic-bezier(.2, .7, .2, 1) .08s both; }
+/* 示意图按流程一步步演：带 .b 的东西先占着位置不显示，脚本走到它那一步才亮（.on）。
+   .sw 是同一个位置上先后出现的几种样子，叠在一格里，换的时候不挤别人 */
+.b { visibility: hidden; opacity: 0; }
+.b.on { visibility: visible; opacity: 1; animation: ftUp .42s cubic-bezier(.2, .7, .2, 1) both; }
+.m-pill.b.on, .m-doc.b.on { animation-name: ftPop; animation-timing-function: cubic-bezier(.3, 1.4, .5, 1); }
+.sw { display: inline-grid; justify-items: start; vertical-align: middle; }
+.sw > * { grid-area: 1 / 1; }
+.m-row .sw, .m-card-h .sw { justify-items: end; }
+/* 流程条：走到哪一步，哪一步亮；走过的打勾色 */
+.ft-flow { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 4px; margin: 0 34px 16px 0; padding: 0 0 14px; border-bottom: 1px solid var(--hairline); counter-reset: flow; }
+.ft-flow li { counter-increment: flow; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-4); transition: color .3s ease; white-space: nowrap; }
+.ft-flow li + li::before { content: ""; width: 10px; height: 1px; background: var(--hairline-strong); margin-right: 2px; }
+.ft-flow li i { width: 17px; height: 17px; border-radius: 50%; display: inline-grid; place-items: center; font-style: normal; font-size: 10.5px; font-weight: 700; background: var(--surface-hover); color: var(--ink-3); transition: background-color .3s ease, color .3s ease, transform .3s cubic-bezier(.3, 1.4, .5, 1); }
+.ft-flow li i::before { content: counter(flow); }
+.ft-flow li.is-done { color: var(--ink-3); }
+.ft-flow li.is-done i { background: var(--teal-soft); color: var(--teal); }
+.ft-flow li.is-now { color: var(--ink); font-weight: 600; }
+.ft-flow li.is-now i { background: var(--teal); color: #fff; transform: scale(1.12); }
+html[data-theme="dark"] .ft-flow li.is-now i { color: #09090b; }
+.m-chat { display: grid; gap: 8px; }
+.m-chat + .m-chat, .m-shelf + .m-chat, .m-chat + .m-shelf, .m-card + .m-recv, .m-recv + .m-chat, .m-row + .m-chat { margin-top: 12px; }
+.m-who { font-size: 11.5px; color: var(--ink-3); justify-self: end; margin-bottom: -3px; }
+.m-shelf { background: var(--elevated); border-radius: 14px; padding: 12px 14px; box-shadow: inset 0 0 0 1px var(--hairline); display: grid; gap: 6px; }
+.m-shelf-h { margin: 0 0 2px; font-size: 13px; font-weight: 700; }
+.m-shelf-h small { font-weight: 400; color: var(--ink-3); margin-left: 8px; font-size: 11.5px; }
+.m-doc { font-size: 12.5px; color: var(--ink-2); padding: 5px 10px; border-radius: 8px; background: var(--stage); box-shadow: inset 0 0 0 1px var(--hairline); display: flex; justify-content: space-between; gap: 10px; }
+.m-doc.is-new { color: var(--ink); box-shadow: inset 0 0 0 1px var(--teal); }
+.m-doc em { font-style: normal; font-size: 11px; color: var(--teal); }
+.m-card { margin-top: 12px; background: var(--elevated); border-radius: 14px; padding: 12px 14px; box-shadow: inset 0 0 0 1px var(--hairline); }
+.m-card-h { margin: 0 0 6px; font-size: 12px; color: var(--ink-3); display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.m-card-t { margin: 0; font-size: 13.5px; }
+.m-row p span { margin: 0; }
+.m-event { margin: 12px 0 0; font-size: 12px; line-height: 1.8; color: var(--ink-3); text-align: center; }
+.m-line .sw { color: var(--ink-3); margin-left: 8px; }
+.m-line .sw .ok { color: var(--emerald); }
+.m-line .sw > * { margin-left: 0; }
+.m-bar i.s1 { grid-column: 1; } .m-bar i.s2 { grid-column: 2; } .m-bar i.g { background: var(--emerald); }
+.m-bar i.b.on { animation: ftGrow .5s ease-out both; }
+/* 减少动效：不位移、不倒计时条，只淡入 */
+html.rm .ft-item.is-active *, html.rm .ft-item.is-active .ft-mock { animation: none; }
+html.rm .b { transition: opacity .3s ease; }
+html.rm .ft-flow li i { transition: none; transform: none; }
+html.rm .ft-item { transition: opacity .3s ease; }
+html.rm .ft-tab i { display: none; }
+.ft-kicker { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; color: var(--teal); background: var(--teal-soft); border-radius: 999px; padding: 3px 11px; }
+.ft-title { font-size: clamp(21px, 2.6vw, 27px); line-height: 1.32; letter-spacing: -.022em; font-weight: 700; margin: 14px 0 8px; }
+.ft-desc { color: var(--ink-2); margin: 0 0 20px; font-size: 15px; }
+.ft-how { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.ft-how li { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 12px; align-items: baseline; font-size: 14px; color: var(--ink); }
+.ft-how b { font-weight: 600; font-size: 12.5px; color: var(--ink-3); white-space: nowrap; }
+.ft-how q { quotes: "「" "」"; color: var(--ink); background: var(--surface); border-radius: 8px; padding: 2px 8px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.ft-soon { margin: 16px 0 0; font-size: 12.5px; color: var(--ink-3); }
+.ft-soon b { color: var(--amber); background: var(--amber-soft); font-weight: 600; font-size: 11.5px; border-radius: 999px; padding: 2px 9px; margin-right: 8px; }
+
+/* —— 右侧示意图：照面板的样子画的，不是截图 —— */
+.ft-mock { background: var(--stage); border-radius: 22px; box-shadow: 0 0 0 1px var(--stage-rim), var(--sheen), var(--stage-shadow); padding: 20px; position: relative; min-width: 0; }
+.ft-mock-tag { position: absolute; top: 14px; right: 16px; font-size: 11px; color: var(--ink-4); }
+.ft-mock-h { font-size: 12px; color: var(--ink-3); margin: 0 0 12px; font-weight: 600; }
+.m-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--surface); color: var(--ink-2); white-space: nowrap; }
+.m-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-4); }
+.m-pill.is-on { color: var(--teal); background: var(--teal-soft); } .m-pill.is-on i { background: var(--teal); }
+.m-pill.is-done { color: var(--emerald); background: var(--emerald-soft); } .m-pill.is-done i { background: var(--emerald); }
+.m-pill.is-wait { color: var(--amber); background: var(--amber-soft); } .m-pill.is-wait i { background: var(--amber); }
+
+/* 1 三层空间 */
+.m-layers { display: grid; gap: 10px; }
+.m-layer { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 12px; align-items: center; background: var(--elevated); border-radius: 14px; padding: 13px 14px; box-shadow: inset 0 0 0 1px var(--hairline); }
+.m-layer strong { font-size: 14px; }
+.m-layer span { font-size: 13px; color: var(--ink-2); }
+.m-layer em { font-style: normal; display: block; font-size: 12px; color: var(--ink-3); margin-top: 2px; }
+.m-ask { margin-top: 14px; display: grid; gap: 8px; }
+.m-bubble { font-size: 13.5px; padding: 9px 13px; border-radius: 16px; max-width: 92%; }
+.m-bubble.me { justify-self: end; background: var(--surface); }
+.m-bubble.ai { justify-self: start; box-shadow: inset 0 0 0 1px var(--hairline-strong); }
+.m-src { font-size: 12px; color: var(--ink-3); display: block; margin-top: 4px; }
+
+/* 2 消息 */
+.m-msg { display: grid; gap: 14px; }
+.m-msg-stack { display: grid; gap: 6px; }
+.m-status { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; font-size: 12px; color: var(--ink-4); }
+.m-recv-copy { font-size: 13.5px; }
+.m-recv { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; }
+.m-avatar { width: 30px; height: 30px; border-radius: 50%; background: var(--teal-soft); color: var(--teal); font-size: 13px; font-weight: 600; display: grid; place-items: center; }
+.m-name { font-size: 13px; font-weight: 600; }
+.m-name small { font-weight: 400; color: var(--ink-3); margin-left: 6px; }
+.m-file { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; padding: 7px 12px; border-radius: 10px; background: var(--surface); margin-top: 6px; }
+.m-acts { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; font-size: 12.5px; color: var(--ink-3); }
+.m-acts span.hot { color: var(--ink); font-weight: 600; }
+
+/* 3 任务 */
+.m-task-title { font-size: 15px; font-weight: 700; margin: 0 0 12px; }
+.m-bar { height: 4px; border-radius: 4px; background: var(--surface-hover); overflow: hidden; display: grid; grid-template-columns: repeat(3, 1fr); margin-bottom: 4px; }
+.m-bar i { display: block; height: 100%; grid-row: 1; background: var(--teal); transform-origin: 0 50%; }
+.m-sum { font-size: 12.5px; color: var(--ink-2); font-weight: 600; margin: 8px 0 6px; }
+.m-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--hairline); }
+.m-row p { margin: 0; font-size: 13px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-row p b { color: var(--ink); font-weight: 600; margin-right: 8px; }
+
+/* 4 群目标 */
+.m-goal-h { font-size: 14px; font-weight: 700; margin: 0 0 2px; }
+.m-goal-sub { font-size: 12.5px; color: var(--ink-3); margin: 0 0 12px; }
+.m-seats { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding-bottom: 14px; border-bottom: 1px solid var(--hairline); }
+.m-seats > span:first-child { font-size: 12px; color: var(--ink-3); margin-right: 2px; }
+.m-pill b { font-weight: 600; color: var(--ink); }
+.m-lines { display: grid; gap: 10px; margin-top: 14px; }
+.m-line { display: grid; grid-template-columns: 10px minmax(0, 1fr); gap: 10px; align-items: baseline; font-size: 13px; }
+.m-line i { width: 7px; height: 7px; border-radius: 50%; background: var(--teal); transform: translateY(-1px); }
+.m-line.idle i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink-4); }
+.m-line b { font-weight: 600; } .m-line span { color: var(--ink-3); margin-left: 8px; }
+.m-line.idle b { font-weight: 500; color: var(--ink-2); }
+
+/* ========== 安装区上面的小标题（新增） ========== */
+.sec-head { text-align: center; padding: 8px 0 0; }
+.sec-head h2 { font-size: clamp(21px, 2.6vw, 27px); letter-spacing: -.022em; margin: 0; }
+.sec-head p { color: var(--ink-2); margin: 8px 0 0; }
+
+@media (max-width: 880px) {
+  .ft-item { grid-template-columns: minmax(0, 1fr); gap: 22px; padding: 24px 0 8px; align-items: start; align-content: start; }
+  .ft-tab span { display: none; }
+  .ft-tab { text-align: center; padding: 10px 6px 12px; border-radius: 13px; }
+  .ft-tab b { font-size: 14px; }
+  .ft-tabs { gap: 6px; }
+}
+@media (max-width: 600px) {
+  .ft { padding-top: 36px; }
+  .ft-mock { padding: 16px; border-radius: 18px; }
+  .ft-how li { grid-template-columns: 70px minmax(0, 1fr); gap: 10px; }
+  .ft-flow { margin-right: 30px; }
+  .ft-flow li + li::before { width: 8px; }
+}
+
+/* 四个标签以外的三件：AI 代办、插件、桌面客户端，各一句话 */
+.ft-more { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 30px; }
+.ft-more-item { padding: 16px 18px; border-radius: 18px; background: var(--stage); box-shadow: 0 0 0 1px var(--stage-rim), var(--sheen); }
+.ft-more-item h3 { margin: 0; font-size: 14.5px; font-weight: 650; line-height: 1.5; }
+.ft-more-item p { margin: 4px 0 0; font-size: 13.3px; line-height: 1.66; color: var(--ink-2); }
+.ft-more-item:nth-child(2) { transition-delay: 70ms; }
+.ft-more-item:nth-child(3) { transition-delay: 140ms; }
+@media (max-width: 880px) {
+  .ft-more { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .ft-more-item:nth-child(n) { transition-delay: 0ms; }
+}
+
+/* 语言切换：中 / EN，当前语言那一半是实心的 */
+.lang-switch { display: inline-flex; align-items: center; gap: 2px; height: 34px; padding: 3px; border-radius: 999px; border: 1px solid var(--hairline-strong); background: var(--stage); }
+.lang-switch button { height: 26px; min-width: 34px; padding: 0 9px; border-radius: 999px; font-size: 12.5px; font-weight: 600; color: var(--ink-3); }
+.lang-switch button:hover { color: var(--ink); background: var(--hover); }
+.lang-switch button[aria-pressed="true"] { background: var(--cta-bg); color: var(--cta-fg); }
+.lang-switch button[aria-pressed="true"]:hover { opacity: .88; }
+
+/* 英文比中文长：功能说明左边那一列放宽、可以折行，流程条的字也可以折行；引语用英文的引号 */
+html[lang="en"] .ft-how li { grid-template-columns: 116px minmax(0, 1fr); }
+html[lang="en"] .ft-how b { white-space: normal; }
+html[lang="en"] .ft-how q { quotes: "\201C" "\201D"; }
+html[lang="en"] .ft-flow li { white-space: normal; }
+@media (max-width: 600px) {
+  html[lang="en"] .ft-how li { grid-template-columns: 92px minmax(0, 1fr); }
+  .nav-actions { gap: 6px; }
+}
+</style>
+</head>
+<body>
+
+<!-- 桌面客户端的入口（/client）：只有这一张，登录完直接进面板。平时不显示。 -->
+<section class="client-gate" id="clientGate" hidden>
+  <div class="client-card">
+    <!-- 活字：四枚字模，先是反着的字（字模），压一下，翻成正字上墨；三句话轮着排。字模是装饰画，两种语言都是这几个字，读屏只读那句说明 -->
+    <div class="rig">
+    <div class="typecase" aria-hidden="true">
+        <i>知</i><i class="pick p1 k0">消</i><i>项</i><i>记</i><i class="pick p2 k0">一</i><i>沉</i><i>源</i><i class="pick p3 k0">随</i><i>文</i><i>协</i><i class="pick p3 k1">时</i><i>启</i>
+        <i class="pick p1 k1">息</i><i>上</i><i class="pick p2 k1">键</i><i class="pick p1 k2">即</i><i>忆</i><i class="pick p1 k3">达</i><i>目</i><i class="pick p2 k2">交</i><i>自</i><i>淀</i><i class="pick p2 k3">办</i><i>下</i>
+        <i class="pick p3 k2">待</i><i>档</i><i>群</i><i>案</i><i class="pick p3 k3">命</i><i>稿</i><i>人</i><i>助</i><i>手</i><i>问</i><i>答</i><i>库</i>
+    </div>
+    <div class="press" role="img" aria-label="" data-i18n-aria-label="home.client.pressLabel">
+      <i class="press-roller" aria-hidden="true"></i>
+      <div class="press-bed" aria-hidden="true">
+        <span class="type"><b>消</b><b>一</b><b>随</b></span>
+        <span class="type"><b>息</b><b>键</b><b>时</b></span>
+        <span class="type"><b>即</b><b>交</b><b>待</b></span>
+        <span class="type"><b>达</b><b>办</b><b>命</b></span>
+      </div>
+    </div>
+    </div>
+    <div class="client-lower">
+      <h1 class="client-title" id="clientTitle" data-i18n="home.client.welcome"></h1>
+      <button type="button" class="btn-primary btn-xl client-go js-login" id="clientGo" data-i18n="home.client.signIn"></button>
+      <p class="client-msg" id="clientMsg" role="alert"></p>
+    </div>
+  </div>
+</section>
+
+<header class="topbar">
+  <div class="wrap topbar-inner">
+    <a class="brand-link" href="#top" id="brandLink">
+      <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><defs><linearGradient id="zytb" x1=".14" y1="0" x2=".86" y2="1"><stop stop-color="#17C3B2"/><stop offset=".52" stop-color="#0D9488"/><stop offset="1" stop-color="#0F766E"/></linearGradient><linearGradient id="zytp" x1=".22" y1="0" x2=".72" y2="1"><stop stop-color="#262E36"/><stop offset=".42" stop-color="#12161B"/><stop offset=".84" stop-color="#07090C"/></linearGradient></defs><rect width="32" height="32" rx="7.2" fill="url(#zytb)"/><g transform="rotate(-7 16 17.25)"><rect x="3" y="10.25" width="26" height="14" rx="7" fill="url(#zytp)"/><rect x="13.3" y="13.85" width="3.4" height="6.8" rx="1.7" fill="#fff"/><rect x="19" y="14.2" width="3" height="6.1" rx="1.5" fill="#fff"/></g><circle cx="25.6" cy="6.6" r="2.1" fill="#fff"/></svg>
+      <span><span data-i18n="common.brand.name"></span> <span class="brand-sub" data-i18n="common.brand.alt"></span></span>
+    </a>
+    <div class="nav-actions">
+      <!-- 语言：中 / EN。两个按钮上的字是各自语言的名字，不跟着翻 -->
+      <div class="lang-switch" id="langSwitch" role="group" aria-label="" data-i18n-aria-label="common.lang.switch">
+        <button type="button" data-lang="zh-CN" lang="zh-CN" title="" data-i18n-title="common.lang.zh-CN" aria-pressed="false">中</button>
+        <button type="button" data-lang="en" lang="en" title="" data-i18n-title="common.lang.en" aria-pressed="false">EN</button>
+      </div>
+      <button type="button" class="theme-btn" id="themeToggle" title="" aria-label="" data-i18n-title="home.nav.themeTitle" data-i18n-aria-label="home.nav.themeLabel">
+        <svg class="ico-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        <svg class="ico-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </button>
+      <button type="button" class="btn-ghost btn-sm js-login" id="topLogin" data-i18n="home.nav.openPanel"></button>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+  <!-- 首屏：只让人做一件事（让助手自己装），同时给想先看消息的人和老用户留一个进面板的入口 -->
+  <section class="hero">
+    <div class="wrap">
+      <h1 class="enter" id="heroTitle" data-i18n="home.hero.title"></h1>
+      <p class="hero-lead enter enter-2" id="heroLead" data-i18n="home.hero.lead"></p>
+    </div>
+  </section>
+
+  <section class="install-sec">
+    <div class="wrap">
+      <div class="install-stage enter enter-3" id="install">
+        <div class="inst-top">
+          <div class="inst-top-title">
+            <h2 class="inst-h" data-i18n="home.install.title"></h2>
+          </div>
+          <div class="clients-inline" aria-label="" data-i18n-aria-label="home.install.clientsLabel">
+            <span><i></i>Claude Code</span>
+            <span><i></i>Codex</span>
+            <span><i></i>Antigravity</span>
+            <span><i></i>DeepSeek Harness</span>
+            <span><i></i>WorkBuddy</span>
+          </div>
+        </div>
+
+        <div class="inst-body">
+          <div class="mobile-tip">
+            <span class="tip-txt" data-i18n="home.install.mobileTip"></span>
+            <button type="button" class="tip-btn js-login" data-i18n="home.install.mobileGo"></button>
+          </div>
+
+          <p class="inst-explain" data-i18n="home.install.explain"></p>
+
+          <div class="inst-grid">
+            <div class="inst-copy">
+              <button type="button" class="btn-primary btn-xl" id="copyPrompt">
+              <span class="btn-ico" aria-hidden="true">
+                <svg class="ico-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <svg class="ico-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg>
+              </span>
+              <span id="copyPromptLabel" data-i18n="home.install.copy"></span>
+            </button>
+              <!-- 这段话由脚本按当前域名和语言填好；复制出去的和这里显示的一字不差 -->
+              <div class="prompt-fold is-folded" id="promptFold">
+            <div class="prompt-card" id="installPrompt"></div>
+            <button type="button" class="fold-btn" id="promptFoldBtn" aria-expanded="false" aria-controls="installPrompt">
+              <span id="promptFoldLabel" data-i18n="home.install.unfold"></span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            </div>
+            </div>
+            <div class="inst-demo">
+              <!-- 小舞台：演一遍装的过程，纯装饰 -->
+              <div class="mini" aria-hidden="true">
+              <div class="mini-bar"><i></i><i></i><i></i><span data-i18n="home.install.demo.agent"></span></div>
+              <div class="mini-body">
+                <div class="mini-stream">
+                  <span class="mi-user" data-i18n="home.install.demo.ask"></span>
+                  <span class="mi-log"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg><span data-i18n="home.install.demo.check"></span></span>
+                  <span class="mi-log"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg><span data-i18n="home.install.demo.download"></span></span>
+                  <span class="mi-log"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg><span data-i18n="home.install.demo.selfTest"></span></span>
+                  <span class="mi-link" data-i18n="home.install.demo.signIn"></span>
+                </div>
+                <span class="mi-dots"><i></i><i></i><i></i></span>
+              </div>
+              <div class="mini-input">
+                <span class="mi-typed" data-i18n="home.install.demo.ask"></span>
+                <span class="mi-send"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span>
+              </div>
+              <span class="mi-chip" data-i18n="home.install.demo.copied"></span>
+              <span class="mi-prog"></span>
+              <div class="mi-scan">
+                <div class="mi-card">
+                  <svg class="mi-qr" viewBox="0 0 23 23" fill="currentColor"><path d="M0 0h7v7H0zM2 2v3h3V2zM16 0h7v7h-7zM18 2v3h3V2zM0 16h7v7H0zM2 18v3h3v-3z" fill-rule="evenodd"/><path d="M9 0h2v2H9zM12 2h2v3h-2zM9 5h2v2H9zM9 9h3v2H9zM0 9h2v2H0zM4 9h3v2H4zM13 9h2v4h-2zM17 9h2v2h-2zM21 9h2v3h-2zM9 13h2v3H9zM16 13h3v2h-3zM12 16h2v2h-2zM16 17h2v2h-2zM20 15h3v2h-3zM9 19h2v4H9zM13 20h3v3h-3zM19 20h4v3h-4z"/></svg>
+                  <span class="mi-ok"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg></span>
+                  <span class="mi-cap"><span class="a" data-i18n="home.install.demo.confirm"></span><span class="b" data-i18n="home.install.demo.connected"></span></span>
+                </div>
+              </div>
+            </div>
+              <ol class="inst-steps" aria-label="" data-i18n-aria-label="home.install.stepsLabel">
+              <li><b>1</b><span data-i18n="home.install.step1"></span></li>
+              <li><b>2</b><span data-i18n="home.install.step2"></span></li>
+              <li><b>3</b><span data-i18n="home.install.step3"></span></li>
+            </ol>
+            </div>
+          </div>
+        </div>
+
+        <div class="next-step-bar" id="nextStepBar" aria-live="polite">
+          <div class="step-track" id="nextStepContent"><span data-i18n="home.install.next.idle"></span></div>
+        </div>
+      </div>
+
+      <!-- 给「点通知看消息的人」和「已经装过的人」留的入口 -->
+      <div class="panel-bypass enter enter-3">
+        <div class="bypass-copy">
+          <strong id="bypassTitle" data-i18n="home.bypass.title"></strong>
+          <span id="bypassText" data-i18n="home.bypass.text"></span>
+        </div>
+        <button type="button" class="bypass-btn js-login">
+          <span id="bypassLink" data-i18n="home.nav.openPanel"></span>
+          <span class="arr" aria-hidden="true">→</span>
+        </button>
+      </div>
+<!--__CLIENT_DOWNLOAD__-->
+    </div>
+
+  </section>
+
+  <section class="ft" id="features">
+    <div class="wrap">
+      <div class="sec-head reveal"><h2 data-i18n="home.features.title"></h2></div>
+      <!-- 四个标签：点了就换；没人碰时每 9 秒自己换下一个，标签底下那条线是倒计时 -->
+      <div class="ft-tabs reveal" id="ftTabs" role="tablist" aria-label="" data-i18n-aria-label="home.features.tabsLabel">
+        <button type="button" class="ft-tab is-active" id="ftTab0" role="tab" aria-selected="true" aria-controls="ft-share"><b data-i18n="home.feature.memory.tab"></b><span data-i18n="home.feature.memory.tabSub"></span><i aria-hidden="true"></i></button>
+        <button type="button" class="ft-tab" id="ftTab1" role="tab" aria-selected="false" aria-controls="ft-message" tabindex="-1"><b data-i18n="home.feature.message.tab"></b><span data-i18n="home.feature.message.tabSub"></span><i aria-hidden="true"></i></button>
+        <button type="button" class="ft-tab" id="ftTab2" role="tab" aria-selected="false" aria-controls="ft-task" tabindex="-1"><b data-i18n="home.feature.task.tab"></b><span data-i18n="home.feature.task.tabSub"></span><i aria-hidden="true"></i></button>
+        <button type="button" class="ft-tab" id="ftTab3" role="tab" aria-selected="false" aria-controls="ft-goal" tabindex="-1"><b data-i18n="home.feature.goal.tab"></b><span data-i18n="home.feature.goal.tabSub"></span><i aria-hidden="true"></i></button>
+      </div>
+      <div class="ft-stage" id="ftStage">
+
+      <!-- 1 团队和项目记忆 -->
+      <article class="ft-item is-active" id="ft-share" role="tabpanel" aria-labelledby="ftTab0">
+        <div class="ft-text">
+          <span class="ft-kicker" data-i18n="home.feature.memory.kicker"></span>
+          <h2 class="ft-title" data-i18n="home.feature.memory.title"></h2>
+          <p class="ft-desc" data-i18n="home.feature.memory.desc"></p>
+          <ul class="ft-how">
+            <li><b data-i18n="home.feature.how.panel"></b><span data-i18n="home.feature.memory.howPanel"></span></li>
+            <li><b data-i18n="home.feature.how.say"></b><span><q data-i18n="home.feature.memory.sayQuote"></q><span data-i18n="home.feature.memory.sayRest"></span></span></li>
+            <li><b data-i18n="home.feature.how.see"></b><span data-i18n="home.feature.memory.see"></span></li>
+          </ul>
+        </div>
+        <div class="ft-mock" aria-hidden="true" data-beats="5">
+          <span class="ft-mock-tag" data-i18n="home.features.mockTag"></span>
+          <ol class="ft-flow"><li data-at="1"><i></i><span data-i18n="home.feature.flow.say"></span></li><li data-at="2"><i></i><span data-i18n="home.feature.memory.flowSaved"></span></li><li data-at="4"><i></i><span data-i18n="home.feature.memory.flowFound"></span></li></ol>
+          <div class="m-chat">
+            <div class="m-bubble me b" data-at="1" data-i18n="home.feature.memory.sayQuote"></div>
+            <div class="m-bubble ai b" data-at="2" data-i18n="home.feature.memory.preview"></div>
+            <div class="m-bubble me b" data-at="3" data-i18n="home.feature.memory.confirm"></div>
+          </div>
+          <div class="m-shelf b" data-at="2">
+            <p class="m-shelf-h"><span data-i18n="home.feature.memory.shelf"></span><small data-i18n="home.feature.memory.shelfNote"></small></p>
+            <div class="m-doc" data-i18n="home.feature.memory.docMeeting"></div>
+            <div class="m-doc" data-i18n="home.feature.memory.docFeedback"></div>
+            <div class="m-doc is-new b" data-at="3"><span data-i18n="home.feature.memory.docFinal"></span><em data-i18n="home.feature.memory.docJustSaved"></em></div>
+          </div>
+          <div class="m-chat">
+            <div class="m-who b" data-at="4" data-i18n="home.feature.memory.who"></div>
+            <div class="m-bubble me b" data-at="4" data-i18n="home.feature.memory.ask"></div>
+            <div class="m-bubble ai b" data-at="5"><span data-i18n="home.feature.memory.answer"></span><span class="m-src" data-i18n="home.feature.memory.source"></span></div>
+          </div>
+        </div>
+      </article>
+
+      <!-- 2 私信和群 -->
+      <article class="ft-item" id="ft-message" role="tabpanel" aria-labelledby="ftTab1">
+        <div class="ft-text">
+          <span class="ft-kicker" data-i18n="home.feature.message.kicker"></span>
+          <h2 class="ft-title" data-i18n="home.feature.message.title"></h2>
+          <p class="ft-desc" data-i18n="home.feature.message.desc"></p>
+          <ul class="ft-how">
+            <li><b data-i18n="home.feature.how.panel"></b><span data-i18n="home.feature.message.howPanel"></span></li>
+            <li><b data-i18n="home.feature.how.say"></b><span><q data-i18n="home.feature.message.sayQuote"></q><span data-i18n="home.feature.message.sayRest"></span></span></li>
+            <li><b data-i18n="home.feature.how.see"></b><span data-i18n="home.feature.message.see"></span></li>
+            <li><b data-i18n="home.feature.how.they"></b><span data-i18n="home.feature.message.they"></span></li>
+          </ul>
+        </div>
+        <div class="ft-mock" aria-hidden="true" data-beats="5">
+          <span class="ft-mock-tag" data-i18n="home.features.mockTag"></span>
+          <ol class="ft-flow"><li data-at="1"><i></i><span data-i18n="home.feature.flow.say"></span></li><li data-at="2"><i></i><span data-i18n="home.feature.message.flowSent"></span></li><li data-at="4"><i></i><span data-i18n="home.feature.message.flowTakeover"></span></li><li data-at="5"><i></i><span data-i18n="home.feature.message.flowBack"></span></li></ol>
+          <div class="m-chat">
+            <div class="m-bubble me b" data-at="1" data-i18n="home.feature.message.sayQuote"></div>
+          </div>
+          <div class="m-card b" data-at="2">
+            <p class="m-card-h"><span data-i18n="home.feature.message.to"></span><span class="sw"><span class="m-pill b" data-at="2" data-until="3"><i></i><span data-i18n="home.feature.status.unread"></span></span><span class="m-pill b" data-at="3" data-until="4"><i></i><span data-i18n="home.feature.status.read"></span></span><span class="m-pill is-on b" data-at="4" data-until="5"><i></i><span data-i18n="home.feature.message.working"></span></span><span class="m-pill is-done b" data-at="5"><i></i><span data-i18n="home.feature.message.done"></span></span></span></p>
+            <p class="m-card-t" data-i18n="home.feature.message.card"></p>
+            <span class="m-file" data-i18n="home.feature.memory.docFinal"></span>
+          </div>
+          <div class="m-recv b" data-at="3">
+            <span class="m-avatar" data-i18n="home.feature.message.avatar"></span>
+            <div>
+              <div class="m-name"><span data-i18n="home.feature.message.recv"></span><small data-i18n="home.feature.message.recvNote"></small></div>
+              <div class="m-acts"><span data-i18n="home.feature.message.reply"></span><span class="hot" data-i18n="home.feature.message.handoff"></span><span data-i18n="home.feature.message.handled"></span><span data-i18n="home.feature.message.skip"></span></div>
+            </div>
+          </div>
+          <div class="m-chat">
+            <div class="m-bubble ai b" data-at="5" data-i18n="home.feature.message.answer"></div>
+          </div>
+        </div>
+      </article>
+
+      <!-- 3 任务 -->
+      <article class="ft-item" id="ft-task" role="tabpanel" aria-labelledby="ftTab2">
+        <div class="ft-text">
+          <span class="ft-kicker" data-i18n="home.feature.task.kicker"></span>
+          <h2 class="ft-title" data-i18n="home.feature.task.title"></h2>
+          <p class="ft-desc" data-i18n="home.feature.task.desc"></p>
+          <ul class="ft-how">
+            <li><b data-i18n="home.feature.how.panel"></b><span data-i18n="home.feature.task.howPanel"></span></li>
+            <li><b data-i18n="home.feature.how.say"></b><span><q data-i18n="home.feature.task.sayQuote"></q><span data-i18n="home.feature.task.sayRest"></span></span></li>
+            <li><b data-i18n="home.feature.how.see"></b><span data-i18n="home.feature.task.see"></span></li>
+            <li><b data-i18n="home.feature.how.theirAi"></b><span data-i18n="home.feature.task.theirAi"></span></li>
+          </ul>
+        </div>
+        <div class="ft-mock" aria-hidden="true" data-beats="4">
+          <span class="ft-mock-tag" data-i18n="home.features.mockTag"></span>
+          <ol class="ft-flow"><li data-at="1"><i></i><span data-i18n="home.feature.task.flowSent"></span></li><li data-at="2"><i></i><span data-i18n="home.feature.task.flowStarted"></span></li><li data-at="3"><i></i><span data-i18n="home.feature.task.flowReported"></span></li><li data-at="4"><i></i><span data-i18n="home.feature.task.flowSummary"></span></li></ol>
+          <p class="m-task-title b" data-at="1" data-i18n="home.feature.task.ask"></p>
+          <div class="m-bar"><i class="s1 b" data-at="2"></i><i class="s1 g b" data-at="3"></i><i class="s2 b" data-at="2"></i></div>
+          <p class="m-sum"><span class="sw"><span class="b" data-at="1" data-until="2" data-i18n="home.feature.task.sumSent"></span><span class="b" data-at="2" data-until="3" data-i18n="home.feature.task.sumWorking"></span><span class="b" data-at="3" data-i18n="home.feature.task.sumDone"></span></span></p>
+          <div class="m-row b" data-at="1"><span class="m-avatar" data-i18n="home.feature.task.avatarA"></span><p><b data-i18n="home.feature.task.nameA"></b><span class="b" data-at="3" data-i18n="home.feature.task.noteA"></span></p><span class="sw"><span class="m-pill b" data-at="1" data-until="2"><i></i><span data-i18n="home.feature.status.unread"></span></span><span class="m-pill is-on b" data-at="2" data-until="3"><i></i><span data-i18n="home.feature.status.working"></span></span><span class="m-pill is-done b" data-at="3"><i></i><span data-i18n="home.feature.status.done"></span></span></span></div>
+          <div class="m-row b" data-at="1"><span class="m-avatar" data-i18n="home.feature.task.avatarB"></span><p><b data-i18n="home.feature.task.nameB"></b><span class="b" data-at="3" data-i18n="home.feature.task.noteB"></span></p><span class="sw"><span class="m-pill b" data-at="1" data-until="2"><i></i><span data-i18n="home.feature.status.unread"></span></span><span class="m-pill is-on b" data-at="2"><i></i><span data-i18n="home.feature.status.working"></span></span></span></div>
+          <div class="m-row b" data-at="1"><span class="m-avatar" data-i18n="home.feature.task.avatarC"></span><p><b data-i18n="home.feature.task.nameC"></b></p><span class="m-pill"><i></i><span data-i18n="home.feature.status.unread"></span></span></div>
+          <div class="m-chat">
+            <div class="m-bubble ai b" data-at="4" data-i18n="home.feature.task.answer"></div>
+          </div>
+        </div>
+      </article>
+
+      <!-- 4 目标和值守 -->
+      <article class="ft-item" id="ft-goal" role="tabpanel" aria-labelledby="ftTab3">
+        <div class="ft-text">
+          <span class="ft-kicker" data-i18n="home.feature.goal.kicker"></span>
+          <h2 class="ft-title" data-i18n="home.feature.goal.title"></h2>
+          <p class="ft-desc" data-i18n="home.feature.goal.desc"></p>
+          <ul class="ft-how">
+            <li><b data-i18n="home.feature.how.say"></b><span><q data-i18n="home.feature.goal.sayQuote"></q><span data-i18n="home.feature.goal.sayRest"></span></span></li>
+            <li><b data-i18n="home.feature.how.invited"></b><span><span data-i18n="home.feature.goal.invitedSay"></span><q data-i18n="home.feature.goal.invitedAsk"></q><span data-i18n="home.feature.goal.invitedOr"></span><q data-i18n="home.feature.goal.invitedGo"></q><span data-i18n="home.feature.goal.invitedEnd"></span></span></li>
+            <li><b data-i18n="home.feature.how.see"></b><span data-i18n="home.feature.goal.see"></span></li>
+            <li><b data-i18n="home.feature.how.never"></b><span data-i18n="home.feature.goal.never"></span></li>
+          </ul>
+          <p class="ft-soon"><b data-i18n="home.feature.goal.dutyBadge"></b><span data-i18n="home.feature.goal.duty"></span></p>
+        </div>
+        <div class="ft-mock" aria-hidden="true" data-beats="5">
+          <span class="ft-mock-tag" data-i18n="home.features.mockTag"></span>
+          <ol class="ft-flow"><li data-at="1"><i></i><span data-i18n="home.feature.goal.flowStart"></span></li><li data-at="2"><i></i><span data-i18n="home.feature.goal.flowAccept"></span></li><li data-at="3"><i></i><span data-i18n="home.feature.goal.flowAssign"></span></li><li data-at="5"><i></i><span data-i18n="home.feature.goal.flowDone"></span></li></ol>
+          <p class="m-goal-h b" data-at="1" data-i18n="home.feature.goal.name"></p>
+          <p class="m-goal-sub b" data-at="1" data-i18n="home.feature.goal.target"></p>
+          <div class="m-seats b" data-at="1">
+            <span data-i18n="home.feature.goal.seats"></span>
+            <span class="m-pill"><i></i><b data-i18n="home.feature.goal.seatYou"></b><span data-i18n="home.feature.status.standby"></span></span>
+            <span class="sw"><span class="m-pill is-wait b" data-at="1" data-until="2"><i></i><b data-i18n="home.feature.goal.personA"></b><span data-i18n="home.feature.status.invited"></span></span><span class="m-pill b" data-at="2" data-until="3"><i></i><b data-i18n="home.feature.goal.seatA"></b><span data-i18n="home.feature.status.standby"></span></span><span class="m-pill is-on b" data-at="3" data-until="5"><i></i><b data-i18n="home.feature.goal.seatA"></b><span data-i18n="home.feature.status.busy"></span></span><span class="m-pill b" data-at="5"><i></i><b data-i18n="home.feature.goal.seatA"></b><span data-i18n="home.feature.status.standby"></span></span></span>
+            <span class="sw"><span class="m-pill is-wait b" data-at="1" data-until="2"><i></i><b data-i18n="home.feature.goal.personB"></b><span data-i18n="home.feature.status.invited"></span></span><span class="m-pill b" data-at="2" data-until="3"><i></i><b data-i18n="home.feature.goal.seatB"></b><span data-i18n="home.feature.status.standby"></span></span><span class="m-pill b" data-at="3"><i></i><b data-i18n="home.feature.goal.seatB"></b><span data-i18n="home.feature.status.queued"></span></span></span>
+          </div>
+          <p class="m-event b" data-at="2"><span data-i18n="home.feature.goal.joinedA"></span><br><span data-i18n="home.feature.goal.joinedB"></span></p>
+          <div class="m-lines">
+            <div class="m-line b" data-at="3"><i></i><div><b data-i18n="home.feature.goal.lineA"></b><span class="sw"><span class="b" data-at="3" data-until="4" data-i18n="home.feature.goal.lineAMoving"></span><span class="b" data-at="4" data-until="5" data-i18n="home.feature.goal.lineAProgress"></span><span class="ok b" data-at="5" data-i18n="home.feature.goal.lineADone"></span></span></div></div>
+            <div class="m-line idle b" data-at="3"><i></i><div><b data-i18n="home.feature.goal.lineB"></b><span data-i18n="home.feature.goal.lineBQueued"></span></div></div>
+          </div>
+        </div>
+      </article>
+      </div>
+
+      <!-- 另外三件：各一句话，不配示意图 -->
+      <div class="ft-more">
+        <div class="ft-more-item reveal"><h3 data-i18n="home.more.handoff.title"></h3><p data-i18n="home.more.handoff.text"></p></div>
+        <div class="ft-more-item reveal"><h3 data-i18n="home.more.plugins.title"></h3><p data-i18n="home.more.plugins.text"></p></div>
+        <div class="ft-more-item reveal"><h3 data-i18n="home.more.client.title"></h3><p data-i18n="home.more.client.text"></p></div>
+      </div>
+    </div>
+  </section>
+
+
+  <!-- 三句让人放心的话 -->
+  <section class="trust" id="trust">
+    <div class="wrap">
+      <div class="trust-row" id="trustRow">
+        <div class="trust-item reveal" data-icon="lock"><span class="trust-ico"></span><div><h3 data-i18n="home.trust.access.title"></h3><p data-i18n="home.trust.access.text"></p></div></div>
+        <div class="trust-item reveal" data-icon="shield"><span class="trust-ico"></span><div><h3 data-i18n="home.trust.risky.title"></h3><p data-i18n="home.trust.risky.text"></p></div></div>
+        <div class="trust-item reveal" data-icon="server"><span class="trust-ico"></span><div><h3 data-i18n="home.trust.selfHosted.title"></h3><p data-i18n="home.trust.selfHosted.text"></p></div></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <span><strong data-i18n="common.brand.full"></strong> · <span id="footTagline" data-i18n="home.footer.tagline"></span></span>
+    <div class="footer-links">
+      <button type="button" class="js-login" data-i18n="home.nav.openPanel"></button>
+    </div>
+  </div>
+</footer>
+
+<!-- 页内统一浮层卡片（承载：登录、命令行确认、验证码过期、接受项目邀请、设置密码） -->
+<div class="sheet" id="sheet" hidden>
+  <div class="sheet-card" id="sheetCard" role="dialog" aria-modal="true" aria-labelledby="sheetTitle"></div>
+</div>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script nonce="__NONCE__" type="application/json" id="zyLogin">__LOGIN_CONFIG__</script>
+<script nonce="__NONCE__">
+(function () {
+  'use strict';
+  var root = document.documentElement, body = document.body;
+  var $ = function (id) { return document.getElementById(id); };
+  var q = new URLSearchParams(location.search);
+
+  // ===== 文字：都在 server/i18n/locales/<语言>/home.json（和 common.json）里，这里一句也不写死（docs/i18n.md） =====
+  // I18N 是服务端写进来的 server/i18n/runtime.mjs：t(key, params) 取字，fmt 按当前语言排日期和数字，
+  // setLocale 换语言（重填带 data-i18n 的节点，再叫 onChange 登记的函数把动态的部分画一遍）。
+  var I18N = __I18N_RUNTIME__;
+  var t = I18N.t, fmt = I18N.fmt;
+
+  // 「减少动效」跟系统走：系统里关了动画的人看到的是淡入淡出版。地址加 ?motion=off / ?motion=on 可以强制其中一种。
+  var mql = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  var REDUCED = q.get('motion') === 'off' || (q.get('motion') !== 'on' && !!(mql && mql.matches));
+  if (REDUCED) root.classList.add('rm');
+
+  // 浅色深色：和面板记的是同一个偏好；?theme= 给预览用
+  var qTheme = q.get('theme');
+  if (qTheme === 'dark' || qTheme === 'light') root.setAttribute('data-theme', qTheme);
+  else {
+    try {
+      var saved = localStorage.getItem('zhiyuan.panel.themeMode');
+      if (saved === 'dark' || saved === 'light') root.setAttribute('data-theme', saved);
+      else if (saved === 'auto' || !saved) root.setAttribute('data-theme', matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    } catch (e) {}
+  }
+  $('themeToggle').addEventListener('click', function () {
+    var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    root.classList.add('theme-fade');
+    root.setAttribute('data-theme', next);
+    setTimeout(function () { root.classList.remove('theme-fade'); }, 360);
+    try { localStorage.setItem('zhiyuan.panel.themeMode', next); } catch (e) {}
+  });
+
+  var topbar = document.querySelector('.topbar');
+  function onScroll() { topbar.classList.toggle('is-scrolled', window.scrollY > 6); }
+  window.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) {
+        if (k === 'class') node.className = attrs[k];
+        else if (k === 'text') node.textContent = attrs[k];
+        else if (k === 'onClick') node.addEventListener('click', attrs[k]);
+        else node.setAttribute(k, attrs[k]);
+      });
+    }
+    (children || []).forEach(function (c) {
+      if (c == null) return;
+      node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+    });
+    return node;
+  }
+
+  // 线条小图标（24 格），和面板一个画法
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var ICONS = {
+    lock: '<rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/>',
+    shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4.5"/><path d="M12 16h.01"/>',
+    server: '<rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/><path d="M7.5 7.5h.01M7.5 16.5h.01"/>'
+  };
+  function icon(name, size, opts) {
+    var s = document.createElementNS(SVG_NS, 'svg');
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.setAttribute('width', size);
+    s.setAttribute('height', size);
+    s.setAttribute('fill', 'none');
+    s.setAttribute('stroke', 'currentColor');
+    s.setAttribute('stroke-width', (opts && opts.w) || 2);
+    s.setAttribute('stroke-linecap', 'round');
+    s.setAttribute('stroke-linejoin', 'round');
+    s.setAttribute('aria-hidden', 'true');
+    if (opts && opts.cls) s.setAttribute('class', opts.cls);
+    s.innerHTML = ICONS[name];
+    return s;
+  }
+
+  var toastTimer = null;
+  function showToast(msg) {
+    var box = $('toast');
+    box.textContent = msg;
+    box.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { box.hidden = true; }, 2200);
+  }
+  function copyText(txt, msg) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).catch(function () {});
+    } catch (e) {}
+    if (msg) showToast(msg);
+  }
+
+  // 内容变了以后，让盒子的宽高顺着过渡到新尺寸，而不是一下跳过去
+  function morph(node, mutate, dur) {
+    if (REDUCED || !node.animate) { mutate(); return; }
+    var a = node.getBoundingClientRect();
+    mutate();
+    var b = node.getBoundingClientRect();
+    if (Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1) return;
+    node.animate(
+      [{ width: a.width + 'px', height: a.height + 'px' }, { width: b.width + 'px', height: b.height + 'px' }],
+      { duration: dur || 320, easing: 'cubic-bezier(.2,.7,.2,1)' }
+    );
+  }
+
+  // ---- 这一页开在哪个地址上，接口就在哪：站点的 /，或接口前缀下的长地址 …/auth/login ----
+  var onLoginPath = /\/auth\/login\/?$/.test(location.pathname);
+  var authBase = onLoginPath ? location.pathname.replace(/login\/?$/, '') : '/api/auth/';
+  var homeUrl = location.origin + (onLoginPath ? authBase + 'login' : '/');
+  // 下载地址带上这一页的语言：AI 助手下回来的 Skill 和这段话是同一种语言
+  function downloadUrl() { return location.origin + authBase + 'skill?lang=' + encodeURIComponent(I18N.locale); }
+
+  // ---- 语言：右上角 中 / EN。换了就整页换（不重新加载），并记下来：没登录记在这个浏览器（Cookie），登录了也记进账号 ----
+  var langButtons = [].slice.call(document.querySelectorAll('#langSwitch button'));
+  function syncLangSwitch() {
+    langButtons.forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === I18N.locale)); });
+  }
+  langButtons.forEach(function (b) {
+    b.addEventListener('click', function () {
+      var next = b.getAttribute('data-lang');
+      if (!I18N.setLocale(next, { setting: next })) return;
+      // 记不下来（断网、服务器一时没答）也不要紧：这一页已经换了，下次打开按浏览器的语言
+      api('preferences', { method: 'PUT', body: JSON.stringify({ locale: next }) }).catch(function () {});
+    });
+  });
+  syncLangSwitch();
+
+  // ---- 安装：只有一条路，把这段话复制给自己的 AI 助手。里面带下载地址（不含任何凭据）和这一页的地址 ----
+  // 一步一行。自检用的是 Skill 自己的命令 potluck.py start（SKILL.md「第一次使用：首次自检」）：查登录、列项目、试查、开自动记忆；
+  // 收尾用 potluck.py hooks status 核对自动记忆（消息提醒走的是同一套钩子）。没有 Python 就让助手先装上。
+  // 每一项是一行；行里的 { url } 显示成等宽的青色地址。复制出去的文字和卡片上显示的一字不差。面板里有同样一段，两边要一起改。
+  function promptLines() {
+    return [
+      [t('common.install.prompt.intro')],
+      [t('common.install.prompt.python')],
+      [t('common.install.prompt.download'), { url: downloadUrl() }],
+      [t('common.install.prompt.unzip')],
+      [t('common.install.prompt.start')],
+      [t('common.install.prompt.check')],
+      [t('common.install.prompt.home'), { url: homeUrl }]
+    ];
+  }
+  var PROMPT = '';
+  var promptCard = $('installPrompt');
+  function renderPrompt() {
+    var lines = promptLines();
+    PROMPT = lines.map(function (line) {
+      return line.map(function (piece) { return typeof piece === 'string' ? piece : piece.url; }).join('');
+    }).join('\n');
+    promptCard.replaceChildren();
+    lines.forEach(function (line, i) {
+      if (i) promptCard.appendChild(document.createTextNode('\n'));
+      promptCard.appendChild(el('span', { class: 'pl' + (/^\d+\. /.test(line[0]) ? ' is-step' : '') }, line.map(function (piece) {
+        return typeof piece === 'string' ? piece : el('span', { class: 'url', text: piece.url });
+      })));
+    });
+  }
+  renderPrompt();
+
+  // 小舞台的时间线跳到「已复制」落进输入框那一刻（第 0.3 秒）
+  function replayMini() {
+    var mini = document.querySelector('.mini');
+    if (!mini || !document.getAnimations) return;
+    document.getAnimations().forEach(function (a) {
+      var target = a.effect && a.effect.target;
+      if (!target || !a.animationName || a.animationName === 'mi-dot') return;
+      if (mini.contains(target) || (target.closest && target.closest('.inst-steps'))) a.currentTime = 300;
+    });
+  }
+  $('copyPrompt').addEventListener('click', replayMini);
+
+  var promptFold = $('promptFold'), promptFoldBtn = $('promptFoldBtn');
+  function renderFoldLabel() { $('promptFoldLabel').textContent = t(promptFold.classList.contains('is-folded') ? 'home.install.unfold' : 'home.install.fold'); }
+  promptFoldBtn.addEventListener('click', function () {
+    var folded = promptFold.classList.toggle('is-folded');
+    promptFoldBtn.setAttribute('aria-expanded', String(!folded));
+    renderFoldLabel();
+  });
+
+  // 底栏说的是下一步：没复制时是 idle，复制了是 copied，复制完切出去又回来是 back（带一个小标签）
+  var STEPS = { idle: { text: 'home.install.next.idle' }, copied: { pill: 'home.install.next.pillCopied', text: 'home.install.next.copied' }, back: { pill: 'home.install.next.pillBack', text: 'home.install.next.back' } };
+  var stepBar = $('nextStepBar'), stepBox = $('nextStepContent'), stepSwap = null, stepNow = 'idle';
+  function setNextStep(name, animate) {
+    stepNow = name;
+    var step = STEPS[name];
+    function apply() {
+      stepBar.classList.toggle('is-active', name !== 'idle');
+      stepBox.replaceChildren();
+      if (step.pill) stepBox.appendChild(el('span', { class: 'step-pill', text: t(step.pill) }));
+      stepBox.appendChild(el('span', { text: t(step.text) }));
+    }
+    clearTimeout(stepSwap);
+    if (REDUCED || animate === false) { stepBox.classList.remove('is-swapping'); apply(); return; }
+    stepBox.classList.add('is-swapping');
+    stepSwap = setTimeout(function () {
+      morph(stepBar, apply, 340);
+      stepBox.classList.remove('is-swapping');
+    }, 150);
+  }
+  setNextStep('idle');
+
+  var copyBtn = $('copyPrompt'), copyLbl = $('copyPromptLabel');
+  var hasCopied = false, revertTimer = null;
+  function renderCopyLabel() { copyLbl.textContent = t(copyBtn.classList.contains('is-copied') ? 'home.install.copied' : 'home.install.copy'); }
+  function setCopied(yes) {
+    promptCard.classList.toggle('is-copied', yes);
+    if (copyBtn.classList.contains('is-copied') === yes) return;
+    morph(copyBtn, function () {
+      copyBtn.classList.toggle('is-copied', yes);
+      renderCopyLabel();
+    }, 300);
+  }
+  function markCopied() {
+    hasCopied = true;
+    copyBtn.classList.remove('is-hint');
+    setCopied(true);
+    // 那段话的边框亮一下再褪（减少动效时不闪，边框保持青色到按钮还原）
+    promptCard.classList.remove('is-flash');
+    if (!REDUCED) { void promptCard.offsetWidth; promptCard.classList.add('is-flash'); }
+    setNextStep('copied');
+    clearTimeout(revertTimer);
+    revertTimer = setTimeout(function () { setCopied(false); }, 3200);
+  }
+  copyBtn.addEventListener('click', function () {
+    copyText(PROMPT);
+    markCopied();
+  });
+  promptCard.addEventListener('animationend', function () { promptCard.classList.remove('is-flash'); });
+  // 复制完切去助手那边粘贴，再切回这个页面时，底栏换成下一步该做什么
+  var backShown = false;
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden || !hasCopied || backShown) return;
+    backShown = true;
+    setNextStep('back');
+  });
+  // 载入后主按钮的光晕扩散一次，把视线引到全页唯一要动手的地方；之后静止，不循环
+  if (!REDUCED) {
+    setTimeout(function () { if (!hasCopied) copyBtn.classList.add('is-hint'); }, 1100);
+    copyBtn.addEventListener('animationend', function () { copyBtn.classList.remove('is-hint'); });
+  }
+
+  // ---- 信任条：字在页面上，这里只放图标 ----
+  [].forEach.call(document.querySelectorAll('.trust-item[data-icon]'), function (item) {
+    item.querySelector('.trust-ico').appendChild(icon(item.getAttribute('data-icon'), 16));
+  });
+
+  // 滚进视口时淡入
+  var reveals = [].slice.call(document.querySelectorAll('.reveal'));
+  if ('IntersectionObserver' in window) {
+    var revealIO = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        if (!e.isIntersecting) return;
+        e.target.classList.add('is-in');
+        revealIO.unobserve(e.target);
+      });
+    }, { threshold: 0.12, rootMargin: '0px 0px -6% 0px' });
+    reveals.forEach(function (n) { revealIO.observe(n); });
+  } else {
+    reveals.forEach(function (n) { n.classList.add('is-in'); });
+  }
+
+  // 四件事：点标签就换；没人碰、这一段又在眼前时，每 9 秒自己换下一个。
+  // 鼠标停在上面、键盘焦点在里面、页面切到后台、这一段滚出屏幕，都先停着。
+  var FT_MS = 9000, FT_FIRST = 500, FT_STEP = 1300;
+  var ftBox = $('ftTabs'), ftStage = $('ftStage');
+  var ftTabs = [].slice.call(document.querySelectorAll('.ft-tab'));
+  var ftItems = [].slice.call(document.querySelectorAll('.ft-item'));
+  var ftAt = 0, ftTimer = null, ftHover = false, ftFocus = false, ftSeen = !('IntersectionObserver' in window);
+  var ftBeat = 0, ftBeatTimer = null;
+  // 示意图走到第 n 步：该亮的亮，换掉的收起，流程条跟着走
+  function ftPaint(panel, n) {
+    [].forEach.call(panel.querySelectorAll('.b'), function (node) {
+      var at = +node.getAttribute('data-at'), until = +node.getAttribute('data-until') || Infinity;
+      node.classList.toggle('on', n >= at && n < until);
+    });
+    var steps = [].slice.call(panel.querySelectorAll('.ft-flow li'));
+    steps.forEach(function (li, k) {
+      var at = +li.getAttribute('data-at'), next = steps[k + 1] ? +steps[k + 1].getAttribute('data-at') : Infinity;
+      li.classList.toggle('is-now', n >= at && n < next);
+      li.classList.toggle('is-done', n >= next);
+    });
+  }
+  function ftPlay() {
+    clearTimeout(ftBeatTimer); ftBeatTimer = null;
+    var panel = ftItems[ftAt], mock = panel.querySelector('.ft-mock');
+    var beats = mock ? +mock.getAttribute('data-beats') : 0;
+    if (ftBeat >= beats) return;
+    ftBeatTimer = setTimeout(function () { ftBeat += 1; ftPaint(panel, ftBeat); ftPlay(); }, ftBeat ? FT_STEP : FT_FIRST);
+  }
+  function ftArm() {
+    clearTimeout(ftTimer); ftTimer = null;
+    // 这一段第一次进到眼前时才开始演，免得在屏幕外面自己演完
+    if (ftSeen && !ftBeat && !ftBeatTimer) ftPlay();
+    var tab = ftTabs[ftAt];
+    var held = ftHover || ftFocus || !ftSeen || document.hidden;
+    ftBox.classList.toggle('is-paused', held);
+    if (held) return;
+    // 倒计时条从头走：先摘掉再挂上，动画才会重来
+    tab.classList.remove('is-run'); void tab.offsetWidth; tab.classList.add('is-run');
+    ftTimer = setTimeout(function () { ftShow((ftAt + 1) % ftTabs.length); }, FT_MS);
+  }
+  function ftShow(i, focus) {
+    ftAt = i;
+    ftTabs.forEach(function (tab, n) {
+      var on = n === i;
+      tab.classList.toggle('is-active', on); tab.classList.remove('is-run');
+      tab.setAttribute('aria-selected', on ? 'true' : 'false');
+      tab.tabIndex = on ? 0 : -1;
+      ftItems[n].classList.toggle('is-active', on);
+    });
+    if (focus) ftTabs[i].focus();
+    clearTimeout(ftBeatTimer); ftBeatTimer = null; ftBeat = 0;
+    ftItems.forEach(function (panel) { ftPaint(panel, 0); });
+    ftPlay();
+    ftArm();
+  }
+  if (ftBox && ftStage && ftTabs.length && ftTabs.length === ftItems.length) {
+    ftTabs.forEach(function (tab, n) {
+      tab.addEventListener('click', function () { ftShow(n); });
+      tab.addEventListener('keydown', function (e) {
+        var step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+        if (!step) return;
+        e.preventDefault(); ftShow((n + step + ftTabs.length) % ftTabs.length, true);
+      });
+    });
+    [ftBox, ftStage].forEach(function (zone) {
+      zone.addEventListener('mouseenter', function () { ftHover = true; ftArm(); });
+      zone.addEventListener('mouseleave', function () { ftHover = false; ftArm(); });
+      zone.addEventListener('focusin', function () { ftFocus = true; ftArm(); });
+      zone.addEventListener('focusout', function () { ftFocus = false; ftArm(); });
+    });
+    document.addEventListener('visibilitychange', ftArm);
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(function (es) { ftSeen = es[es.length - 1].isIntersecting; ftArm(); }, { threshold: 0.25 }).observe(ftStage);
+    }
+    window.__features = { state: function () { return { at: ftAt, playing: ftTimer !== null, beat: ftBeat }; } };
+    ftArm();
+  }
+
+  // 换了语言：带 data-i18n 的节点 runtime 已经重填了，这里把脚本画的几处按新语言再画一遍
+  I18N.onChange(function () {
+    syncLangSwitch();
+    renderPrompt();
+    renderFoldLabel();
+    renderCopyLabel();
+    setNextStep(stepNow, false);
+  });
+
+  // ==========================================================================
+  // 登录：这一页自己的登录名 / 密码表单（服务器配了 OIDC 时多一个单点登录按钮）。登录成功后浏览器拿到会话 Cookie
+  // （HttpOnly，这一页读不到），接下来进面板、确认命令行登录、加入邀请都由这个会话说明是谁。这一页不存任何凭据。
+  // ==========================================================================
+  var cfg = null;
+  try { cfg = JSON.parse($('zyLogin').textContent); } catch (e) {}
+  cfg = cfg || {};
+  // 单点登录按钮的字：部署时配了就用配的（OIDC_BUTTON_LABEL，不翻），没配用这一页自己的说法（跟着语言换）
+  function oidcWords() { return cfg.oidc && cfg.oidc.label ? { text: cfg.oidc.label } : { i18n: 'common.signIn.oidcDefault' }; }
+  // 每个请求都说这一页是什么语言，服务器的报错就用这种语言说
+  function api(path, opt) {
+    opt = Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opt || {});
+    opt.headers = Object.assign({ 'Content-Type': 'application/json', 'X-Potluck-Lang': I18N.locale }, opt.headers || {});
+    return Promise.resolve().then(function () { return fetch(authBase + path, opt); })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) { var e = new Error(j.error || t('home.request.failed', { status: r.status })); e.status = r.status; e.code = j.code || ''; throw e; } return j; }); });
+  }
+  function post(path, data) { return api(path, { method: 'POST', body: JSON.stringify(data || {}) }); }
+  // 这个浏览器现在登录的是谁；没登录是 null。停用的账号会被拒（403），照样往外抛。
+  function whoami() { return api('session').then(function (d) { return d.user || null; }, function (e) { if (e.status === 401) return null; throw e; }); }
+
+  // 单点登录要整页跳到身份提供方再回来。跳走前记下这次是为哪个按钮去的，回来（地址带 oidc=1）只接着做那一件
+  // （十分钟内、用一次就清）。记的不是凭据，只是「确认哪个验证码」「加入哪个邀请」这类事。
+  var INTENT_KEY = 'potluck-login-intent';
+  function rememberIntent(what) { try { sessionStorage.setItem(INTENT_KEY, JSON.stringify({ what: what, at: Date.now() })); } catch (e) {} }
+  function forgetIntent() { try { sessionStorage.removeItem(INTENT_KEY); } catch (e) {} }
+  function takeIntent() {
+    var kept = null;
+    try { kept = JSON.parse(sessionStorage.getItem(INTENT_KEY) || 'null'); } catch (e) {}
+    forgetIntent();
+    return kept && Date.now() - Number(kept.at) < 10 * 60 * 1000 ? kept.what : null;
+  }
+  // 回来时要回到的地址：就是这一页，带上 oidc=1，去掉上一次的 login_error。只会是本站的相对地址。
+  function backHere() {
+    var u = new URL(location.href);
+    u.searchParams.delete('login_error'); u.searchParams.set('oidc', '1');
+    return u.pathname + u.search;
+  }
+  function oidcSignIn(what) {
+    rememberIntent(what);
+    location.assign(authBase + 'oidc/start?next=' + encodeURIComponent(backHere()));
+  }
+
+  // ---- 浮层卡片 ----
+  // h(tag, attrs, ...kids)：i18n 是这个节点的字（键，或 [键, 参数]），节点带上 data-i18n，换语言时跟着换；
+  // 'i18n-aria-label' 这样的是它的属性。text 是不翻的字（用户内容、验证码、服务器说的话）。
+  function h(tag, attrs) {
+    var node = document.createElement(tag);
+    if (attrs) for (var k in attrs) {
+      var v = attrs[k];
+      if (v == null || v === false) continue;
+      if (k === 'text') node.textContent = v;
+      else if (k === 'i18n') setWords(node, v);
+      else if (k.indexOf('i18n-') === 0) { node.setAttribute('data-' + k, v); node.setAttribute(k.slice(5), t(v)); }
+      else if (k === 'class') node.className = v;
+      else if (k === 'html') node.innerHTML = v; // 只放写死的图标，绝不放数据
+      else if (k.indexOf('on') === 0 && typeof v === 'function') node.addEventListener(k.slice(2), v);
+      else node.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (var i = 2; i < arguments.length; i++) {
+      var c = arguments[i];
+      if (c == null || c === false) continue;
+      node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+    }
+    return node;
+  }
+  // 节点换成这句话（键或 [键, 参数]），也记下键，换语言时 runtime 重填
+  function setWords(node, words) {
+    var key = Array.isArray(words) ? words[0] : words, params = Array.isArray(words) ? words[1] : null;
+    node.setAttribute('data-i18n', key);
+    if (params) node.setAttribute('data-i18n-params', JSON.stringify(params)); else node.removeAttribute('data-i18n-params');
+    node.textContent = t(key, params || undefined);
+  }
+  var sheet = $('sheet'), card = $('sheetCard');
+  var MARK = '<svg viewBox="0 0 32 32" width="40" height="40" aria-hidden="true"><defs><linearGradient id="zysb" x1=".14" y1="0" x2=".86" y2="1"><stop stop-color="#17C3B2"/><stop offset=".52" stop-color="#0D9488"/><stop offset="1" stop-color="#0F766E"/></linearGradient><linearGradient id="zysp" x1=".22" y1="0" x2=".72" y2="1"><stop stop-color="#262E36"/><stop offset=".42" stop-color="#12161B"/><stop offset=".84" stop-color="#07090C"/></linearGradient></defs><rect width="32" height="32" rx="7.2" fill="url(#zysb)"/><g transform="rotate(-7 16 17.25)"><rect x="3" y="10.25" width="26" height="14" rx="7" fill="url(#zysp)"/><rect x="13.3" y="13.85" width="3.4" height="6.8" rx="1.7" fill="#fff"/><rect x="19" y="14.2" width="3" height="6.1" rx="1.5" fill="#fff"/></g><circle cx="25.6" cy="6.6" r="2.1" fill="#fff"/></svg>';
+  var CHECK = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5 10 17.5 19 7"/></svg>';
+  var CROSS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+  function mark() { return h('span', { class: 'mark', html: MARK }); }
+  function okBadge() { return h('div', { class: 'ok-badge', html: CHECK }); }
+  function foot() { return h('div', { class: 'sheet-foot', i18n: 'home.login.foot' }); }
+  function msg() { return h('p', { class: 'sheet-msg', id: 'msg', role: 'alert' }); }
+  function show() {
+    var kids = [h('button', { type: 'button', class: 'icon-btn sheet-close', 'i18n-aria-label': 'home.sheet.close', html: CROSS, onclick: close })];
+    for (var i = 0; i < arguments.length; i++) if (arguments[i]) kids.push(arguments[i]);
+    card.replaceChildren.apply(card, kids);
+    var title = card.querySelector('h2'); if (title) title.id = 'sheetTitle';
+    sheet.hidden = false; body.classList.add('sheet-open');
+  }
+  function close() {
+    if (typeof scanRun === 'number') scanRun++;
+    sheet.hidden = true; body.classList.remove('sheet-open'); card.replaceChildren();
+    // 打开过卡片的链接，卡片一关就用掉了：地址回到干净的首页
+    if (location.search) try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+  }
+  sheet.addEventListener('click', function (e) { if (e.target === sheet) close(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !sheet.hidden) close(); });
+  // 说一句话：words 是键或 [键, 参数]（跟着语言换）；服务器说的话照原样（已经是这一页的语言）
+  function say(words) { var m = $('msg'); if (!m) return; if (words) setWords(m, words); else { m.removeAttribute('data-i18n'); m.removeAttribute('data-i18n-params'); m.textContent = ''; } }
+  function sayText(text) { var m = $('msg'); if (!m) return; m.removeAttribute('data-i18n'); m.removeAttribute('data-i18n-params'); m.textContent = text || ''; }
+  function fail(e) { sayText((e && e.message) || String(e)); var b = $('go'); if (b) b.disabled = false; }
+  function field(id, labelKey, attrs) {
+    return h('label', { class: 'field' }, h('span', { i18n: labelKey }), h('input', Object.assign({ id: id }, attrs)));
+  }
+  function showCard(parts) { show.apply(null, parts.filter(Boolean)); }
+
+  // ---- 登录 ----
+  // 已登录就直接往下；没登录就在浮层里出登录表单，登好了再往下。`what` 记着是为什么登录（单点登录整页回来时接着做）；
+  // opts.back 在表单换掉原来的卡片之后，登录成功时把原来的卡片画回来；opts.fresh 先退出这个浏览器里原来登着的人。
+  function signIn(what, opts) {
+    opts = opts || {};
+    var ready = opts.fresh ? post('logout').catch(function () {}).then(function () { return null; }) : whoami();
+    return ready.then(function (user) {
+      if (user) return user;
+      return new Promise(function (resolve) {
+        loginForm(what, opts, function (signed) { if (opts.back) opts.back(); resolve(signed); });
+      });
+    });
+  }
+  function loginForm(what, opts, done) {
+    var form = h('form', { class: 'sheet-form', id: 'loginForm', novalidate: true },
+      field('loginName', 'home.login.loginName', { name: 'username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', maxlength: '254', required: true }),
+      field('loginPassword', 'home.login.password', { name: 'password', type: 'password', autocomplete: 'current-password', maxlength: '1024', required: true }),
+      h('button', { type: 'submit', class: 'btn-primary full', id: 'go', i18n: 'home.login.submit' }));
+    var signupOn = cfg.signup && cfg.signup.enabled;
+    // 这台搭伙还没有管理员（部署的人还没建第一个）：说清楚怎么建，而不是让人去找一个不存在的管理员开账号
+    var noAccount = !signupOn && !cfg.firstAdmin;
+    showCard([mark(), h('h2', { i18n: opts.title || 'home.login.title' }), opts.sub ? h('p', { class: 'sub', i18n: opts.sub }) : null, form,
+      cfg.oidc ? h('p', { class: 'sheet-or', i18n: 'home.login.or' }) : null,
+      cfg.oidc ? h('button', Object.assign({ type: 'button', class: 'btn-ghost full', id: 'oidcGo', onclick: function () { oidcSignIn(what); } }, oidcWords())) : null,
+      signupOn ? h('button', { type: 'button', class: 'sheet-link', id: 'signupGo', i18n: 'home.login.signupLink', onclick: function () { signupForm(what, opts, done); } }) : null,
+      cfg.firstAdmin ? h('p', { class: 'note-line is-strong', id: 'firstAdmin', i18n: 'home.login.firstAdmin' }) : null,
+      msg(), h('div', { class: 'sheet-foot' }, h('span', { i18n: 'home.login.foot' }), noAccount ? ' · ' : null, noAccount ? h('span', { i18n: 'home.login.noAccount' }) : null)]);
+    if (opts.message) say(opts.message);
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var login = $('loginName').value.trim(), password = $('loginPassword').value;
+      if (!login || !password) return say('home.login.needBoth');
+      var b = $('go'); b.disabled = true; setWords(b, 'home.login.submitting'); say('');
+      post('login', { login: login, password: password, entry: opts.entry || 'home' }).then(function (d) { done(d.user); }, function (err) {
+        b.disabled = false; setWords(b, 'home.login.submit');
+        if (err.code === 'PASSWORD_CHANGE_REQUIRED') return changeForm(login, password, opts, done);
+        sayText(err.message);
+      });
+    });
+    try { $('loginName').focus(); } catch (e) {}
+  }
+  // 管理员给的初始密码、重置过的密码：先换一个新密码，换好就算登录了
+  function changeForm(login, password, opts, done) {
+    var form = h('form', { class: 'sheet-form', id: 'changeForm', novalidate: true },
+      field('newPassword', 'home.login.newPassword', { type: 'password', autocomplete: 'new-password', maxlength: '128', required: true }),
+      field('repeatPassword', 'home.login.repeatPassword', { type: 'password', autocomplete: 'new-password', maxlength: '128', required: true }),
+      h('button', { type: 'submit', class: 'btn-primary full', id: 'go', i18n: 'home.login.changeSubmit' }));
+    showCard([mark(), h('h2', { i18n: 'home.login.changeTitle' }), h('p', { class: 'sub', i18n: 'home.login.changeSub' }), form, msg(), foot()]);
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var next = $('newPassword').value;
+      if (next !== $('repeatPassword').value) return say('home.login.notSame');
+      var b = $('go'); b.disabled = true; say('');
+      post('login', { login: login, password: password, newPassword: next, entry: opts.entry || 'home' }).then(function (d) { done(d.user); }, fail);
+    });
+  }
+  function signupForm(what, opts, done) {
+    var needsCode = cfg.signup && cfg.signup.inviteCode;
+    var form = h('form', { class: 'sheet-form', id: 'signupForm', novalidate: true },
+      field('signupLogin', 'home.login.loginName', { autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', maxlength: '128', required: true }),
+      field('signupName', 'home.login.signupName', { autocomplete: 'name', maxlength: '32', required: true }),
+      field('signupPassword', 'home.login.newPassword', { type: 'password', autocomplete: 'new-password', maxlength: '128', required: true }),
+      needsCode ? field('signupCode', 'home.login.inviteCode', { autocomplete: 'off', maxlength: '128', required: true }) : null,
+      h('button', { type: 'submit', class: 'btn-primary full', id: 'go', i18n: 'home.login.signupSubmit' }));
+    showCard([mark(), h('h2', { i18n: 'home.login.signupTitle' }), form,
+      h('button', { type: 'button', class: 'sheet-link', id: 'backToLogin', i18n: 'home.login.submit', onclick: function () { loginForm(what, opts, done); } }),
+      msg(), foot()]);
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var data = { login: $('signupLogin').value.trim(), name: $('signupName').value.trim(), password: $('signupPassword').value };
+      if (needsCode) data.inviteCode = $('signupCode').value.trim();
+      var b = $('go'); b.disabled = true; say('');
+      post('signup', data).then(function (d) { done(d.user); }, fail);
+    });
+  }
+
+  // 面板：浏览器里直接用同一个登录进去；桌面客户端要一个它自己留得住的面板会话，换一次性链接进去
+  var leaving = false;
+  function panelHome() { return onLoginPath ? authBase.replace(/auth\/$/, 'kb-projects/panel/skill-api/app') : '/app'; }
+  function openPanel(opts) {
+    opts = opts || {};
+    var b = $('open-panel'); if (b) b.disabled = true;
+    return signIn('panel', opts).then(function () {
+      return isClient ? post('panel-ticket').then(function (d) { return d.url; }) : panelHome();
+    }).then(function (url) {
+      if (leaving) return;
+      leaving = true;
+      show(okBadge(), h('h2', { i18n: 'home.login.entering' }));
+      location.replace(url);
+    }).catch(function (e) { leaving = false; if (b) b.disabled = false; fail(e); });
+  }
+  [].forEach.call(document.querySelectorAll('.js-login'), function (b) {
+    b.addEventListener('click', function () { if (b.id === 'clientGo') clientSignIn(); else openPanel(); });
+  });
+
+  // 桌面客户端里登录：新版客户端（提供 __zhiyuanShell.openSignIn）把确认交给系统浏览器，那里有平时的登录状态；
+  // 这一页拿着设备码等结果，等到了换一个一次性的面板地址进去。旧版客户端、普通浏览器打开 /client，就在这一页登录。
+  // 设备码只在这个变量里：不进地址栏，不进 storage，不打日志。
+  var isClient = root.hasAttribute('data-client');
+  var clientRun = null;
+  function shell() { var s = window.__zhiyuanShell; return isClient && s && typeof s.openSignIn === 'function' ? s : null; }
+  // 更新的客户端（提供 signInWithBrowser）：浏览器里登录完直接回到客户端，不用核对验证码，也不用再点确认。
+  // 客户端自己在本机开一个端口等浏览器回来；这一页只把登录页的地址交给它，拿回 code 和 state 再换面板地址。
+  function loopShell() { var s = window.__zhiyuanShell; return isClient && s && typeof s.signInWithBrowser === 'function' ? s : null; }
+  var browserRun = 0;
+  // 客户端卡片底下那句话：键（跟着语言换）或服务器说的话
+  function clientSay(words) {
+    var m = $('clientMsg'); if (!m) return;
+    if (!words) { m.removeAttribute('data-i18n'); m.textContent = ''; }
+    else if (words.text != null) { m.removeAttribute('data-i18n'); m.textContent = words.text; }
+    else setWords(m, words);
+  }
+  // offerHere：新的路没走通时，在按钮下面留一个「在这里登录」，由人自己选，不替他悄悄换路。
+  function clientIdle(words, offerHere) {
+    browserRun++;
+    if (clientRun) { clientRun.stopped = true; clearTimeout(clientRun.timer); clientRun = null; }
+    var w = $('clientWait'); if (w) w.remove();
+    var alt = $('clientAlt'); if (alt) alt.remove();
+    $('clientTitle').hidden = false;
+    var b = $('clientGo'); b.hidden = false; b.disabled = false;
+    clientSay(words);
+    if (offerHere) $('clientMsg').after(h('div', { class: 'client-alt', id: 'clientAlt' },
+      h('button', { type: 'button', id: 'clientHereIdle', i18n: 'home.client.here', onclick: clientHere })));
+  }
+  // 服务器说的话（或者没说）：原样显示；什么都没说就用 fallback 这个键
+  function said(e, fallback) { return e && e.message ? { text: e.message } : fallback; }
+  // 在客户端窗口里直接登录：先退出这个窗口里可能还登着的上一个人，再出登录表单，登的是谁以这次输入的为准。
+  function clientHere() { clientIdle(''); openPanel({ fresh: true, title: 'home.client.hereTitle' }); }
+  function clientWaiting(run, userCode) {
+    $('clientTitle').hidden = true; $('clientGo').hidden = true;
+    var old = $('clientWait'); if (old) old.remove();
+    $('clientMsg').before(h('div', { class: 'client-wait', id: 'clientWait' },
+      h('h1', { class: 'client-title', i18n: 'home.client.waitTitle' }),
+      h('p', { class: 'client-sub', i18n: 'home.client.waitSub' }),
+      h('div', { class: 'client-code', id: 'clientCode', 'i18n-aria-label': 'home.client.codeLabel', text: userCode }),
+      h('p', { class: 'client-code-note', i18n: 'home.client.codeNote' }),
+      h('div', { class: 'client-alt' },
+        h('button', { type: 'button', id: 'clientReopen', i18n: 'home.client.reopen', onclick: function () {
+          clientSay('');
+          Promise.resolve().then(function () { return shell().openSignIn(run.uri); }).catch(function () { clientSay('home.client.browserFailed'); });
+        } }),
+        h('span', { 'aria-hidden': 'true', text: '·' }),
+        h('button', { type: 'button', id: 'clientHere', i18n: 'home.client.here', onclick: clientHere }))));
+  }
+  function clientPoll(run, wait) {
+    run.timer = setTimeout(function () {
+      if (run.stopped) return;
+      if (Date.now() >= run.deadline) return clientIdle('home.client.timedOut');
+      fetch(authBase + 'device/token', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Potluck-Lang': I18N.locale }, body: JSON.stringify({ deviceCode: run.deviceCode }), cache: 'no-store' })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { code: r.status, data: j || {} }; }); })
+        .then(function (res) {
+          if (run.stopped) return;
+          var state = res.data.status;
+          if (res.code === 200 && state === 'approved' && res.data.url) {
+            run.stopped = true; clientRun = null; leaving = true;
+            location.replace(res.data.url);
+          } else if (state === 'pending') clientPoll(run, wait);
+          else if (state === 'slow_down') clientPoll(run, wait + 1000);
+          else if (res.code === 410) clientIdle('home.client.timedOut');
+          // 服务器一时没答上来：接着等，到期为止
+          else if (res.code >= 500) clientPoll(run, wait);
+          else clientIdle(res.data.error ? { text: res.data.error } : 'home.client.timedOut');
+        }, function () { if (!run.stopped) clientPoll(run, wait); });
+    }, wait);
+  }
+  function clientBrowserSignIn() {
+    var s = loopShell(), url = cfg && cfg.clientLoginUrl;
+    if (!s || !url) return clientIdle('home.client.unavailable', true);
+    // 每点一次是新的一次：之前那次不管后来等到什么，都不再算数
+    var run = ++browserRun;
+    clientSay('');
+    var alt = $('clientAlt'); if (alt) alt.remove();
+    $('clientTitle').hidden = true; $('clientGo').hidden = true;
+    var old = $('clientWait'); if (old) old.remove();
+    $('clientMsg').before(h('div', { class: 'client-wait', id: 'clientWait' },
+      h('h1', { class: 'client-title', i18n: 'home.client.browserTitle' }),
+      h('p', { class: 'client-sub', i18n: 'home.client.browserSub' }),
+      h('div', { class: 'client-alt' },
+        h('button', { type: 'button', id: 'clientReopen', i18n: 'home.client.reopen', onclick: clientBrowserSignIn }),
+        h('span', { 'aria-hidden': 'true', text: '·' }),
+        h('button', { type: 'button', id: 'clientHere', i18n: 'home.client.here', onclick: clientHere }))));
+    Promise.resolve().then(function () { return s.signInWithBrowser(url); }).then(function (r) {
+      if (run !== browserRun) return;
+      return post('client-login/token', { code: r && r.code, state: r && r.state }).then(function (d) {
+        if (run !== browserRun) return;
+        leaving = true;
+        location.replace(d.url);
+      });
+    }).catch(function (e) {
+      if (run !== browserRun) return;
+      clientIdle(said(e, 'home.client.notFinished'), true);
+    });
+  }
+  function clientSignIn() {
+    if (loopShell()) return clientBrowserSignIn();
+    var s = shell();
+    if (!s) return clientHere();
+    var b = $('clientGo'); b.disabled = true; clientSay('');
+    var alt = $('clientAlt'); if (alt) alt.remove();
+    var opening = false;
+    post('device', { label: t('home.client.deviceLabel'), kind: 'client' }).then(function (d) {
+      var run = { deviceCode: d.deviceCode, uri: d.verificationUri, deadline: Date.now() + (Number(d.expiresIn) || 300) * 1000, stopped: false, timer: 0 };
+      opening = true;
+      return Promise.resolve().then(function () { return s.openSignIn(run.uri); }).then(function () {
+        clientRun = run;
+        clientWaiting(run, d.userCode);
+        clientPoll(run, Math.max(1, Number(d.interval) || 3) * 1000);
+      });
+    // 新的路没走通（建不了登录请求，或客户端没能打开浏览器）：说清楚，留一个在这里登录的退路给人自己点
+    }).catch(function (e) {
+      clientIdle(opening ? 'home.client.browserFailedRetry' : said(e, 'home.client.unavailable'), true);
+    });
+  }
+
+  function waiting(where, words) {
+    where.replaceChildren(h('div', { class: 'spinner', 'aria-hidden': 'true' }), h('p', { class: 'sheet-hint', i18n: words }));
+  }
+
+  // 客户端从系统浏览器登录（地址带 client_port 和 client_state，是客户端打开的）：这个浏览器里登录好了，就向服务器要一个
+  // 一次性的 code，带着它回到这台电脑上客户端开的端口。只回 127.0.0.1，主机名写死在这里，地址里给什么都不认；
+  // code 要配上客户端自己生成的 state 才换得到东西。已经登录的什么都不用点；没登录的先在这里登录。
+  function openClientLogin(port, state) {
+    if (!/^\d{4,5}$/.test(port || '') || Number(port) < 1024 || Number(port) > 65535 || !/^[A-Za-z0-9_-]{32,128}$/.test(state || '')) {
+      return show(mark(), h('h2', { i18n: 'home.clientLogin.badLink' }), h('p', { class: 'sub', i18n: 'home.clientLogin.badLinkSub' }), foot());
+    }
+    var action;
+    function render() {
+      action = h('div', {});
+      show(mark(), h('h2', { i18n: 'home.clientLogin.title' }), h('p', { class: 'sub', i18n: 'home.clientLogin.sub' }), action, msg(), foot());
+    }
+    function ask(e) {
+      action.replaceChildren(h('button', { type: 'button', class: 'btn-primary full', id: 'go', i18n: 'home.clientLogin.retry', onclick: start }));
+      if (e && e.message) sayText(e.message); else say('home.clientLogin.notFinished');
+    }
+    function finish() {
+      waiting(action, 'home.clientLogin.returning');
+      post('client-login', { state: state, port: Number(port) }).then(function (d) {
+        if (!d || !d.code) throw new Error(t('home.clientLogin.notFinished'));
+        leaving = true;
+        location.replace('http://127.0.0.1:' + Number(port) + '/zhiyuan-login?code=' + encodeURIComponent(d.code) + '&state=' + encodeURIComponent(state));
+      }).catch(ask);
+    }
+    function start() {
+      render(); waiting(action, 'home.clientLogin.signingIn');
+      signIn('client:' + state, { title: 'home.client.hereTitle', sub: 'home.clientLogin.sub', back: render }).then(finish, function (e) { render(); ask(e); });
+    }
+    start();
+  }
+
+  // 命令行登录：本人核对 AI 助手那边显示的验证码，再以自己的身份确认
+  function openDevice(code) {
+    api('device?code=' + encodeURIComponent(code)).then(function (d) {
+      // 桌面客户端发起的（kind 为 client）：说清是客户端在申请，确认后回客户端，不是回 AI 助手。都要本人点这一下才算。
+      var forClient = d.kind === 'client';
+      var goWords = forClient ? 'home.device.goClient' : 'home.device.goCli';
+      var action;
+      function render() {
+        action = h('div', {}, h('button', { type: 'button', class: 'btn-primary full', id: 'go', i18n: goWords, onclick: function () { confirm(); } }));
+        show(mark(), h('h2', { i18n: forClient ? 'home.device.titleClient' : 'home.device.titleCli' }),
+          forClient ? h('p', { class: 'sub', i18n: 'home.device.subClient' }) : h('p', { class: 'sub', text: d.label || '' }),
+          h('div', { class: 'code-big', text: d.userCode }),
+          h('p', { class: forClient ? 'note-line is-strong' : 'note-line', i18n: forClient ? 'home.device.noteClient' : 'home.device.noteCli' }),
+          action, msg(), foot());
+      }
+      function busy() { action.replaceChildren(h('button', { type: 'button', class: 'btn-primary full', id: 'go', disabled: true, i18n: 'home.device.confirming' })); }
+      function retry(e) {
+        action.replaceChildren(h('button', { type: 'button', class: 'btn-primary full', id: 'go', i18n: forClient ? 'home.device.retry' : goWords, onclick: function () { confirm(); } }));
+        if (e && e.message) fail(e); else { say('home.device.failed'); var b = $('go'); if (b) b.disabled = false; }
+      }
+      // 点了就得有动静：按钮立刻变成「正在确认…」。这个浏览器还没登录的，先出登录表单，登好了接着确认同一个验证码。
+      function confirm() {
+        busy(); say('');
+        signIn('confirm:' + d.userCode, { title: 'home.device.signInFirst', sub: ['home.device.codeToConfirm', { code: d.userCode }], entry: forClient ? 'home' : 'cli', back: function () { render(); busy(); } })
+          .then(function () { return post('device/approve', { userCode: d.userCode }); })
+          .then(function (approved) {
+            if (!approved) return;
+            if (forClient) return show(mark(), h('h2', { i18n: 'home.device.doneClientTitle' }), h('p', { class: 'sub', i18n: 'home.device.doneClientSub' }),
+              h('div', { class: 'done-slot' }, okBadge()), foot());
+            show(okBadge(), h('h2', { i18n: 'home.device.doneTitle' }), h('p', { class: 'sub', i18n: 'home.device.doneSub' }),
+              msg(), h('button', { type: 'button', class: 'btn-ghost full', id: 'open-panel', i18n: 'home.device.openPanel', onclick: function () { openPanel(); } }));
+          })
+          .catch(function (e) {
+            // 客户端的登录请求过期或用过了：在这里重试没有用，回客户端重新来
+            if (forClient && e && e.status === 404) return show(mark(), h('h2', { i18n: 'home.device.expiredTitle' }), h('p', { class: 'sub', i18n: 'home.device.expiredSub' }), foot());
+            if (forClient && e && e.status === 409) return show(mark(), h('h2', { i18n: 'home.device.usedTitle' }), h('p', { class: 'sub', i18n: 'home.device.usedSub' }), foot());
+            retry(e);
+          });
+      }
+      render();
+      // 刚才点过确认、去单点登录又回来的：接着确认，不用再点一次
+      if (intent === 'confirm:' + d.userCode) confirm();
+    }).catch(function () {
+      show(mark(), h('h2', { i18n: 'home.device.unknownTitle' }), h('p', { class: 'sub', i18n: 'home.device.unknownSub' }),
+        h('p', { class: 'note-line', i18n: 'home.device.unknownNote' }), foot());
+    });
+  }
+
+  // 邀请：先说清楚是哪个项目、什么角色，再以登录的人的身份加入
+  function openInvite(token) {
+    api('invites/describe', { method: 'POST', body: JSON.stringify({ token: token }) }).then(function (d) {
+      var roleWords = ['owner', 'member', 'viewer'].indexOf(d.role) >= 0 ? { i18n: 'home.invite.role.' + d.role } : { text: d.role };
+      var until = d.expiresAt ? new Date(d.expiresAt) : null;
+      var action;
+      function render() {
+        action = h('div', {}, h('button', { type: 'button', class: 'btn-primary full', id: 'go', i18n: 'home.invite.join', onclick: join }));
+        show(mark(), h('h2', { i18n: 'home.invite.title' }), h('p', { class: 'sub', i18n: 'home.invite.sub' }),
+          h('div', { class: 'kv' },
+            h('div', {}, h('span', { i18n: 'home.invite.project' }), h('strong', { text: d.projectName })),
+            h('div', {}, h('span', { i18n: 'home.invite.role' }), h('strong', roleWords)),
+            h('div', {}, h('span', { i18n: 'home.invite.expires' }), until && !isNaN(until) ? h('strong', { i18n: ['home.invite.until', { date: fmt.date(until) }] }) : h('strong', { text: '—' }))),
+          action, msg(), foot());
+      }
+      function join() {
+        waiting(action, 'home.invite.joining'); say('');
+        signIn('invite:' + token, { title: ['home.invite.signInFirst', { project: d.projectName }], entry: 'invite', back: function () { render(); waiting(action, 'home.invite.joining'); } })
+          .then(function () { return post('invites/accept', { token: token }); })
+          .then(function (r) {
+            show(okBadge(), h('h2', { i18n: ['home.invite.joined', { project: r.projectName }] }), h('p', { class: 'sub', i18n: 'home.invite.joinedSub' }),
+              msg(), h('button', { type: 'button', class: 'btn-primary full', id: 'open-panel', i18n: 'home.invite.openPanel', onclick: function () { openPanel(); } }));
+          })
+          .catch(function (e) {
+            action.replaceChildren(h('button', { type: 'button', class: 'btn-primary full', id: 'go', i18n: 'home.invite.join', onclick: join }));
+            fail(e);
+          });
+      }
+      render();
+      // 点过这个邀请的「加入」、去单点登录又回来的：接着加入，不用再点一次
+      if (intent === 'invite:' + token) join();
+    }).catch(function () {
+      show(mark(), h('h2', { i18n: 'home.invite.invalidTitle' }), h('p', { class: 'sub', i18n: 'home.invite.invalidSub' }), foot());
+    });
+  }
+
+  // 管理员给的一次性设置密码链接（地址带 setup）：设好密码就登录了
+  function openSetup(token) {
+    post('password-link/describe', { token: token }).then(function (d) {
+      var form = h('form', { class: 'sheet-form', id: 'setupForm', novalidate: true },
+        field('newPassword', 'home.login.newPassword', { type: 'password', autocomplete: 'new-password', maxlength: '128', required: true }),
+        field('repeatPassword', 'home.login.repeatPassword', { type: 'password', autocomplete: 'new-password', maxlength: '128', required: true }),
+        h('button', { type: 'submit', class: 'btn-primary full', id: 'go', i18n: 'home.login.changeSubmit' }));
+      show(mark(), h('h2', { i18n: 'home.setup.title' }), h('p', { class: 'sub', i18n: d.name ? ['home.setup.subNamed', { name: d.name }] : 'home.setup.sub' }),
+        h('div', { class: 'kv' }, h('div', {}, h('span', { i18n: 'home.setup.login' }), h('strong', { text: d.login || '—' }))), form, msg(), foot());
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var next = $('newPassword').value;
+        if (next !== $('repeatPassword').value) return say('home.login.notSame');
+        var b = $('go'); b.disabled = true; say('');
+        post('password-link', { token: token, password: next }).then(function () {
+          show(okBadge(), h('h2', { i18n: 'home.setup.doneTitle' }), h('p', { class: 'sub', i18n: ['home.setup.doneSub', { login: d.login || '' }] }),
+            msg(), h('button', { type: 'button', class: 'btn-primary full', id: 'open-panel', i18n: 'home.setup.openPanel', onclick: function () { openPanel(); } }));
+        }, fail);
+      });
+    }).catch(function () {
+      show(mark(), h('h2', { i18n: 'home.setup.invalidTitle' }), h('p', { class: 'sub', i18n: 'home.setup.invalidSub' }), foot());
+    });
+  }
+
+  // 改自己的密码（地址带 password=1，面板设置里的「修改密码」到这里）：要先登录，再输现在的密码
+  function openChangePassword() {
+    signIn('password', { title: 'home.password.signInFirst' }).then(function () {
+      var form = h('form', { class: 'sheet-form', id: 'passwordForm', novalidate: true },
+        field('currentPassword', 'home.password.current', { type: 'password', autocomplete: 'current-password', maxlength: '1024', required: true }),
+        field('newPassword', 'home.login.newPassword', { type: 'password', autocomplete: 'new-password', maxlength: '128', required: true }),
+        field('repeatPassword', 'home.login.repeatPassword', { type: 'password', autocomplete: 'new-password', maxlength: '128', required: true }),
+        h('button', { type: 'submit', class: 'btn-primary full', id: 'go', i18n: 'home.password.submit' }));
+      show(mark(), h('h2', { i18n: 'home.password.title' }), h('p', { class: 'sub', i18n: 'home.password.sub' }), form, msg(), foot());
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var next = $('newPassword').value;
+        if (next !== $('repeatPassword').value) return say('home.login.notSame');
+        var b = $('go'); b.disabled = true; say('');
+        post('password', { currentPassword: $('currentPassword').value, newPassword: next }).then(function () {
+          show(okBadge(), h('h2', { i18n: 'home.password.doneTitle' }), h('p', { class: 'sub', i18n: 'home.password.doneSub' }),
+            msg(), h('button', { type: 'button', class: 'btn-primary full', id: 'open-panel', i18n: 'home.password.back', onclick: function () { openPanel(); } }));
+        }, fail);
+      });
+    }).catch(fail);
+  }
+
+  // 桌面客户端的入口：露出那张欢迎卡
+  if (isClient) $('clientGate').hidden = false;
+  // 这个标记告诉客户端：这一页的登录要本人去浏览器里确认，客户端不要替人点登录按钮
+  if (shell() || loopShell()) { setWords($('clientGo'), 'home.client.signIn'); root.setAttribute('data-client-login', 'browser'); }
+
+  var code = q.get('code'), invite = q.get('invite'), setup = q.get('setup'), loginError = q.get('login_error');
+  // 客户端重开不用再登录：面板在客户端里把会话也存进了 localStorage（客户端自己的应用数据），有就直接进面板，由面板去验。
+  // 面板发现失效会先清掉再回这里，那时这里没有值，不会来回跳。普通浏览器里面板不写这一项。
+  var keptSession = null;
+  if (isClient && !code && !invite) try { keptSession = localStorage.getItem('potluck-panel-session'); } catch (e) {}
+  var clientPort = q.get('client_port'), clientState = q.get('client_state');
+  // 从单点登录回来：这次是为哪个按钮去的。标记用过就从地址里拿掉。
+  var intent = q.get('oidc') === '1' ? takeIntent() : null;
+  if (q.get('oidc') === '1') try { var clean = new URL(location.href); clean.searchParams.delete('oidc'); history.replaceState(null, '', clean.pathname + clean.search + clean.hash); } catch (e) {}
+  // 单点登录回来报错时地址带的原因（login_error）：认得的说清楚，不认得的说一句通用的
+  var LOGIN_ERRORS = ['oidc_not_linked', 'account_disabled', 'oidc_state', 'oidc_denied', 'oidc_unavailable', 'oidc_failed'];
+  if (keptSession) { leaving = true; location.replace('/app'); }
+  // 从单点登录回来、去之前点的是「进面板」（成功页上那个按钮也算）：进面板，不替刚登录的人加入邀请、也不再确认用过的验证码
+  else if (intent === 'panel') openPanel();
+  else if (setup) openSetup(setup);
+  else if (!isClient && (clientPort !== null || clientState !== null)) openClientLogin(clientPort, clientState);
+  else if (code) openDevice(code);
+  else if (invite) openInvite(invite);
+  else if (q.get('password') === '1') openChangePassword();
+  else if (loginError) openPanel({ message: LOGIN_ERRORS.indexOf(loginError) >= 0 ? 'home.login.error.' + loginError : 'home.login.error.default' });
+  // 点「登录」、面板让来登录的
+  else if (q.get('panel') === '1' || q.get('login') === '1') openPanel();
+})();
+</script>
+</body>
+</html>

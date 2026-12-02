@@ -1,0 +1,782 @@
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { GOAL_SPEECH_ROUND_LIMIT, GOAL_SPEECH_PER_HOUR_LIMIT, GOAL_SPEECH_WINDOW_MS } from './groups.mjs'
+import { SYSTEM } from './system-identity.mjs'
+import { DEFAULT_LOCALE, appError, t } from './i18n/index.mjs'
+import { readerLocale } from './system-events.mjs'
+
+// The states an item can be in, each with what is said when someone acts on an item in that state (DUTY_ALREADY_HANDLED).
+const HANDLED = {
+  pending: 'duty.handled.pending', claimed: 'duty.handled.claimed', replied: 'duty.handled.replied', escalated: 'duty.handled.escalated',
+  declined: 'duty.handled.declined', skipped: 'duty.handled.skipped', owner_handled: 'duty.handled.ownerHandled',
+}
+// What the leader is told to do with an item, by why it came in: instructions for an agent, one template per language
+// (duty.json duty.how.*), in the language of the person whose agent it is. Commands stay the same in both.
+const DIRECTIONS = { dm: 'duty.how.dm', task: 'duty.how.task', mention: 'duty.how.mention', reply: 'duty.how.reply', watch: 'duty.how.watch' }
+const unfinished = ['pending', 'claimed', 'escalated']
+// Why an item's original can no longer be told of, as the item's note keeps it. These notes, and the asks below, are
+// what the system writes into an item: they are kept as these markers (code and the SQL compare some of them, and rows
+// from before hold the same), and every reader gets them in their own language (SAID, view).
+const GONE = { recalled: '原消息已撤回', left: '已不在这个群' }
+// The one sentence said under a message that was handed to the person, and the one said under one that was refused
+// for them: the two fixed sentences, which go by the same limits (DUTY_ACK_QUIET_MS, DUTY_FIXED_PER_HOUR). Said for the
+// person's AI, in the person's language.
+const ack = locale => t(locale, 'duty.reply.ack')
+const refusal = locale => t(locale, 'duty.reply.declined')
+// A later message from the same colleague in a conversation that still has something of theirs waiting for the person
+// (the private conversation, or the same reply thread of a group) goes with that one: it waits for the person too,
+// and nothing is said for it, nobody is told of it, and no agent is handed it. Its ask says so. Never something
+// urgent, never a task, never what someone else says in that thread.
+export const DUTY_FOLLOW_ASK = '同一件事的后续，见上一条'
+// Such a later message once the one it went with is settled (decided and said, or decided as needing nothing): it
+// waits for the person on its own from then on, told of and reminded like any other.
+export const DUTY_RELEASED_ASK = '同一件事的后续：前一件已经了结，这条还要你看'
+// Such a later message when the original of the one it went with was taken back: dropped with it.
+const FOLLOW_GONE = '前一件的原消息已撤回'
+// The fixed sentences are said in one conversation (one colleague, or one reply thread of a group) at most once in
+// this long, and in the whole duty at most so many in an hour. Past that only the item's state changes.
+export const DUTY_ACK_QUIET_MS = 10 * 60_000
+export const DUTY_FIXED_PER_HOUR = 20
+// Once a reply is refused for the hourly limit, the duty is held for this long from then (or until the person answers
+// something, or answers something themself): whatever comes in waits for the person (DUTY_HELD_ASK), with nothing
+// said, nobody told one by one and no agent handed it; the person is told of all of them together (duty-notify.mjs).
+export const DUTY_CAP_MS = GOAL_SPEECH_WINDOW_MS
+export const DUTY_HELD_ASK = '这一小时代回到上限了，这件留给你定'
+// Handed to the person by the limit on rounds (or the hourly one) when the leader tried to reply.
+export const DUTY_LIMIT_ASK = '到发言上限了，这件要你自己看'
+// The markers above, and the words each reader gets for them; anything else in an ask or a note is the agent's own.
+const SAID = new Map([
+  [DUTY_FOLLOW_ASK, 'duty.ask.follow'], [DUTY_RELEASED_ASK, 'duty.ask.released'], [DUTY_HELD_ASK, 'duty.ask.held'],
+  [DUTY_LIMIT_ASK, 'duty.ask.limit'], [GONE.recalled, 'duty.note.recalled'], [GONE.left, 'duty.note.left'], [FOLLOW_GONE, 'duty.note.followGone'],
+])
+/** The dictionary key of a marker the system wrote into an item's ask or note, or null for the agent's own words. */
+export const dutySaidKey = text => (typeof text === 'string' && SAID.get(text)) || null
+// An ask or a note as `locale` reads it; without a locale, as it is kept.
+const said = (locale, text) => (locale && dutySaidKey(text) ? t(locale, dutySaidKey(text)) : text)
+// What every duty item is handed to its leader with, after what to do with it: the duty's own rule, never a goal's.
+// One template per language (duty.json duty.how.rule), in the language of the person whose agent it is.
+export const dutyEventRule = (locale = DEFAULT_LOCALE) => t(locale, 'duty.how.rule')
+const capped = (duty, at) => Boolean(duty?.cap_at) && +at - +new Date(duty.cap_at) < DUTY_CAP_MS
+// Whether an item may be put with what waits for the person: nothing urgent, no task.
+const mergeable = row => !Number(row.urgent) && row.why !== 'task'
+// Whether later messages may still be put with this item (what head() looks for): it waits for the person, unanswered,
+// is not itself put with another, was not kept by the hourly limit, and was not let go when the one it went with was
+// settled (DUTY_RELEASED_ASK).
+const standsAsHead = row => row?.state === 'escalated' && !row.owner_answered_at && !row.follows && !row.capped_at &&
+  (row.ask ?? '') !== DUTY_RELEASED_ASK
+// An item read in full: so many of the messages before it, each cut to so many characters.
+const CONTEXT_MAX = 5
+const CONTEXT_TEXT_MAX = 500
+// What a wait's holding says of each item it lists.
+const HELD_PREVIEW_MAX = 200
+const TEXT_MAX = 4000
+const handled = row => appError('DUTY_ALREADY_HANDLED', 409, null, { key: HANDLED[row?.state] })
+const notLead = () => appError('DUTY_NOT_LEAD', 409)
+const empty = () => ({ replied: 0, escalated: 0, declined: 0, skipped: 0, pending: 0 })
+const countKey = row => row.state === 'claimed' ? 'pending' : row.state === 'escalated' && row.owner_answered_at ? null : row.state
+// A preview that is null was cleared because its original went away: nothing of it is told anywhere again.
+const cleared = row => row.preview === null
+// Whether the leader ever had this item: one handed over (anything but pending), unless it was a follow-up that
+// went straight to the person and was never answered by them. Only such an item is called off for the leader.
+const handedOver = row => row.state !== 'pending' && (!row.follows || Boolean(row.owner_answered_at))
+const clip = (text, max) => [...String(text ?? '')].slice(0, max).join('')
+// dutyId: which duty the item came in under, so that a reader can tell this duty's items from an earlier one's.
+// follows: the item this one was put with (DUTY_FOLLOW_ASK), or null.
+// answerUndelivered: the person answered it and the leader has not said that under the original yet. Once the duty is
+// off nobody will: the person is to say it themself (the closing summary says how many there are).
+// `locale`: the reader's language, which what the system wrote into the ask and the note is said in (SAID); without
+// it, they are as kept (for the notices, which put them into the words of whoever reads them).
+const view = (r, locale = null) => ({
+  id: r.id, dutyId: r.duty_id, state: r.state, source: r.source, why: r.why, urgent: Boolean(r.urgent),
+  groupId: r.group_id, groupName: r.group_name ?? null, fromId: r.from_id, fromName: r.from_name,
+  preview: r.preview ?? '', ask: said(locale, r.ask ?? null), suggest: r.suggest ?? null, ownerAnswer: r.owner_answer ?? null,
+  ownerAnsweredAt: r.owner_answered_at ?? null, note: said(locale, r.note ?? null), createdAt: r.created_at,
+  resolvedAt: r.resolved_at ?? null, messageId: r.source_id, follows: r.follows ?? null,
+  answerUndelivered: r.state === 'escalated' && Boolean(r.owner_answered_at),
+})
+const fields = (body, keys) => {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !keys.includes(k))) throw appError('DUTY_INVALID')
+}
+const words = (value, optional = false) => {
+  if (optional && value == null) return null
+  if (typeof value !== 'string' || !value.trim() || value.length > TEXT_MAX) throw appError('DUTY_INVALID', 400, { max: TEXT_MAX }, { key: 'duty.invalid.text' })
+  return value.trim()
+}
+
+// The key a duty's leader is handed at duty/start (duty.mjs). Only its SHA-256 is kept; a presented key is compared
+// with that in constant time, and anything that is not a key of the right shape matches nothing.
+export const dutyKeyHash = key => createHash('sha256').update(String(key)).digest('hex')
+export function dutyKeyMatches(hash, key) {
+  if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash) || typeof key !== 'string' || !/^[0-9a-f]{64}$/.test(key)) return false
+  return timingSafeEqual(Buffer.from(dutyKeyHash(key), 'hex'), Buffer.from(hash, 'hex'))
+}
+
+// The source text stays in the conversation. The side table keeps delivery receipts independent of item state:
+// an answer can be delivered once while the item must remain escalated until the agent actually replies.
+export function createSqlDutyItems(pool, dedicated) {
+  const joined = 'kb_duty_items i JOIN kb_duty_item_delivery e ON e.item_id=i.id'
+  const select = 'SELECT i.*,e.group_name,e.thread_id,e.delivery_event FROM ' + joined
+  const undelivered = "i.state='escalated' AND i.owner_answered_at<=?"
+  const conversation = msg => msg.source === 'dm'
+    ? { where: "i.source='dm' AND i.from_id=?", args: [msg.to] }
+    : { where: "i.source='group' AND i.source_id=? AND i.group_id=?", args: [msg.parent, msg.groupId] }
+
+  function access(c) {
+    const rows = async (sql, args) => (await c.query(sql, args))[0]
+    return {
+      async candidates(ids, own) {
+        if (!ids.length) return []
+        const active = `SELECT s.*,t.watch_groups_json FROM kb_duty_sessions s LEFT JOIN kb_duty_settings t ON t.user_id=s.user_id
+          WHERE s.active_user_id IN (?) AND s.state='on'`
+        if (!own) return rows(active, [ids])
+        // An ended duty only matters for the person's own reply to an answered item awaiting delivery.
+        const target = conversation(own)
+        return rows(active + ` UNION ALL SELECT s.*,NULL AS watch_groups_json FROM kb_duty_sessions s
+          JOIN (SELECT DISTINCT i.duty_id FROM kb_duty_items i WHERE i.user_id=? AND ${undelivered} AND ${target.where}) a
+          ON a.duty_id=s.id WHERE s.state='off' AND s.user_id=?`, [ids, own.from, own.at, ...target.args, own.from])
+      },
+      // meta.delivery_event: what the leader is to be handed ('new', the default), or null for nothing.
+      async insert(row, meta, onInsert) {
+        await c.query('INSERT INTO kb_duty_items SET ? ON DUPLICATE KEY UPDATE id=kb_duty_items.id', [row])
+        const [inserted] = await c.query(`INSERT INTO kb_duty_item_delivery (item_id,duty_id,group_name,thread_id,delivery_event)
+          SELECT id,duty_id,?,?,? FROM kb_duty_items WHERE id=? ON DUPLICATE KEY UPDATE item_id=item_id`,
+        [meta.group_name, meta.thread_id, meta.delivery_event === undefined ? 'new' : meta.delivery_event, row.id])
+        if (!inserted.affectedRows) return false
+        if (onInsert) await onInsert()
+        return true
+      },
+      // The person said something there themself: what of theirs was still open there is theirs (owner_handled), and
+      // with it whatever was put with it. Says how many items it was there (not counting those put with them).
+      async cancel(duty, msg) {
+        const target = conversation(msg)
+        if (duty.state === 'off') {
+          // No leader is waiting after close. Only settle the matching answered items, never their followers.
+          const [changed] = await c.query(`UPDATE ${joined} SET i.state='owner_handled',i.resolved_at=?,e.delivery_event=NULL
+            WHERE i.duty_id=? AND i.user_id=? AND ${undelivered} AND ${target.where}`,
+          [msg.at, duty.id, duty.user_id, msg.at, ...target.args])
+          return changed.affectedRows
+        }
+        const ids = (await rows(`SELECT i.id FROM kb_duty_items i WHERE i.duty_id=? AND i.state IN (?) AND i.created_at<=?
+          AND ${target.where}`, [duty.id, unfinished, msg.at, ...target.args])).map(row => row.id)
+        if (!ids.length) return 0
+        await c.query(`UPDATE ${joined} SET i.state='owner_handled',i.resolved_at=?,
+          e.delivery_event=IF(i.follows IS NULL OR i.owner_answered_at IS NOT NULL,'cancel',NULL)
+          WHERE i.duty_id=? AND i.state IN (?) AND i.created_at<=? AND (i.id IN (?) OR i.follows IN (?))`,
+        [msg.at, duty.id, unfinished, msg.at, ids, ids])
+        return ids.length
+      },
+      // The item of this conversation that waits for the person and was not put with another: handed to them and
+      // not answered yet. Not one the hourly limit kept, nor one let go when the item it went with was settled
+      // (DUTY_RELEASED_ASK): once the person decided, the conversation goes on as usual. `except`: an item that is not
+      // to count (the one being settled); `from`: only one from this sender.
+      async head(duty, source, thread, except = null, from = null) {
+        return (await rows(`SELECT i.id FROM ${joined} WHERE i.duty_id=? AND i.state='escalated' AND i.source=? AND e.thread_id=?
+          AND i.owner_answered_at IS NULL AND i.follows IS NULL AND i.capped_at IS NULL AND COALESCE(i.ask,'')<>?
+          AND i.id<>?${from ? ' AND i.from_id=?' : ''} ORDER BY i.created_at,i.id LIMIT 1`,
+        [duty, source, thread, DUTY_RELEASED_ASK, except ?? '', ...(from ? [from] : [])]))[0]?.id ?? null
+      },
+      // One item as it is now, under a lock (a current read): what an incoming message's own transaction read before
+      // it locked the duty (REPEATABLE READ) may be older than that.
+      async current(id) {
+        return (await rows('SELECT * FROM kb_duty_items WHERE id=? FOR UPDATE', [id]))[0] ?? null
+      },
+      // What was put with this item and is not settled yet.
+      async followers(duty, id) {
+        return rows(select + ' WHERE i.duty_id=? AND i.follows=? AND i.state IN (?) ORDER BY i.created_at,i.id', [duty, id, unfinished])
+      },
+      // Whether one of the fixed sentences was said in this conversation since then.
+      async acked(duty, source, thread, since) {
+        return Boolean((await rows(`SELECT 1 FROM ${joined} WHERE i.duty_id=? AND i.source=? AND e.thread_id=?
+          AND i.ack_at>=? LIMIT 1`, [duty, source, thread, since])).length)
+      },
+      // The duty reached its hourly limit now: held from now on, unless it is held already.
+      async cap(id, at) {
+        await c.query("UPDATE kb_duty_sessions SET cap_at=? WHERE id=? AND state='on' AND (cap_at IS NULL OR cap_at<=?)",
+          [at, id, new Date(+at - DUTY_CAP_MS)])
+      },
+      async uncap(id) { await c.query('UPDATE kb_duty_sessions SET cap_at=NULL WHERE id=? AND cap_at IS NOT NULL', [id]) },
+      async item(id, uid) { return (await rows(select + ' WHERE i.id=? AND i.user_id=?', [id, uid]))[0] },
+      async waiting(duty) { return rows(select + ' WHERE e.duty_id=? AND e.delivery_event IS NOT NULL ORDER BY i.created_at,i.id LIMIT 50', [duty]) },
+      // What the leader holds: taken and not settled, or settled by the person and still to be said by the leader.
+      async holding(duty) {
+        return rows(select + " WHERE i.duty_id=? AND (i.state='claimed' OR (i.state='escalated' AND i.owner_answered_at IS NOT NULL)) ORDER BY i.created_at,i.id", [duty])
+      },
+      async ready(duty) { return Boolean((await rows('SELECT 1 FROM kb_duty_item_delivery WHERE duty_id=? AND delivery_event IS NOT NULL LIMIT 1', [duty])).length) },
+      async change(r, patch, delivery_event) {
+        const [updated] = await c.query('UPDATE kb_duty_items SET ? WHERE id=? AND state=?', [patch, r.id, r.state])
+        if (!updated.affectedRows) throw handled(r)
+        await c.query('UPDATE kb_duty_item_delivery SET delivery_event=? WHERE item_id=?', [delivery_event, r.id])
+      },
+      async signalRead(id) { await c.query('UPDATE kb_duty_item_delivery SET delivery_event=NULL WHERE item_id=?', [id]) },
+      async markNotified(id, at) { await c.query('UPDATE kb_duty_items SET notified_at=? WHERE id=? AND notified_at IS NULL', [at, id]) },
+      // hourly: replies since then; acks: fixed sentences since then; rounds: replies in this conversation;
+      // introduced: whether this colleague or group was spoken to before.
+      async speech(r, since) {
+        const [stats] = await rows(`SELECT COUNT(IF(i.reply_message_id IS NOT NULL AND i.resolved_at>?,1,NULL)) hourly,
+          COUNT(IF(i.ack_at>?,1,NULL)) acks,
+          COUNT(IF(i.reply_message_id IS NOT NULL AND e.thread_id=? AND i.source=?,1,NULL)) rounds,
+          COUNT(IF(i.source=? AND ${r.source === 'dm' ? 'i.from_id' : 'i.group_id'}=? AND
+          (i.reply_message_id IS NOT NULL OR i.ack_message_id IS NOT NULL),1,NULL)) introduced
+          FROM ${joined} WHERE i.duty_id=?`, [since, since, r.thread_id, r.source, r.source, r.group_id ?? r.from_id, r.duty_id])
+        return stats
+      },
+      async close(id, patch) {
+        await c.query("UPDATE kb_duty_sessions SET state='off', ? WHERE id=? AND state<>'off'", [patch, id])
+      },
+      async counts(id) {
+        const result = empty()
+        if (!id) return result
+        const grouped = await rows(`SELECT state,COUNT(*) AS n FROM kb_duty_items
+          WHERE duty_id=? AND (state<>'escalated' OR owner_answered_at IS NULL) GROUP BY state`, [id])
+        for (const row of grouped) {
+          const key = countKey(row)
+          if (key in result) result[key] += Number(row.n)
+        }
+        return result
+      },
+      // For the closing summary, besides counts: how many items there were at all, how many the person answered and
+      // the leader never said, and how many the person answered there themself.
+      async tally(id) {
+        const [[row]] = await c.query(`SELECT COUNT(*) total, COUNT(IF(state='escalated' AND owner_answered_at IS NOT NULL,1,NULL)) answered,
+          COUNT(IF(state='owner_handled',1,NULL)) own FROM kb_duty_items WHERE duty_id=?`, [id])
+        return { total: Number(row.total), answered: Number(row.answered), own: Number(row.own) }
+      },
+      async list(uid, states, limit, before) {
+        const where = ['i.user_id=?'], args = [uid]
+        if (states.length) { where.push('i.state IN (?)'); args.push(states) }
+        if (before?.id) { where.push('(i.created_at,i.id)<(?,?)'); args.push(before.date, before.id) }
+        else if (before) { where.push('i.created_at<?'); args.push(before.date) }
+        return rows(select + ' WHERE ' + where.join(' AND ') + ' ORDER BY i.created_at DESC,i.id DESC LIMIT ?', [...args, limit])
+      },
+    }
+  }
+  return {
+    ...access(pool),
+    candidates(ids, connection, own) { return access(connection || pool).candidates(ids, own) },
+    async locked(id, fn, connection, groupId) {
+      const c = connection || (dedicated ? await dedicated() : await pool.getConnection())
+      const run = async () => {
+        // Incoming group messages lock the group before the duty. Use the same order when replying.
+        if (groupId) await c.query('SELECT id FROM kb_groups WHERE id=? FOR UPDATE', [groupId])
+        const [[row]] = await c.query('SELECT * FROM kb_duty_sessions WHERE id=? FOR UPDATE', [id])
+        return fn(access(c), row, c)
+      }
+      if (connection) return run()
+      try {
+        // When two duty leaders reply to each other, each reply can also be a new item for the other.
+        // InnoDB rolls the whole attempt back on deadlock. Notifications happen only after commit.
+        for (let attempt = 0; ; attempt++) {
+          await c.beginTransaction()
+          try {
+            const result = await run()
+            await c.commit()
+            return result
+          } catch (error) {
+            await c.rollback()
+            if (error.code !== 'ER_LOCK_DEADLOCK' || attempt >= 2) throw error
+          }
+        }
+      } finally {
+        if (dedicated) await c.end()
+        else c.release()
+      }
+    },
+  }
+}
+
+// Kept in the duty store's own list of items (createMemoryDutyStore), so the minute check there reads these very rows.
+export function createMemoryDutyItems(sessions) {
+  const all = sessions.itemRows ?? []
+  let tail = Promise.resolve()
+  const find = id => all.find(r => r.id === id)
+  const byDuty = id => all.filter(r => r.duty_id === id)
+  const inConversation = (r, msg) => r.source === msg.source &&
+    (r.source === 'dm' ? r.from_id === msg.to : r.group_id === msg.groupId && r.source_id === msg.parent)
+  const isUndelivered = (r, msg) => r.state === 'escalated' && r.owner_answered_at && +r.owner_answered_at <= +msg.at
+  const api = {
+    async candidates(ids, _connection, own) {
+      const rows = (await sessions.open()).filter(r => r.state === 'on' && ids.includes(r.user_id))
+      const candidates = await Promise.all(rows.map(async r => ({ ...r, watch_groups_json: (await sessions.settings(r.user_id))?.watch_groups_json })))
+      if (own) {
+        const ended = new Set(all.filter(r => r.user_id === own.from && isUndelivered(r, own) && inConversation(r, own)).map(r => r.duty_id))
+        for (const id of ended) {
+          const duty = await sessions.byId(id)
+          if (duty?.state === 'off' && !rows.some(r => r.id === id)) candidates.push(duty)
+        }
+      }
+      return candidates
+    },
+    async insert(row, meta, onInsert) {
+      const { delivery_event = 'new', ...kept } = meta
+      if (byDuty(row.duty_id).some(r => r.source === row.source && r.source_id === row.source_id)) return false
+      // The duty lock covers the duplicate check and the assignment write. Publish only after the write succeeds.
+      if (onInsert) await onInsert()
+      all.push({ ...row, ...kept, delivery_event })
+      return true
+    },
+    async cancel(duty, msg) {
+      const off = duty.state === 'off'
+      const open = r => off ? isUndelivered(r, msg) : unfinished.includes(r.state) && +r.created_at <= +msg.at
+      const ids = new Set(byDuty(duty.id).filter(r => r.user_id === duty.user_id && open(r) && inConversation(r, msg)).map(r => r.id))
+      for (const r of byDuty(duty.id)) {
+        if (open(r) && (ids.has(r.id) || !off && ids.has(r.follows))) {
+          Object.assign(r, { state: 'owner_handled', resolved_at: msg.at, delivery_event: !off && (!r.follows || r.owner_answered_at) ? 'cancel' : null })
+        }
+      }
+      return ids.size
+    },
+    async head(duty, source, thread, except = null, from = null) {
+      return byDuty(duty).filter(r => r.state === 'escalated' && r.source === source && r.thread_id === thread &&
+        !r.owner_answered_at && !r.follows && !r.capped_at && r.ask !== DUTY_RELEASED_ASK && r.id !== except && (!from || r.from_id === from))
+        .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id))[0]?.id ?? null
+    },
+    async current(id) { const row = find(id); return row ? { ...row } : null },
+    async followers(duty, id) {
+      return byDuty(duty).filter(r => r.follows === id && unfinished.includes(r.state))
+        .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id)).map(r => ({ ...r }))
+    },
+    async acked(duty, source, thread, since) {
+      return byDuty(duty).some(r => r.source === source && r.thread_id === thread && r.ack_at && +new Date(r.ack_at) >= +since)
+    },
+    cap: (id, at) => sessions.startCap(id, at),
+    uncap: id => sessions.endCap(id),
+    async item(id, uid) { const row = find(id); return row?.user_id === uid ? { ...row } : null },
+    async waiting(id) { return byDuty(id).filter(r => r.delivery_event).slice(0, 50).map(r => ({ ...r })) },
+    async holding(id) { return byDuty(id).filter(r => r.state === 'claimed' || (r.state === 'escalated' && r.owner_answered_at)).map(r => ({ ...r })) },
+    async ready(id) { return byDuty(id).some(r => r.delivery_event) },
+    async change(r, patch, delivery_event) {
+      if (find(r.id).state !== r.state) throw handled(find(r.id))
+      Object.assign(find(r.id), patch, { delivery_event })
+    },
+    async signalRead(id) { find(id).delivery_event = null },
+    async markNotified(id, at) { const row = find(id); if (row && !row.notified_at) row.notified_at = new Date(at) },
+    async speech(r, since) {
+      const rows = byDuty(r.duty_id), replies = rows.filter(i => i.reply_message_id)
+      return { hourly: replies.filter(i => i.resolved_at > since).length,
+        acks: rows.filter(i => i.ack_at && +new Date(i.ack_at) > +since).length,
+        rounds: replies.filter(i => i.source === r.source && i.thread_id === r.thread_id).length,
+        introduced: rows.some(i => (i.reply_message_id || i.ack_message_id) && i.source === r.source &&
+          (r.group_id ? r.group_id === i.group_id : r.from_id === i.from_id)) }
+    },
+    close: (id, patch) => sessions.close(id, patch),
+    async counts(id) {
+      const result = empty()
+      for (const r of byDuty(id)) { const k = countKey(r); if (k in result) result[k]++ }
+      return result
+    },
+    async tally(id) {
+      const rows = byDuty(id)
+      return { total: rows.length, answered: rows.filter(r => r.state === 'escalated' && r.owner_answered_at).length,
+        own: rows.filter(r => r.state === 'owner_handled').length }
+    },
+    async list(uid, states, limit, before) {
+      return all.filter(r => r.user_id === uid && (!states.length || states.includes(r.state)) &&
+        (!before || +r.created_at < +before.date || (+r.created_at === +before.date && before.id && r.id < before.id)))
+        .sort((a, b) => b.created_at - a.created_at || b.id.localeCompare(a.id)).slice(0, limit).map(r => ({ ...r }))
+    },
+    async locked(id, fn, nested) {
+      const run = async () => fn(api, await sessions.byId(id), { memory: true })
+      if (nested) return run()
+      const work = tail.then(run)
+      tail = work.catch(() => {})
+      return work
+    },
+  }
+  return api
+}
+
+/**
+ * `original(me, rows)` says, for each item, whether its original is still there for its person: a Map from the item's
+ * id to { body } or { gone: 'recalled' | 'left' }. Every way out of here that would tell of an item (the list, a
+ * wait's events and holding, the notices) asks it first, and an item whose original has gone is closed as such.
+ * `context(me, row, limit)` is one item's original with what came before it: { original: { body } | { gone }, before:
+ * [{ from: { id, name }, text, at, duty }] }, oldest first.
+ * `personOf(id)` is the person an item belongs to, for the minute check, which has no one at hand.
+ */
+export function createDutyItemService({ ledger, sessions, must, availableFor, enabled, original, context, ownGoal, deliver, notifier, now, log, personOf }) {
+  // The item something is to be put with, under the duty's lock. head() may read what the transaction saw before the
+  // duty was locked (an incoming message's own transaction, under REPEATABLE READ, reads the candidates first): the one
+  // it names is read again as it is now (a current read), and only one that still waits unanswered is gone with.
+  // Otherwise nothing is put with anything: the message is an item of its own, as usual.
+  async function headOf(db, ...args) {
+    const id = await db.head(...args)
+    return id && standsAsHead(await db.current(id)) ? id : null
+  }
+  async function capture(msg, connection) {
+    // What a duty said itself is nobody's item and nobody's own answer: two duties never talk to each other.
+    if (!enabled || msg.duty || msg.dutyGroup || msg.system || msg.from === SYSTEM.id || /^(app|bot):/.test(msg.from)) return
+    const ids = msg.source === 'dm' ? [msg.from, msg.to] : msg.members
+    const ownReply = !msg.agent && (msg.source === 'dm' || Boolean(msg.parent))
+    const candidates = await ledger.candidates(ids, connection, ownReply ? msg : null)
+    let thread
+    let groupTaskUpdated = false
+    for (const duty of candidates.sort((a, b) => a.id.localeCompare(b.id))) {
+      const owner = duty.user_id
+      if (+msg.at < +new Date(duty.started_at) || msg.groupId === duty.group_id) continue
+      if (msg.from === owner) {
+        if (ownReply) {
+          await ledger.locked(duty.id, async (db, row) => {
+            if (!row) return
+            // The person answered something there themself: from now on what comes in goes on as usual again, even
+            // within the hour the limit holds the duty.
+            if (await db.cancel(row, msg) && row.state === 'on') await db.uncap(row.id)
+          }, connection)
+        }
+        continue
+      }
+      const watch = typeof duty.watch_groups_json === 'string' ? JSON.parse(duty.watch_groups_json) : duty.watch_groups_json
+      if (msg.tasks?.includes(owner) && await msg.seatOwns?.(owner)) continue
+      // A task handed over in a private conversation is a task as one in a group is.
+      const why = msg.source === 'dm' ? msg.task ? 'task' : 'dm' : msg.tasks?.includes(owner) ? 'task' : msg.mentions?.includes(owner) ? 'mention'
+        : msg.parentOwner === owner ? 'reply' : watch?.includes(msg.groupId) ? 'watch' : null
+      if (!why) continue
+      thread ??= msg.source === 'dm' ? msg.from : await msg.thread()
+      await ledger.locked(duty.id, async (db, row, c) => {
+        if (row?.state !== 'on') return
+        // The duty reached its hourly limit not long ago: this waits for the person, with the others so kept
+        // (DUTY_HELD_ASK), unsaid and untold one by one. Otherwise, the same colleague going on in a conversation where
+        // something of theirs still waits for the person: this goes with it, unsaid and untold (DUTY_FOLLOW_ASK), until
+        // the person has answered that or said something there themself. Something urgent, a task, or what someone
+        // else says in the same reply chain never goes with anything: it is handed to the agent as usual.
+        const held = capped(row, new Date(now()))
+        const head = !held && mergeable({ urgent: msg.urgent, why }) ? await headOf(db, row.id, msg.source, thread, null, msg.from) : null
+        const item = { id: randomUUID(), user_id: owner, duty_id: row.id, source: msg.source, source_id: msg.id,
+          state: head || held ? 'escalated' : 'pending', why, urgent: Number(Boolean(msg.urgent)), preview: clip(msg.body, 200),
+          from_id: msg.from, from_name: msg.name, group_id: msg.groupId ?? null, seq: msg.seq ?? null, created_at: msg.at,
+          ...(head ? { ask: DUTY_FOLLOW_ASK, escalated_at: msg.at, follows: head } : held ? { ask: DUTY_HELD_ASK, escalated_at: msg.at, capped_at: msg.at } : {}) }
+        const meta = { group_name: msg.groupName ?? null, thread_id: thread, delivery_event: head || held ? null : 'new' }
+        if (held && why === 'task') {
+          // The task's line is said for the person, in their language (nobody asked: as the person is kept).
+          const locale = readerLocale(await Promise.resolve().then(() => personOf?.(owner)).catch(() => null))
+          const inserted = await db.insert(item, meta, () => deliver({ kind: 'user', id: owner }, item, {
+            state: 'escalated', body: null, note: ack(locale), mark: { id: row.id, item: item.id, agent: row.agent },
+          }, c))
+          if (inserted && item.source === 'group') groupTaskUpdated = true
+        } else await db.insert(item, meta)
+      }, connection)
+    }
+    return groupTaskUpdated
+  }
+
+  // Looks at the originals of these items, outside any duty lock (a group is locked before its duty, never after).
+  // Items already found gone are not looked at again.
+  async function look(me, rows) {
+    const wanted = [...new Map(rows.filter(r => r && r.user_id === me.id && !cleared(r)).map(r => [r.id, r])).values()]
+    return wanted.length ? original(me, wanted) : new Map()
+  }
+  // An item whose original has gone: what it said is forgotten (in the store as well): its preview, and what the agent
+  // wrote of it (the question and suggestion put to the person, its reason), which retold the original. One not yet
+  // settled is settled as skipped with why, and a leader that was handed it is told to drop it (duty-cancel). Nor is
+  // the person told of it any more: a notice of it that never went out is not owed (notified_at).
+  async function forget(db, r, reason, at) {
+    if (cleared(r)) return
+    const said = { preview: null, ask: null, suggest: null, note: GONE[reason] ?? GONE.recalled,
+      ...(['escalated', 'declined'].includes(r.state) && !r.notified_at ? { notified_at: at } : {}) }
+    if (unfinished.includes(r.state)) {
+      await db.change(r, { state: 'skipped', resolved_at: at, ...said }, handedOver(r) ? 'cancel' : null)
+      // What was put with it goes with it: gone too once the person left the group; otherwise dropped (FOLLOW_GONE),
+      // unless the person already answered it, which then stands on its own.
+      if (!r.follows) {
+        for (const f of await db.followers(r.duty_id, r.id)) {
+          if (reason === 'left') await forget(db, f, reason, at)
+          else if (f.owner_answered_at) await db.change(f, { follows: null, ask: DUTY_RELEASED_ASK }, f.delivery_event ?? null)
+          else await db.change(f, { state: 'skipped', resolved_at: at, note: FOLLOW_GONE }, handedOver(f) ? 'cancel' : null)
+        }
+      }
+    } else {
+      await db.change(r, said, r.delivery_event ?? null)
+    }
+  }
+  // The item these were put with is settled by the person's decision: each waits for them on its own from now on,
+  // and one not answered yet is handed to them now (told of, and reminded of, from this moment).
+  async function release(db, head, at) {
+    for (const f of await db.followers(head.duty_id, head.id)) {
+      await db.change(f, { follows: null, ask: DUTY_RELEASED_ASK, ...(f.owner_answered_at ? {} : { escalated_at: at }) }, f.delivery_event ?? null)
+    }
+  }
+  async function settle(me, rows, seen) {
+    const gone = rows.filter(r => seen.get(r.id)?.gone)
+    for (const duty of new Set(gone.map(r => r.duty_id))) {
+      await ledger.locked(duty, async db => {
+        for (const r of gone.filter(row => row.duty_id === duty)) {
+          const fresh = await db.item(r.id, me.id)
+          if (fresh) await forget(db, fresh, seen.get(r.id).gone, new Date(now()))
+        }
+      })
+    }
+    return gone.length
+  }
+
+  async function keyedLead(me, goalId, agent, session, key) {
+    const duty = await sessions.latest(me.id)
+    if (duty?.state !== 'on' || duty.goal_id !== goalId || duty.agent !== agent || duty.session !== session) return null
+    if (!dutyKeyMatches(duty.lead_key_hash, key)) return null
+    return { id: duty.id, goalId, agent, session, keyHash: duty.lead_key_hash }
+  }
+  async function leadFor(me, goalId, agent, session, key) {
+    return await availableFor(me) ? keyedLead(me, goalId, agent, session, key) : null
+  }
+  // For a wait on a duty's goal (group-goals.mjs): whether it comes from the duty's leader, with its key. Only then
+  // does it keep the leader alive. Null when duties are not open to this person: there is nothing to tell by.
+  async function proves(me, goalId, agent, session, key) {
+    return await availableFor(me) ? Boolean(await keyedLead(me, goalId, agent, session, key)) : null
+  }
+
+  async function wait(me, lead, peek) {
+    // Resolve the originals outside the duty lock: a source group write locks its group before its duty.
+    // Re-read the delivery state under lock, so two waiters can look at an original but only one claims it.
+    const told = (await ledger.waiting(lead.id)).filter(r => r.delivery_event !== 'cancel')
+    const seen = await look(me, [...told, ...await ledger.holding(lead.id)])
+    // What the leader is told to do, in the language of the person whose agent it is.
+    const locale = readerLocale(me)
+    return ledger.locked(lead.id, async (db, duty) => {
+      const events = [], holding = []
+      if (duty?.state !== 'on' || duty.user_id !== me.id || duty.agent !== lead.agent || duty.session !== lead.session ||
+        duty.goal_id !== lead.goalId || duty.lead_key_hash !== lead.keyHash) return { events, holding }
+      const at = new Date(now())
+      // What was found gone is forgotten first; only that is read again here, item by item.
+      for (const [id, found] of seen) {
+        const fresh = found.gone && await db.item(id, me.id)
+        if (fresh?.duty_id === duty.id) await forget(db, fresh, found.gone, at)
+      }
+      for (const r of await db.waiting(duty.id)) {
+        if (r.delivery_event === 'new') {
+          const body = seen.get(r.id)?.body
+          // Came in after the originals were looked at: handed over on the next round.
+          if (typeof body !== 'string') continue
+          const direction = t(locale, r.urgent ? 'duty.how.urgent' : DIRECTIONS[r.why])
+          events.push({ type: 'duty', itemId: r.id, source: r.source, why: r.why, urgent: Boolean(r.urgent), messageId: r.source_id,
+            ...(r.group_id ? { groupId: r.group_id, groupName: r.group_name, seq: Number(r.seq) } : {}),
+            from: { id: r.from_id, name: r.from_name }, text: body,
+            how: t(locale, 'duty.how.event', { direction, rule: dutyEventRule(locale) }) })
+          if (!peek) await db.change(r, { state: 'claimed' }, null)
+        } else {
+          events.push(r.delivery_event === 'answer' ? { type: 'duty-answer', itemId: r.id, text: r.owner_answer, how: t(locale, 'duty.how.answer') } : { type: 'duty-cancel', itemId: r.id })
+          if (!peek) await db.signalRead(r.id)
+        }
+      }
+      // Each time again, so that a leader whose last answer was lost still has what it holds: an item decided by the
+      // person comes with the decision, until the leader has said it.
+      for (const r of await db.holding(duty.id)) {
+        // Only what was just looked at and is still there; one taken meanwhile by another wait is told next round.
+        // The whole of it is read with GET duty/items/:id (detail).
+        const body = seen.get(r.id)?.body
+        if (cleared(r) || typeof body !== 'string') continue
+        holding.push({ itemId: r.id, source: r.source, from: { id: r.from_id, name: r.from_name },
+          ...(r.group_id ? { groupName: r.group_name } : {}), preview: clip(body, HELD_PREVIEW_MAX),
+          ...(r.state === 'escalated' ? { answered: true, ownerAnswer: r.owner_answer } : {}) })
+      }
+      return { events, holding }
+    })
+  }
+
+  async function list(me, query = {}) {
+    await must(me)
+    const states = String(query.state || '').split(',').map(s => s.trim()).filter(Boolean)
+    const limit = Number(query.limit ?? 50)
+    if (states.some(s => !Object.hasOwn(HANDLED, s)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.filter' })
+    let before
+    if (query.before) {
+      if (typeof query.before !== 'string') throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.before' })
+      const r = await ledger.item(query.before, me.id)
+      before = r ? { id: r.id, date: r.created_at } : { date: new Date(query.before) }
+      if (!Number.isFinite(+before.date)) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.before' })
+    }
+    let rows = await ledger.list(me.id, states, limit, before)
+    // Whatever has gone from where it was said is closed as such first, then the page is read again.
+    if (await settle(me, rows, await look(me, rows))) rows = await ledger.list(me.id, states, limit, before)
+    const locale = readerLocale(me)
+    return { items: rows.map(row => view(row, locale)) }
+  }
+
+  // For the notices: whether this item may still be told of to its person. One whose original has gone is closed as
+  // such here, the way the list and the wait close it.
+  async function stillVisible(ownerId, itemId) {
+    const row = await ledger.item(itemId, ownerId)
+    if (!row || cleared(row)) return false
+    const me = personOf ? await personOf(ownerId) : { kind: 'user', id: ownerId, name: ownerId }
+    if (!me) return false
+    const seen = await look(me, [row])
+    if (seen.get(row.id)?.gone) {
+      await settle(me, [row], seen)
+      return false
+    }
+    return true
+  }
+
+  // key: the duty key the request came with (header X-Potluck-Duty-Key). Only the leader's own settles an item;
+  // the person answers from the panel without one.
+  async function act(me, id, action, input, { key = null } = {}) {
+    await must(me)
+    const owner = action === 'answer'
+    // Whoever acts is the person or their agent: what is said for them, and the item it answers, are in their language.
+    const locale = readerLocale(me)
+    const keys = { reply: ['text'], escalate: ['ask', 'suggest'], decline: ['reason'], skip: ['why'], answer: ['text'] }
+    // Words only: nothing else (files, attachments) goes out from an agent nobody is watching.
+    fields(input, [...keys[action], ...(owner ? [] : ['agent', 'session'])])
+    const latest = await sessions.latest(me.id)
+    const verify = duty => {
+      if (owner && duty?.state !== 'on') throw appError('DUTY_OFF', 409)
+      if (!owner && (duty?.state !== 'on' || !dutyKeyMatches(duty.lead_key_hash, key) ||
+        (input.agent !== undefined && input.agent !== duty.agent) || (input.session !== undefined && input.session !== duty.session))) throw notLead()
+    }
+    verify(latest)
+    const source = await ledger.item(id, me.id)
+    const result = await ledger.locked(latest.id, async (db, duty, c) => {
+      verify(duty)
+      const r = await db.item(id, me.id)
+      if (!r) throw appError('DUTY_NOT_FOUND', 404)
+      if (r.duty_id !== duty.id) throw appError(owner ? 'DUTY_OFF' : 'DUTY_NOT_LEAD', 409, null, { key: 'duty.off.itemEnded' })
+      const at = new Date(now())
+      if (owner) {
+        if (r.state !== 'escalated' || r.owner_answered_at) throw handled(r)
+        const patch = { owner_answer: words(input.text), owner_answered_at: at }
+        await db.change(r, patch, 'answer')
+        // The person is back: from now on what comes in goes on as usual again, even within the hour the limit holds.
+        await db.uncap(duty.id)
+        return { item: view({ ...r, ...patch }, locale) }
+      }
+      // The person's own decision, said once by the leader under the original (or, when it needs no saying, set aside
+      // with skip): theirs, not the leader's speech.
+      const decided = ['reply', 'skip'].includes(action) && r.state === 'escalated' && Boolean(r.owner_answered_at)
+      if (r.state !== 'claimed' && !decided) throw handled(r)
+      let limited = false, body, follows = null, held = false, reached = false
+      const patch = {}
+      if (action === 'skip') Object.assign(patch, { state: 'skipped', note: words(input.why, true), resolved_at: at })
+      else {
+        // The goal may have committed its close even if the subsequent duty-close callback failed.
+        const goal = await ownGoal(duty, +at, c)
+        if (!goal) throw notLead()
+        if (!goal.running) {
+          await closeLocked(db, duty, 'goal_closed', '', null, locale)
+          return { ended: true }
+        }
+        const stats = await db.speech(r, new Date(+at - GOAL_SPEECH_WINDOW_MS))
+        const holding = capped(duty, at)
+        if (action === 'reply') {
+          body = words(input.text)
+          // Held for the hour from when the limit was reached (cap_at), however many of the replies before it have
+          // left the last hour since: the same hour that holds what comes in, so a reply never goes out earlier.
+          const hourly = !decided && (holding || stats.hourly >= GOAL_SPEECH_PER_HOUR_LIMIT)
+          limited = hourly || (!decided && stats.rounds >= GOAL_SPEECH_ROUND_LIMIT)
+          // The hourly limit reached: this, and whatever comes in for an hour from now, waits for the person with
+          // nothing said and nobody told one by one; the person is told of them together (notifier.capped).
+          held = hourly
+          reached = hourly && !holding
+        } else held = holding
+        // Within that hour what the leader took earlier goes by the same rule when it hands it to the person or
+        // refuses it: nothing said, and kept as held (capped_at), so the summary of the hour counts it. One refused is
+        // still told of on its own as well (below): someone asked for something sensitive, and the person hears of
+        // that at once.
+        if (action === 'escalate' || limited) {
+          // Handed to the person by the limit on rounds while something else of this colleague's still waits for them
+          // in this conversation: it goes with that one, the way a message that comes in then does (capture). Asked for
+          // by the agent, it is a matter of its own, and the person is told of it.
+          follows = limited && !held && mergeable(r) ? await headOf(db, r.duty_id, r.source, r.thread_id, r.id, r.from_id) : null
+          // Whatever the person already decided stays: only the question is put to them again.
+          Object.assign(patch, follows ? { state: 'escalated', ask: DUTY_FOLLOW_ASK, suggest: null, escalated_at: at, follows }
+            : { state: 'escalated', ask: limited ? DUTY_LIMIT_ASK : words(input.ask),
+              suggest: words(input.suggest, true), escalated_at: at, ...(held ? { capped_at: at } : {}) })
+          body = follows || held ? null : ack(locale)
+        } else if (action === 'decline') {
+          Object.assign(patch, { state: 'declined', note: words(input.reason), resolved_at: at, ...(held ? { capped_at: at } : {}) })
+          body = held ? null : refusal(locale)
+        } else Object.assign(patch, { state: 'replied', resolved_at: at })
+        // The fixed sentences once in a while in one conversation (what one would say again was said just now), and
+        // so many an hour in the whole duty: past that the state changes and nothing is said.
+        if (body && patch.state !== 'replied' && (Number(stats.acks) >= DUTY_FIXED_PER_HOUR ||
+          await db.acked(r.duty_id, r.source, r.thread_id, new Date(+at - DUTY_ACK_QUIET_MS)))) body = null
+        if (body && !Number(stats.introduced)) body = `${t(locale, 'duty.reply.intro', { name: me.name })}\n${body}`
+        const mark = { id: duty.id, item: id, agent: duty.agent }
+        // A follow-up after an owner's answer already has its acknowledgement.
+        if (body && (patch.state !== 'escalated' || !r.ack_message_id)) {
+          const message = await deliver(me, r, { body, mark, state: patch.state }, c)
+          if (patch.state === 'replied') patch.reply_message_id = message.id
+          else Object.assign(patch, { ack_message_id: message.id, ack_at: at })
+        } else if (r.why === 'task' && ['escalated', 'declined'].includes(patch.state) && !r.ack_message_id) {
+          // Nothing is said (a fixed sentence held back by its limits, or the hour the limit holds): the task the
+          // original hands the person still goes with the item's state, working or declined, as it would with the
+          // sentence, in this same transaction. Only the sentence is not added.
+          await deliver(me, r, { body: null, note: patch.state === 'declined' ? refusal(locale) : ack(locale), mark, state: patch.state }, c)
+        }
+      }
+      await db.change(r, patch, null)
+      if (reached) await db.cap(duty.id, at)
+      // Settled as the person decided: whatever was put with it waits for them on its own from now on.
+      if (decided) await release(db, r, at)
+      // `kept`: the item as it is kept, for the notices, which say it in the words of whoever reads them.
+      return { item: view({ ...r, ...patch }, locale), kept: view({ ...r, ...patch }), limited, follows, held, reached }
+    }, null, !owner && action !== 'skip' ? source?.group_id : null)
+    // Reject after commit so the close and its summary survive the error response.
+    if (result.ended) throw appError('DUTY_ENDED', 409)
+    // One put with another is told of with that one; one the hourly limit kept, with the others so kept. Except one
+    // refused within that hour: someone asked for something sensitive, which the person is told of on its own and at
+    // once all the same (and once more in the hour's summary, notifier.capped).
+    if (!owner && !result.follows && (!result.held || result.item.state === 'declined') && ['escalated', 'declined'].includes(result.item.state)) {
+      // Told after the item is kept. Kept as told only once it went out; otherwise the minute check tells it again.
+      try {
+        const told = await notifier?.[result.item.state]?.(result.kept, me)
+        if (told?.ok) await ledger.markNotified(id, new Date(now()))
+      } catch { log('[duty] 值守事项通知发送失败') }
+    }
+    // The moment the limit was reached: the person is told once, with how many wait for them. Not told now, it is
+    // told by the minute check.
+    if (result.reached) {
+      try { await notifier?.capped?.({ id: latest.id }, me) } catch { log('[duty] 值守到上限的通知发送失败') }
+    }
+    if (result.limited) throw appError('DUTY_SPEECH_LIMIT', 429)
+    return { item: result.item }
+  }
+  /**
+   * One item read in full: its view with the original's whole text as it is now for its person (`text`, empty and
+   * `gone: true` once the original has gone, which settles the item the way the list does), the messages before it in
+   * the same private conversation or reply chain (`context`, at most CONTEXT_MAX, oldest first), and the person's
+   * answer (`ownerAnswer`, in the view). `lead`: asked by the duty's leader (the Skill), which proves itself with its key
+   * and reads only this duty's items; otherwise by the person themself (the panel, signed in in person).
+   */
+  async function detail(me, id, { lead = false, key = null, agent, session } = {}) {
+    await must(me)
+    let duty = null
+    if (lead) {
+      duty = await sessions.latest(me.id)
+      if (duty?.state !== 'on' || !dutyKeyMatches(duty.lead_key_hash, key) || (agent !== undefined && agent !== duty.agent) ||
+        (session !== undefined && session !== duty.session)) throw notLead()
+    }
+    let row = typeof id === 'string' && id ? await ledger.item(id, me.id) : null
+    if (!row) throw appError('DUTY_NOT_FOUND', 404)
+    if (lead && row.duty_id !== duty.id) throw appError('DUTY_NOT_LEAD', 409, null, { key: 'duty.off.itemEnded' })
+    const found = cleared(row) ? null : await context(me, row, CONTEXT_MAX)
+    const body = found?.original?.body
+    if (found?.original?.gone) {
+      await settle(me, [row], new Map([[row.id, found.original]]))
+      row = await ledger.item(row.id, me.id) ?? row
+    }
+    const there = typeof body === 'string'
+    return { item: { ...view(row, readerLocale(me)), text: there ? body : '', gone: !there,
+      context: there ? (found.before ?? []).slice(-CONTEXT_MAX).map(m => ({ from: { id: m.from?.id ?? null, name: m.from?.name ?? '' },
+        text: clip(m.text, CONTEXT_TEXT_MAX), at: m.at, duty: Boolean(m.duty) })) : [] } }
+  }
+  // { summary, closed: whether this call is what turned it off, counts: what there was then }. Turned off from the
+  // agent's side, the notice of that to the person is kept owed with it (stop_notice_pending: how many nobody had
+  // taken), until it went out (duty.mjs stop, else the minute check in duty-notify.mjs). The summary is kept as words,
+  // in `locale`: the language of the duty's person when it was turned off.
+  async function stop(id, reason, added, expectedGoalId = null, locale = DEFAULT_LOCALE) {
+    return ledger.locked(id, (db, row) => closeLocked(db, row, reason, added, expectedGoalId, locale))
+  }
+
+  async function closeLocked(db, row, reason, added, expectedGoalId = null, locale = DEFAULT_LOCALE) {
+    const id = row.id
+    if (row.state === 'off' || expectedGoalId && row.goal_id !== expectedGoalId) return { summary: row.summary, closed: false }
+    const n = await db.counts(id), tally = await db.tally(id)
+    // Only what there was. What the person answered and the leader never said is said apart, last: nobody says it
+    // now, so the person is to. That there was nothing new is said only when there was no item at all.
+    const said = [['duty.summary.replied', n.replied], ['duty.summary.declined', n.declined], ['duty.summary.escalated', n.escalated],
+      ['duty.summary.skipped', n.skipped], ['duty.summary.pending', n.pending], ['duty.summary.own', tally.own]]
+      .filter(([, count]) => count).map(([key, count]) => t(locale, key, { count: Number(count) }))
+    if (tally.answered) said.push(t(locale, 'duty.summary.answered', { count: Number(tally.answered) }))
+    const closing = tally.total ? t(locale, 'duty.summary.counts', { counts: said.join(t(locale, 'duty.summary.separator')) }) : t(locale, 'duty.summary.empty')
+    const summary = added ? t(locale, 'duty.summary.withNote', { summary: closing, note: added }) : closing
+    await db.close(id, { end_reason: reason, ended_at: new Date(now()), summary, stop_notice_pending: reason === 'agent' ? n.pending : null })
+    return { summary, closed: true, counts: n }
+  }
+  return { capture, leadFor, proves, wait, list, detail, act, stop, stillVisible, ready: id => ledger.ready(id), counts: id => ledger.counts(id) }
+}

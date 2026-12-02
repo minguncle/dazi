@@ -1,0 +1,9 @@
+{
+  "api.error.REQUEST_INVALID": "请求无效",
+  "api.error.REQUEST_FIELDS_UNSUPPORTED": "请求包含不支持的字段",
+  "api.error.REQUEST_CROSS_SITE": "请求来源不对，请从搭伙页面上操作",
+  "api.error.PATH_INVALID": "请求路径无效",
+  "api.error.RATE_LIMITED": "请求太频繁，请稍后再试",
+  "api.error.SERVER_ERROR": "操作未完成，请稍后重试",
+  "api.error.LOCALE_INVALID": "语言只能是 auto（跟随浏览器）、zh-CN 或 en"
+}

@@ -1,0 +1,11 @@
+{
+  "settings.readOnly": "部署配置只读，修改环境变量或配置文件后重启服务。",
+  "settings.openviking": "OpenViking 地址",
+  "settings.openvikingKey": "OpenViking API Key",
+  "settings.model": "模型服务地址",
+  "settings.modelName": "模型名称",
+  "settings.modelKey": "模型 API Key",
+  "settings.off": "未启用",
+  "settings.set": "已配置",
+  "settings.unset": "未配置"
+}

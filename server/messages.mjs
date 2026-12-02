@@ -1,0 +1,1215 @@
+/**
+ * Messages between colleagues: a note, a handover, a hello, with entries of Potluck attached. A message sits in the
+ * recipient's inbox until their agent tells them (once) and they open it; an attached entry is shared with them so
+ * they can read it, and its original file comes through the message itself.
+ * What became of it travels back: the sender's agent tells them once how it ended (handled, or declined, with a line
+ * saying what was done), in one conversation only. That it was read shows in the panel, not in the conversation.
+ * A person may also write to themselves, naming one of their own agents: a job handed from Claude to Codex, picked up
+ * the next time they talk to that agent.
+ * Two kinds: a task is to be done and reported back on, and has a task id holding its copies together, even when it
+ * goes to one person; a message only lets people know. Sent to several people without saying, it is a task.
+ * What still needs someone: a message until it is read, a task until it is reported on or answered. People often
+ * answer a task with a plain message instead of a report. A task counts as answered (已回复), with what was said, only
+ * when that is plain to see: the reply came straight after it was read (within half an hour, with nothing else sent
+ * to that person in between) and says more than "got it"; or the reply, or the message it was given on, names the task
+ * by its number. Anything said between the two people about something else leaves the task open: closing a job nobody
+ * did is worse than a list that is a little long.
+ */
+import { createHash, randomUUID } from 'node:crypto'
+import { DEFAULT_LOCALE, appError, localeForUser, t } from './i18n/index.mjs'
+import { riskMark } from './message-risk.mjs'
+import { cardImages, cardText, markdownToPlain, normalizeCard, resolveCardAction } from './rich-message.mjs'
+import { SYSTEM, systemName } from './system-identity.mjs'
+import { formatFor, isEvent, readBody, readerLocale, renderEvent, systemEvent } from './system-events.mjs'
+// The same light touches a group has, between two people: a face on a message, a pat. They never remind anyone.
+import { EMOJIS, AGENT_LIGHT_PER_DAY, PAT_GAP_MS, reactionView } from './groups.mjs'
+
+// One send reaches at most this many people, all or none: enough for a whole department, few enough to go out at once.
+export const RECIPIENTS_MAX = 100
+const BODY_MAX = 4000, ATTACH_MAX = 10, NOTE_MAX = 1000
+export const MESSAGE_KINDS = ['task', 'message']
+export const MESSAGE_OUTCOMES = ['done', 'declined']
+export const AGENTS = ['claude', 'codex', 'dsh', 'antigravity', 'workbuddy']
+// How long one conversation keeps an unread message to itself. Past that it was not dealt with there (the session
+// never started, the person said "later"), and the next conversation to ask brings it up again.
+export const HOLD_MS = 30 * 60 * 1000
+// How many messages one listing gives at most, and how far back it looks for what still needs someone.
+const LIST_MAX = 100, OPEN_SCAN = 200
+// A plain message answers a task only in the sitting the task was read in; later than this it is its own subject.
+// Said back to a task, these only say it arrived, not that anything was done.
+const ACK = /^(?:.?|\d+|收到了?|已收到|好的?|好嘞|好滴|行|可以|嗯+|哦+|了解|明白|知道了|ok(?:ay)?|got it|roger|棒|赞|谢谢|感谢|辛苦了?)[\s。.!！~～]*$/iu
+const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', dsh: 'DeepSeek Harness', antigravity: 'Antigravity', workbuddy: 'WorkBuddy' }
+const SELF = ['自己', '我', '我自己', 'me', 'self']
+
+const infoMessage = message => message?.fromId === SYSTEM.id && (message.marks?.info === true || String(message.requestId ?? '').startsWith('group-dissolved:'))
+
+/**
+ * What a message says to someone who reads it in `locale` (docs/i18n.md, "System events and stored text"): a card in
+ * their words, made from the card itself; what the server worded, kept as an event (system-events.mjs), in their
+ * language; anything else, and every record from before, its body as it was written. Without a locale, the body as
+ * it is kept.
+ */
+export function bodyFor(m, locale) {
+  if (!locale) return m?.body ?? ''
+  const card = m?.marks?.card
+  if (card && Array.isArray(card.elements)) return cardText(card, { locale })
+  return readBody(locale, m?.marks?.event, m?.body ?? '')
+}
+
+export async function migrateMessages(pool) {
+  await pool.query(`CREATE TABLE IF NOT EXISTS kb_messages (
+    id CHAR(36) NOT NULL PRIMARY KEY, from_id VARCHAR(128) NOT NULL, from_name VARCHAR(128) NOT NULL,
+    to_id VARCHAR(128) NOT NULL, to_name VARCHAR(128) NOT NULL, body TEXT NOT NULL, attachments_json MEDIUMTEXT NULL,
+    created_at DATETIME(3) NOT NULL, announced_at DATETIME(3) NULL, read_at DATETIME(3) NULL,
+    INDEX idx_kb_messages_to (to_id, created_at), INDEX idx_kb_messages_from (from_id, created_at)) CHARACTER SET utf8mb4`)
+  for (const column of ['outcome VARCHAR(16) NULL', 'outcome_note TEXT NULL', 'outcome_at DATETIME(3) NULL', 'read_told_at DATETIME(3) NULL', 'outcome_told_at DATETIME(3) NULL',
+    'from_deleted_at DATETIME(3) NULL', 'to_deleted_at DATETIME(3) NULL', 'to_agent VARCHAR(16) NULL', 'from_agent VARCHAR(16) NULL',
+    // One job handed to several people: each has their own message, and task_id is what holds them together.
+    'task_id CHAR(36) NULL', 'outcome_attachments_json MEDIUMTEXT NULL',
+    // A request id makes server-generated direct notices idempotent across retries.
+    'request_id VARCHAR(128) NULL',
+    // When the person it is for handed it, from the panel, to one of their own agents to deal with.
+    'handed_at DATETIME(3) NULL',
+    // Which conversation is offering to deal with it, and since when, so the others do not offer it too.
+    'held_by VARCHAR(160) NULL', 'held_at DATETIME(3) NULL',
+    // Since when the person it is for (or their agent) has been working on it, and one line on how far it is.
+    'working_at DATETIME(3) NULL', 'working_note TEXT NULL',
+    // The faces put on it, or whom it pats; who read it first (the person, or their agent), when the person themself
+    // saw it in the panel, and when any of this last changed, so the panel refreshes.
+    'marks_json MEDIUMTEXT NULL', 'read_by VARCHAR(8) NULL', 'seen_at DATETIME(3) NULL', 'marks_at DATETIME(3) NULL',
+    // When the sender themself said 知道了 to how it ended; a changed ending is to be looked at again.
+    'outcome_seen_at DATETIME(3) NULL',
+    // When the person it is for put it away for themself: no more reminders, and nothing the sender sees.
+    'dismissed_at DATETIME(3) NULL']) {
+    await pool.query(`ALTER TABLE kb_messages ADD COLUMN ${column}`).catch(error => { if (error?.code !== 'ER_DUP_FIELDNAME') throw error })
+  }
+  await pool.query('CREATE INDEX idx_kb_messages_task ON kb_messages (task_id)').catch(error => { if (error?.code !== 'ER_DUP_KEYNAME') throw error })
+  await pool.query('CREATE UNIQUE INDEX idx_kb_messages_from_request ON kb_messages (from_id,request_id)').catch(error => { if (error?.code !== 'ER_DUP_KEYNAME') throw error })
+  // How many light touches one person's agent has made towards another person on one day.
+  await pool.query(`CREATE TABLE IF NOT EXISTS kb_message_touches (
+    user_id VARCHAR(128) NOT NULL, peer_id VARCHAR(128) NOT NULL, day CHAR(10) NOT NULL, n INT NOT NULL,
+    PRIMARY KEY (user_id, peer_id, day)) CHARACTER SET utf8mb4`)
+  await pool.query(`CREATE TABLE IF NOT EXISTS kb_message_handoffs (
+    message_id CHAR(36) NOT NULL, user_id VARCHAR(128) NOT NULL, agent VARCHAR(16) NOT NULL,
+    prompt TEXT NOT NULL, created_at DATETIME(3) NOT NULL,
+    PRIMARY KEY (message_id, user_id)
+  ) CHARACTER SET utf8mb4`)
+}
+
+const EMPTY = { workingAt: null, workingNote: '', handedAt: null, heldBy: null, heldAt: null, announcedAt: null, readAt: null, readBy: null, seenAt: null, marksAt: null, outcome: null, outcomeNote: '', outcomeAttachments: [], outcomeAt: null, readToldAt: null, outcomeToldAt: null, outcomeSeenAt: null, fromDeletedAt: null, toDeletedAt: null }
+
+// `locale`: the language of the person it is for, when the sender knows it: a card or an event is handed on in their
+// words (the item of their duty is theirs to read); otherwise the body as it was written.
+function captured(row, locale) {
+  // duty: said by someone's duty (a reply or one of its fixed answers). Such a message is nobody's duty item.
+  // task: a task handed to the person, never put with anything else of the conversation.
+  return { source: 'dm', id: row.id, from: row.fromId, name: row.fromName, to: row.toId, body: bodyFor(row, locale),
+    agent: row.fromAgent, urgent: row.marks?.urgent, duty: Boolean(row.marks?.duty), task: Boolean(row.taskId), at: row.createdAt }
+}
+export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage } = {}) {
+  const rows = [], touches = new Map()
+  const find = id => rows.find(r => r.id === id)
+  return {
+    // quiet: said without asking for anyone's attention (a pat). It is never unread and no agent brings it up.
+    // toLocale: the language of the person it is for, for what is handed on to their duty (captured); not kept.
+    async add({ quiet, toLocale, ...row }, connection) {
+      if (row.requestId) {
+        const existing = rows.find(item => item.fromId === row.fromId && item.requestId === row.requestId)
+        if (existing) return { ...existing }
+      }
+      const at = now()
+      rows.push({ toAgent: null, fromAgent: null, taskId: null, marks: {}, ...row, ...EMPTY, createdAt: at, ...(quiet ? { readAt: at, announcedAt: at } : {}) })
+      const saved = { ...rows.at(-1) }
+      await onDutyMessage?.(captured(saved, toLocale), connection)
+      return saved
+    },
+    async list(userId, { box = 'inbox', unread = false, unannounced = false, limit = 20, agent, peer, q } = {}) {
+      const words = String(q ?? '').toLowerCase()
+      // A message to oneself has one owner: removed from either side, it is gone from both.
+      const received = r => r.toId === userId && !r.toDeletedAt, sentByMe = r => r.fromId === userId && !r.fromDeletedAt && !(r.toId === r.fromId && r.toDeletedAt)
+      // The other person of a message: who it went to if this person sent it, who sent it otherwise.
+      const other = r => box === 'sent' || (box === 'all' && r.fromId === userId) ? [r.toId, r.toName] : [r.fromId, r.fromName]
+      return rows.filter(r => box === 'sent' ? sentByMe(r) : box === 'all' ? received(r) || sentByMe(r) : received(r))
+        .filter(r => !peer || other(r)[0] === peer || String(other(r)[1] ?? '').includes(peer))
+        .filter(r => !words || `${r.body}\n${r.outcomeNote ?? ''}`.toLowerCase().includes(words))
+        // What is meant for one agent is brought up by that agent only; the rest by whichever the person talks to first.
+        .filter(r => (!unread || (!r.readAt && !r.outcome)) && (!unannounced || (!r.announcedAt && !r.outcome && (!r.toAgent || r.toAgent === agent)))).sort((a, b) => b.createdAt - a.createdAt).slice(0, limit).map(r => ({ ...r }))
+    },
+    async get(id) { const row = find(id); return row ? { ...row } : null },
+    async getMany(ids) { return rows.filter(row => ids.includes(row.id)).map(row => ({ ...row })) },
+    /** What these two said to each other before that message, newest first. */
+    async earlier(a, b, message, limit) {
+      const end = rows.findIndex(row => row.id === message.id)
+      return rows.slice(0, end < 0 ? rows.length : end).filter(r => (r.fromId === a && r.toId === b) || (r.fromId === b && r.toId === a))
+        .reverse().slice(0, limit).map(row => ({ ...row }))
+    },
+    async byRequest(fromId, requestId) { const row = rows.find(item => item.fromId === fromId && item.requestId === requestId); return row ? { ...row } : null },
+    async countFromToSince(fromId, toId, day) { const start = new Date(`${day}T00:00:00+08:00`); return rows.filter(row => row.fromId === fromId && row.toId === toId && row.createdAt >= start).length },
+    async announced(userId, ids) { for (const r of rows) if (r.toId === userId && ids.includes(r.id) && !r.announcedAt) r.announcedAt = now() },
+    async dismiss(userId, id) { const r = find(id); if (r?.toId === userId) { r.dismissedAt ??= now(); r.announcedAt ??= r.dismissedAt } },
+    // by: whose eyes. An agent reading it for its person is not the person having seen it; that is kept apart.
+    async read(userId, id, by = 'agent') {
+      const r = find(id)
+      if (r?.toId !== userId) return
+      if (!r.readAt) { r.readAt = now(); r.readBy = by; r.announcedAt ??= r.readAt }
+      if (by === 'human' && !r.seenAt) { r.seenAt = now(); r.marksAt = r.seenAt }
+    },
+    /** Changes what is marked on a message in one step; `change` answers the new marks, or nothing to leave them. */
+    async mark(id, change) {
+      const r = find(id)
+      if (!r) return
+      const next = change(structuredClone(r.marks ?? {}))
+      if (next) Object.assign(r, { marks: next, marksAt: now() })
+    },
+    /** Puts another card on a message: the card and the words it reads as change together. */
+    async setCard(id, card, body) {
+      const r = find(id)
+      if (!r) return null
+      Object.assign(r, { marks: { ...(r.marks ?? {}), card }, body, marksAt: now() })
+      return { ...r }
+    },
+    /** Counts one light touch by this person's agent towards that person today; false when the day's few are used up. */
+    async touch(userId, peerId, day, max) {
+      const key = [userId, peerId, day].join('\n'), n = touches.get(key) ?? 0
+      if (n >= max) return false
+      touches.set(key, n + 1)
+      return true
+    },
+    async outcome(userId, id, outcome, note, attachments = []) { const r = find(id); if (!r || r.toId !== userId || r.outcome === 'cancelled') return false; Object.assign(r, { outcome, outcomeNote: note, outcomeAttachments: attachments, outcomeAt: now(), outcomeToldAt: null, outcomeSeenAt: null }); return true },
+    // The sender has seen how it ended: nothing left for their agent to tell them about it.
+    async seen(userId, id) { const r = find(id); if (r?.fromId === userId && ['done', 'declined'].includes(r.outcome) && !r.outcomeSeenAt) { r.outcomeSeenAt = now(); r.outcomeToldAt ??= r.outcomeSeenAt } },
+    async close(userId, id) { const r = find(id); if (!r || r.fromId !== userId || !r.taskId || r.outcome) return false; Object.assign(r, { outcome: 'cancelled', outcomeAt: now(), outcomeToldAt: now() }); return true },
+    async byTask(taskId) { return rows.filter(r => r.taskId === taskId).map(r => ({ ...r })) },
+    /**
+     * The jobs handed to this person whose number starts so, each as the message it reached them by (the newest, should
+     * one job ever have reached them twice), looked for among all they got, however long ago. Two at most: enough to
+     * tell one job from several, and the jobs are told apart by their numbers, not by how many messages carry them.
+     */
+    async handed(userId, start) {
+      const got = rows.filter(r => r.toId === userId && !r.toDeletedAt && r.taskId?.startsWith(start)).sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))
+      return [...new Set(got.map(r => r.taskId))].slice(0, 2).map(taskId => ({ ...got.find(r => r.taskId === taskId) }))
+    },
+    /** Everything between two people since then, either way, oldest first. */
+    async between(a, b, since) {
+      return rows.filter(r => ((r.fromId === a && r.toId === b) || (r.fromId === b && r.toId === a)) && r.createdAt >= since).sort((x, y) => x.createdAt - y.createdAt).map(r => ({ ...r }))
+    },
+    async hand(userId, id, agent, prompt = '') { const r = find(id); if (r?.toId === userId) Object.assign(r, { toAgent: agent, handoffPrompt: prompt, handedAt: now(), announcedAt: null, workingAt: r.workingAt ?? now() }) },
+    async handoffPrompt(userId, id) { const r = find(id); return r?.toId === userId ? String(r.handoffPrompt ?? '') : '' },
+    async working(userId, id, note) { const r = find(id); if (r?.toId === userId && !r.outcome) Object.assign(r, { workingAt: now(), workingNote: note }) },
+    async hold(userId, id, holder, stale, at = now()) {
+      const r = find(id)
+      if (!r || r.toId !== userId || r.readAt) return null
+      if (!r.heldBy || r.heldAt < stale) { Object.assign(r, { heldBy: holder, heldAt: at }); return 'new' }
+      return r.heldBy === holder ? 'held' : 'elsewhere'
+    },
+    /** How the messages they sent ended, that the sender has not heard yet. */
+    async untold(userId, limit = 5) {
+      return rows.filter(r => r.fromId === userId && !r.fromDeletedAt && r.outcome && !r.outcomeToldAt).sort((a, b) => b.outcomeAt - a.outcomeAt).slice(0, limit).map(r => ({ ...r }))
+    },
+    /** Marks one ending as told; true only for the one caller that got there first, so it is told in one place. */
+    async claim(userId, id, outcomeAt) {
+      const r = find(id)
+      if (!r || r.fromId !== userId || !r.outcome || r.outcomeToldAt || +r.outcomeAt !== +outcomeAt) return false
+      r.outcomeToldAt = now()
+      return true
+    },
+    async hide(id, side) { const r = find(id); if (r) r[side === 'from' ? 'fromDeletedAt' : 'toDeletedAt'] = now() },
+    async purge(id) { const i = rows.findIndex(r => r.id === id); if (i >= 0) rows.splice(i, 1) },
+    async stamp(userId) {
+      const at = value => value ? +new Date(value) : 0
+      return ['toId', 'fromId'].map(side => {
+        const mine = rows.filter(r => r[side] === userId)
+        return [mine.length, ...STAMP_FIELDS.map(field => Math.max(0, ...mine.map(r => at(r[field]))))].join('.')
+      }).join('-')
+    },
+  }
+}
+
+/** What moves when anything happens to a person's messages: one arrives, is read, handled, handed on or deleted. */
+const STAMP_FIELDS = ['createdAt', 'readAt', 'outcomeAt', 'handedAt', 'workingAt', 'fromDeletedAt', 'toDeletedAt', 'marksAt', 'outcomeSeenAt']
+
+// inTransaction: `pool` is one connection inside a transaction that is already open (the duty path below).
+export function createMessageStore(pool, onDutyMessage, { inTransaction = false } = {}) {
+  const marksIn = text => { try { return JSON.parse(text || '{}') ?? {} } catch { return {} } }
+  const view = r => ({ id: r.id, fromId: r.from_id, fromName: r.from_name, toId: r.to_id, toName: r.to_name, body: r.body,
+    attachments: (() => { try { return JSON.parse(r.attachments_json || '[]') } catch { return [] } })(), toAgent: r.to_agent ?? null, fromAgent: r.from_agent ?? null, createdAt: r.created_at, announcedAt: r.announced_at, readAt: r.read_at,
+    handedAt: r.handed_at ?? null, workingAt: r.working_at ?? null, workingNote: r.working_note ?? '', heldBy: r.held_by ?? null, heldAt: r.held_at ?? null, taskId: r.task_id ?? null, outcomeAttachments: (() => { try { return JSON.parse(r.outcome_attachments_json || '[]') } catch { return [] } })(),
+    outcome: r.outcome ?? null, outcomeNote: r.outcome_note ?? '', outcomeAt: r.outcome_at ?? null, readToldAt: r.read_told_at ?? null, outcomeToldAt: r.outcome_told_at ?? null,
+    fromDeletedAt: r.from_deleted_at ?? null, toDeletedAt: r.to_deleted_at ?? null,
+    marks: marksIn(r.marks_json), readBy: r.read_by ?? null, seenAt: r.seen_at ?? null, marksAt: r.marks_at ?? null, outcomeSeenAt: r.outcome_seen_at ?? null, requestId: r.request_id ?? null, dismissedAt: r.dismissed_at ?? null })
+  return {
+    // quiet: said without asking for anyone's attention (a pat). It is never unread and no agent brings it up.
+    // toLocale: the language of the person it is for, for what is handed on to their duty (captured); not kept.
+    async add({ quiet, toLocale, ...row }, onInserted) {
+      if (onDutyMessage && row.fromId !== SYSTEM.id && !/^(?:app|bot):/.test(row.fromId)) {
+        const c = await pool.getConnection()
+        try {
+          await c.beginTransaction()
+          const saved = await createMessageStore(c, null, { inTransaction: true }).add({ quiet, ...row }, msg => onDutyMessage(captured(msg, toLocale), c))
+          await c.commit()
+          return saved
+        } catch (error) {
+          await c.rollback()
+          throw error
+        } finally { c.release() }
+      }
+      const at = new Date(), born = quiet ? at : null
+      if (row.requestId) {
+        const [existing] = await pool.query('SELECT * FROM kb_messages WHERE from_id=? AND request_id=? LIMIT 1', [row.fromId, row.requestId])
+        if (existing[0]) return view(existing[0])
+      }
+      try {
+        await pool.query('INSERT INTO kb_messages (id,from_id,from_name,to_id,to_name,body,attachments_json,created_at,request_id,to_agent,from_agent,task_id,marks_json,read_at,announced_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          [row.id, row.fromId, row.fromName, row.toId, row.toName, row.body, JSON.stringify(row.attachments ?? []), at, row.requestId ?? null, row.toAgent ?? null, row.fromAgent ?? null, row.taskId ?? null,
+          row.marks ? JSON.stringify(row.marks) : null, born, born])
+      } catch (error) {
+        if (!row.requestId || error?.code !== 'ER_DUP_ENTRY') throw error
+        // Inside a transaction (REPEATABLE READ) a plain read still sees the snapshot of the first look, from before
+        // the other insert was committed: only a locking read sees the row that won.
+        const [existing] = await pool.query(`SELECT * FROM kb_messages WHERE from_id=? AND request_id=? LIMIT 1${inTransaction ? ' FOR UPDATE' : ''}`, [row.fromId, row.requestId])
+        if (existing[0]) return view(existing[0])
+        throw error
+      }
+      const saved = { toAgent: null, fromAgent: null, taskId: null, marks: {}, ...row, ...EMPTY, createdAt: at, ...(quiet ? { readAt: at, announcedAt: at } : {}) }
+      if (onInserted) await onInserted(saved)
+      return saved
+    },
+    async list(userId, { box = 'inbox', unread = false, unannounced = false, limit = 20, agent, peer, q } = {}) {
+      const like = text => `%${String(text).replace(/[\\%_]/g, '\\$&')}%`
+      // A message to oneself has one owner: removed from either side, it is gone from both.
+      const sentByMe = 'from_id=? AND from_deleted_at IS NULL AND NOT (to_id=from_id AND to_deleted_at IS NOT NULL)'
+      const where = [box === 'sent' ? sentByMe : box === 'all' ? `((to_id=? AND to_deleted_at IS NULL) OR (${sentByMe}))` : 'to_id=? AND to_deleted_at IS NULL']
+      const args = box === 'all' ? [userId, userId] : [userId]
+      if (unread) where.push('read_at IS NULL AND outcome IS NULL')
+      if (unannounced) { where.push('announced_at IS NULL AND outcome IS NULL AND (to_agent IS NULL OR to_agent=?)'); args.push(String(agent ?? '')) }
+      // The other person, by id or by part of the name the message carries.
+      if (peer && box === 'all') { where.push('((from_id=? AND (to_id=? OR to_name LIKE ?)) OR (from_id<>? AND (from_id=? OR from_name LIKE ?)))'); args.push(userId, peer, like(peer), userId, peer, like(peer)) }
+      else if (peer) { where.push(box === 'sent' ? '(to_id=? OR to_name LIKE ?)' : '(from_id=? OR from_name LIKE ?)'); args.push(peer, like(peer)) }
+      if (q) { where.push('(body LIKE ? OR outcome_note LIKE ?)'); args.push(like(q), like(q)) }
+      const [rows] = await pool.query(`SELECT * FROM kb_messages WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?`, [...args, Number(limit)])
+      return rows.map(view)
+    },
+    async get(id) { const [rows] = await pool.query('SELECT * FROM kb_messages WHERE id=?', [id]); return rows[0] ? view(rows[0]) : null },
+    // One read for many, by primary key.
+    async getMany(ids) {
+      if (!ids.length) return []
+      const [rows] = await pool.query('SELECT * FROM kb_messages WHERE id IN (?)', [ids])
+      return rows.map(view)
+    },
+    async earlier(a, b, message, limit) {
+      const [rows] = await pool.query('SELECT * FROM kb_messages WHERE ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?)) AND created_at<=? AND id<>? ORDER BY created_at DESC LIMIT ?',
+        [a, b, b, a, new Date(message.createdAt), message.id, Number(limit)])
+      return rows.map(view)
+    },
+    async byRequest(fromId, requestId) { const [rows] = await pool.query('SELECT * FROM kb_messages WHERE from_id=? AND request_id=? LIMIT 1', [fromId, requestId]); return rows[0] ? view(rows[0]) : null },
+    async countFromToSince(fromId, toId, day) { const [rows] = await pool.query('SELECT COUNT(*) n FROM kb_messages WHERE from_id=? AND to_id=? AND created_at>=?', [fromId, toId, new Date(`${day}T00:00:00+08:00`)]); return Number(rows[0]?.n || 0) },
+    async announced(userId, ids) { if (ids.length) await pool.query('UPDATE kb_messages SET announced_at=? WHERE to_id=? AND id IN (?) AND announced_at IS NULL', [new Date(), userId, ids]) },
+    async dismiss(userId, id) { const at = new Date(); await pool.query('UPDATE kb_messages SET dismissed_at=COALESCE(dismissed_at,?), announced_at=COALESCE(announced_at,?) WHERE id=? AND to_id=?', [at, at, id, userId]) },
+    // by: whose eyes. An agent reading it for its person is not the person having seen it; that is kept apart.
+    async read(userId, id, by = 'agent') {
+      const at = new Date()
+      await pool.query('UPDATE kb_messages SET read_at=?, read_by=?, announced_at=COALESCE(announced_at,?) WHERE id=? AND to_id=? AND read_at IS NULL', [at, by, at, id, userId])
+      if (by === 'human') await pool.query('UPDATE kb_messages SET seen_at=?, marks_at=? WHERE id=? AND to_id=? AND seen_at IS NULL', [at, at, id, userId])
+    },
+    // The row is locked while its marks change: two people putting a face on one message at once both keep theirs.
+    async mark(id, change) {
+      const c = await pool.getConnection()
+      try {
+        await c.beginTransaction()
+        const [rows] = await c.query('SELECT marks_json FROM kb_messages WHERE id=? FOR UPDATE', [id])
+        const next = rows[0] && change(marksIn(rows[0].marks_json))
+        if (next) await c.query('UPDATE kb_messages SET marks_json=?, marks_at=? WHERE id=?', [JSON.stringify(next), new Date(), id])
+        await c.commit()
+      } catch (error) {
+        await c.rollback()
+        throw error
+      } finally {
+        c.release()
+      }
+    },
+    async setCard(id, card, body) {
+      const c = await pool.getConnection()
+      try {
+        await c.beginTransaction()
+        const [rows] = await c.query('SELECT marks_json FROM kb_messages WHERE id=? FOR UPDATE', [id])
+        if (rows[0]) await c.query('UPDATE kb_messages SET marks_json=?, body=?, marks_at=? WHERE id=?', [JSON.stringify({ ...marksIn(rows[0].marks_json), card }), body, new Date(), id])
+        await c.commit()
+      } catch (error) {
+        await c.rollback()
+        throw error
+      } finally {
+        c.release()
+      }
+      const [rows] = await pool.query('SELECT * FROM kb_messages WHERE id=?', [id])
+      return rows[0] ? view(rows[0]) : null
+    },
+    // One conditional UPDATE: of two touches at once, only as many as the day still allows get through.
+    async touch(userId, peerId, day, max) {
+      await pool.query('INSERT IGNORE INTO kb_message_touches (user_id,peer_id,day,n) VALUES (?,?,?,0)', [userId, peerId, day])
+      const [result] = await pool.query('UPDATE kb_message_touches SET n=n+1 WHERE user_id=? AND peer_id=? AND day=? AND n<?', [userId, peerId, day, max])
+      return result?.affectedRows === 1
+    },
+    async outcome(userId, id, outcome, note, attachments = []) { const [result] = await pool.query("UPDATE kb_messages SET outcome=?, outcome_note=?, outcome_attachments_json=?, outcome_at=?, outcome_told_at=NULL, outcome_seen_at=NULL WHERE id=? AND to_id=? AND (outcome IS NULL OR outcome IN ('done','declined'))", [outcome, note, JSON.stringify(attachments), new Date(), id, userId]); return result?.affectedRows === 1 },
+    // The sender has seen how it ended: nothing left for their agent to tell them about it.
+    async seen(userId, id) { const at = new Date(); await pool.query("UPDATE kb_messages SET outcome_seen_at=?, outcome_told_at=COALESCE(outcome_told_at,?) WHERE id=? AND from_id=? AND outcome IN ('done','declined') AND outcome_seen_at IS NULL", [at, at, id, userId]) },
+    async close(userId, id) { const at = new Date(); const [result] = await pool.query("UPDATE kb_messages SET outcome='cancelled', outcome_at=?, outcome_told_at=? WHERE id=? AND from_id=? AND task_id IS NOT NULL AND outcome IS NULL", [at, at, id, userId]); return result?.affectedRows === 1 },
+    async byTask(taskId) { const [rows] = await pool.query('SELECT * FROM kb_messages WHERE task_id=? ORDER BY created_at, to_name LIMIT 100', [taskId]); return rows.map(view) },
+    // `start` is hex and dashes only (checked by the caller), so it carries no LIKE wildcard; the index on task_id serves it.
+    // The numbers are counted first, two at most: a capped list of rows would say nothing of how many jobs they belong to.
+    async handed(userId, start) {
+      const [jobs] = await pool.query('SELECT DISTINCT task_id AS taskId FROM kb_messages WHERE task_id LIKE ? AND to_id=? AND to_deleted_at IS NULL LIMIT 2', [`${start}%`, userId])
+      const found = []
+      for (const { taskId } of jobs) {
+        const [rows] = await pool.query('SELECT * FROM kb_messages WHERE task_id=? AND to_id=? AND to_deleted_at IS NULL ORDER BY created_at DESC LIMIT 1', [taskId, userId])
+        if (rows[0]) found.push(view(rows[0]))
+      }
+      return found
+    },
+    async between(a, b, since) {
+      const [rows] = await pool.query('SELECT * FROM kb_messages WHERE ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?)) AND created_at>=? ORDER BY created_at LIMIT 1000', [a, b, b, a, since])
+      return rows.map(view)
+    },
+    async hand(userId, id, agent, prompt = '') {
+      const at = new Date()
+      await pool.query('UPDATE kb_messages SET to_agent=?, handed_at=?, announced_at=NULL, working_at=COALESCE(working_at,?) WHERE id=? AND to_id=?', [agent, at, at, id, userId])
+      if (prompt) await pool.query('INSERT INTO kb_message_handoffs (message_id,user_id,agent,prompt,created_at) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE agent=VALUES(agent),prompt=VALUES(prompt),created_at=VALUES(created_at)', [id, userId, agent, prompt, at])
+      else await pool.query('DELETE FROM kb_message_handoffs WHERE message_id=? AND user_id=?', [id, userId])
+    },
+    async handoffPrompt(userId, id) { const [rows] = await pool.query('SELECT prompt FROM kb_message_handoffs WHERE message_id=? AND user_id=?', [id, userId]); return rows[0]?.prompt ?? '' },
+    async working(userId, id, note) { await pool.query('UPDATE kb_messages SET working_at=?, working_note=? WHERE id=? AND to_id=? AND outcome IS NULL', [new Date(), note, id, userId]) },
+    // One conditional UPDATE: of two conversations asking at once, only the one whose UPDATE hits the row gets 'new'.
+    async hold(userId, id, holder, stale, at = new Date()) {
+      const [result] = await pool.query('UPDATE kb_messages SET held_by=?, held_at=? WHERE id=? AND to_id=? AND read_at IS NULL AND (held_by IS NULL OR held_at<?)', [holder, at, id, userId, stale])
+      if (result?.affectedRows === 1) return 'new'
+      const [rows] = await pool.query('SELECT held_by FROM kb_messages WHERE id=? AND to_id=? AND read_at IS NULL', [id, userId])
+      return rows[0] ? (rows[0].held_by === holder ? 'held' : 'elsewhere') : null
+    },
+    async untold(userId, limit = 5) {
+      const [rows] = await pool.query('SELECT * FROM kb_messages WHERE from_id=? AND from_deleted_at IS NULL AND outcome IS NOT NULL AND outcome_told_at IS NULL ORDER BY outcome_at DESC LIMIT ?', [userId, Number(limit)])
+      return rows.map(view)
+    },
+    // One conditional UPDATE per ending: of two conversations asking at once, only the one whose UPDATE hits the row
+    // tells it. outcome_at in the condition keeps an ending changed meanwhile from being claimed with the old text.
+    async claim(userId, id, outcomeAt) {
+      const [result] = await pool.query('UPDATE kb_messages SET outcome_told_at=? WHERE id=? AND from_id=? AND outcome IS NOT NULL AND outcome_told_at IS NULL AND outcome_at=?', [new Date(), id, userId, outcomeAt])
+      return result?.affectedRows === 1
+    },
+    async hide(id, side) { await pool.query(`UPDATE kb_messages SET ${side === 'from' ? 'from_deleted_at' : 'to_deleted_at'}=? WHERE id=?`, [new Date(), id]) },
+    async purge(id) { await pool.query('DELETE FROM kb_messages WHERE id=?', [id]) },
+    async stamp(userId) {
+      // Two index lookups (to_id, from_id); a deleted row changes the count, everything else moves one of the times.
+      const fields = 'COUNT(*) n, MAX(created_at) createdAt, MAX(read_at) readAt, MAX(outcome_at) outcomeAt, MAX(handed_at) handedAt, MAX(working_at) workingAt, MAX(from_deleted_at) fromDeletedAt, MAX(to_deleted_at) toDeletedAt, MAX(marks_at) marksAt, MAX(outcome_seen_at) outcomeSeenAt'
+      const [rows] = await pool.query(`SELECT ${fields} FROM kb_messages WHERE to_id=? UNION ALL SELECT ${fields} FROM kb_messages WHERE from_id=?`, [userId, userId])
+      const at = value => value ? +new Date(value) : 0
+      return rows.map(r => [Number(r.n), ...STAMP_FIELDS.map(field => at(r[field]))].join('.')).join('-')
+    },
+  }
+}
+
+/**
+ * `identity.listUsers({ q })` finds people; `share(scope, uri, person)` lets the recipient read an attached entry and
+ * answers what it is ({ uri, title, project, fileId?, fileName? }); `openFile(fileId)` hands back an original.
+ */
+export function createMessages({ store, identity, share, openFile, keptFile, org, groups: groupService, appEvents = null }) {
+  // The principal as it came, with the language it reads in (locale, seenLocale): what is said back to it, and the
+  // system's own words in its messages, are in that language (readerLocale).
+  const mine = principal => {
+    if (principal?.kind !== 'user') throw appError('MESSAGE_PERSONAL_ONLY', 403)
+    return principal
+  }
+  /** Ids, names or choices in a row, the reader's way (、 in Chinese, commas in English). */
+  const joined = (locale, items) => items.join(t(locale, 'messages.join.list'))
+  /**
+   * The language the person a message is for reads in, for what their duty is handed as it is said (captured): asked
+   * only for a message whose words depend on who reads them (a card, an event). Undefined when nobody can say.
+   */
+  const readsIn = async (person, row) => (row.marks?.card || isEvent(row.marks?.event)) && identity?.getUser
+    ? localeForUser(await identity.getUser(person.id).catch(() => null)) : undefined
+  async function pickUser(me, wanted) {
+    const term = String(wanted ?? '').trim()
+    if (!term) throw appError('MESSAGE_RECIPIENT_MISSING')
+    if (/^(?:app|bot):/.test(term)) throw appError('MESSAGE_RECIPIENT_APP', 400)
+    const found = (await identity.listUsers({ q: term })).filter(u => !u.disabled && (u.id === term || u.name === term))
+    if (!found.length) throw appError('MESSAGE_RECIPIENT_NOT_FOUND', 404, { name: term })
+    if (found.length > 1) throw appError('MESSAGE_RECIPIENT_AMBIGUOUS', 400, { name: term, ids: joined(readerLocale(me), found.map(u => u.id)) })
+    if (found[0].id === me.id) throw appError('MESSAGE_SELF_NEEDS_AGENT')
+    return { id: found[0].id, name: found[0].name }
+  }
+  /**
+   * Everyone in these departments themselves (not the groups under them: those are picked on their own), but the
+   * sender and anyone whose account is switched off.
+   * A department is named by its id or its name; a name two departments share has to be given as an id.
+   */
+  async function membersOf(me, wanted) {
+    if (!org) throw appError('MESSAGE_DEPARTMENTS_UNAVAILABLE', 503)
+    const lang = readerLocale(me)
+    const [all, memberships] = await Promise.all([org.listDepartments(), org.allDepartmentMembers()])
+    const byId = new Map(all.map(d => [d.id, d]))
+    const pathOf = d => { const names = [], seen = new Set(); for (let at = d; at && !seen.has(at.id); at = byId.get(at.parentId)) { seen.add(at.id); names.unshift(at.name) } return names.join(' / ') }
+    const picked = []
+    for (const term of wanted) {
+      const found = byId.has(term) ? [byId.get(term)] : all.filter(d => d.name === term || pathOf(d) === term)
+      if (!found.length) throw appError('MESSAGE_DEPARTMENT_NOT_FOUND', 404, { name: term })
+      if (found.length > 1) throw appError('MESSAGE_DEPARTMENT_AMBIGUOUS', 400, { name: term, ids: joined(lang, found.map(d => t(lang, 'messages.department.withId', { path: pathOf(d), id: d.id }))) })
+      if (!picked.includes(found[0])) picked.push(found[0])
+    }
+    const within = new Set(picked.map(d => d.id))
+    const people = []
+    for (const userId of new Set(memberships.filter(m => within.has(m.departmentId)).map(m => m.userId))) {
+      if (userId === me.id) continue
+      const user = await identity.getUser(userId)
+      if (user && !user.disabled) people.push({ id: user.id, name: user.name })
+    }
+    // In the order the sender's language reads names in.
+    return { departments: picked.map(d => ({ id: d.id, name: pathOf(d) })), people: people.sort((a, b) => formatFor(lang).compare(a.name, b.name)) }
+  }
+  const kindOf = m => m.taskId ? 'task' : 'message'
+  const stateOf = r => r.outcome ?? (r.workingAt ? 'working' : r.reply ? 'replied' : r.readAt ? 'read' : 'unread')
+  const machineId = value => /^(?:app|bot):/.test(String(value ?? ''))
+  /**
+   * Marks the tasks that were answered without being reported on. After reading it, the person it was for either
+   * replied straight to it (within half an hour of reading it, their message is the next thing between the two and
+   * says more than "got it"; what they write later, or after the sender wrote again, is its own subject), or named it
+   * by its number: in a message of their own, or by reporting on a later message from the sender that names it (a
+   * reminder: "任务 29f65fec 怎么样了"). Being worked on, as its agent said, is not changed by that; neither is a job
+   * for one's own agent, which only its report ends.
+   */
+  async function answered(rows) {
+    const open = store.between ? rows.filter(r => r.taskId && !r.outcome && !r.workingAt && r.readAt && r.fromId !== r.toId && !machineId(r.fromId) && !machineId(r.toId)) : []
+    const since = new Map(), time = value => +new Date(value)
+    for (const r of open) { const pair = `${r.fromId}\n${r.toId}`; if (!since.has(pair) || time(r.createdAt) < time(since.get(pair))) since.set(pair, r.createdAt) }
+    for (const [pair, at] of since) since.set(pair, await store.between(...pair.split('\n'), at))
+    for (const r of open) {
+      // A pat says nothing: it neither answers a job nor counts as the sender writing again.
+      const talk = since.get(`${r.fromId}\n${r.toId}`).filter(m => !m.marks?.pat), names = text => [r.id, r.taskId].some(id => String(text ?? '').toLowerCase().includes(id.slice(0, 8)))
+      // What the other person said back after reading it, oldest first: a message, or how they ended another message.
+      // A message keeps its marks, so a card or an event in it is said in the words of whoever reads the reply.
+      const said = [...talk.filter(m => m.fromId === r.toId).map(m => ({ id: m.id, at: m.createdAt, text: m.body ?? '', plain: true, ...(m.marks?.card || m.marks?.event ? { marks: m.marks } : {}) })),
+        ...talk.filter(m => m.fromId === r.fromId && m.id !== r.id && m.outcome).map(m => ({ id: m.id, at: m.outcomeAt, text: m.outcomeNote ?? '', on: m.body }))]
+        .filter(s => time(s.at) >= time(r.readAt)).sort((x, y) => time(x.at) - time(y.at))
+      const reply = said.find(s => names(s.text) || names(s.on)
+        || (s.plain && !ACK.test(markdownToPlain(s.text).trim()) && !talk.some(m => m.fromId === r.fromId && m.id !== r.id && time(m.createdAt) > time(r.createdAt) && time(m.createdAt) < time(s.at))))
+      if (reply) r.reply = { id: reply.id, at: reply.at, text: reply.text, ...(reply.marks ? { marks: reply.marks } : {}) }
+    }
+    return rows
+  }
+  /** What was said back, as the reader reads it (bodyFor). */
+  const replyText = (reply, locale) => String(bodyFor({ body: reply.text ?? '', marks: reply.marks }, locale) ?? '')
+  /** Still the recipient's to deal with: not read yet, or a task neither reported on nor answered. */
+  const needsMe = r => !r.outcome && (!r.readAt || Boolean(r.taskId && stateOf(r) !== 'replied'))
+  /** Still awaited by its sender: a task neither reported on nor answered. */
+  const awaited = r => Boolean(r.taskId && !r.outcome && stateOf(r) !== 'replied')
+  const listOptions = ({ limit, peer, q } = {}, fallback = 20) => ({ limit: Math.min(Math.max(Math.trunc(Number(limit)) || fallback, 1), LIST_MAX),
+    peer: String(peer ?? '').trim().slice(0, 128) || undefined, q: String(q ?? '').trim().slice(0, 100) || undefined })
+  /** Whose eyes have been on it: the person's own (in the panel), only their agent's, or nobody's. Older rows do not say; they count as the person. */
+  const readerOf = m => m.seenAt ? 'human' : m.readAt ? (m.readBy === 'agent' ? 'agent' : 'human') : null
+  /**
+   * The light side of a message between two people, shaped as a group message's is so the panel draws both alike:
+   * the faces put on it, and who has seen it (a list of one, the person it is for). A pat is only a pat.
+   */
+  const light = (m, userId) => {
+    if (m.fromId === m.toId) return {}
+    if (m.marks?.pat) return { pat: m.marks.pat }
+    const by = readerOf(m), at = by === 'human' ? m.seenAt ?? m.readAt : m.readAt
+    return { reactions: reactionView(m.marks?.reactions, { id: userId }),
+      receipt: { total: 1, acked: by === 'human' ? 1 : 0, ...(m.toId === userId ? { mine: by } : {}), canAck: m.toId === userId && by !== 'human',
+        people: [{ id: m.toId, name: m.toName, by, ...(by ? { at } : {}) }] } }
+  }
+  /** An agent's light touches are meant to be rare: a handful a day towards one person, counted in the store. */
+  const spend = async (userId, peerId) => {
+    const day = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
+    if (!await store.touch(userId, peerId, day, AGENT_LIGHT_PER_DAY)) throw appError('MESSAGE_LIGHT_LIMIT', 429)
+  }
+  const agentOf = name => AGENTS.includes(String(name ?? '').toLowerCase()) ? String(name).toLowerCase() : ''
+  // `locale`: the language of whoever it is shown to (readerLocale), in which a card and an event are put into words and
+  // Potluck as a sender goes by its name (compared by SYSTEM.id; the stored name stays); without one (an app reading back
+  // its own message) the body is as it was kept.
+  const view = (m, userId, locale = null) => ({ id: m.id, kind: kindOf(m), state: stateOf(m), from: locale && m.fromId === SYSTEM.id ? systemName(locale) : m.fromName, to: m.toName, fromId: m.fromId, toId: m.toId, body: bodyFor(m, locale), attachments: m.attachments ?? [], sentAt: m.createdAt, read: Boolean(m.readAt), mine: m.fromId === userId,
+    ...(m.marks?.duty ? { marks: { duty: m.marks.duty }, replyToId: m.marks.replyToId } : {}),
+    ...(m.marks?.app ? { fromApp: { id: m.marks.app.id, name: m.marks.app.name, avatar: m.marks.app.avatar ?? null } } : {}),
+    ...(m.marks?.bot ? { fromBot: { id: m.marks.bot.id, name: m.marks.bot.name } } : {}),
+    ...(m.marks?.toApp ? { toApp: { id: m.marks.toApp.id, name: m.marks.toApp.name, avatar: m.marks.toApp.avatar ?? null } } : {}),
+    ...(m.marks?.card ? { card: m.marks.card } : {}),
+    ...(m.marks?.decision ? { decision: m.marks.decision } : {}),
+    ...light(m, userId), ...(infoMessage(m) ? { info: true } : {}), ...(m.dismissedAt && m.toId === userId ? { dismissed: true } : {}),
+    ...(m.toAgent ? { toAgent: m.toAgent } : {}), ...(m.fromAgent ? { fromAgent: m.fromAgent } : {}), ...(m.fromId === m.toId ? { toSelf: true } : {}),
+    ...(m.readAt ? { readAt: m.readAt } : {}), ...(m.outcome ? { outcome: m.outcome, outcomeNote: m.outcomeNote ?? '', outcomeAt: m.outcomeAt } : {}),
+    ...(m.outcome && m.outcomeAttachments?.length ? { outcomeAttachments: m.outcomeAttachments } : {}),
+     ...(m.handedAt && m.toId === userId ? { handed: true, ...(m.handoffPrompt ? { handoffPrompt: m.handoffPrompt } : {}) } : {}),
+    // What it asks for that the recipient's agent holds for the person themselves; a hint, absent for ordinary work.
+    ...riskMark(m.body),
+    // Being worked on, as both sides see it: said by the recipient's agent when it starts, or by handing it to one.
+    ...(m.workingAt && !m.outcome ? { working: true, workingAt: m.workingAt, ...(m.workingNote ? { workingNote: m.workingNote } : {}) } : {}),
+    // Answered without a report: what was said back, and in which message.
+    ...(stateOf(m) === 'replied' ? { reply: { id: m.reply.id, text: replyText(m.reply, locale).slice(0, 300), at: m.reply.at } } : {}),
+    // The whole job is the sender's to look at: the people it went to see their own message, not each other's.
+    ...(m.taskId && m.fromId === userId ? { task: m.taskId } : {}),
+    // The job's number is what a reminder names ("任务 29f65fec 怎么样了"), so the person it went to is shown it too: it
+    // opens their own message of that job and nothing else.
+    ...(m.taskId && m.toId === userId ? { taskId: m.taskId } : {}),
+    ...(m.taskId && m.fromId === userId && !m.outcome && stateOf(m) !== 'replied' ? { canClose: true } : {}),
+     ...(machineId(userId) && m.fromId === userId && m.toAgent ? { handedTo: m.toAgent } : {}),
+    // How it ended is the sender's to take note of: whether they have said so themself, and whether their agent told them.
+    ...(m.fromId === userId && MESSAGE_OUTCOMES.includes(m.outcome) ? { outcomeSeen: Boolean(m.outcomeSeenAt), outcomeTold: Boolean(m.outcomeToldAt) } : {}) })
+  const viewFor = async (m, userId, locale) => {
+    if (m && m.toId === userId && !m.handoffPrompt && store.handoffPrompt) m.handoffPrompt = await store.handoffPrompt(userId, m.id)
+    return view(m, userId, locale)
+  }
+  /** The people a message is for: a list, or names set apart by commas. */
+  const namesOf = to => [...new Set((Array.isArray(to) ? to : String(to ?? '').split(/[,，、;；\n]+/)).map(name => String(name ?? '').trim()).filter(Boolean))]
+  const tally = rows => ({ total: rows.length, done: rows.filter(r => r.outcome === 'done').length, declined: rows.filter(r => r.outcome === 'declined').length, cancelled: rows.filter(r => r.outcome === 'cancelled').length, replied: rows.filter(r => stateOf(r) === 'replied').length, working: rows.filter(r => stateOf(r) === 'working').length, read: rows.filter(r => stateOf(r) === 'read').length, unread: rows.filter(r => stateOf(r) === 'unread').length })
+  /** One job as the person who handed it out sees it: where each of the people it went to stands, and what they sent back. */
+  const jobOpen = job => job.done + job.declined + job.cancelled + job.replied < job.total
+  const jobOf = (rows, locale = null) => ({
+    id: rows[0].taskId, body: bodyFor(rows[0], locale), attachments: (rows[0].attachments ?? []).map(a => ({ uri: a.uri, title: a.title })), sentAt: rows[0].createdAt, ...tally(rows),
+    people: rows.map(r => ({ id: r.toId, name: r.toName, message: r.id, state: stateOf(r), ...(r.outcome ? { note: r.outcomeNote ?? '', at: r.outcomeAt } : r.workingAt ? { note: r.workingNote ?? '', at: r.workingAt } : r.reply ? { note: replyText(r.reply, locale).slice(0, 300), at: r.reply.at, reply: r.reply.id } : r.readAt ? { at: r.readAt } : {}), ...(r.outcome && r.outcomeAttachments?.length ? { results: r.outcomeAttachments } : {}) })),
+  })
+  const uniqueUris = (attach, what) => {
+    const uris = attach === undefined || attach === null ? [] : attach
+    if (!Array.isArray(uris) || uris.some(uri => typeof uri !== 'string' || !uri.trim()) || uris.length > ATTACH_MAX) throw appError('MESSAGE_ATTACH_INVALID', 400, { field: what, max: ATTACH_MAX })
+    return [...new Set(uris.map(uri => uri.trim()))]
+  }
+  /**
+   * The message by which a job reached this person, found by the job's number: all of it, or its first eight characters
+   * or more, as a reminder writes it. Only a message that came to them is found; who else the job went to is not said.
+   */
+  async function handedTo(userId, asked) {
+    const id = String(asked ?? '').trim().toLowerCase()
+    if (!/^[0-9a-f-]{8,36}$/.test(id)) return null
+    const found = await store.handed(userId, id)
+    if (found.length > 1) throw appError('MESSAGE_TASK_AMBIGUOUS')
+    return found[0] ?? null
+  }
+  /**
+   * The message for one of the two people it is between, unless that person deleted it. The person a job was handed to
+   * may name it by the job's number instead of the message's own: that is the number the sender quotes back at them.
+   */
+  async function own(principal, id) {
+    const me = mine(principal), row = await store.get(String(id ?? '')) ?? await handedTo(me.id, id)
+    const side = row?.toId === me.id ? 'to' : row?.fromId === me.id ? 'from' : null
+    if (!side || row[side === 'to' ? 'toDeletedAt' : 'fromDeletedAt']) throw appError('MESSAGE_NOT_FOUND', 404)
+    return { me, row, side }
+  }
+  /**
+   * A group's message asked about by its id alone, where only a one-to-one message will do. Someone who can open that
+   * group is told to use the group's own way (`key`: the words for that); anyone else goes on to hear the same "no
+   * such message" as for an id that does not exist at all, so the answer does not say whether a group they cannot see
+   * holds it.
+   */
+  async function notForGroups(principal, id, key) {
+    const gid = groupService && await groupService.locate(id)
+    if (!gid) return
+    try { await groupService.open(principal, gid, id, false, false) } catch (error) {
+      if (error.code === 'GROUP_NOT_FOUND') return
+      throw error
+    }
+    throw appError('MESSAGE_IN_GROUP', 400, null, { key })
+  }
+  return {
+    // What a duty may still say of these messages to this person, by item id: { body } while one is there for them,
+    // { gone } once its sender took it back (or it was deleted on their side). All of them in one read.
+    async dutyOriginals(me, items) {
+      const found = new Map((await store.getMany([...new Set(items.map(item => item.source_id))])).map(row => [row.id, row]))
+      const lang = readerLocale(me)
+      return new Map(items.map(item => {
+        const row = found.get(item.source_id)
+        return [item.id, row?.toId === me.id && !row.toDeletedAt ? { body: bodyFor(row, lang) } : { gone: 'recalled' }]
+      }))
+    },
+    // One such message with what the two said to each other before it (at most `limit`, oldest first), each as this
+    // person still has it: nothing they deleted on their side, no pats.
+    async dutyContext(me, item, limit = 5) {
+      const row = await store.get(item.source_id)
+      if (row?.toId !== me.id || row.toDeletedAt) return { original: { gone: 'recalled' }, before: [] }
+      const lang = readerLocale(me)
+      const kept = m => (m.toId === me.id ? !m.toDeletedAt : !m.fromDeletedAt) && !m.marks?.pat
+      const before = (await store.earlier(me.id, row.fromId, row, limit * 3)).filter(kept).slice(0, limit).reverse()
+      return { original: { body: bodyFor(row, lang) }, before: before.map(m => ({ from: { id: m.fromId, name: m.fromName }, text: bodyFor(m, lang), at: m.createdAt, duty: Boolean(m.marks?.duty) })) }
+    },
+    // body null: nothing is said (one of the duty's fixed sentences held back by its limits); only the task the original
+    // is goes with the item's state, with `note` as its line, while it is still open. Null then.
+    async dutyReply(me, item, { body, note, mark, state }, connection, onDutyMessage) {
+      const sql = connection && !connection.memory
+      const db = sql ? createMessageStore(connection) : store
+      const original = await db.get(item.source_id)
+      const silent = body == null
+      if (!original || original.toId !== me.id || original.toDeletedAt) { if (silent) return null; throw appError('MESSAGE_NOT_FOUND', 404) }
+      if (original.taskId && original.outcome) { if (silent) return null; throw appError('MESSAGE_TASK_ENDED', 409) }
+      const reply = silent ? null : await db.add({ id: randomUUID(), fromId: me.id, fromName: me.name, toId: original.fromId,
+        toName: original.fromName, body, attachments: [], fromAgent: mark.agent,
+        marks: { duty: mark, replyToId: original.id } }, sql ? undefined : connection)
+      if (original.taskId) {
+        const line = body ?? note ?? ''
+        if (state === 'escalated') await db.working(me.id, original.id, line)
+        else await db.outcome(me.id, original.id, state === 'replied' ? 'done' : 'declined', line)
+        await db.read(me.id, original.id, 'agent')
+      }
+      if (!reply) return null
+      if (sql) await onDutyMessage?.(captured(reply), connection)
+      return view(reply, me.id, readerLocale(me))
+    },
+    /**
+     * Sends one message from wherever the sender is; a message belongs to two people, not to a project. An attached
+     * entry is shared with the recipient from the project it lives in (`scopeOf(uri)`, the sender's own access there).
+     * `event` is for the server's own code only (a request never carries it: it is none of the input's fields): what
+     * the server words on the sender's behalf (an application to join a project, a log handed in), kept with each
+     * message as `marks.event` and put into words for whoever reads it (system-events.mjs). The body kept with it is
+     * the words in the sender's language: the caller's `body`, or, without one, made here from the event.
+     */
+    async send(scope, { to, body, card, attach, files, agent, fromAgent, kind, departments, shared, requestId } = {}, { scopeOf, event } = {}) {
+      const me = mine(scope.principal), lang = readerLocale(me)
+      const notice = isEvent(event) ? event : null
+      if (notice && (body === undefined || body === null || body === '')) body = renderEvent(lang, notice)
+      // Groups may be open to a few people only; for anyone else a job for several people goes out as it always did.
+      const grouping = Boolean(groupService) && (await groupService.availableFor?.(me)) !== false
+      const fallback = shared === true && !grouping ? { shared: false, note: t(lang, 'messages.send.notGrouped') } : {}
+      const asked = kind === undefined || kind === null || kind === '' ? null : String(kind).trim().toLowerCase()
+      if (asked && !MESSAGE_KINDS.includes(asked)) throw appError('MESSAGE_KIND_INVALID')
+      const groups = namesOf(departments)
+      if (body !== undefined && body !== null && card !== undefined && card !== null) throw appError('MESSAGE_BODY_OR_CARD')
+      const rich = card === undefined || card === null ? null : normalizeCard(card, { sender: 'person' })
+      // A card's words are kept in the sender's language; each reader is shown them in theirs (bodyFor).
+      const text = rich ? cardText(rich, { locale: lang }) : typeof body === 'string' ? body.trim() : ''
+      // What each message carries besides its words: the card, the event.
+      const carried = { ...(rich ? { card: rich } : {}), ...(notice ? { event: notice } : {}) }
+      const marked = Object.keys(carried).length ? { marks: carried } : {}
+      const uris = uniqueUris(attach, 'attach')
+      // Files uploaded for this message: they go with it now, and become entries of the sender's space afterwards.
+      const fileIds = [...new Set(Array.isArray(files) ? files.map(String) : files === undefined ? [] : [null])]
+      if (fileIds.some(id => !/^[0-9a-f]{32}$/.test(String(id)))) throw appError('MESSAGE_FILES_INVALID')
+      if (uris.length + fileIds.length > ATTACH_MAX) throw appError('MESSAGE_ATTACHMENTS_TOO_MANY', 400, { max: ATTACH_MAX })
+      if (fileIds.length && !keptFile) throw appError('FILE_STORAGE_UNAVAILABLE', 503)
+      const kept = []
+      for (const id of fileIds) {
+        const file = await keptFile(scope, id)
+        kept.push({ ...file, title: file.fileName.replace(/\.[^.]+$/, ''), project: scope.project?.name ?? '' })
+      }
+      if (rich) {
+        const images = rich.elements.filter(item => item.type === 'image').map(item => item.fileId)
+        if (images.some(fileId => !fileIds.includes(fileId))) throw appError('MESSAGE_CARD_IMAGE_UNATTACHED')
+      }
+      if (!text && !uris.length && !kept.length) throw appError('MESSAGE_EMPTY')
+      if (text.length > BODY_MAX) throw appError('MESSAGE_BODY_TOO_LONG', 400, { max: BODY_MAX })
+      const toAgent = agent === undefined || agent === null || agent === '' ? null : String(agent).trim().toLowerCase()
+      if (toAgent && !AGENTS.includes(toAgent)) throw appError('MESSAGE_AGENT_INVALID', 400, { agents: joined(lang, AGENTS) })
+      const sentFrom = AGENTS.includes(String(fromAgent ?? '').toLowerCase()) ? String(fromAgent).toLowerCase() : null
+      const wanted = namesOf(to)
+      const isSelf = name => SELF.includes(name.toLowerCase()) || name === me.id || name === me.name
+      if (wanted.length > 1 || groups.length) {
+        // Several people, named or by department. Everyone is found before anything is sent, so it goes to all of
+        // them or to nobody. A department leaves out the sender and switched-off accounts by itself.
+        if (wanted.some(isSelf)) throw appError('MESSAGE_SELF_AMONG_MANY')
+        const mayGroup = shared === true && !groups.length && asked !== 'message'
+        if (wanted.length > RECIPIENTS_MAX && !(mayGroup && grouping)) throw appError('MESSAGE_TOO_MANY_RECIPIENTS', 400, { max: RECIPIENTS_MAX })
+        const people = [], add = person => { if (person.id !== me.id && !people.some(p => p.id === person.id)) people.push(person) }
+        for (const name of wanted) {
+          add(await pickUser(me, name))
+          if (mayGroup && grouping && people.length > 49) throw appError('MESSAGE_GROUP_TOO_LARGE', 400, { max: 49 })
+        }
+        const reached = groups.length ? await membersOf(me, groups) : { departments: [], people: [] }
+        for (const person of reached.people) add(person)
+        if (mayGroup && grouping && people.length > 1) {
+          const attachments = [...uris.map(uri => ({uri})), ...fileIds.map(fileId => ({fileId}))]
+          return groupService.shared(me,people,text,{requestId,fromAgent:sentFrom,attachments, ...(rich ? { card: rich } : {})})
+        }
+        if (!people.length) throw appError('MESSAGE_NOBODY_TO_SEND', 400, null, { key: 'messages.invalid.departmentsEmpty' })
+        if (people.length > RECIPIENTS_MAX) throw appError('MESSAGE_TOO_MANY_RECIPIENTS', 400, { total: people.length, max: RECIPIENTS_MAX }, { key: 'messages.invalid.recipientsTotal' })
+        // Sent to several people without saying, it is a job for each of them, as it always was.
+        const taskId = (asked ?? 'task') === 'task' ? randomUUID() : null, sent = []
+        for (const person of people) {
+          const attachments = []
+          for (const uri of uris) attachments.push(await share(scopeOf?.(uri) ?? scope, uri, person))
+          const row = { id: randomUUID(), fromId: me.id, fromName: me.name, toId: person.id, toName: person.name, body: text, attachments: [...attachments, ...kept], toAgent, fromAgent: sentFrom, taskId, ...marked }
+          sent.push(await store.add({ ...row, toLocale: await readsIn(person, row) }))
+        }
+        return { ...(taskId ? { task: taskId } : {}), kind: taskId ? 'task' : 'message', to: people.map(p => p.name), body: text, sent: sent.map(row => view(row, me.id, lang)),
+          ...fallback, ...(reached.departments.length ? { departments: reached.departments.map(d => d.name) } : {}) }
+      }
+      to = wanted[0] ?? ''
+      // A reply to an app: words only, kept as a message of the person's and handed to the app's callback address.
+      // Nobody reads it here, so it is never unread; an app that has no callback address takes no replies.
+      const appTo = /^app:(zya_[0-9a-f]{16})$/.exec(String(to).trim())
+      if (appTo) {
+        const target = appEvents ? await appEvents.replyTarget(appTo[1]) : null
+        if (!target) throw appError('MESSAGE_APP_NO_REPLIES')
+        if (rich || uris.length || fileIds.length || toAgent || asked === 'task') throw appError('MESSAGE_APP_TEXT_ONLY')
+        const row = await store.add({ quiet: true, id: randomUUID(), fromId: me.id, fromName: me.name, toId: `app:${target.id}`, toName: target.name, body: text, attachments: [], fromAgent: sentFrom, marks: { toApp: target } })
+        appEvents.reply({ appId: target.id, messageId: row.id, user: { id: me.id, name: me.name }, text })
+        return view(row, me.id, lang)
+      }
+      // To oneself: a job for one's own other agent. It needs the agent named, or it would be a note to nobody.
+      const toSelf = SELF.includes(String(to ?? '').trim().toLowerCase()) || String(to ?? '').trim() === me.id || (toAgent && String(to ?? '').trim() === me.name)
+      if (toSelf && !toAgent) throw appError('MESSAGE_SELF_NEEDS_AGENT')
+      const person = toSelf ? { id: me.id, name: me.name } : await pickUser(me, to)
+      const attachments = []
+      // One's own entries need no sharing with oneself; they are attached as they are.
+      for (const uri of uris) attachments.push(toSelf ? { uri, title: decodeURIComponent(uri.replace(/\/+$/, '').split('/').pop()).replace(/^\d{4}-\d{2}-\d{2}_/, '') } : await share(scopeOf?.(uri) ?? scope, uri, person))
+      // A task for one person is still a task: it has its id, and shows among the jobs the sender handed out.
+      const row = { id: randomUUID(), fromId: me.id, fromName: me.name, toId: person.id, toName: person.name, body: text, attachments: [...attachments, ...kept], toAgent, fromAgent: sentFrom, taskId: asked === 'task' ? randomUUID() : null, ...marked }
+      const saved = await store.add({ ...row, toLocale: await readsIn(person, row) })
+      let openTasks
+      if ((asked === null || asked === 'message') && !toSelf) {
+        const pending = await answered(await store.list(me.id, { box: 'inbox', peer: person.id, limit: OPEN_SCAN }))
+        openTasks = pending.filter(r => r.fromId === person.id && r.taskId && needsMe(r)).slice(0, 3).map(r => ({ id: r.id, body: String(bodyFor(r, lang)).slice(0, 60) }))
+      }
+      return {...view(saved, me.id, lang),...fallback,...(openTasks?.length ? { openTasks } : {})}
+    },
+    /** What reached this person, newest first. With announce, only what their agent has not told them yet, and it is marked told. */
+    /**
+     * With open, only what still needs this person: unread messages, and tasks neither reported on nor answered.
+     * `peer` (a name or an id) keeps to one person, `q` to messages with those words in them or in how they ended.
+     */
+    async inbox(principal, { unread = false, announce = false, limit, agent, open = false, peer, q, holder, includeGroups=true } = {}) {
+      const me = mine(principal), want = listOptions({ limit, peer, q }, open ? 50 : 20)
+      const listed = await store.list(me.id, { box: 'inbox', unread, unannounced: announce, ...want, limit: announce ? 5 : open ? OPEN_SCAN : want.limit, agent: AGENTS.includes(String(agent ?? '').toLowerCase()) ? String(agent).toLowerCase() : undefined })
+      // What the person put away is no longer asked about; only the full list (neither open, unread nor announce) shows it.
+      const rows = announce || open || unread ? listed.filter(r => !r.dismissedAt) : listed
+      if (announce && rows.length) {
+        for (const row of rows.filter(infoMessage)) {
+          await store.read(me.id, row.id)
+          const updated = await store.get(row.id)
+          if (updated) Object.assign(row, updated)
+        }
+        await store.announced(me.id, rows.map(r => r.id))
+      }
+      await answered(rows)
+      const lang = readerLocale(me)
+      const direct = await Promise.all((open ? rows.filter(needsMe).slice(0, want.limit) : rows).map(r => viewFor(r, me.id, lang)))
+      if (!groupService || !includeGroups) return direct
+      const grouped = (await groupService.inbox(me,{unread,claim:announce,holder})).filter(m=>(!peer||[m.from,m.fromId].includes(peer)) && (!q||m.body.includes(q)))
+      return [...direct,...grouped].sort((a,b)=>+new Date(b.sentAt)-new Date(a.sentAt)).slice(0,announce?direct.length+grouped.length:want.limit)
+    },
+    /**
+     * What this person was told of and still has not opened. The agent says so again every time they talk to it, until
+     * it is read: one mention is lost in a long run of work. A message for one agent waits for that agent alone.
+     */
+    async waiting(principal, { agent, except = [] } = {}) {
+      const me = mine(principal), who = AGENTS.includes(String(agent ?? '').toLowerCase()) ? String(agent).toLowerCase() : undefined
+      const rows = (await store.list(me.id, { box: 'inbox', unread: true, limit: 50 })).filter(r => !infoMessage(r) && !r.dismissedAt && r.announcedAt && !except.includes(r.id) && (!r.toAgent || r.toAgent === who))
+      const lang = readerLocale(me)
+      return { total: rows.length, messages: await Promise.all(rows.slice(0, 5).map(r => viewFor(r, me.id, lang))) }
+    },
+    /**
+     * Unread messages are offered ("deal with it in a session of its own?") by one conversation only. The first to ask
+     * holds a message; to it the message is 'new', and 'held' on its later turns. Every other conversation gets
+     * 'elsewhere' and says so in one line. The hold ends when the message is read, or by itself after HOLD_MS, so a
+     * message whose session never started comes up again. What the person handed to an agent is not held: it is done.
+     */
+    async hold(principal, list, { agent, session, now = Date.now() } = {}) {
+      const me = mine(principal), id = String(session ?? '').trim()
+      if (!id || !store.hold) return list
+      const holder = `${AGENTS.includes(String(agent ?? '').toLowerCase()) ? String(agent).toLowerCase() : 'agent'}:${id}`.slice(0, 160)
+      const held = []
+      for (const m of list) {
+        const state = m.groupId || m.handed || m.read || m.info || m.dismissed ? null : await store.hold(me.id, m.id, holder, new Date(now - HOLD_MS), new Date(now))
+        held.push(state ? { ...m, hold: state } : m)
+      }
+      return held
+    },
+    /** Everything between this person and the others, received and sent, newest first: for finding what someone said. */
+    async search(principal, { limit, peer, q } = {}) {
+      const me = mine(principal), lang = readerLocale(me)
+      return (await answered(await store.list(me.id, { box: 'all', ...listOptions({ limit, peer, q }) }))).map(r => view(r, me.id, lang))
+    },
+    /** What this person sent, newest first. With open, only the tasks still awaited: neither reported on nor answered. */
+    async sent(principal, { limit, open = false, peer, q } = {}) {
+      const me = mine(principal), want = listOptions({ limit, peer, q }, open ? 50 : 20), lang = readerLocale(me)
+      const rows = await answered(await store.list(me.id, { box: 'sent', ...want, limit: open ? OPEN_SCAN : want.limit }))
+      return (open ? rows.filter(awaited).slice(0, want.limit) : rows).map(r => view(r, me.id, lang))
+    },
+    /**
+     * News for the sender about what they sent: how each message ended, handed out once and to one conversation only.
+     * Each ending is claimed before it is told, so two conversations asking at the same moment do not both get it.
+     * That a message was read is not news for the conversation; the panel shows it.
+     */
+    async updates(principal, {holder} = {}) {
+      const me = mine(principal), rows = []
+      for (const r of await store.untold(me.id)) if (await store.claim(me.id, r.id, r.outcomeAt)) rows.push(r)
+      const grouped=groupService ? (await groupService.inbox(me,{claim:true,outcomes:true,holder})).map(m=>({id:m.id,groupId:m.groupId,groupName:m.groupName,task:{id:m.job.id,total:m.job.total,done:m.job.done,declined:m.job.declined,working:m.job.working,read:m.job.read,unread:m.job.unread},to:m.from,event:m.event,body:m.taskBody,note:m.body,at:m.sentAt,results:m.attachments.length})) : []
+      if (!rows.length) return grouped
+      // News of one part of a job says how far the whole job has got.
+      const jobs = new Map(), lang = readerLocale(me)
+      for (const id of new Set(rows.map(r => r.taskId).filter(Boolean))) jobs.set(id, { id, ...tally(await answered((await store.byTask(id)).filter(r => r.fromId === me.id && !r.fromDeletedAt))) })
+      return grouped.concat(rows.map(r => ({ id: r.id, to: r.fromId === r.toId ? t(lang, 'messages.updates.ownAgent', { agent: AGENT_NAMES[r.toAgent] ?? 'Agent' }) : r.toName, body: bodyFor(r, lang), event: r.outcome, note: r.outcomeNote ?? '', at: r.outcomeAt,
+        ...(r.outcomeAttachments?.length ? { results: r.outcomeAttachments.length } : {}), ...(jobs.has(r.taskId) ? { task: jobs.get(r.taskId) } : {}) })))
+    },
+    /** A job handed to several people, for the one who handed it out: who has read it, who is done, and what each sent back. */
+    async task(principal, taskId) {
+      const me = mine(principal), id = String(taskId ?? '').trim().toLowerCase(), own = async task => (await store.byTask(task)).filter(r => r.fromId === me.id && !r.fromDeletedAt)
+      if (groupService) {
+        const gid=await groupService.locate(id)
+        if(gid) return groupService.open(me,gid,id,true)
+        if (/^[0-9a-f-]{8,35}$/.test(id)) {
+          const jobs = await groupService.jobs(me, { prefix: id, limit: 2 })
+          if(jobs.length>1 || jobs.length && (await store.list(me.id,{box:'sent',limit:OPEN_SCAN})).some(r=>r.taskId?.startsWith(id))) throw appError('MESSAGE_TASK_AMBIGUOUS')
+          if(jobs.length) return jobs[0]
+        }
+      }
+      let rows = await own(id)
+      // The first eight characters or more are enough, as they are when a reminder names a task.
+      if (!rows.length && /^[0-9a-f-]{8,35}$/.test(id)) {
+        const found = [...new Set((await store.list(me.id, { box: 'sent', limit: OPEN_SCAN })).map(r => r.taskId).filter(task => task?.startsWith(id)))]
+        if (found.length > 1) throw appError('MESSAGE_TASK_AMBIGUOUS')
+        if (found.length) rows = await own(found[0])
+      }
+      // Asked by someone it was handed to: the summary is the sender's, but their own message of it is one command away.
+      if (!rows.length && await handedTo(me.id, id)) throw appError('MESSAGE_TASK_NOT_YOURS', 400, { id })
+      if (!rows.length) throw appError('MESSAGE_TASK_NOT_FOUND', 404)
+      return jobOf(await answered(rows), readerLocale(me))
+    },
+    /** The jobs this person handed out lately, newest first. With open, only those someone has still not reported on or answered. */
+    async tasks(principal, { limit, open = false } = {}) {
+      const me = mine(principal), most = Math.min(Math.max(Math.trunc(Number(limit)) || 10, 1), 50), lang = readerLocale(me)
+      const listed = await store.list(me.id, { box: 'sent', limit: OPEN_SCAN })
+      const out = []
+      for (const id of new Set(listed.map(r => r.taskId).filter(Boolean))) {
+        if (out.length >= most) break
+        // A job everyone listed has reported on is not looked up again when only the open ones are wanted.
+        if (open && listed.filter(r => r.taskId === id).every(r => r.outcome)) continue
+        const rows = await answered((await store.byTask(id)).filter(r => r.fromId === me.id && !r.fromDeletedAt))
+        if (!rows.length) continue
+        const job = jobOf(rows, lang)
+        if (!open || jobOpen(job)) out.push(job)
+      }
+      if (!groupService) return out
+      const grouped = await groupService.jobs(me, { open, limit: most })
+      return [...out, ...grouped].sort((a,b) => +new Date(b.sentAt) - +new Date(a.sentAt)).slice(0, most)
+    },
+    /**
+     * The person a message is for hands it to one of their own agents to deal with: that agent brings it up on their
+     * next word to it, as theirs to act on, and the others stop mentioning it.
+     */
+    /** ready, when given, is asked once the message is known to be this person's: it may refuse before anything is written. */
+    async handoff(principal, id, agent, { ready, prompt } = {}) {
+      const { me, row, side } = await own(principal, id)
+      if (side !== 'to') throw appError('MESSAGE_RECIPIENT_ONLY', 403, null, { key: 'messages.recipientOnly.handoff' })
+      if (ready) await ready()
+      const which = String(agent ?? '').trim().toLowerCase(), lang = readerLocale(me)
+      if (!AGENTS.includes(which)) throw appError('MESSAGE_AGENT_INVALID', 400, { agents: joined(lang, AGENTS) })
+      if (prompt !== undefined && (typeof prompt !== 'string' || [...prompt.trim()].length < 1 || [...prompt.trim()].length > 1000)) throw appError('MESSAGE_PROMPT_INVALID', 400, { max: 1000 })
+      const handoffPrompt = prompt === undefined ? '' : prompt.trim()
+      await store.hand(me.id, row.id, which, handoffPrompt)
+      return view({ ...row, toAgent: which, handoffPrompt, handedAt: new Date() }, me.id, lang)
+    },
+    /**
+     * The sender says 知道了 to how a message of theirs ended. Kept with the message, so it holds on every device, and
+     * their agent no longer brings that ending up as news. An ending changed afterwards is to be seen again.
+     */
+    async seen(principal, id) {
+      await notForGroups(principal, id, 'messages.inGroup.seen')
+      const { me, row } = await own(principal, id)
+      // Asked of who sent it, not of which side they are on: a job for one's own agent has its sender on both.
+      if (row.fromId !== me.id) throw appError('MESSAGE_SENDER_ONLY', 403, null, { key: 'messages.senderOnly.seen' })
+      if (!MESSAGE_OUTCOMES.includes(row.outcome)) throw appError('MESSAGE_NOT_REPORTED', 409)
+      if (!row.outcomeSeenAt) await store.seen(me.id, row.id)
+      const [fresh] = await answered([await store.get(row.id)])
+      return view(fresh, me.id, readerLocale(me))
+    },
+    async close(principal, id) {
+      await notForGroups(principal, id, 'messages.inGroup.close')
+      const { me, row } = await own(principal, id)
+      if (row.fromId !== me.id) throw appError('MESSAGE_SENDER_ONLY', 403, null, { key: 'messages.senderOnly.close' })
+      if (!row.taskId) throw appError('MESSAGE_NOT_A_TASK', 400)
+      if (row.outcome === 'done' || row.outcome === 'declined') throw appError('MESSAGE_TASK_REPORTED', 409)
+      if (!row.outcome) {
+        await store.close(me.id, row.id)
+        const checked = await store.get(row.id)
+        if (checked?.outcome === 'done' || checked?.outcome === 'declined') throw appError('MESSAGE_TASK_REPORTED', 409)
+      }
+      const fresh = await store.get(row.id)
+      return view(fresh, me.id, readerLocale(me))
+    },
+    /**
+     * The recipient, or the agent dealing with it for them, says it is being worked on, with one line on how far it is.
+     * The sender sees 处理中 instead of only 已读; nothing is announced, and how it ends is still reported with `report`.
+     */
+    /**
+     * The recipient puts one message away for themself: it is not brought up again, and it is not read. The sender
+     * sees no change. Opening it later reads it as usual. A message in a group is not covered here: mute the group.
+     */
+    async dismiss(principal, id) {
+      await notForGroups(principal, id, 'messages.inGroup.dismiss')
+      const { me, row, side } = await own(principal, id)
+      if (side !== 'to') throw appError('MESSAGE_RECIPIENT_ONLY', 403, null, { key: 'messages.recipientOnly.dismiss' })
+      await store.dismiss(me.id, row.id)
+      return view(await store.get(row.id), me.id, readerLocale(me))
+    },
+    async working(principal, id, note, via = 'agent') {
+      const gid = groupService && await groupService.locate(id)
+      if (gid) return (await groupService.mutate(principal,gid,id,'state',{state:'working',note,requestId:randomUUID()}, via)).message
+      const { me, row, side } = await own(principal, id)
+      if (side !== 'to') throw appError('MESSAGE_RECIPIENT_ONLY', 403, null, { key: 'messages.recipientOnly.working' })
+      if (row.outcome === 'cancelled') throw appError('MESSAGE_TASK_CLOSED', 409)
+      if (row.outcome) throw appError('MESSAGE_ALREADY_REPORTED')
+      const text = String(note ?? '').trim().slice(0, 300)
+      if (!row.readAt) await store.read(me.id, row.id, 'agent')
+      await store.working(me.id, row.id, text)
+      return view({ ...row, readAt: row.readAt ?? new Date(), workingAt: new Date(), workingNote: text }, me.id, readerLocale(me))
+    },
+    /**
+     * Opens one message for its recipient (which marks it read) or its sender. `via` says whose hand: 'human' is the
+     * person in the panel, anything else their agent. The person opening one their agent already read still counts.
+     */
+    async open(principal, id, via) {
+      const gid = groupService && await groupService.locate(id)
+      if (gid) return groupService.open(principal,gid,id)
+      const { me, row, side } = await own(principal, id)
+      const by = via === 'human' ? 'human' : 'agent'
+      if (side === 'to' && (!row.readAt || (by === 'human' && !row.seenAt))) {
+        await store.read(me.id, row.id, by)
+        Object.assign(row, await store.get(row.id))
+      }
+      await answered([row])
+      return view(row, me.id, readerLocale(me))
+    },
+    /**
+     * Puts one of the few faces on a message, or takes one's own off again. Either of the two people may. Nobody is
+     * reminded. A person putting a face on what was sent to them has seen it; an agent doing so changes nothing else,
+     * and does not cheer its own person's message.
+     */
+    async react(principal, id, { emoji, on, fromAgent } = {}, via) {
+      const gid = groupService && await groupService.locate(id)
+      if (gid) return (await groupService.react(principal, gid, id, { emoji, ...(on === undefined ? {} : { on }), ...(fromAgent ? { fromAgent } : {}) }, via)).message
+      const { me, row, side } = await own(principal, id)
+      if (!EMOJIS.includes(emoji)) throw appError('MESSAGE_EMOJI_UNKNOWN', 400, { emojis: EMOJIS.join(' ') })
+      if (on !== undefined && typeof on !== 'boolean') throw appError('MESSAGE_REACTION_SWITCH_INVALID')
+      if (row.fromId === row.toId) throw appError('MESSAGE_REACTION_REFUSED', 400, null, { key: 'messages.reaction.ownAgent' })
+      if (row.marks?.pat) throw appError('MESSAGE_REACTION_REFUSED', 400, null, { key: 'messages.reaction.pat' })
+      const by = via === 'human' ? 'human' : 'agent', want = on !== false
+      const same = r => r.id === me.id && r.emoji === emoji && r.by === by
+      if ((row.marks?.reactions ?? []).some(same) !== want) {
+        if (want && by === 'agent') {
+          if (side === 'from') throw appError('MESSAGE_REACTION_REFUSED', 400, null, { key: 'messages.reaction.agentOnOwn' })
+          await spend(me.id, row.fromId)
+        }
+        const agent = by === 'agent' ? agentOf(fromAgent) : ''
+        await store.mark(row.id, marks => {
+          const list = marks.reactions ?? []
+          if (list.some(same) === want) return
+          if (!want) return { ...marks, reactions: list.filter(r => !same(r)) }
+          if (list.length >= 50) throw appError('MESSAGE_REACTION_REFUSED', 400, null, { key: 'messages.reaction.tooMany' })
+          return { ...marks, reactions: [...list, { emoji, id: me.id, name: me.name, by, at: new Date().toISOString(), ...(agent ? { agent } : {}) }] }
+        })
+        if (want && by === 'human' && side === 'to' && !row.seenAt) await store.read(me.id, row.id, 'human')
+      }
+      const [fresh] = await answered([await store.get(row.id)])
+      return view(fresh, me.id, readerLocale(me))
+    },
+    /**
+     * A pat between two people: one small line in their conversation. It is born read, so it is nobody's unread
+     * message and no agent brings it up; the same person is not patted twice within a few minutes.
+     * What it says is kept as an event (system-events.mjs), put into words for whoever reads it; its body is the
+     * words in the patter's language.
+     */
+    async pat(principal, { to, fromAgent } = {}, via) {
+      const me = mine(principal), lang = readerLocale(me), wanted = String(to ?? '').trim()
+      if (wanted && [me.id, me.name].includes(wanted)) throw appError('MESSAGE_PAT_SELF')
+      if (/^(?:app|bot):/.test(wanted)) throw appError('MESSAGE_PAT_APP', 400)
+      const peer = await pickUser(me, wanted)
+      const lately = await store.between(me.id, peer.id, new Date(Date.now() - PAT_GAP_MS))
+      if (lately.some(m => m.fromId === me.id && m.marks?.pat)) throw appError('MESSAGE_LIGHT_LIMIT', 429, { name: peer.name }, { key: 'messages.light.patGap' })
+      const agent = via === 'human' ? null : agentOf(fromAgent) || 'agent'
+      if (agent) await spend(me.id, peer.id)
+      const event = systemEvent('messages.event.patted', { name: peer.name })
+      const row = { id: randomUUID(), fromId: me.id, fromName: me.name, toId: peer.id, toName: peer.name, body: renderEvent(lang, event),
+        attachments: [], fromAgent: agent, marks: { pat: { id: peer.id, name: peer.name }, event }, quiet: true }
+      return view(await store.add({ ...row, toLocale: await readsIn(peer, row) }), me.id, lang)
+    },
+    /** The recipient says how it ended: handled (with what was done) or declined (with why). Reported back to the sender. */
+    async report(principal, id, { outcome, note, attach, files } = {}, { scope, scopeOf, fromAgent, via } = {}) {
+      const gid = groupService && await groupService.locate(id)
+      if (gid) {
+        if (!MESSAGE_OUTCOMES.includes(outcome)) throw appError('MESSAGE_OUTCOME_INVALID', 400, null, { key: 'messages.invalid.outcomeChoice' })
+        if (files !== undefined && !Array.isArray(files)) throw appError('MESSAGE_FILES_INVALID', 400, null, { key: 'messages.invalid.filesList' })
+        const attachments = [...uniqueUris(attach,'attach').map(uri => ({uri})), ...(files ?? []).map(fileId => ({fileId}))]
+        return (await groupService.mutate(principal,gid,id,'state',{state:outcome,note,fromAgent,requestId:`legacy-${id}-${outcome}`,attachments}, via)).message
+      }
+      const { me, row, side } = await own(principal, id)
+      if (side !== 'to') throw appError('MESSAGE_RECIPIENT_ONLY', 403, null, { key: 'messages.recipientOnly.report' })
+      if (row.outcome === 'cancelled') throw appError('MESSAGE_TASK_CLOSED', 409)
+      if (!MESSAGE_OUTCOMES.includes(outcome)) throw appError('MESSAGE_OUTCOME_INVALID')
+      const text = typeof note === 'string' ? note.trim() : ''
+      if (text.length > NOTE_MAX) throw appError('MESSAGE_NOTE_TOO_LONG', 400, { max: NOTE_MAX })
+      if (/^(?:app|bot):/.test(row.fromId) && (attach?.length || files?.length)) throw appError('MESSAGE_APP_TEXT_ONLY', 400, null, { key: 'messages.report.appTextOnly' })
+      // What was made goes back with the answer: the sender is given the right to read each entry, as with an attachment.
+      // What an earlier answer already carried stays as it was when the answer is changed: it is named again, not sent again.
+      const results = [], had = row.outcomeAttachments ?? []
+      for (const uri of uniqueUris(attach, 'attach')) {
+        const before = had.find(a => a.uri === uri)
+        if (before) { results.push(before); continue }
+        const from = scopeOf?.(uri) ?? scope
+        if (!from) throw appError('MESSAGE_REPORT_NEEDS_SKILL')
+        results.push(row.fromId === row.toId ? { uri, title: decodeURIComponent(uri.replace(/\/+$/, '').split('/').pop()).replace(/^\d{4}-\d{2}-\d{2}_/, '') } : await share(from, uri, { id: row.fromId, name: row.fromName }))
+      }
+      // Files made for it go back as they are, like a message's files: the originals, not entries.
+      const fileIds = [...new Set(Array.isArray(files) ? files.map(String) : files === undefined ? [] : [null])]
+      if (fileIds.some(fileId => !/^[0-9a-f]{32}$/.test(String(fileId)))) throw appError('MESSAGE_FILES_INVALID')
+      if (results.length + fileIds.length > ATTACH_MAX) throw appError('MESSAGE_ATTACHMENTS_TOO_MANY', 400, { max: ATTACH_MAX })
+      const carried = fileId => had.find(a => !a.uri && a.fileId === fileId)
+      if (fileIds.some(fileId => !carried(fileId)) && (!keptFile || !scope)) throw appError('MESSAGE_REPORT_NEEDS_SKILL', 400, null, { key: 'messages.report.files' })
+      for (const fileId of fileIds) {
+        if (carried(fileId)) { results.push(carried(fileId)); continue }
+        const file = await keptFile(scope, fileId)
+        results.push({ ...file, title: file.fileName.replace(/\.[^.]+$/, ''), project: scope.project?.name ?? '' })
+      }
+      // Reported from the panel, it is the person who dealt with it; from anywhere else, their agent.
+      const by = via === 'human' ? 'human' : 'agent'
+      if (!row.readAt || (by === 'human' && !row.seenAt)) await store.read(me.id, row.id, by)
+      const applied = await store.outcome(me.id, row.id, outcome, text, results)
+      if (!applied) {
+        const fresh = await store.get(row.id)
+        if (fresh?.outcome === 'cancelled') throw appError('MESSAGE_TASK_CLOSED', 409)
+        return view(fresh, me.id, readerLocale(me))
+      }
+      return view({ ...row, readAt: row.readAt ?? new Date(), outcome, outcomeNote: text, outcomeAttachments: results, outcomeAt: new Date() }, me.id, readerLocale(me))
+    },
+    /**
+     * Removes a message from this person's side. A sender who deletes one nobody has read takes it back altogether;
+     * otherwise the other side keeps their copy until they delete it too.
+     */
+    async remove(principal, id) {
+      const gid = groupService && await groupService.locate(id)
+      if (gid) {
+        await groupService.open(principal,gid,id,false,false)
+        throw appError('MESSAGE_IN_GROUP', 400, null, { key: 'messages.inGroup.remove' })
+      }
+      const { row, side } = await own(principal, id)
+      const other = side === 'from' ? row.toDeletedAt : row.fromDeletedAt
+      const recalled = side === 'from' && !row.readAt
+      // A decision's job not yet read would be taken back from the one asked, leaving the decision open without it.
+      const decision = row.marks?.decision
+      if (recalled && !other && decision?.id && !decision.result && !decision.nudge && !decision.event) throw appError('MESSAGE_DECISION_RECALL', 409)
+      // Sent to oneself (a job for another of one's own agents): there is no other person to keep it for.
+      if (other || recalled || row.fromId === row.toId) await store.purge(row.id)
+      else await store.hide(row.id, side)
+      return { id: row.id, deleted: true, ...(recalled ? { recalled: true } : {}) }
+    },
+    /** The original of a file attached to a message, for the two people the message is between. */
+    /** Whether this file came with this message, for one of the two people it is between. Reads nothing else. */
+    async hasFile(principal, id, fileId) {
+      const gid = groupService && await groupService.locate(id)
+      if (gid) return groupService.file(principal,gid,fileId,{messageId:id,checkOnly:true})
+      const { row } = await own(principal, id)
+      if (![...(row.attachments ?? []), ...(row.outcomeAttachments ?? [])].some(a => a.fileId && a.fileId === fileId)) throw appError('MESSAGE_FILE_NOT_FOUND', 404)
+      return true
+    },
+    async file(principal, id, fileId) {
+      const gid = groupService && await groupService.locate(id)
+      if (gid) return groupService.file(principal,gid,fileId,{messageId:id})
+      const { row } = await own(principal, id)
+      if (![...(row.attachments ?? []), ...(row.outcomeAttachments ?? [])].some(a => a.fileId && a.fileId === fileId)) throw appError('MESSAGE_FILE_NOT_FOUND', 404)
+      if (!openFile) throw appError('FILE_STORAGE_UNAVAILABLE', 503)
+      return openFile(fileId)
+    },
+    // `locale`: the language of the app's request, for the ids a refusal lists.
+    async machineRecipients({ to = [], departments = [], max = 200, allowEmpty = false, locale = DEFAULT_LOCALE } = {}) {
+      const wanted = namesOf(to), departmentNames = namesOf(departments), people = new Map(), departmentTargets = []
+      for (const term of wanted) {
+        const found = (await identity.listUsers({ q: term })).filter(u => !u.disabled && (u.id === term || u.name === term))
+        if (!found.length) throw appError('MESSAGE_RECIPIENT_NOT_FOUND', 404, { name: term }, { key: 'messages.invalid.recipientUnknown' })
+        if (found.length > 1) throw appError('MESSAGE_RECIPIENT_AMBIGUOUS', 400, { name: term, ids: joined(locale, found.map(u => u.id)) })
+        people.set(found[0].id, { id: found[0].id, name: found[0].name })
+      }
+      if (departmentNames.length) {
+        if (!org) throw appError('MESSAGE_DEPARTMENTS_UNAVAILABLE', 503)
+        const [all, memberships] = await Promise.all([org.listDepartments(), org.allDepartmentMembers()])
+        const byId = new Map(all.map(d => [d.id, d]))
+        const pathOf = d => { const names = [], seen = new Set(); for (let at = d; at && !seen.has(at.id); at = byId.get(at.parentId)) { seen.add(at.id); names.unshift(at.name) } return names.join(' / ') }
+        for (const term of departmentNames) {
+          const found = byId.has(term) ? [byId.get(term)] : all.filter(d => d.name === term || pathOf(d) === term)
+          if (!found.length) throw appError('MESSAGE_DEPARTMENT_NOT_FOUND', 404, { name: term })
+          if (found.length > 1) throw appError('MESSAGE_DEPARTMENT_AMBIGUOUS', 400, { name: term }, { key: 'messages.invalid.departmentAmbiguous' })
+          const department = found[0]
+          departmentTargets.push({ kind: 'department', id: department.id, name: pathOf(department) })
+          for (const member of memberships.filter(item => item.departmentId === department.id)) {
+            const person = await identity.getUser(member.userId)
+            if (person && !person.disabled) people.set(person.id, { id: person.id, name: person.name })
+          }
+        }
+      }
+      if (!people.size && !allowEmpty) throw appError('MESSAGE_NOBODY_TO_SEND')
+      if (people.size > max) throw appError('MESSAGE_TOO_MANY_RECIPIENTS', 400, { max }, { key: 'messages.invalid.recipientsMax' })
+      return { people: [...people.values()], departments: departmentTargets }
+    },
+    // `locale`: the language of the app's request, in which the answer says why someone was skipped.
+    async machineSend({ senderId, senderName, senderAvatar = null, people = [], body, kind = 'message', requestId, marks = {}, muted = async () => false, locale = DEFAULT_LOCALE } = {}) {
+      let taskId = kind === 'task' ? randomUUID() : null
+      const sent = [], skipped = []
+      let created = 0
+      try {
+        for (const person of people) {
+          const raw = `${requestId}:${person.id}`
+          const request = raw.length <= 128 ? raw : `app:${createHash('sha256').update(raw).digest('hex')}`
+          const prior = store.byRequest ? await store.byRequest(senderId, request) : null
+          if (prior) {
+            if (prior.taskId) taskId = prior.taskId
+            sent.push({ kind: 'user', id: person.id, name: person.name, messageId: prior.id })
+            continue
+          }
+          const day = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
+          if (store.countFromToSince && await store.countFromToSince(senderId, person.id, day) >= 20) {
+            skipped.push({ kind: 'user', id: person.id, name: person.name, reason: t(locale, 'messages.app.dailyLimit') })
+            continue
+          }
+          const row = await store.add({ id: randomUUID(), fromId: senderId, fromName: senderName, toId: person.id, toName: person.name, body, attachments: [], taskId, marks: { ...marks, ...(marks.app ? { app: { ...marks.app, avatar: senderAvatar } } : {}) }, requestId: request })
+          created += 1
+          if (await muted(person.id, senderId)) await store.announced(person.id, [row.id])
+          sent.push({ kind: 'user', id: person.id, name: person.name, messageId: row.id })
+        }
+      } catch (error) {
+        // What was written before it broke off is sent: the caller counts it against the sender's hourly quota.
+        if (error && typeof error === 'object') error.created = created
+        throw error
+      }
+      return { sent, skipped, created, taskId: sent.length && kind === 'task' ? (sent.map(item => item.messageId).length ? taskId : null) : null }
+    },
+    // `locale`, when the app's request says one: the language its own message is read back in; otherwise as kept.
+    async machineMessage(messageId, senderId, locale = null) {
+      const row = await store.get(messageId)
+      if (!row || row.fromId !== senderId) throw appError('MESSAGE_NOT_FOUND', 404)
+      return view(row, senderId, locale)
+    },
+    /** An app puts a new card in place of one it sent; its words are kept in the language of the app's request. */
+    async machineCard(messageId, senderId, card, locale = null) {
+      const row = await store.get(messageId)
+      if (!row || row.fromId !== senderId) throw appError('MESSAGE_NOT_FOUND', 404)
+      if (!row.marks?.card) throw appError('MESSAGE_NOT_A_CARD')
+      return view(await store.setCard(messageId, card, cardText(card, { locale: locale ?? DEFAULT_LOCALE })), senderId, locale)
+    },
+    /**
+     * The person presses a callback button on an app's card. Only the person, in the panel: an agent never presses for
+     * them. The app hears of it and answers; its line is shown, and its new card, if any, takes the old one's place.
+     */
+    async cardAction(principal, id, input, via) {
+      const sameCard = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+      if (via !== 'human') throw appError('MESSAGE_CARD_IN_PERSON', 403)
+      const gid = groupService && await groupService.locate(id)
+      if (gid) return groupService.cardAction(principal, gid, id, input, appEvents)
+      const { me, row, side } = await own(principal, id)
+      const appId = row.marks?.app?.id
+      if (side !== 'to' || !appId || !row.marks?.card) throw appError('MESSAGE_CARD_NO_ACTION')
+      if (!appEvents) throw appError('MESSAGE_APP_CALLBACK_UNAVAILABLE', 503)
+      const action = resolveCardAction(row.marks.card, input)
+      const result = await appEvents.cardAction({ appId, messageId: row.id, user: { id: me.id, name: me.name }, action, locale: readerLocale(me) })
+      // The answer belongs to the card that was pressed: if the app has put another in its place meanwhile, that one stays.
+      if (result.card && sameCard((await store.get(row.id))?.marks?.card, row.marks.card)) await store.setCard(row.id, result.card, result.body)
+      await store.read(me.id, row.id, 'human')
+      return { ...(result.toast ? { toast: result.toast } : {}), message: view(await store.get(row.id), me.id, readerLocale(me)) }
+    },
+    /** Who sent the card of this message that shows this picture, for someone who may see the message. */
+    async cardImage(principal, id, fileId) {
+      const gid = groupService && await groupService.locate(id)
+      if (gid) return groupService.cardImage(principal, gid, id, fileId)
+      const { row } = await own(principal, id)
+      if (!cardImages(row.marks?.card).includes(fileId)) throw appError('MESSAGE_IMAGE_NOT_FOUND', 404)
+      return row.fromId
+    },
+    async machineTask(taskId, senderId, locale = null) {
+      const rows = (await store.byTask(taskId)).filter(row => row.fromId === senderId && !row.fromDeletedAt)
+      if (!rows.length) throw appError('MESSAGE_TASK_NOT_FOUND', 404, null, { key: 'messages.invalid.taskUnknown' })
+      return jobOf(await answered(rows), locale)
+    },
+    /** Changes whenever anything changes in this person's messages; the panel waits on it to refresh at once. */
+    async stamp(principal) { const direct=String(await store.stamp(mine(principal).id)); return groupService ? direct+'.'+await groupService.stamp(principal) : direct },
+  }
+}

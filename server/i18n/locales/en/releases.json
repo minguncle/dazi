@@ -1,0 +1,7 @@
+{
+  "releases.error.RELEASE_FILE_NOT_FOUND": "There's no such file.",
+  "releases.error.RELEASE_DOWNLOADS_BUSY": "Too many downloads at once. Please try again shortly.",
+  "releases.error.RELEASE_TARGET_INVALID": "target must be windows, darwin or linux, and arch must be x86_64 or aarch64.",
+  "releases.error.RELEASE_VERSION_INVALID": "The current version must be x.y.z.",
+  "releases.error.RELEASE_METHOD_NOT_ALLOWED": "Only GET is supported."
+}

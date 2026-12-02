@@ -1,0 +1,9 @@
+{
+  "panelapi.error.PANEL_PROJECT_NOT_FOUND": "没有这个项目，或你不在这个项目里",
+  "panelapi.error.PANEL_NO_ASSISTANT": "你还没装 AI 助手：派给自己的 Agent 要先装好搭伙（设置 → 帮助 → 怎么装搭伙），或者把这件事派给同事",
+  "panelapi.error.PANEL_NO_SPACE": "你还没有可用的空间，请先运行 potluck.py start",
+  "panelapi.error.PANEL_ATTACHMENT_OUT_OF_REACH": "附带的内容不在你能访问的项目里",
+  "panelapi.error.PANEL_ATTACHMENT_NOT_FOUND": "这条消息没有这个附件",
+  "panelapi.readOnly.modify": "你是这个项目的只读成员，不能修改",
+  "panelapi.note.editBlocked": "只能修改沉淀目录下的条目"
+}

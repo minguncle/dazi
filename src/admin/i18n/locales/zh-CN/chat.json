@@ -1,0 +1,17 @@
+{
+  "chat.title": "资源库测试对话",
+  "chat.library": "检索资源库",
+  "chat.choose": "选择资源库",
+  "chat.allLibraries": "全部资源库",
+  "chat.pickLibrary": "请选择资源库",
+  "chat.refreshLibraries": "刷新资源库列表",
+  "chat.libraryGone": "原资源库已不存在，已清空对话，请重新选择检索范围",
+  "chat.librariesFailed": "资源库列表加载失败",
+  "chat.hint": "每次提问都会先检索 OpenViking，再由已配置的模型生成回答，并标注命中的资源。",
+  "chat.scope": "当前范围：{scope}。切换资源库会清空当前对话；无匹配资料时不会改为全库检索。",
+  "chat.empty": "开始提问，验证资源库是否能被模型正确调用",
+  "chat.sources": "命中资源：",
+  "chat.thinking": "正在检索资源并生成回答…",
+  "chat.placeholder": "例如：根据资源库中的资料，列出尚未闭环的事项",
+  "chat.failed": "请求失败：{detail}，请检查配置后重试。"
+}

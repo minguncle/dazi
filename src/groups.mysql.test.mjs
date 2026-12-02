@@ -1,0 +1,351 @@
+// @vitest-environment node
+import { testDatabase } from './test/mysql-database.mjs'
+import { createMessageStore, migrateMessages } from '../server/messages.mjs'
+import { SYSTEM } from '../server/system-identity.mjs'
+import { dissolutionCases } from './group-dissolve-fixture.mjs'
+import { transferCases } from './group-transfer-fixture.mjs'
+import { pickedCases } from './group-picked-fixture.mjs'
+import { checkGroupHistory } from './group-history-fixture.mjs'
+import { it, expect } from 'vitest'
+import mysql from 'mysql2/promise'
+import dotenv from 'dotenv'
+import { createHash, randomUUID } from 'node:crypto'
+import { createGroups, createGroupStore, migrateGroups } from '../server/groups.mjs'
+import { createGroupGoals } from '../server/group-goals.mjs'
+import { checkSeatCalls, checkDissolvedSeatCalls } from './test/seat-call-cases.mjs'
+import { errorMessage } from '../server/i18n/index.mjs'
+import { isEvent, renderEvent } from '../server/system-events.mjs'
+
+// A refusal's words as someone reading Chinese is told them (an error's own message is English, for logs).
+const zh = promise => promise.then(() => null, error => errorMessage(error, 'zh-CN'))
+
+const databaseTest = it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')
+
+async function withDatabase(check) {
+  if (process.env.KB_PROJECT_TEST_ENV) dotenv.config({path:process.env.KB_PROJECT_TEST_ENV,quiet:true})
+  const opts={host:process.env.MYSQL_HOST||'127.0.0.1',port:Number(process.env.MYSQL_PORT||3306),user:process.env.MYSQL_USER||'root',password:process.env.MYSQL_PASSWORD||''}
+  const db=testDatabase('groups_test'), admin=await mysql.createConnection(opts)
+  const pools=[]
+  try {
+    await admin.query('CREATE DATABASE '+db+' CHARACTER SET utf8mb4')
+    // These people read Potluck in Chinese (their own choice): what the server says to them is in Chinese.
+    const who=id=>({id,name:id,kind:'user',locale:'zh-CN'}), people=['a','b','c'].map(who)
+    for(let i=0;i<2;i++)pools.push(mysql.createPool({...opts,database:db,connectionLimit:4}))
+    await migrateGroups(pools[0]); await migrateGroups(pools[1])
+    await check(pools,people,who)
+  } finally {
+    await Promise.all(pools.map(p=>p.end()))
+    try { await admin.query('DROP DATABASE IF EXISTS '+db) } finally { await admin.end() }
+  }
+}
+
+databaseTest('serializes writes, retries, membership and competing notice claims across two pools', () =>
+  withDatabase(async (pools,people,who) => {
+    const roles = new Map(people.map(p=>[p.id,'owner']))
+    const [x,y]=pools.map(pool=>createGroups({store:createGroupStore(pool),identity:{getUser:async id=>who(id)},
+      accessible:async person=>roles.has(person.id)?[{project:{id:'p',name:'项目'},role:roles.get(person.id)}]:[],projectMembers:async()=>people.filter(p=>roles.has(p.id)).map(p=>({...p,role:roles.get(p.id)})),fileMeta:async fileId=>({fileId,fileName:'原件'}),openFile:async()=>({name:'原件'})}))
+    const project=await Promise.all([x,y].map(g=>g.create(people[0],{name:'群',projectId:'p',memberIds:['b','c']})))
+    expect(project[0].group.id).toBe(project[1].group.id)
+    const projectStamp=await x.stamp(people[0])
+    roles.set('c','viewer')
+    expect(await y.stamp(people[0])).not.toBe(projectStamp)
+    await expect(x.send(people[2],project[0].group.id,{kind:'message',body:'hi',requestId:'viewer'})).rejects.toMatchObject({statusCode:403})
+    const [first,retry]=await Promise.all([x,y].map(g=>g.shared(people[0],people.slice(1),'任务',{requestId:'same'})))
+    expect(retry).toEqual(first)
+    const id=first.group.id, mid=first.task
+    const visible = (await x.list(people[1])).groups
+    expect(visible.find(g=>g.id===id)).toMatchObject({memberCount:3,unread:1,openForMe:1,openTotal:2,lastSnippet:'任务'})
+    expect(visible.find(g=>g.kind==='project')).toMatchObject({memberCount:3,myRole:'owner'})
+    const before = await x.stamp(people[1])
+    expect(before).toBe(await y.stamp(people[1]))
+    await x.update(people[1],id,'prefs',{muted:true})
+    expect(await y.stamp(people[1])).not.toBe(before)
+    const claims=await Promise.all([x,y].map((g,i)=>g.inbox(people[1],{claim:true,holder:'session'+i})))
+    expect(claims.flat().map(m=>m.id)).toEqual([mid])
+    await Promise.all([x,y].map((g,i)=>g.mutate(people[i+1],id,mid,'state',{state:'done',requestId:'answer'+i})))
+    const updates=await Promise.all([x,y].map(g=>g.inbox(people[0],{claim:true,outcomes:true})))
+    const detail=await x.detail(people[0],id)
+    expect(detail.group).toMatchObject({settled:true,openTotal:0})
+    expect((await y.list(people[0])).groups.some(g=>g.id===id)).toBe(false)
+    expect((await y.list(people[0],{all:true})).groups.find(g=>g.id===id)).toEqual(detail.group)
+    expect(detail.messages.map(m=>m.seq)).toEqual([1,2,3])
+    const [[settled]] = await pools[0].query('SELECT settled_at FROM kb_groups WHERE id=?',[id])
+    await y.mutate(people[1],id,mid,'state',{state:'done',requestId:'answer0'})
+    const [[replay]] = await pools[1].query('SELECT settled_at,last_seq FROM kb_groups WHERE id=?',[id])
+    expect(replay).toMatchObject({settled_at:settled.settled_at,last_seq:3})
+    expect(updates.flat()).toHaveLength(2)
+    expect(await x.stamp(people[0])).toMatch(/^[a-f0-9]{16}$/)
+    const fileId = '1'.repeat(32)
+    await x.remember(people[0].id, fileId)
+    const fileMessage = {kind:'message',body:'原件',attachments:[{fileId}],requestId:'upload'}
+    await expect(y.send(people[1],id,fileMessage)).rejects.toMatchObject({statusCode:404})
+    await y.send(people[0],id,fileMessage)
+    expect((await x.file(people[2],id,fileId)).name).toBe('原件')
+    await x.update(people[0],id,'members',{remove:[people[2].id]})
+    await expect(y.file(people[2],id,fileId)).rejects.toMatchObject({statusCode:404})
+    await expect(y.open(people[2],id,mid)).rejects.toMatchObject({statusCode:404})
+    await x.update(people[0],id,'leave')
+    expect((await y.detail(people[1],id)).group.myRole).toBe('owner')
+    await expect(y.detail(people[0],id)).rejects.toMatchObject({statusCode:404})
+    await y.update(people[1],id,'leave')
+    const [[archived]] = await pools[0].query('SELECT archived_at FROM kb_groups WHERE id=?',[id])
+    expect(archived.archived_at).toBeInstanceOf(Date)
+  }),120000)
+
+databaseTest('limits detail reads and resolves old attachments and jobs in long or settled groups', () =>
+  withDatabase(async ([writePool,readPool],people,who) => {
+    let measuring = false
+    let messageRows = 0
+    const groupReads = []
+    const connection = async () => {
+      const c = await readPool.getConnection()
+      const metered = method => async (sql,args) => {
+        const result = await c[method](sql,args)
+        if (measuring && /(?:FROM|JOIN)\s+kb_group_messages\b/i.test(sql)) messageRows += result[0].length
+        if (measuring && /FROM kb_groups WHERE id=\? FOR UPDATE/i.test(sql)) groupReads.push(args[0])
+        return result
+      }
+      return {
+        end: () => c.release(), beginTransaction: () => c.beginTransaction(),
+        rollback: () => c.rollback(), commit: () => c.commit(), execute: metered('execute'), query: metered('query'),
+      }
+    }
+    const options = {
+      identity:{getUser:async id => who(id)}, fileMeta:async fileId => ({fileId,fileName:'原件'}),
+      openFile:async () => ({name:'原件'}), readEntry:async () => ({content:'资料'}), share:async (_,uri) => ({uri}),
+    }
+    const writer = createGroups({...options,store:createGroupStore(writePool)})
+    const reader = createGroups({...options,store:createGroupStore(readPool,connection)})
+    await checkGroupHistory(writer,reader,people,async read => {
+      measuring = true
+      try { return await read() } finally { measuring = false }
+    })
+    expect(messageRows).toBeGreaterThanOrEqual(50)
+    expect(messageRows).toBeLessThan(70)
+    console.info('361 条群消息，默认详情请求的消息表查询合计返回 %d 行', messageRows)
+
+    const [owner,member] = people
+    const settled = []
+    for (let i = 0; i < 5; i++) {
+      const job = await writer.shared(owner,[member],'核对',{requestId:'job-'+i})
+      await writer.mutate(member,job.group.id,job.task,'state',{state:'done',requestId:'done-'+i})
+      settled.push(job)
+    }
+    groupReads.length = 0
+    measuring = true
+    const latest = await reader.jobs(owner,{limit:2})
+    expect(latest.map(j => j.id)).toEqual(settled.slice(-2).reverse().map(j => j.task))
+    expect(groupReads.sort()).toEqual(latest.map(j => j.groupId).sort())
+    groupReads.length = 0
+    const prefix = settled[0].task.slice(0,12)
+    expect((await reader.jobs(owner,{prefix,limit:2})).map(j => j.id)).toEqual([settled[0].task])
+    expect(groupReads).toEqual([settled[0].group.id])
+    groupReads.length = 0
+    const open = await reader.jobs(owner,{open:true,limit:1})
+    expect(open).toHaveLength(1)
+    expect(open[0].open).toBe(1)
+    expect(groupReads).toEqual([open[0].groupId])
+    const closed = settled[0].group.id
+    const before = await reader.stamp(owner)
+    await writer.update(owner,closed,'prefs',{muted:true})
+    expect(await reader.stamp(owner)).toBe(before)
+    await writer.detail(owner,closed)
+    expect(await reader.stamp(owner)).not.toBe(before)
+  }),120000)
+
+databaseTest('同一毫秒的任务列表按群内序号与内存存储保持一致', () =>
+  withDatabase(async ([pool], people, who) => {
+    const roles = new Map(people.map(person => [person.id, 'owner']))
+    const groups = createGroups({ store: createGroupStore(pool), identity: { getUser: async id => who(id) },
+      accessible: async person => roles.has(person.id) ? [{ project: { id: 'p', name: '项目' }, role: roles.get(person.id) }] : [],
+      projectMembers: async () => people.map(person => ({ ...person, role: roles.get(person.id) })) })
+    const group = (await groups.create(people[0], { name: '同毫秒任务', projectId: 'p', memberIds: [people[1].id] })).group
+    for (const body of ['第一件', '第二件', '第三件']) {
+      await groups.send(people[0], group.id, { kind: 'task', body, assignees: [people[1].id], requestId: 'same-ms-' + body })
+    }
+    const at = new Date('2026-01-01T00:00:00.000Z')
+    await pool.query('UPDATE kb_group_messages SET created_at=? WHERE group_id=? AND kind=\'task\'', [at, group.id])
+    expect((await groups.jobs(people[0], { limit: 3 })).map(job => job.body)).toEqual(['第三件', '第二件', '第一件'])
+  }), 120000)
+
+databaseTest('adds the light-touch columns to older tables and keeps 已阅, faces, pats and pictures across pools', () =>
+  withDatabase(async (pools,people,who) => {
+    const make = pool => createGroups({store:createGroupStore(pool),identity:{getUser:async id=>who(id)},projectMembers:async()=>[],
+      cards:async list=>new Map(list.map(p=>[p.id,{name:p.name,avatar:'face-'+p.id,bio:'',clients:[]}])),
+      fileMeta:async fileId=>({fileId}),openFile:async()=>({})})
+    const [owner,member,other] = people
+    let [x,y] = pools.map(make)
+    const id = (await x.create(owner,{name:'群',memberIds:[member.id,other.id]})).group.id
+    const old = (await x.send(owner,id,{body:'旧消息',mentions:['all'],requestId:'old'})).message
+    // A database from before this version: the columns are absent, and return empty once added.
+    await pools[0].query('ALTER TABLE kb_groups DROP COLUMN meta_json')
+    await pools[0].query('ALTER TABLE kb_group_messages DROP COLUMN marks_json')
+    await Promise.all(pools.map(migrateGroups))
+    ;[x,y] = pools.map(make)
+    const before = (await y.detail(member,id,{peek:'1'})).messages.at(-1)
+    expect(before).toMatchObject({id:old.id,reactions:[],receipt:{total:2,acked:0,canAck:true}})
+    expect(before.mentionsAll).toBeUndefined()
+
+    const stamp = await y.stamp(owner)
+    await x.ack(member,id,old.id,'human')
+    await y.inbox(other,{claim:true,holder:'codex:s'})
+    await Promise.all([x,y].map(g=>g.react(member,id,old.id,{emoji:'🎉'},'human')))
+    await y.react(other,id,old.id,{emoji:'🎉',fromAgent:'codex'},'agent')
+    expect(await x.stamp(owner)).not.toBe(stamp)
+    const seen = (await x.detail(owner,id,{peek:'1'})).messages.at(-1)
+    expect(seen.receipt.people.map(p=>[p.id,p.by])).toEqual([[member.id,'human'],[other.id,'agent']])
+    expect(seen.reactions).toMatchObject([{emoji:'🎉',count:2,people:[{id:member.id,by:'human'},{id:other.id,by:'agent',agent:'codex'}]}])
+    expect((await y.list(owner)).groups[0]).toMatchObject({unread:0,mentions:0})
+
+    const pats = await Promise.allSettled([x,y].map((g,i)=>g.pat(member,id,{userId:owner.id,requestId:'pat'+i},'human')))
+    expect(pats.map(r=>r.status).sort()).toEqual(['fulfilled','rejected'])
+    expect(pats.find(r=>r.status==='rejected').reason.code).toBe('GROUP_LIGHT_LIMIT')
+    const fresh = (await x.send(owner,id,{body:'新消息',mentions:['all'],requestId:'new'})).message
+    expect((await y.detail(member,id,{peek:'1'})).messages.map(m=>[Boolean(m.pat),Boolean(m.mentionsAll)]))
+      .toEqual([[false,false],[true,false],[false,true]])
+    expect(fresh.receipt.total).toBe(2)
+
+    const png = Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),Buffer.alloc(64)])
+    const {group} = await x.avatar(owner,id,{image:'data:image/png;base64,'+png.toString('base64')})
+    const listed = (await y.list(member)).groups[0]
+    expect(listed).toMatchObject({avatar:group.avatar,faces:[owner,member,other].map(p=>({id:p.id,name:p.name,avatar:'face-'+p.id}))})
+    expect(Buffer.compare((await y.picture(other,id)).buffer,png)).toBe(0)
+    await y.avatar(owner,id,{image:null})
+    await expect(x.picture(member,id)).rejects.toMatchObject({code:'GROUP_NOT_FOUND'})
+    expect((await x.list(member)).groups[0].avatar).toBeUndefined()
+  }),120000)
+
+databaseTest('lets 搭伙 open a project group and speak in it once, from two instances at the same moment', () =>
+  withDatabase(async (pools,people,who) => {
+    const roles = new Map([['a','owner'],['b','member'],['c','viewer']]), project={id:'p',name:'项目'}
+    const [x,y]=pools.map(pool=>createGroups({store:createGroupStore(pool),identity:{getUser:async id=>who(id)},
+      accessible:async person=>roles.has(person.id)?[{project,role:roles.get(person.id)}]:[],projectMembers:async()=>people.map(p=>({...p,role:roles.get(p.id)}))}))
+    const said={body:'【口径对不上】哪个对？',mentions:['b','c','nobody'],requestId:'conflict-open:1',marks:{conflict:{id:'1',event:'opened'}}}
+    // Both instances notice the same conflict at once: one group, one message, whoever gets there first.
+    const [first,second]=await Promise.all([x.announce(project,said),y.announce(project,said)])
+    expect(second).toMatchObject({groupId:first.groupId,messageId:first.messageId})
+    expect([first.opened,second.opened].filter(Boolean)).toHaveLength(1)
+    expect((await x.list(people[0],{all:true})).groups).toMatchObject([{id:first.groupId,kind:'project',name:'项目',createdBy:{id:'potluck',name:'搭伙'}}])
+    const read=async(g,person)=>(await g.detail(person,first.groupId,{peek:'1'})).messages
+    expect(await read(y,people[1])).toMatchObject([{id:first.messageId,from:'搭伙',fromId:'potluck',system:true,conflict:{id:'1',event:'opened'},mentions:[{id:'b',name:'b'},{id:'c',name:'c'}]}])
+    // In no particular order: what matters is which of them still wait for the person.
+    const reminded=async(g,person)=>(await g.inbox(person,{unread:true})).map(m=>m.conflict?.event).sort()
+    expect(await reminded(x,people[1])).toEqual(['opened']); expect(await reminded(y,people[2])).toEqual(['opened']); expect(await reminded(x,people[0])).toEqual([])
+    // Nobody's unread count moves for what 搭伙 says: the one it names sees the mention, the owner sees nothing new.
+    const row=async(g,person)=>(await g.list(person,{all:true})).groups[0]
+    expect(await row(x,people[0])).toMatchObject({unread:0,mentions:0}); expect(await row(y,people[1])).toMatchObject({unread:0,mentions:1})
+    // The owner opening the group by hand afterwards finds the one 搭伙 made.
+    expect((await y.create(people[0],{name:'另起一个',projectId:'p'})).group.id).toBe(first.groupId)
+    // The closing line ends the reminders of what was said before, also for someone the other instance reminded.
+    await y.announce(project,{body:'还没定',mentions:['b'],requestId:'conflict-nudge:1',replyToId:first.messageId,marks:{conflict:{id:'1',event:'nudge'}}})
+    expect(await reminded(x,people[1])).toEqual(['nudge','opened'])
+    const closing=await x.announce(project,{body:'【已定】哪个对？',mentions:['c'],requestId:'conflict-close:1',replyToId:first.messageId,marks:{conflict:{id:'1',event:'settled'}},settles:['conflict-open:1','conflict-nudge:1','conflict-escalate:1'],quiet:true})
+    expect(await reminded(y,people[1])).toEqual([]); expect(await reminded(y,people[2])).toEqual(['settled'])
+    expect((await read(x,people[0])).map(m=>[m.conflict.event,m.replyToId??null])).toEqual([['opened',null],['nudge',first.messageId],['settled',first.messageId]])
+    expect(await y.announce(project,{body:'【已定】哪个对？',requestId:'conflict-close:1'})).toMatchObject({messageId:closing.messageId,opened:false})
+  }), 120000)
+
+databaseTest('目标席位和任务表的新列在重复迁移后仍存在', () =>
+  withDatabase(async ([pool]) => {
+    await migrateGroups(pool)
+    const [taskColumns] = await pool.query('SHOW COLUMNS FROM kb_group_task_states WHERE Field IN (\'claimed_at\',\'announced_at\',\'rehand_count\',\'again_pending\',\'handoff_pending\')')
+    const [seatColumns] = await pool.query('SHOW COLUMNS FROM kb_group_goal_seats WHERE Field IN (\'handoff_pending\',\'waiting\')')
+    expect(taskColumns.map(row => row.Field).sort()).toEqual(['again_pending', 'announced_at', 'claimed_at', 'handoff_pending', 'rehand_count'])
+    expect(seatColumns.map(row => row.Field).sort()).toEqual(['waiting'])
+  }), 120000)
+
+
+databaseTest('老表没有新列时升级会补上，重复升级不报错', () =>
+  withDatabase(async ([pool]) => {
+    await pool.query("INSERT INTO kb_group_task_states (message_id,user_id,agent,group_id,user_name,state,note,attachments_json,updated_at) VALUES ('legacy','u','codex','g','用户','unread','',JSON_ARRAY(),NOW(3))")
+    await pool.query('ALTER TABLE kb_group_task_states DROP COLUMN claimed_at, DROP COLUMN announced_at, DROP COLUMN rehand_count, DROP COLUMN again_pending, DROP COLUMN handoff_pending')
+    await pool.query('ALTER TABLE kb_group_goal_seats DROP COLUMN waiting')
+    await pool.query('ALTER TABLE kb_groups DROP COLUMN dissolved_at, DROP COLUMN dissolved_by')
+    await migrateGroups(pool)
+    await expect(migrateGroups(pool)).resolves.toBeUndefined()
+    const [columns] = await pool.query("SHOW COLUMNS FROM kb_groups WHERE Field IN ('dissolved_at','dissolved_by')")
+    expect(columns.map(c => c.Field).sort()).toEqual(['dissolved_at','dissolved_by'])
+    const [[row]] = await pool.query("SELECT claimed_at,announced_at,rehand_count,again_pending,handoff_pending FROM kb_group_task_states WHERE message_id='legacy'")
+    expect(row).toMatchObject({ claimed_at: null, announced_at: null, rehand_count: 0, again_pending: 0, handoff_pending: 0 })
+    const [seatColumns] = await pool.query("SHOW COLUMNS FROM kb_group_goal_seats WHERE Field='waiting'")
+    expect(seatColumns).toHaveLength(1)
+  }), 120000)
+
+for (const [name, check] of Object.entries(pickedCases)) databaseTest(name, () =>
+  withDatabase(async pools => check(pools.map(pool => createGroupStore(pool)))), 120000)
+
+for (const [name, check] of Object.entries(dissolutionCases)) databaseTest(name, () =>
+  withDatabase(async pools => {
+    const [pool] = pools
+    await check(pools.map(pool => createGroupStore(pool)), async (id,uid,fileId) => {
+      const [[counts]] = await pool.query(`SELECT rev,
+        (SELECT COUNT(*) FROM kb_group_messages WHERE group_id=g.id) AS messages,
+        (SELECT COUNT(*) FROM kb_group_task_states WHERE group_id=g.id) AS states,
+        (SELECT COUNT(*) FROM kb_group_members WHERE group_id=g.id) AS members,
+        (SELECT COUNT(*) FROM kb_group_notices WHERE group_id=g.id) AS notices,
+        (SELECT COUNT(*) FROM kb_group_notices WHERE group_id=g.id AND read_at IS NULL) AS unreadNotices,
+        (SELECT COUNT(*) FROM kb_group_uploads WHERE file_id=? AND user_id=?) AS uploads
+        FROM kb_groups g WHERE id=?`, [fileId,uid,id])
+      return counts
+    })
+  }), 120000)
+
+for (const [name, check] of Object.entries(transferCases)) databaseTest(name, () =>
+  withDatabase(async pools => check(pools.map(pool => createGroupStore(pool)))), 120000)
+
+databaseTest('长成员编号的个人通知不改消息表，并发重发只存一次', () =>
+  withDatabase(async ([x,y], [owner]) => {
+    await migrateMessages(x)
+    const [[column]] = await x.query("SHOW COLUMNS FROM kb_messages LIKE 'request_id'")
+    expect(column.Type.toLowerCase()).toBe('varchar(128)')
+    const recipient = {id:'u'.repeat(128),name:'乙',kind:'user'}
+    const services = [x,y].map(pool => {
+      const messages = createMessageStore(pool)
+      return createGroups({store:createGroupStore(pool), identity:{getUser:async () => recipient},
+        // Kept the way application.mjs keeps it: an event, with its words in the recipient's language.
+        notifyPersonal:(p,body,requestId) => messages.add({id:randomUUID(), fromId:SYSTEM.id,fromName:SYSTEM.name,
+          toId:p.id,toName:p.name,body:isEvent(body) ? renderEvent('zh-CN', body) : body,requestId,attachments:[],...(isEvent(body) ? {marks:{event:body}} : {})})})
+    })
+    const {group} = await services[0].create(owner,{name:'协作',memberIds:[recipient.id]})
+    const result = await Promise.all(services.map(g => g.dissolve(owner,group.id,{name:group.name})))
+    expect(result.map(r => r.notified)).toEqual([1,1])
+    expect(result.filter(r => r.already)).toHaveLength(1)
+    const [rows] = await x.query('SELECT request_id,to_id FROM kb_messages')
+    expect(rows).toEqual([{request_id:`group-dissolved:${group.id}:${createHash('sha256').update(recipient.id).digest('hex')}`,to_id:recipient.id}])
+    expect(rows[0].request_id.length).toBeLessThanOrEqual(128)
+  }), 120000)
+
+databaseTest('席位点名自己的主人时，主人能按已阅；两个实例读到的一样', () =>
+  withDatabase(async (pools,people,who) => {
+    const [x,y]=pools.map(pool=>createGroups({store:createGroupStore(pool),identity:{getUser:async id=>who(id)},goalsEnabled:true,
+      accessible:async person=>people.some(p=>p.id===person.id)?[{project:{id:'p',name:'项目'},role:'owner'}]:[],projectMembers:async()=>people.map(p=>({...p,role:'owner'}))}))
+    const [me,other]=people
+    const {group:{id}}=await x.create(me,{name:'席位来信',memberIds:[other.id]})
+    await createGroupGoals({groups:x,enabled:true}).start(me,id,{title:'收尾',doneWhen:'',agent:'claude',session:'s-claude',requestId:'goal'})
+    const {message:call}=await x.send(me,id,{body:'能只读登录新机器吗？',mentions:[me.id],fromAgent:'claude',requestId:'call'},'agent')
+    const {message:said}=await y.send(me,id,{body:'我自己记一笔',mentions:[me.id],requestId:'self'},'human')
+    const read=async g=>(await g.detail(me,id,{peek:'1'},'human')).messages
+    for (const g of [x,y]) {
+      const list=await read(g)
+      expect(list.find(m=>m.id===call.id).receipt).toMatchObject({total:1,acked:0,canAck:true})
+      expect(list.find(m=>m.id===said.id).receipt).toBeUndefined()
+    }
+    await expect(zh(x.ack(me,id,said.id,'human'))).resolves.toContain('没有提醒你')
+    await y.ack(me,id,call.id,'human')
+    expect((await read(x)).find(m=>m.id===call.id).receipt).toMatchObject({acked:1,mine:'human',canAck:false})
+    expect((await x.list(me)).groups.find(g=>g.id===id)).toMatchObject({unread:0})
+  }), 120000)
+
+databaseTest('席位找主人：只算在跑目标里明确点名本人的普通消息，只有展示给本人的那几条才消；两个实例读到的一样', () =>
+  withDatabase(async (pools,people,who) => {
+    const [x,y]=pools.map(pool=>createGroups({store:createGroupStore(pool),identity:{getUser:async id=>who(id)},goalsEnabled:true,speechRoundLimit:100,speechPerHourLimit:100,
+      accessible:async person=>people.some(p=>p.id===person.id)?[{project:{id:'p',name:'项目'},role:'owner'}]:[],projectMembers:async()=>people.map(p=>({...p,role:'owner'}))}))
+    await checkSeatCalls({groups:[x,y],goals:createGroupGoals({groups:x,enabled:true}),owner:people[0],other:people[1]})
+  }), 180000)
+
+databaseTest('解散了的群不再有席位来信：不计数、不列出、不能已阅也不能报看过；两个实例读到的一样', () =>
+  withDatabase(async (pools,people,who) => {
+    const [x,y]=pools.map(pool=>createGroups({store:createGroupStore(pool),identity:{getUser:async id=>who(id)},goalsEnabled:true,
+      accessible:async person=>people.some(p=>p.id===person.id)?[{project:{id:'p',name:'项目'},role:'owner'}]:[],projectMembers:async()=>people.map(p=>({...p,role:'owner'}))}))
+    await checkDissolvedSeatCalls({groups:[x,y],goals:createGroupGoals({groups:x,enabled:true}),owner:people[0],other:people[1]})
+  }), 120000)

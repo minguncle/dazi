@@ -1,0 +1,112 @@
+// @vitest-environment node
+import { testDatabase } from './test/mysql-database.mjs'
+import { expect, it } from 'vitest'
+import mysql from 'mysql2/promise'
+import dotenv from 'dotenv'
+import { createIdentityStore, migrateIdentity } from '../server/identity-store.mjs'
+import { createAccountStore, createMemoryAccountStore, migrateAccounts } from '../server/account-store.mjs'
+import { createMemoryIdentityStore } from '../server/identity-store.mjs'
+import { createPanelStore, migratePanel } from '../server/panel.mjs'
+import { createWebSessions } from '../server/web-session.mjs'
+import { ensureFirstAdmin } from '../server/local-auth.mjs'
+import { FAST_PASSWORD_PARAMS, hashPassword, verifyPassword } from '../server/passwords.mjs'
+
+// The same contract in memory and in MySQL: what the routes rely on.
+async function contract(identity, accounts) {
+  const hash = await hashPassword('first-password', FAST_PASSWORD_PARAMS)
+  const user = await accounts.createAccount({ login: 'zhang.san', email: 'zhang@example.com', name: '张三', passwordHash: hash, mustChange: true })
+  expect(user).toMatchObject({ name: '张三', nameSource: 'manual', isAdmin: false, disabled: false })
+  expect(user.createdAt.getTime()).toBe(user.lastLoginAt.getTime())
+  // Login names and e-mails are unique, and neither may be the other's: people sign in with either.
+  await expect(accounts.createAccount({ login: 'zhang.san', name: '重名' })).rejects.toMatchObject({ statusCode: 409 })
+  await expect(accounts.createAccount({ login: 'zhang@example.com', name: '撞邮箱' })).rejects.toMatchObject({ statusCode: 409 })
+  await expect(accounts.createAccount({ login: 'other', email: 'zhang@example.com', name: '撞邮箱' })).rejects.toMatchObject({ statusCode: 409 })
+  // A refused account leaves no person behind.
+  expect((await identity.listUsers({ q: '' })).map(u => u.name)).toEqual(['张三'])
+  expect(await accounts.findByLogin('zhang.san')).toMatchObject({ userId: user.id, login: 'zhang.san', email: 'zhang@example.com', mustChange: true })
+  expect((await accounts.findByLogin('zhang@example.com')).userId).toBe(user.id)
+  expect(await accounts.findByLogin('nobody')).toBeNull()
+  expect(await verifyPassword('first-password', (await accounts.credentialOf(user.id)).passwordHash)).toBe(true)
+  await accounts.setPassword(user.id, await hashPassword('second-password', FAST_PASSWORD_PARAMS))
+  expect(await accounts.credentialOf(user.id)).toMatchObject({ mustChange: false })
+  // A rehash lands only on the hash it was made for.
+  const current = (await accounts.credentialOf(user.id)).passwordHash
+  await accounts.rehash(user.id, 'not-the-current-hash', 'x')
+  expect((await accounts.credentialOf(user.id)).passwordHash).toBe(current)
+  await accounts.setMustChange(user.id, true)
+  expect((await accounts.credentialOf(user.id)).mustChange).toBe(true)
+  // A set-password link is good once; a newer one replaces an older one.
+  const older = await accounts.createPasswordLink(user.id)
+  const link = await accounts.createPasswordLink(user.id, { createdBy: 'user:boss' })
+  expect(link.token).toMatch(/^zyp_[A-Za-z0-9_-]{32}$/)
+  expect(await accounts.describePasswordLink(older.token)).toBeNull()
+  expect(await accounts.describePasswordLink(link.token)).toMatchObject({ userId: user.id, login: 'zhang.san' })
+  const [first, second] = await Promise.all([accounts.usePasswordLink(link.token, await hashPassword('third-password', FAST_PASSWORD_PARAMS)), accounts.usePasswordLink(link.token, await hashPassword('fourth-password', FAST_PASSWORD_PARAMS))])
+  expect([first, second].filter(Boolean)).toEqual([user.id])
+  expect(await accounts.describePasswordLink(link.token)).toBeNull()
+  expect((await accounts.credentialOf(user.id)).mustChange).toBe(false)
+  // A person from before local accounts gets a login name later.
+  await identity.upsertUser({ id: 'legacy', name: '老同事' })
+  expect(await accounts.addCredential('legacy', { login: 'lao.tong' })).toMatchObject({ userId: 'legacy', login: 'lao.tong', passwordHash: null })
+  await expect(accounts.addCredential('legacy', { login: 'again' })).rejects.toMatchObject({ statusCode: 409 })
+  await expect(accounts.setMustChange('legacy', true)).rejects.toMatchObject({ statusCode: 409 })
+  expect((await accounts.credentialsOf([user.id, 'legacy', 'ghost'])).size).toBe(2)
+  // An identity provider's (issuer, subject) belongs to one person, compared exactly.
+  await accounts.bindOidc('https://idp.example', 'Sub-1', user.id, 'zhang@example.com')
+  await accounts.bindOidc('https://idp.example', 'Sub-1', user.id)
+  await expect(accounts.bindOidc('https://idp.example', 'Sub-1', 'legacy')).rejects.toMatchObject({ statusCode: 409 })
+  expect(await accounts.findOidc('https://idp.example', 'Sub-1')).toBe(user.id)
+  expect(await accounts.findOidc('https://idp.example', 'sub-1')).toBeNull()
+  expect((await accounts.oidcOf([user.id])).get(user.id)).toEqual([{ issuer: 'https://idp.example', email: 'zhang@example.com' }])
+  return user
+}
+
+it('the memory account store keeps the contract', async () => {
+  const identity = createMemoryIdentityStore()
+  await contract(identity, createMemoryAccountStore({ identity }))
+})
+
+it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('keeps local accounts, set-password links and OIDC bindings in MySQL; migrations run twice', async () => {
+  if (process.env.KB_PROJECT_TEST_ENV) dotenv.config({ path: process.env.KB_PROJECT_TEST_ENV, quiet: true })
+  const options = { host: process.env.MYSQL_HOST || '127.0.0.1', port: Number(process.env.MYSQL_PORT || 3306), user: process.env.MYSQL_USER || 'root', password: process.env.MYSQL_PASSWORD || '' }
+  const database = testDatabase('accounts_test')
+  const admin = await mysql.createConnection(options)
+  let pool
+  try {
+    await admin.query(`CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4`)
+    pool = mysql.createPool({ ...options, database, connectionLimit: 4 })
+    for (let i = 0; i < 2; i++) { await migrateIdentity(pool); await migrateAccounts(pool); await migratePanel(pool) }
+    const identity = createIdentityStore(pool), accounts = createAccountStore(pool)
+    const user = await contract(identity, accounts)
+    // Upper and lower case of a login name are one name, even written past the store.
+    await expect(pool.query("INSERT INTO kb_user_credentials (user_id,login,created_at,updated_at) VALUES ('x','ZHANG.SAN',NOW(3),NOW(3))")).rejects.toMatchObject({ code: 'ER_DUP_ENTRY' })
+
+    // The first administrator, once: two instances starting at the same time make one between them.
+    expect(await identity.hasAdmin()).toBe(false)
+    const settings = { identity, accounts, email: 'root@example.com', password: 'root-password-1', log: () => {}, passwordParams: FAST_PASSWORD_PARAMS }
+    const results = await Promise.allSettled([ensureFirstAdmin(settings), ensureFirstAdmin(settings)])
+    expect(results.filter(r => r.status === 'fulfilled' && r.value.created)).toHaveLength(1)
+    expect(await ensureFirstAdmin(settings)).toEqual({ created: false, reason: 'admin-exists' })
+    const [[{ count }]] = await pool.query('SELECT COUNT(*) AS count FROM kb_users WHERE is_admin=TRUE')
+    expect(Number(count)).toBe(1)
+
+    // Sessions live in the panel's table; signing someone out everywhere keeps the one asked to keep.
+    const sessions = createWebSessions({ store: createPanelStore(pool), identity })
+    const cookies = []
+    for (let i = 0; i < 3; i++) await sessions.issue({ headers: {}, get: () => undefined }, { append: (_n, v) => cookies.push(v.split(';')[0]) }, user)
+    const reqOf = cookie => ({ method: 'GET', headers: { cookie } })
+    expect((await sessions.user(reqOf(cookies[0]))).id).toBe(user.id)
+    await sessions.endAll(user.id, { keep: sessions.hashOf(reqOf(cookies[2])) })
+    expect(await sessions.user(reqOf(cookies[0]))).toBeNull()
+    expect(await sessions.user(reqOf(cookies[1]))).toBeNull()
+    expect((await sessions.user(reqOf(cookies[2]))).id).toBe(user.id)
+    const [[stored]] = await pool.query('SELECT kind, secret_hash FROM kb_panel_sessions WHERE user_id=?', [user.id])
+    expect(stored.kind).toBe('psession')
+    expect(stored.secret_hash).toMatch(/^[0-9a-f]{64}$/)
+    expect(JSON.stringify(cookies)).not.toContain(stored.secret_hash)
+  } finally {
+    await pool?.end()
+    await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
+    await admin.end()
+  }
+}, 60_000)

@@ -1,0 +1,44 @@
+name: Bug report / 问题反馈
+description: Something does not work as described. 有功能和说明不一致。
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Leave out tokens, passwords and real people's data. For a security problem, follow SECURITY.md instead of opening an issue.
+        别贴令牌、密码和真实的人的数据。安全问题请按 SECURITY.md 私下报告，不要开 issue。
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened / 发生了什么
+      description: What you did, what you expected, what you saw. 做了什么、想看到什么、实际看到什么。
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Part / 哪一部分
+      options:
+        - Server or panel / 服务端或面板
+        - Admin page / 管理页
+        - Skill or command line / Skill 或命令行
+        - Desktop app / 桌面客户端
+        - Docs / 文档
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit / 版本或提交
+      placeholder: e.g. 0.1.0 or a1b2c3d
+  - type: input
+    id: agent
+    attributes:
+      label: Agent / 用的哪家 AI
+      placeholder: e.g. Claude Code 2.x, Codex, Antigravity
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / 日志
+      description: Relevant log lines, with secrets removed. 相关日志，先去掉密钥。
+      render: text

@@ -1,0 +1,23 @@
+{
+  "skill.project.description": "Connects to the live knowledge-base scope of a Potluck project, searches across its libraries and gives sources; writes project material only after a target library is chosen explicitly, checks the result, and saves sessions whose labels were confirmed. After a reusable result such as a plan, a review, minutes or an analysis, offers to save it into the matching Potluck project, and saves it only once the user confirms.",
+  "skill.project.title": "Potluck project · {name}",
+  "skill.project.identity": "The stable projectId in the configuration is the project's only identity; the display name may change, so do not take the name in this package for its current name.",
+  "skill.project.credential": "This package holds a bearer credential, and handing it on grants access to the project's live scope. Do not upload it publicly, commit it to a repository or forward it to anyone without access. After the credential is reset or the bound identity changes, download it again; adding or removing ordinary bindings and renaming need no reinstall.",
+  "skill.project.displayName": "{name} · Potluck project",
+  "skill.project.shortDescription": "Search across this project's knowledge bases, save only to a target you choose explicitly, and check the write",
+  "skill.project.defaultPrompt": "Use ${skill} to look at this project's knowledge bases and search them; before saving, let me choose the target library explicitly.",
+  "skill.project.fileName": "{name}-Potluck-Skill.zip",
+  "skill.generic.description": "The working memory and company context of Example Org. Use this Skill first in each of these cases, without the user having to name Potluck. (1) The user says \"remember\", \"from now on\", \"I usually\", \"don't ... again\" or \"must\", or states a preference, a rule, a boundary or a lesson learned the hard way; it goes into Potluck, and the client's own memory is no substitute. (2) Before writing or revising any work output (copy, social media posts, titles, proposals, plans, schedules, reviews, analyses, minutes), or when a client, project or product comes up, first look up the user's preferences and the project's standards. (3) When a formal deliverable that clearly belongs to a project is produced, end by offering a preview of saving it, and save it when the user replies \"confirm\". (4) When asked about a project's progress, who is responsible or an introduction to the company, or to query business data in the project's plugins, answer with sources. Access is by project and department; signing in with a Potluck account is all it takes. Right after installing, run the first-time check at once.",
+  "skill.generic.title": "Potluck · company context",
+  "skill.generic.identity": "Which project is decided by who is signed in and by --project; a project's ID is its only identity, and display names may change.",
+  "skill.generic.credential": "This package holds no credential and can be passed on to colleagues. Everyone signs in and confirms in their browser with `potluck.py start`; the token is kept only on their own machine, in `~/.potluck/credentials.json`. Never hand the token on.",
+  "skill.generic.displayName": "Potluck · company context",
+  "skill.generic.shortDescription": "Ask about project material with sources; finished work is offered for saving and shared with your team",
+  "skill.generic.defaultPrompt": "Use Potluck to look up this project's material, and say where it comes from",
+  "skill.generic.fileName": "Potluck-Skill.zip",
+  "skill.request.packageUnavailable": "The project Skill can't be packaged right now. Please try again later.",
+  "skill.request.storageBusy": "Potluck's storage isn't responding right now. This isn't a problem with what you sent, so don't change it; try again in a minute or two. Before retrying a request that saves something, check whether the last one was saved.",
+  "skill.request.failed": "That didn't work. Check what you sent, or contact an administrator.",
+  "skill.request.tooLarge": "The request is larger than allowed.",
+  "skill.request.bodyInvalid": "The request body isn't valid."
+}

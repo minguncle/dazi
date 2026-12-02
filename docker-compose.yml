@@ -1,0 +1,131 @@
+name: potluck
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-potluck}"
+      MYSQL_USER: "${MYSQL_USER:-potluck}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=tcp -h 127.0.0.1 -u "$$MYSQL_USER" "$$MYSQL_DATABASE" -e "SELECT 1" >/dev/null']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8787"
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USER: "${MYSQL_USER:-potluck}"
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-potluck}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}"
+      POTLUCK_FILE_DIR: /app/data/files
+      POTLUCK_PLUGIN_KEY_FILE: /app/data/keys/plugin-secrets.key
+      OPENVIKING_URL: "${OPENVIKING_URL:-http://openviking:1933}"
+      NODE_ENV: "${NODE_ENV:-production}"
+      POTLUCK_PUBLIC_URL: "${POTLUCK_PUBLIC_URL:-http://127.0.0.1:${POTLUCK_PORT:-8787}/api/ov-platform}"
+      POTLUCK_DRAIN_TIMEOUT_MS: "${POTLUCK_DRAIN_TIMEOUT_MS:-280000}"
+      POTLUCK_BACKGROUND_ENABLED: "${POTLUCK_BACKGROUND_ENABLED:-true}"
+      GIT_REVISION: "${GIT_REVISION:-}"
+      BUILD_REVISION: "${BUILD_REVISION:-}"
+      POTLUCK_ADMIN_EMAIL: "${POTLUCK_ADMIN_EMAIL:-}"
+      POTLUCK_ADMIN_PASSWORD: "${POTLUCK_ADMIN_PASSWORD:-}"
+      POTLUCK_ALLOW_SIGNUP: "${POTLUCK_ALLOW_SIGNUP:-false}"
+      POTLUCK_SIGNUP_INVITE_CODE: "${POTLUCK_SIGNUP_INVITE_CODE:-}"
+      OIDC_ISSUER: "${OIDC_ISSUER:-}"
+      OIDC_CLIENT_ID: "${OIDC_CLIENT_ID:-}"
+      OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET:-}"
+      OIDC_SCOPES: "${OIDC_SCOPES:-openid email profile}"
+      OIDC_BUTTON_LABEL: "${OIDC_BUTTON_LABEL:-}"
+      OIDC_AUTO_PROVISION: "${OIDC_AUTO_PROVISION:-false}"
+      POTLUCK_SKILL_API_KEY: "${POTLUCK_SKILL_API_KEY:-}"
+      OPENVIKING_API_KEY: "${OPENVIKING_API_KEY:-}"
+      MODEL_BASE_URL: "${MODEL_BASE_URL:-}"
+      MODEL_API_KEY: "${MODEL_API_KEY:-}"
+      MODEL_NAME: "${MODEL_NAME:-}"
+      POTLUCK_FACT_CHECK_MODEL: "${POTLUCK_FACT_CHECK_MODEL:-}"
+      POTLUCK_ALERT_WEBHOOK: "${POTLUCK_ALERT_WEBHOOK:-}"
+      POTLUCK_ALERT_ENV: "${POTLUCK_ALERT_ENV:-production}"
+      POTLUCK_ALERT_LANG: "${POTLUCK_ALERT_LANG:-en}"
+      POTLUCK_ACTIVITY_NOTICE: "${POTLUCK_ACTIVITY_NOTICE:-on}"
+      POTLUCK_FILE_MIRROR_DIR: "${POTLUCK_FILE_MIRROR_DIR:-}"
+      POTLUCK_FILE_MIRROR_SAME_DEVICE_OK: "${POTLUCK_FILE_MIRROR_SAME_DEVICE_OK:-0}"
+      POTLUCK_FILE_RESERVE_MB: "${POTLUCK_FILE_RESERVE_MB:-5120}"
+      POTLUCK_MESSAGE_FILE_MAX_MB: "${POTLUCK_MESSAGE_FILE_MAX_MB:-500}"
+      POTLUCK_PARSE_MAX_MB: "${POTLUCK_PARSE_MAX_MB:-50}"
+      S3_ENDPOINT: "${S3_ENDPOINT:-}"
+      S3_PUBLIC_ENDPOINT: "${S3_PUBLIC_ENDPOINT:-}"
+      S3_REGION: "${S3_REGION:-}"
+      S3_BUCKET: "${S3_BUCKET:-}"
+      S3_ACCESS_KEY_ID: "${S3_ACCESS_KEY_ID:-}"
+      S3_SECRET_ACCESS_KEY: "${S3_SECRET_ACCESS_KEY:-}"
+      S3_FORCE_PATH_STYLE: "${S3_FORCE_PATH_STYLE:-}"
+      S3_PREFIX: "${S3_PREFIX:-}"
+      POTLUCK_CLIENT_RELEASES_DIR: "${POTLUCK_CLIENT_RELEASES_DIR:-}"
+      POTLUCK_CLIENT_DOWNLOAD_BASE: "${POTLUCK_CLIENT_DOWNLOAD_BASE:-}"
+      POTLUCK_CLIENT_RELEASES_URL: "${POTLUCK_CLIENT_RELEASES_URL:-}"
+      POTLUCK_GROUPS_ENABLED: "${POTLUCK_GROUPS_ENABLED:-true}"
+      POTLUCK_GOALS_ENABLED: "${POTLUCK_GOALS_ENABLED:-true}"
+      POTLUCK_DECISIONS_ENABLED: "${POTLUCK_DECISIONS_ENABLED:-true}"
+      POTLUCK_DUTY_ENABLED: "${POTLUCK_DUTY_ENABLED:-off}"
+      POTLUCK_PILOT_USERS: "${POTLUCK_PILOT_USERS:-}"
+      # Without the colon: set empty in .env, there is no company-wide project.
+      POTLUCK_COMPANY_PROJECTS: "${POTLUCK_COMPANY_PROJECTS-Company}"
+      POTLUCK_MEMORY_SHARE_REVIEW: "${POTLUCK_MEMORY_SHARE_REVIEW:-0}"
+      POTLUCK_FACT_CHECK: "${POTLUCK_FACT_CHECK:-on}"
+      POTLUCK_FACT_PUSH: "${POTLUCK_FACT_PUSH:-on}"
+      POTLUCK_FACT_SWEEP: "${POTLUCK_FACT_SWEEP:-pilot}"
+    ports:
+      - "127.0.0.1:${POTLUCK_PORT:-8787}:8787"
+    volumes:
+      - app-data:/app/data
+    init: true
+    stop_grace_period: 5m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+  openviking:
+    profiles: [full]
+    image: ghcr.io/volcengine/openviking:v0.5.6
+    entrypoint: ["python3", "/etc/openviking/start.py"]
+    environment:
+      OPENVIKING_ROOT_API_KEY: "${OPENVIKING_ROOT_API_KEY:-}"
+      OPENVIKING_MODEL_API_KEY: "${OPENVIKING_MODEL_API_KEY:-}"
+      OPENVIKING_MODEL_BASE_URL: "${OPENVIKING_MODEL_BASE_URL:-https://api.openai.com/v1}"
+      OPENVIKING_EMBEDDING_MODEL: "${OPENVIKING_EMBEDDING_MODEL:-text-embedding-3-small}"
+      OPENVIKING_EMBEDDING_DIMENSION: "${OPENVIKING_EMBEDDING_DIMENSION:-1536}"
+      OPENVIKING_CHAT_MODEL: "${OPENVIKING_CHAT_MODEL:-gpt-4o-mini}"
+      # The chat model's largest answer: gpt-4o-mini stops at 16384 (OpenViking would otherwise ask for about 32768).
+      OPENVIKING_CHAT_MAX_TOKENS: "${OPENVIKING_CHAT_MAX_TOKENS:-16384}"
+      # Only the server: the image would also start its bundled bot, which needs a key of its own.
+      OPENVIKING_WITH_BOT: "0"
+    volumes:
+      - ./docker/openviking/ov.conf.example:/etc/openviking/template.json:ro
+      - ./docker/openviking/start.py:/etc/openviking/start.py:ro
+      - viking-data:/app/.openviking
+    healthcheck:
+      test: ["CMD", "openviking-entrypoint", "--healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 60s
+    restart: unless-stopped
+volumes:
+  mysql-data:
+  app-data:
+  viking-data:

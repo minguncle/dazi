@@ -1,0 +1,29 @@
+{
+  "name": "potluck-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Potluck desktop shell for Windows and macOS",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/minguncle/potluck.git",
+    "directory": "desktop"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build.mjs",
+    "test": "node --test scripts/locales.test.mjs scripts/desktop-release.test.mjs scripts/panel-bridge.test.mjs scripts/island-logic.test.mjs scripts/shell-logic.test.mjs scripts/check-no-key.test.mjs && node scripts/check-no-key.mjs",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "node scripts/tauri-build.mjs"
+  },
+  "keywords": [
+    "potluck",
+    "tauri",
+    "desktop-client",
+    "ai-agent"
+  ],
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.6"
+  }
+}

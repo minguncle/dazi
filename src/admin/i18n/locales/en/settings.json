@@ -1,0 +1,11 @@
+{
+  "settings.readOnly": "These settings are read-only. Change the environment variables or the config file, then restart the server.",
+  "settings.openviking": "OpenViking URL",
+  "settings.openvikingKey": "OpenViking API key",
+  "settings.model": "Model service URL",
+  "settings.modelName": "Model name",
+  "settings.modelKey": "Model API key",
+  "settings.off": "Off",
+  "settings.set": "Set",
+  "settings.unset": "Not set"
+}

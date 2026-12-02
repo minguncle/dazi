@@ -1,0 +1,18 @@
+{
+  "platform.error.PLATFORM_CONFIG_READ_ONLY": "请修改部署配置后重启服务",
+  "platform.error.PLATFORM_RESOURCE_URI_INVALID": "缺少有效资源 URI",
+  "platform.error.PLATFORM_RESOURCE_URI_MISSING": "缺少资源 URI",
+  "platform.error.PLATFORM_QUERY_MISSING": "请输入检索词",
+  "platform.error.PLATFORM_RESOURCE_SETTINGS_INVALID": "请输入有效的资源 URI 与分钟数",
+  "platform.error.PLATFORM_MODEL_UNAVAILABLE": "模型未启用",
+  "platform.error.PLATFORM_USER_UNAVAILABLE": "用户不可用",
+  "platform.error.PLATFORM_ENTRY_FORBIDDEN": "没有权限访问这条资料",
+  "platform.error.PLATFORM_FILE_NOT_FOUND": "文件不存在",
+  "platform.error.PLATFORM_FILE_GONE": "文件已不存在",
+  "platform.health.ovService": "OV 服务",
+  "platform.health.ovServiceImpact": "搭伙读写全部不可用",
+  "platform.health.ovSearch": "OV 检索",
+  "platform.health.ovSearchImpact": "查资料失败，搭伙返回 503",
+  "platform.health.database": "搭伙数据库",
+  "platform.health.databaseImpact": "项目、权限和原文件不可用"
+}

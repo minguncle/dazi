@@ -1,0 +1,106 @@
+{
+  "id": "ics-calendar",
+  "version": 1,
+  "name": {
+    "zh-CN": "ICS 日历",
+    "en": "ICS Calendar"
+  },
+  "description": {
+    "zh-CN": "只读查询项目订阅的日历（iCalendar / .ics 订阅地址，如 Google 日历的私密地址、Outlook 发布的日历或任何 webcal:// 链接）。拿到订阅地址就能读这份日历，所以它和密码一样加密保存；参会人和组织者的邮箱不会返回。",
+    "en": "Read-only events from the project's calendar subscription (an iCalendar / .ics feed, e.g. Google Calendar's secret address, Outlook's published calendar, or any webcal:// link). The feed address is stored encrypted like a password, since anyone holding it can read the calendar. Attendee and organizer e-mail addresses are never returned."
+  },
+  "owner": {
+    "zh-CN": "搭伙示例插件",
+    "en": "Potluck examples"
+  },
+  "type": "data",
+  "keywords": ["calendar", "schedule", "agenda", "日程", "日历", "会议安排", "排期"],
+  "adapter": {
+    "kind": "ics",
+    "url": "{{project.calendarUrl}}",
+    "maxBytes": 5242880
+  },
+  "projectParams": {
+    "calendarUrl": {
+      "type": "string",
+      "secret": true,
+      "title": {
+        "zh-CN": "日历订阅地址",
+        "en": "Calendar address"
+      },
+      "description": {
+        "zh-CN": "日历的订阅地址（https:// 或 webcal://）",
+        "en": "The calendar's subscription address (https:// or webcal://)."
+      }
+    },
+    "timezone": {
+      "type": "string",
+      "default": "UTC",
+      "pattern": "^[A-Za-z_]+(?:/[A-Za-z0-9_+-]+){0,2}$",
+      "title": {
+        "zh-CN": "时区",
+        "en": "Time zone"
+      },
+      "description": {
+        "zh-CN": "回答里的时间、以及没写时区的日期用的 IANA 时区，如 Asia/Shanghai",
+        "en": "IANA time zone for the answer's times and for dates without one, e.g. Asia/Shanghai."
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "list_events",
+      "description": {
+        "zh-CN": "查 from 到 to 之间的日程（默认未来 7 天，最多 366 天），按开始时间排序。时间是项目时区的 ISO 8601；全天日程只有日期并带 allDay: true，结束日期不含当天。重复日程展开成每一次；展开不了的规则只列一次，带 recurrence.expanded: false。total 是 limit 截断前一共匹配的条数。",
+        "en": "Events between from and to (default: the next 7 days; at most 366 days), sorted by start. Times are ISO 8601 in the project's time zone; all-day events have dates and allDay: true, their end date is exclusive. Recurring events are expanded into occurrences; a rule that cannot be expanded is listed once with recurrence.expanded: false. total is how many matched before limit."
+      },
+      "request": {
+        "from": "{{input.from}}",
+        "to": "{{input.to}}",
+        "query": "{{input.query}}",
+        "limit": "{{input.limit}}",
+        "timezone": "{{project.timezone}}"
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}(?::\\d{2})?(?:Z|[+-]\\d{2}:\\d{2})?)?$",
+            "description": {
+              "zh-CN": "开始时间，如 2026-12-01 或 2026-12-01T09:00（不带时差时按项目时区）",
+              "en": "Start, e.g. 2026-12-01 or 2026-12-01T09:00 (project time zone unless an offset is given)."
+            }
+          },
+          "to": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}(?::\\d{2})?(?:Z|[+-]\\d{2}:\\d{2})?)?$",
+            "description": {
+              "zh-CN": "结束时间（不含），格式同上",
+              "en": "End (exclusive), same format."
+            }
+          },
+          "query": { "type": "string", "maxLength": 100, "description": { "zh-CN": "只要标题、说明或地点里有这段字的日程", "en": "Only events whose title, description or location contains this text." } },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 }
+        }
+      },
+      "output": {
+        "rows": "events",
+        "metadata": ["total"],
+        "fields": ["uid", "summary", "start", "end", "allDay", "location", "description", "status", "url", "organizer", "attendees", "categories", "recurrence"]
+      },
+      "examples": [
+        { "ask": "What's on the calendar this week?", "input": {} },
+        { "ask": "十二月有哪些评审会", "input": { "from": "2026-12-01", "to": "2027-01-01", "query": "评审" } }
+      ]
+    }
+  ],
+  "limits": {
+    "maxRows": 50,
+    "timeoutMs": 15000
+  },
+  "sensitive": {
+    "dropFields": ["email"]
+  }
+}

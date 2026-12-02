@@ -1,0 +1,49 @@
+[package]
+name = "potluck-desktop"
+version = "0.1.0"
+description = "Potluck Lightweight Cross-Platform Desktop Client (Tauri v2 Shell)"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+name = "potluck_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api", "tray-icon", "image-png", "unstable", "dynamic-acl"] }
+tauri-plugin-notification = "2"
+tauri-plugin-global-shortcut = "2"
+# Auto-update: checks the configured GitHub release feed for a signed installer, downloads it and checks its signature.
+tauri-plugin-updater = "2"
+# Bounded package downloads and redirect policy for the updater.
+reqwest = { version = "0.13", default-features = false }
+# A limit on how long a look for a newer version may take, whatever the network does.
+tokio = { version = "1", features = ["time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+# The secret the client makes up for one sign-in through the browser (from the system's own random source).
+getrandom = "0.2"
+
+# One running copy: starting the client again brings the running one's main window to the front. (A Mac does
+# this for an application by itself.)
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance = "2"
+
+# The Dock icon in the 主题色 while the client runs (Tauri has no call for it; these are what it is built on already),
+# and clearing the main view's website data with a completion to wait for (退出登录, 改用扫码登录).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDate", "NSSet"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "block2"] }
+block2 = { version = "0.6.2", default-features = false, features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+# The system's light/dark setting, read from the registry without starting a program for it.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }

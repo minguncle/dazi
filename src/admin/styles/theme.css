@@ -1,0 +1,360 @@
+:root {
+  --color-notion-blue: #0071e3;
+  --color-paper-warmth: #f6f5f4;
+  --color-pure-white: #ffffff;
+  --color-ink-black: #000000;
+  --color-charcoal: #111111;
+  --color-stone: #757575;
+  --color-graphite: #615d59;
+  --color-slate: #696969;
+  --color-sky-tint: #e6f3fe;
+  --color-marigold: #ffd60a;
+  --color-coral: #f64932;
+  --color-saffron: #e89d01;
+  --color-vermillion: #e32d14;
+  --color-mocha: #b18164;
+  --color-signal-blue: #097fe8;
+  --color-sky-wash: #62aef0;
+  --color-midnight-ink: #02093a;
+
+  --font-display: 'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-body: 'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --bg-base: var(--color-paper-warmth);
+  --bg-surface: var(--color-pure-white);
+  --bg-subtle: #eeece9;
+  --text-strong: rgba(0, 0, 0, 0.95);
+  --text-secondary: rgba(0, 0, 0, 0.6);
+  --text-muted: rgba(0, 0, 0, 0.4);
+  --brand: var(--color-notion-blue);
+  --brand-focus: #0a84ff;
+  --brand-glow: rgba(0, 113, 227, 0.28);
+  --brand-ink: var(--brand);
+  --brand-on: #ffffff;
+  --brand-weak: rgba(0, 113, 227, 0.1);
+  --success: #2f8f5b;
+  --warning: var(--color-saffron);
+  --danger: var(--color-coral);
+  --border: rgba(0, 0, 0, 0.08);
+  --radius-card: 12px;
+  --radius-button: 8px;
+  --shadow-nav: 0 0.7px 1.462px rgba(0, 0, 0, 0.015), 0 3px 9px rgba(0, 0, 0, 0.03);
+  --shadow-product: 0 4px 12px rgba(0, 0, 0, 0.1);
+  --transition-fast: 200ms ease;
+}
+
+:root {
+  --el-color-primary: var(--brand);
+  --el-color-primary-dark-2: color-mix(in srgb, var(--brand) 82%, #000);
+  --el-color-primary-light-3: color-mix(in srgb, var(--brand) 70%, #fff);
+  --el-color-primary-light-5: color-mix(in srgb, var(--brand) 50%, #fff);
+  --el-color-primary-light-7: color-mix(in srgb, var(--brand) 30%, #fff);
+  --el-color-primary-light-8: color-mix(in srgb, var(--brand) 22%, #fff);
+  --el-color-primary-light-9: color-mix(in srgb, var(--brand) 12%, #fff);
+  --el-color-success: var(--success);
+  --el-color-success-dark-2: color-mix(in srgb, var(--success) 82%, #000);
+  --el-color-success-light-9: color-mix(in srgb, var(--success) 12%, #fff);
+  --el-color-info: var(--text-secondary);
+  --el-color-warning: var(--warning);
+  --el-color-warning-dark-2: color-mix(in srgb, var(--warning) 82%, #000);
+  --el-color-warning-light-9: color-mix(in srgb, var(--warning) 12%, #fff);
+  --el-color-danger: var(--danger);
+  --el-color-danger-dark-2: color-mix(in srgb, var(--danger) 82%, #000);
+  --el-color-danger-light-9: color-mix(in srgb, var(--danger) 12%, #fff);
+  --el-bg-color-page: var(--bg-base);
+  --el-bg-color: var(--bg-surface);
+  --el-border-color: var(--border);
+  --el-border-color-light: var(--border);
+  --el-border-color-lighter: rgba(0, 0, 0, 0.06);
+  --el-border-radius-base: var(--radius-button);
+  --el-text-color-primary: var(--text-strong);
+  --el-text-color-regular: var(--text-secondary);
+  --el-text-color-secondary: var(--text-muted);
+}
+
+body .el-button.el-button--primary {
+  --el-button-text-color: var(--brand-on);
+  --el-button-bg-color: var(--el-color-primary);
+  --el-button-border-color: var(--el-color-primary);
+  --el-button-hover-text-color: var(--brand-on);
+  --el-button-hover-bg-color: var(--brand-focus);
+  --el-button-hover-border-color: var(--brand-focus);
+  --el-button-active-text-color: var(--brand-on);
+  --el-button-active-bg-color: var(--brand-focus);
+  --el-button-active-border-color: var(--brand-focus);
+}
+
+body .el-button.el-button--primary:not(.is-disabled):not(.is-plain):not(.is-text):not(.is-link) {
+  color: var(--brand-on);
+  background: var(--brand);
+  border-color: var(--brand);
+  box-shadow: none;
+}
+
+body .el-button.el-button--primary:not(.is-disabled):not(.is-plain):not(.is-text):not(.is-link):hover,
+body .el-button.el-button--primary:not(.is-disabled):not(.is-plain):not(.is-text):not(.is-link):focus {
+  color: var(--brand-on);
+  background: var(--brand-focus);
+  border-color: var(--brand-focus);
+  box-shadow: none;
+}
+
+body .el-button.el-button--primary.is-plain,
+body .el-button.el-button--primary.is-text,
+body .el-button.el-button--primary.is-link {
+  --el-button-text-color: var(--el-color-primary);
+  --el-button-bg-color: var(--el-color-primary-light-9);
+  --el-button-border-color: var(--el-color-primary-light-5);
+  --el-button-hover-text-color: var(--brand-on);
+  --el-button-hover-bg-color: var(--el-color-primary);
+  --el-button-hover-border-color: var(--el-color-primary);
+  --el-button-active-text-color: var(--brand-on);
+  --el-button-active-bg-color: var(--el-color-primary-dark-2);
+  --el-button-active-border-color: var(--el-color-primary-dark-2);
+}
+
+body .el-button.el-button--primary.is-plain:not(.is-disabled),
+body .el-button.el-button--primary.is-text:not(.is-disabled),
+body .el-button.el-button--primary.is-link:not(.is-disabled) {
+  color: var(--brand);
+  background: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary-light-7);
+  box-shadow: none;
+}
+
+body .el-button.el-button--primary.is-plain:not(.is-disabled):hover,
+body .el-button.el-button--primary.is-plain:not(.is-disabled):focus,
+body .el-button.el-button--primary.is-text:not(.is-disabled):hover,
+body .el-button.el-button--primary.is-text:not(.is-disabled):focus,
+body .el-button.el-button--primary.is-link:not(.is-disabled):hover,
+body .el-button.el-button--primary.is-link:not(.is-disabled):focus {
+  color: var(--brand-on);
+  background: var(--brand);
+  border-color: var(--brand);
+  box-shadow: none;
+}
+
+body .el-button.el-button--primary.is-disabled,
+body .el-button.el-button--primary.is-disabled:hover,
+body .el-button.el-button--primary.is-disabled:focus {
+  color: color-mix(in srgb, var(--brand) 70%, #fff);
+  background-color: color-mix(in srgb, var(--brand) 16%, #fff);
+  border-color: color-mix(in srgb, var(--brand) 36%, #fff);
+  opacity: 1;
+}
+
+body .el-button.el-button--primary.is-plain.is-disabled,
+body .el-button.el-button--primary.is-plain.is-disabled:hover,
+body .el-button.el-button--primary.is-plain.is-disabled:focus,
+body .el-button.el-button--primary.is-text.is-disabled,
+body .el-button.el-button--primary.is-link.is-disabled {
+  color: color-mix(in srgb, var(--brand) 60%, #fff);
+  background-color: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary-light-7);
+}
+
+body {
+  background: var(--bg-base);
+  color: var(--text-strong);
+  font-family: var(--font-body);
+  min-height: 100vh;
+  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: antialiased;
+}
+
+html.ad-creation-root-scroll-locked,
+html.ad-creation-root-scroll-locked body {
+  overflow: hidden !important;
+  overscroll-behavior: none;
+}
+
+.glass {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+
+.hero-bg {
+  /* 画布与白色吸顶栏同色：消除「白栏-灰缝-白卡」三明治的割裂感，面板靠 card-surface 描边区分 */
+  background: #ffffff;
+}
+
+.card-surface {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: none;
+}
+
+.tag-soft {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.btn-primary-soft {
+  background: var(--brand-weak);
+  color: var(--brand);
+  border: 1px solid transparent;
+}
+
+.btn-primary {
+  background: var(--brand);
+  color: var(--brand-on);
+  border: 1px solid var(--brand);
+  border-radius: var(--radius-button);
+  box-shadow: none;
+}
+
+.btn-outline {
+  background: transparent;
+  color: var(--text-strong);
+  border: 1px solid rgba(0, 0, 0, 0.16);
+  border-radius: 4px;
+}
+
+.nav-pill {
+  padding: 8px 13px;
+  border-radius: var(--radius-button);
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  background: transparent;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+.nav-pill:hover {
+  color: var(--text-strong);
+  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.64);
+}
+
+.btn-ghost {
+  background: var(--brand-weak);
+  color: var(--brand);
+  border: 1px solid transparent;
+  border-radius: var(--radius-button);
+}
+
+.section-title {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.section-subtitle {
+  color: var(--text-secondary);
+}
+
+.text-muted {
+  color: var(--text-muted);
+}
+
+.divider {
+  border-bottom: 1px solid var(--border);
+}
+
+.metric-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 1rem;
+  background: var(--bg-surface);
+}
+
+.metric-label {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-secondary);
+}
+
+.metric-value {
+  margin-top: 0.35rem;
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: var(--text-strong);
+  word-break: break-word;
+}
+
+body .el-button {
+  border-radius: var(--radius-button);
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+body .el-button.is-plain:not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(.el-button--danger),
+body .el-button:not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(.el-button--danger):not(.is-text):not(.is-link) {
+  color: var(--text-strong);
+  background: var(--bg-surface);
+  border-color: var(--border);
+  box-shadow: none;
+}
+
+body .el-button.is-plain:not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(.el-button--danger):hover,
+body .el-button:not(.el-button--primary):not(.el-button--success):not(.el-button--warning):not(.el-button--danger):not(.is-text):not(.is-link):hover {
+  color: var(--text-strong);
+  background: var(--bg-surface);
+  border-color: color-mix(in srgb, var(--brand) 42%, var(--border));
+  box-shadow: none;
+}
+
+body .el-input__wrapper,
+body .el-select__wrapper,
+body .el-textarea__inner {
+  border-radius: var(--radius-button);
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--border) inset;
+}
+
+body .el-input__wrapper:hover,
+body .el-select__wrapper:hover,
+body .el-textarea__inner:hover {
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.16) inset;
+}
+
+body .el-input__wrapper.is-focus,
+body .el-select__wrapper.is-focused,
+body .el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--brand) inset;
+}
+
+body .el-table,
+body .el-table__inner-wrapper,
+body .el-table tr,
+body .el-table th.el-table__cell {
+  background: var(--bg-surface);
+}
+
+body .el-table {
+  --el-table-border-color: var(--border);
+  --el-table-header-bg-color: #faf9f7;
+  --el-table-row-hover-bg-color: #faf9f7;
+  color: var(--text-secondary);
+  border-radius: var(--radius-card);
+}
+
+body .el-card,
+body .el-dialog,
+body .el-drawer {
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-product);
+}
+
+body .el-drawer.ad-creation-drawer {
+  border-radius: 0;
+}
+
+body .el-drawer.ad-creation-drawer .el-drawer__header {
+  min-height: 0;
+  margin-bottom: 0;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+body .el-drawer.ad-creation-drawer .el-drawer__body {
+  padding: 16px 20px 20px;
+}
+
+body .el-popper,
+body .el-select__popper,
+body .el-dropdown__popper {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-product);
+}

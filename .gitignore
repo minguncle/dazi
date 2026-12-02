@@ -1,0 +1,16 @@
+node_modules
+dist
+data/
+.env
+__pycache__
+runtime/
+*.pyc
+.superpowers/
+.worktrees/
+# 命令行用例以前把 POTLUCK_HOME 指到这里，跑完会留下 cli.log
+*-nonexistent-test-home/
+
+# Local agent tooling
+.claude/worktrees/
+.claude/settings.local.json
+.cc-duet/

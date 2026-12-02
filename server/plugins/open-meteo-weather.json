@@ -1,0 +1,183 @@
+{
+  "id": "open-meteo-weather",
+  "version": 1,
+  "name": {
+    "zh-CN": "Open-Meteo 天气",
+    "en": "Open-Meteo Weather"
+  },
+  "description": {
+    "zh-CN": "只读：按项目设置的经纬度查 Open-Meteo 的天气（免费、不用密钥，限非商业用途，条款见 open-meteo.com/en/terms）。位置每个项目设一次，Agent 只选查什么。",
+    "en": "Read-only weather for the project's location from the free Open-Meteo API (no key needed; non-commercial use, see open-meteo.com/en/terms). The location is set once per project; agents only choose what to ask."
+  },
+  "owner": {
+    "zh-CN": "搭伙示例插件",
+    "en": "Potluck examples"
+  },
+  "type": "data",
+  "keywords": ["weather", "forecast", "天气", "气温", "降雨", "下雨", "预报"],
+  "adapter": {
+    "kind": "http",
+    "baseUrl": "${OPEN_METEO_URL:-https://api.open-meteo.com}",
+    "headers": {
+      "Accept": "application/json"
+    }
+  },
+  "projectParams": {
+    "latitude": {
+      "type": "number",
+      "minimum": -90,
+      "maximum": 90,
+      "title": {
+        "zh-CN": "纬度",
+        "en": "Latitude"
+      },
+      "description": {
+        "zh-CN": "项目所在地的纬度，如 31.23",
+        "en": "Latitude of the project's site, e.g. 31.23."
+      }
+    },
+    "longitude": {
+      "type": "number",
+      "minimum": -180,
+      "maximum": 180,
+      "title": {
+        "zh-CN": "经度",
+        "en": "Longitude"
+      },
+      "description": {
+        "zh-CN": "项目所在地的经度，如 121.47",
+        "en": "Longitude of the project's site, e.g. 121.47."
+      }
+    },
+    "timezone": {
+      "type": "string",
+      "default": "auto",
+      "pattern": "^(?:auto|[A-Za-z_]+(?:/[A-Za-z0-9_+-]+){0,2})$",
+      "title": {
+        "zh-CN": "时区",
+        "en": "Time zone"
+      },
+      "description": {
+        "zh-CN": "回答里的时间用的 IANA 时区，auto 是当地的时区",
+        "en": "IANA time zone for the answer's times, or auto for the location's own."
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "current_weather",
+      "description": {
+        "zh-CN": "现在的天气：气温（°C 或 °F）、体感温度、湿度（%）、降水（mm）、WMO 天气代码 weather_code、云量（%）、风速（km/h）和风向（度）。",
+        "en": "Weather now: temperature (°C or °F), feels-like, humidity (%), precipitation (mm), WMO weather_code, cloud cover (%), wind (km/h, degrees)."
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/forecast",
+        "query": {
+          "latitude": "{{project.latitude}}",
+          "longitude": "{{project.longitude}}",
+          "timezone": "{{project.timezone}}",
+          "current": "temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m",
+          "temperature_unit": "{{input.temperatureUnit}}",
+          "wind_speed_unit": "kmh"
+        }
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "temperatureUnit": { "type": "string", "enum": ["celsius", "fahrenheit"], "default": "celsius" }
+        }
+      },
+      "output": {
+        "rows": "current",
+        "single": true,
+        "fields": ["time", "temperature_2m", "apparent_temperature", "relative_humidity_2m", "precipitation", "weather_code", "cloud_cover", "wind_speed_10m", "wind_direction_10m"]
+      },
+      "examples": [
+        { "ask": "What's the weather like at the site now?", "input": {} },
+        { "ask": "现在天气怎么样", "input": {} }
+      ]
+    },
+    {
+      "name": "daily_forecast",
+      "description": {
+        "zh-CN": "按天预报，每天一行：天气代码 weather_code、最高和最低气温、降水量（mm）、降水概率（%）、最大风速（km/h）、日出和日落。",
+        "en": "Forecast by day, one row per date: weather_code, max/min temperature, precipitation (mm), chance of rain (%), max wind (km/h), sunrise and sunset."
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/forecast",
+        "query": {
+          "latitude": "{{project.latitude}}",
+          "longitude": "{{project.longitude}}",
+          "timezone": "{{project.timezone}}",
+          "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset",
+          "forecast_days": "{{input.days}}",
+          "temperature_unit": "{{input.temperatureUnit}}",
+          "wind_speed_unit": "kmh"
+        }
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "days": { "type": "integer", "minimum": 1, "maximum": 16, "default": 7, "description": { "zh-CN": "从今天起预报几天（1–16）", "en": "Days from today (1-16)." } },
+          "temperatureUnit": { "type": "string", "enum": ["celsius", "fahrenheit"], "default": "celsius" }
+        }
+      },
+      "output": {
+        "rows": "daily",
+        "columnar": true,
+        "fields": ["time", "weather_code", "temperature_2m_max", "temperature_2m_min", "precipitation_sum", "precipitation_probability_max", "wind_speed_10m_max", "sunrise", "sunset"]
+      },
+      "examples": [
+        { "ask": "Will it rain this week?", "input": {} },
+        { "ask": "未来三天的天气预报", "input": { "days": 3 } }
+      ]
+    },
+    {
+      "name": "hourly_forecast",
+      "description": {
+        "zh-CN": "从现在起逐小时预报，每小时一行：气温、降水概率（%）、降水量（mm）、天气代码 weather_code、风速（km/h）。",
+        "en": "Forecast by hour from now, one row per hour: temperature, chance of rain (%), precipitation (mm), weather_code, wind (km/h)."
+      },
+      "request": {
+        "method": "GET",
+        "path": "/v1/forecast",
+        "query": {
+          "latitude": "{{project.latitude}}",
+          "longitude": "{{project.longitude}}",
+          "timezone": "{{project.timezone}}",
+          "hourly": "temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m",
+          "forecast_hours": "{{input.hours}}",
+          "temperature_unit": "{{input.temperatureUnit}}",
+          "wind_speed_unit": "kmh"
+        }
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "hours": { "type": "integer", "minimum": 1, "maximum": 48, "default": 24, "description": { "zh-CN": "从现在起几个小时（1–48）", "en": "Hours from now (1-48)." } },
+          "temperatureUnit": { "type": "string", "enum": ["celsius", "fahrenheit"], "default": "celsius" }
+        }
+      },
+      "output": {
+        "rows": "hourly",
+        "columnar": true,
+        "fields": ["time", "temperature_2m", "precipitation_probability", "precipitation", "weather_code", "wind_speed_10m"]
+      },
+      "examples": [
+        { "ask": "Hour by hour, when does the rain start today?", "input": { "hours": 12 } }
+      ]
+    }
+  ],
+  "limits": {
+    "maxRows": 48,
+    "timeoutMs": 10000
+  },
+  "sensitive": {
+    "dropFields": ["latitude", "longitude", "elevation"]
+  }
+}

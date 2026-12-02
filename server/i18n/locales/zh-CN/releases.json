@@ -1,0 +1,7 @@
+{
+  "releases.error.RELEASE_FILE_NOT_FOUND": "没有这个文件",
+  "releases.error.RELEASE_DOWNLOADS_BUSY": "同时下载的太多，请稍后再试",
+  "releases.error.RELEASE_TARGET_INVALID": "target 只认 windows、darwin、linux，arch 只认 x86_64、aarch64",
+  "releases.error.RELEASE_VERSION_INVALID": "当前版本必须是 x.y.z",
+  "releases.error.RELEASE_METHOD_NOT_ALLOWED": "只支持 GET"
+}

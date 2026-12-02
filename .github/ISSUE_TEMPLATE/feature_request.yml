@@ -1,0 +1,21 @@
+name: Feature request / 功能建议
+description: An idea for Potluck. 一个想法。
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem / 要解决什么
+      description: Who runs into it and when. 谁、在什么情况下遇到。
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like / 希望怎么样
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do today / 现在怎么凑合

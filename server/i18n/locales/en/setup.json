@@ -1,0 +1,15 @@
+{
+  "setup.createAdmin.usage": "Usage: node server/cli/create-admin.mjs [--login <login name or email>] [--name <display name>] [--password-stdin | --password <password>]",
+  "setup.createAdmin.missingValue": "{option} needs a value after it",
+  "setup.createAdmin.unknownArgument": "Unknown argument: {argument} (see --help)",
+  "setup.createAdmin.askLogin": "Administrator login name (usually an email address): ",
+  "setup.createAdmin.askName": "Display name (press Enter for “{name}”): ",
+  "setup.createAdmin.askPassword": "Password (at least 8 characters, not shown as you type): ",
+  "setup.createAdmin.askAgain": "Type it again: ",
+  "setup.createAdmin.notSame": "The two passwords don't match",
+  "setup.createAdmin.noTerminalLogin": "There is no terminal to ask in. Give the login name with --login.",
+  "setup.createAdmin.noTerminalPassword": "There is no terminal to ask in. Give the password on standard input with --password-stdin.",
+  "setup.createAdmin.cancelled": "Cancelled",
+  "setup.createAdmin.created": "Created the administrator “{name}” (user ID {id}) with the login name {login}",
+  "setup.createAdmin.reset": "Made “{name}” (user ID {id}) an administrator again with the new password; every browser they were signed in on must sign in again"
+}

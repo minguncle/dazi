@@ -1,0 +1,271 @@
+// node --test scripts/island-logic.test.mjs
+// The floating bar's small decisions (src/island-logic.js): no page, no clock, no shell needed.
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import test from 'node:test'
+import vm from 'node:vm'
+
+const catalog = JSON.parse(fs.readFileSync(new URL("../src/locales/zh-CN.json", import.meta.url)))
+const context = vm.createContext({ t: (id, args = {}) => catalog[id].replace(/\{(\w+)\}/g, (_, key) => args[key]),  Math, Date })
+vm.runInContext(fs.readFileSync(new URL('../src/island-logic.js', import.meta.url), 'utf8'), context)
+const L = context.IslandLogic
+const plain = value => JSON.parse(JSON.stringify(value))
+
+test('greets by the hour and says how things stand', () => {
+  assert.deepEqual([0, 5, 6, 10, 11, 12, 13, 17, 18, 23].map(L.greeting), ['夜深了', '夜深了', '早上好', '早上好', '中午好', '中午好', '下午好', '下午好', '晚上好', '晚上好'])
+  assert.deepEqual(plain(L.idleLine({ dnd: true, count: 3, assistants: 2 })), { rest: ' · 勿扰中，消息先替你收着', live: false })
+  assert.deepEqual(plain(L.idleLine({ dnd: false, count: 3, assistants: 2 })), { rest: ' · 有 3 条在等你', live: true })
+  assert.deepEqual(plain(L.idleLine({ dnd: false, count: 3, assistants: null })), { rest: ' · 有 3 条在等你', live: false })
+  assert.deepEqual(plain(L.idleLine({ dnd: false, count: 0, assistants: 3 })), { rest: ' · 都处理完了，3 个助手待命', live: true })
+  // How many assistants is left out when it is not known, or when none is in order.
+  assert.deepEqual(plain(L.idleLine({ dnd: false, count: 0, assistants: null })), { rest: ' · 都处理完了', live: false })
+  assert.deepEqual(plain(L.idleLine({ dnd: false, count: 0, assistants: 0 })), { rest: ' · 都处理完了', live: false })
+})
+
+test('the eyes move a little towards the mouse, never more than 1.6px', () => {
+  assert.deepEqual(plain(L.eyeOffset(160, 0)), { x: 1.6, y: 0 })
+  assert.deepEqual(plain(L.eyeOffset(-4000, 0)), { x: -1.6, y: 0 })
+  assert.deepEqual(plain(L.eyeOffset(0, 80)), { x: 0, y: 0.8 })
+  assert.deepEqual(plain(L.eyeOffset(0, 0)), { x: 0, y: 0 })
+  for (const [dx, dy] of [[300, 400], [-9, 2], [1, -1000]]) { const o = L.eyeOffset(dx, dy); assert.ok(Math.hypot(o.x, o.y) <= 1.61, `${dx},${dy}`) }
+})
+
+test('dozes off after twenty minutes alone, and wakes when the mouse comes near', () => {
+  const idle = { fun: true, state: 'idle', urgent: false, idleMs: 20 * 60 * 1000 }
+  assert.equal(L.SLEEP_AFTER_MS, 1200000)
+  assert.equal(L.shouldSleep(idle), true)
+  assert.equal(L.shouldSleep({ ...idle, idleMs: 1199999 }), false)
+  // Not during a strong reminder, not while it is showing something, not with the small expressions off.
+  assert.equal(L.shouldSleep({ ...idle, urgent: true }), false)
+  for (const state of ['hover', 'peek', 'open', 'menu']) assert.equal(L.shouldSleep({ ...idle, state }), false, state)
+  assert.equal(L.shouldSleep({ ...idle, fun: false }), false)
+  // Near is within 120px of the bar's middle, in any direction.
+  assert.equal(L.comesNear(0, 0), true)
+  assert.equal(L.comesNear(120, 0), true)
+  assert.equal(L.comesNear(-72, 96), true)
+  assert.equal(L.comesNear(121, 0), false)
+  assert.equal(L.comesNear(90, 90), false)
+})
+
+test('one click opens after a short wait, a second one within it is a tease', () => {
+  assert.equal(L.CLICK_DELAY_MS, 230)
+  assert.equal(L.clickAction({ state: 'idle', detail: 1, fun: true }), 'open-later')
+  assert.equal(L.clickAction({ state: 'hover', detail: 1, fun: true }), 'open-later')
+  assert.equal(L.clickAction({ state: 'peek', detail: 1, fun: true }), 'open-later')
+  assert.equal(L.clickAction({ state: 'idle', detail: 2, fun: true }), 'tease')
+  assert.equal(L.clickAction({ state: 'idle', detail: 3, fun: true }), 'tease')
+  // On the card or the menu any click closes, however many.
+  for (const state of ['open', 'menu']) for (const detail of [1, 2]) assert.equal(L.clickAction({ state, detail, fun: true }), 'close')
+  // With the small expressions off there is no tease and nothing to wait for.
+  assert.equal(L.clickAction({ state: 'idle', detail: 1, fun: false }), 'open')
+  assert.equal(L.clickAction({ state: 'idle', detail: 2, fun: false }), 'open')
+  assert.equal(L.clickAction({ state: 'open', detail: 2, fun: false }), 'close')
+})
+
+test('teased, it says one of five lines and never the same twice running', () => {
+  assert.deepEqual(plain(L.LINES), ['在呢', '今天辛苦了', '喝口水吧', '有事叫我，我盯着', '坐久了，起来走两步'])
+  // The first time any of the five can come.
+  assert.deepEqual([0, 0.2, 0.4, 0.6, 0.8, 0.999].map(r => L.nextLine(-1, r)), [0, 1, 2, 3, 4, 4])
+  for (let last = 0; last < 5; last++) {
+    const seen = new Set()
+    for (let i = 0; i < 400; i++) { const next = L.nextLine(last, i / 400); assert.notEqual(next, last); assert.ok(next >= 0 && next < 5); seen.add(next) }
+    assert.equal(seen.size, 4, 'each of the other four can come')
+  }
+  let last = -1
+  for (let i = 0; i < 200; i++) { const next = L.nextLine(last, (i * 0.618) % 1); assert.notEqual(next, last); last = next }
+})
+
+test('small idle acts: only when idle, awake and undisturbed; never the same twice running', () => {
+  const ok = { fun: true, state: 'idle', urgent: false, sleepy: false, dnd: false, busy: false }
+  assert.equal(L.canAct(ok), true)
+  for (const off of [{ fun: false }, { state: 'hover' }, { state: 'open' }, { urgent: true }, { sleepy: true }, { dnd: true }, { busy: true }]) assert.equal(L.canAct({ ...ok, ...off }), false, JSON.stringify(off))
+  // The first eleven, and the twelve of other kinds after them. Leafing through conversations needs something unread.
+  const old = ['dispatch', 'learn', 'trade', 'read', 'code', 'coffee', 'music', 'fish', 'hands', 'peer', 'yawn']
+  const kinds = { stretch: 'body', sneeze: 'body', pingpong: 'eyes', hide: 'eyes', fly: 'eyes', plane: 'visitor', paw: 'visitor', snake: 'visitor', noodle: 'clock', slack: 'clock', wish: 'clock', sprout: 'progress' }
+  const newer = Object.keys(kinds), all = [...old, ...newer], byClock = ['noodle', 'slack', 'wish']
+  assert.deepEqual(plain(L.ACT_NAMES), all)
+  assert.equal(all.length, 23)
+  for (const name of old) assert.equal(L.actKind(name), 'old', name)
+  for (const name of newer) assert.equal(L.actKind(name), kinds[name], name)
+  assert.equal(L.actKind(''), '')
+  assert.equal(L.actKind('nothing'), '')
+  // Tried out by hand any of them fits, whatever the time; only the two unread rules hold (leafing through
+  // conversations needs something unread, the snake needs nothing unread), and the name must be one.
+  for (const name of all) { assert.equal(L.actFits(name, true), name !== 'snake', name); assert.equal(L.actFits(name, false), name !== 'hands', name) }
+  assert.equal(L.actFits('nothing', true), false)
+  assert.equal(L.actFits('', true), false)
+  // With nothing known about the time, the three by the clock stay out.
+  const anyTime = all.filter(n => !byClock.includes(n))
+  assert.deepEqual(plain(L.actPool(true, '')), anyTime.filter(n => n !== 'snake'))
+  assert.deepEqual(plain(L.actPool(false, '')), anyTime.filter(n => n !== 'hands'))
+  // Never the last one again; after a newer one, none of its kind either. One of the first eleven may follow another.
+  assert.deepEqual(plain(L.actPool(true, 'fish')), anyTime.filter(n => !['fish', 'snake'].includes(n)))
+  assert.deepEqual(plain(L.actPool(true, 'plane')), anyTime.filter(n => !['plane', 'paw', 'snake'].includes(n)))
+  assert.deepEqual(plain(L.actPool(false, 'plane')), anyTime.filter(n => !['plane', 'paw', 'snake', 'hands'].includes(n)))
+  assert.deepEqual(plain(L.actPool(true, 'sneeze')), anyTime.filter(n => !['sneeze', 'stretch', 'snake'].includes(n)))
+  assert.deepEqual(plain(L.actPool(false, 'sneeze')), anyTime.filter(n => !['sneeze', 'stretch', 'hands'].includes(n)))
+  // By the clock: noodles 11:45 to 13:00, a look at the phone 14:30 to 16:30, a wish from 20:00 to midnight.
+  const at = (h, m) => h * 60 + m, noon = new Date(2026, 10, 25, 12, 0).getTime()
+  const inPool = (name, when) => L.actPool(true, '', when).includes(name)
+  for (const [name, from, to] of [['noodle', at(11, 45), at(13, 0)], ['slack', at(14, 30), at(16, 30)], ['wish', at(20, 0), at(24, 0)]]) {
+    assert.equal(inPool(name, { minutes: from - 1, now: noon, played: {} }), false, name)
+    assert.equal(inPool(name, { minutes: from, now: noon, played: {} }), true, name)
+    assert.equal(inPool(name, { minutes: to - 1, now: noon, played: {} }), true, name)
+    assert.equal(inPool(name, { minutes: to % 1440, now: noon, played: {} }), false, name)
+    // Once a day: shown today, it does not come again, however long ago that was.
+    assert.equal(inPool(name, { minutes: from, now: noon, played: { [name]: noon - 5 * 3600000 } }), false, name)
+    for (const other of byClock) if (other !== name) assert.equal(inPool(other, { minutes: from, now: noon, played: {} }), false, `${other} during ${name}`)
+  }
+  // A newer one not by the clock comes again after an hour, not before. The first eleven are not held back.
+  assert.equal(L.ACT_AGAIN_MS, 3600000)
+  assert.equal(inPool('plane', { minutes: at(12, 0), now: noon, played: { plane: noon - 3599999 } }), false)
+  assert.equal(inPool('plane', { minutes: at(12, 0), now: noon, played: { plane: noon - 3600000 } }), true)
+  assert.equal(inPool('fish', { minutes: at(12, 0), now: noon, played: { fish: noon - 1000 } }), true)
+  // After one of the first eleven a newer one comes, if any may; with none left it is one of the eleven again.
+  const quiet = { minutes: at(10, 0), now: noon, played: {} }
+  for (let i = 0; i < 50; i++) assert.equal(L.actKind(L.pickAct(true, 'fish', i / 50, quiet)) === 'old', false)
+  assert.equal(L.pickAct(true, 'dispatch', 0, quiet), 'stretch')
+  assert.equal(L.pickAct(false, '', 0.9999, quiet), 'sprout')
+  const allShown = { ...quiet, played: Object.fromEntries(newer.map(n => [n, noon - 1000])) }
+  assert.deepEqual(plain(L.actPool(true, 'fish', allShown)), old.filter(n => n !== 'fish'))
+  assert.equal(L.pickAct(true, 'dispatch', 0, allShown), 'learn')
+  assert.equal(L.pickAct(false, '', 0.9999, allShown), 'yawn')
+  // A rare one (the snake, the wish) is drawn a fifth as often as another: of plane, paw and snake, 1 in 11.
+  const onlyVisitors = { ...quiet, played: Object.fromEntries(newer.filter(n => kinds[n] !== 'visitor').map(n => [n, noon - 1000])) }
+  const drawn = { plane: 0, paw: 0, snake: 0 }
+  for (let i = 0; i < 1100; i++) drawn[L.pickAct(false, 'fish', (i + .5) / 1100, onlyVisitors)]++
+  assert.deepEqual(drawn, { plane: 500, paw: 500, snake: 100 })
+  // With something unread the snake stays out: only the other two are drawn.
+  const withUnread = { plane: 0, paw: 0, snake: 0 }
+  for (let i = 0; i < 1000; i++) withUnread[L.pickAct(true, 'fish', (i + .5) / 1000, onlyVisitors)]++
+  assert.deepEqual(withUnread, { plane: 500, paw: 500, snake: 0 })
+  // A whole day as the page lives it, one act every twenty seconds: never the same twice running, never two of a
+  // newer kind running, each newer one at most once an hour, the ones by the clock once and in their own time.
+  for (const unread of [false, true]) {
+    let last = '', log = null
+    const seen = new Set(), times = {}
+    for (let i = 0; i < 24 * 180; i++) {
+      const now = new Date(2026, 10, 25, 0, 0, i * 20), minutes = now.getHours() * 60 + now.getMinutes()
+      const next = L.pickAct(unread, last, (i * 0.618) % 1, { minutes, now: now.getTime(), played: L.actLog(log, '2026-11-25').at })
+      assert.notEqual(next, last)
+      if (L.actKind(next) !== 'old') assert.notEqual(L.actKind(next), L.actKind(last), `${last} then ${next}`)
+      if (L.actKind(next) === 'old' && L.actKind(last) === 'old') assert.deepEqual(plain(L.actPool(unread, last, { minutes, now: now.getTime(), played: log.at })).filter(n => kinds[n]), [], 'a newer one was due')
+      if (kinds[next]) { assert.ok(!times[next] || now.getTime() - times[next].at(-1) >= 3600000, next); (times[next] ||= []).push(now.getTime()) }
+      if (next === 'noodle') assert.ok(minutes >= at(11, 45) && minutes < at(13, 0))
+      if (next === 'slack') assert.ok(minutes >= at(14, 30) && minutes < at(16, 30))
+      if (next === 'wish') assert.ok(minutes >= at(20, 0))
+      log = L.actLogPlus(log, '2026-11-25', next, now.getTime()); seen.add(next); last = next
+    }
+    assert.equal(seen.size, 22)
+    assert.equal(seen.has('hands'), unread)
+    assert.equal(seen.has('snake'), !unread)
+    for (const name of byClock) assert.equal(times[name].length, 1, name)
+    assert.ok(times.plane.length >= 20 && times.plane.length <= 24, 'about once an hour')
+  }
+  // One every fifteen to thirty seconds.
+  assert.equal(L.actDelayMs(0), 15000)
+  assert.ok(L.actDelayMs(0.9999) < 30000 && L.actDelayMs(0.9999) > 29000)
+})
+
+test('small idle acts: what was shown today is kept, and the sprout grows with the day\'s count', () => {
+  const day = '2026-11-25', t = new Date(2026, 10, 25, 9, 0).getTime()
+  assert.deepEqual(plain(L.actLog(null, day)), { day, at: {}, sprout: -1 })
+  assert.deepEqual(plain(L.actLog({ day, at: { plane: t }, sprout: 2 }, day)), { day, at: { plane: t }, sprout: 2 })
+  // A new day starts empty; what is not a time, a name or a stage is left out.
+  assert.deepEqual(plain(L.actLog({ day: '2026-11-24', at: { plane: t }, sprout: 2 }, day)), { day, at: {}, sprout: -1 })
+  assert.deepEqual(plain(L.actLog({ day, at: { plane: 'x', nothing: t, paw: t }, sprout: 7 }, day)), { day, at: { paw: t }, sprout: -1 })
+  assert.deepEqual(plain(L.actLog({ day, at: null }, day)), { day, at: {}, sprout: -1 })
+  // Shown: the newer ones are kept with their time, the first eleven are not (no rule asks about them).
+  assert.deepEqual(plain(L.actLogPlus(null, day, 'plane', t)), { day, at: { plane: t }, sprout: -1 })
+  assert.deepEqual(plain(L.actLogPlus({ day, at: { plane: t }, sprout: 1 }, day, 'paw', t + 5)), { day, at: { plane: t, paw: t + 5 }, sprout: 1 })
+  assert.deepEqual(plain(L.actLogPlus({ day, at: { plane: t }, sprout: 1 }, day, 'fish', t + 5)), { day, at: { plane: t }, sprout: 1 })
+  const kept = { day, at: { plane: t }, sprout: 1 }
+  L.actLogPlus(kept, day, 'paw', t + 5)
+  assert.deepEqual(kept, { day, at: { plane: t }, sprout: 1 }, 'what was passed in is not changed')
+  // A tip, one leaf from the first one dealt with, two from the third, in flower from the sixth.
+  assert.deepEqual([0, 1, 2, 3, 5, 6, 40].map(L.sproutStage), [0, 1, 1, 2, 2, 3, 3])
+})
+
+test('by the clock: lunch and going home, each once a day, never late', () => {
+  const at = (h, m) => h * 60 + m
+  const base = { enabled: true, dnd: false, urgent: false, sinceResumeMs: 3600000, day: '2026-11-24', said: {} }
+  assert.equal(L.clockDue({ ...base, minutes: at(11, 59) }), null)
+  assert.equal(L.clockDue({ ...base, minutes: at(12, 0) }), 'lunch')
+  assert.equal(L.clockDue({ ...base, minutes: at(12, 4) }), 'lunch')
+  assert.equal(L.clockDue({ ...base, minutes: at(18, 29) }), null)
+  assert.equal(L.clockDue({ ...base, minutes: at(18, 30) }), 'home')
+  // Once a day each: said today, not again; said yesterday, again today. One does not stand in for the other.
+  assert.equal(L.clockDue({ ...base, minutes: at(12, 1), said: { lunch: '2026-11-24' } }), null)
+  assert.equal(L.clockDue({ ...base, minutes: at(12, 1), said: { lunch: '2026-11-23', home: '2026-11-24' } }), 'lunch')
+  assert.equal(L.clockDue({ ...base, minutes: at(18, 31), said: { lunch: '2026-11-24' } }), 'home')
+  assert.equal(L.clockDue({ ...base, minutes: at(18, 31), said: { home: '2026-11-24' } }), null)
+  assert.equal(L.clockDue({ ...base, minutes: at(12, 0), said: null }), 'lunch')
+  // Not during do-not-disturb, not during a strong reminder, not when switched off.
+  for (const off of [{ dnd: true }, { urgent: true }, { enabled: false }]) assert.equal(L.clockDue({ ...base, ...off, minutes: at(12, 0) }), null, JSON.stringify(off))
+  // Not within three minutes of the computer coming back from sleep...
+  assert.equal(L.RESUME_QUIET_MS, 180000)
+  assert.equal(L.clockDue({ ...base, minutes: at(12, 0), sinceResumeMs: 179999 }), null)
+  assert.equal(L.clockDue({ ...base, minutes: at(12, 0), sinceResumeMs: 180000 }), 'lunch')
+  // ...and not made up for later: asleep (or locked away) through the time, it is not said that day.
+  assert.equal(L.CLOCK_WINDOW_MIN, 5)
+  assert.equal(L.clockDue({ ...base, minutes: at(12, 5) }), null)
+  assert.equal(L.clockDue({ ...base, minutes: at(14, 0) }), null)
+  assert.equal(L.clockDue({ ...base, minutes: at(18, 35) }), null)
+  assert.equal(L.clockDue({ ...base, minutes: at(23, 59) }), null)
+  // A long gap between two looks at the clock means the computer slept.
+  assert.equal(L.sleptBetween(30000), false)
+  assert.equal(L.sleptBetween(90000), false)
+  assert.equal(L.sleptBetween(90001), true)
+  // The words, exactly.
+  assert.deepEqual(plain(L.clockWords('lunch', 4)), { avatar: '饭', who: '该吃饭了', msg: '消息我先替你收着' })
+  assert.deepEqual(plain(L.clockWords('home', 4)), { avatar: '归', who: '差不多该下班了', msg: '还有 4 条，可以交给助手' })
+  assert.deepEqual(plain(L.clockWords('home', 0)), { avatar: '归', who: '差不多该下班了', msg: '今天都处理完了' })
+})
+
+test('the day\'s count starts again at midnight', () => {
+  const day = L.dayKey(new Date(2026, 10, 24, 23, 59)), next = L.dayKey(new Date(2026, 10, 25, 0, 0))
+  assert.deepEqual([day, next, L.dayKey(new Date(2026, 0, 5, 8))], ['2026-11-24', '2026-11-25', '2026-01-05'])
+  assert.equal(L.handledToday(null, day), 0)
+  assert.equal(L.handledToday({ day, n: 5 }, day), 5)
+  assert.equal(L.handledToday({ day, n: 5 }, next), 0)
+  assert.equal(L.handledToday({ day, n: -3 }, day), 0)
+  assert.deepEqual(plain(L.handledPlusOne(null, day)), { day, n: 1 })
+  assert.deepEqual(plain(L.handledPlusOne({ day, n: 5 }, day)), { day, n: 6 })
+  assert.deepEqual(plain(L.handledPlusOne({ day, n: 5 }, next)), { day: next, n: 1 })
+})
+
+test('rows: the time shown, which ones can be handed over, and how a result reads', () => {
+  const now = new Date(2026, 10, 24, 17, 30)
+  assert.equal(L.rowTime(new Date(2026, 10, 24, 9, 5).getTime(), now), '09:05')
+  assert.equal(L.rowTime(new Date(2026, 10, 23, 22, 40).getTime(), now), '11/23')
+  assert.equal(L.rowTime(0, now), '')
+  const id = '0b9d2c1e-5a4f-4c3b-9e2d-1f0a8b7c6d5e'
+  assert.equal(L.canHandOff({ id, kind: 'direct' }), true)
+  assert.equal(L.canHandOff({ id, kind: 'mention' }), false)
+  assert.equal(L.canHandOff({ id: 'group:g-1:3:0:1:0', kind: 'group' }), false)
+  assert.equal(L.canHandOff({ id: 'group:g-1:3:0:1:0', kind: 'direct' }), false)
+  assert.equal(L.canHandOff({ id: id + 'x', kind: 'direct' }), false)
+  assert.deepEqual(plain(L.resultWords('已交给 Claude · 已启动 Claude 新会话')), { avatar: 'C', who: '已交给 Claude', msg: '已启动 Claude 新会话' })
+  assert.deepEqual(plain(L.resultWords('交给 Codex 失败：Codex 退出码 1：Not inside a trusted directory')), { avatar: 'C', who: '交给 Codex 失败：Codex 退出码 1：Not inside a trusted directory', msg: '' })
+  assert.deepEqual(plain(L.resultWords('Antigravity 已打开，要你自己把话带过去')), { avatar: 'A', who: 'Antigravity 已打开，要你自己把话带过去', msg: '' })
+  assert.deepEqual(plain(L.resultWords('无法查询进程，本轮跳过')), { avatar: '伙', who: '无法查询进程，本轮跳过', msg: '' })
+})
+
+test('a new version that is ready is said once, like an ordinary message', () => {
+  assert.deepEqual(plain(L.updateWords('0.5.3')), { avatar: '新', who: '新版本 0.5.3', msg: '已准备好，重启一下就更新' })
+  assert.equal(L.UPDATE_PEEK_MS, 4000, 'as long as an ordinary message peeks')
+  const free = { version: '0.5.3', said: '', dnd: false, urgent: false, state: 'idle' }
+  assert.equal(L.canSayUpdate(free), true)
+  assert.equal(L.canSayUpdate({ ...free, state: 'hover' }), true)
+  // Once per version; nothing to say when there is none.
+  assert.equal(L.canSayUpdate({ ...free, said: '0.5.3' }), false)
+  assert.equal(L.canSayUpdate({ ...free, said: '0.5.2' }), true)
+  assert.equal(L.canSayUpdate({ ...free, version: '' }), false)
+  // Not while the person asked to be left alone, a strong reminder is on, or the bar is showing something else.
+  assert.equal(L.canSayUpdate({ ...free, dnd: true }), false)
+  assert.equal(L.canSayUpdate({ ...free, urgent: true }), false)
+  for (const state of ['peek', 'open', 'menu']) assert.equal(L.canSayUpdate({ ...free, state }), false, state)
+  assert.equal(L.updateMenuText('0.5.3'), '新版本 0.5.3 已准备好')
+  assert.equal(L.updateMenuText(''), '')
+  assert.equal(L.updateMenuText(null), '')
+})

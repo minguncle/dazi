@@ -1,0 +1,94 @@
+{
+  "id": "example-tasks",
+  "version": 1,
+  "name": "示例任务",
+  "description": "用于验证项目绑定和参数过滤",
+  "owner": "测试",
+  "type": "数据",
+  "autoEnable": true,
+  "keywords": [
+    "进度",
+    "看板",
+    "任务",
+    "排期",
+    "谁负责"
+  ],
+  "adapter": {
+    "kind": "http",
+    "baseUrl": "https://tasks.example.org"
+  },
+  "projectParams": {
+    "appToken": {
+      "type": "string",
+      "default": "example-base-0001"
+    },
+    "tableId": {
+      "type": "string",
+      "default": "tblExample000001"
+    },
+    "viewId": {
+      "type": "string",
+      "default": ""
+    }
+  },
+  "tools": [
+    {
+      "name": "list_tasks",
+      "description": "查询看板任务；状态须与列值一致，负责人填写姓名。",
+      "request": {
+        "method": "GET",
+        "path": "/tasks"
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "rows": "items",
+        "fields": [
+          "任务",
+          "负责人",
+          "模块",
+          "状态",
+          "优先级",
+          "计划交付日期",
+          "进展说明",
+          "交付内容",
+          "成果链接"
+        ]
+      },
+      "examples": [
+        {
+          "ask": "当前任务由谁负责",
+          "input": {}
+        },
+        {
+          "ask": "查看进行中的任务",
+          "input": {
+            "status": "进行中"
+          }
+        }
+      ]
+    }
+  ],
+  "limits": {
+    "maxRows": 50,
+    "timeoutMs": 15000
+  },
+  "sensitive": {
+    "dropFields": [
+      "phone",
+      "wechat",
+      "price",
+      "cost"
+    ]
+  }
+}

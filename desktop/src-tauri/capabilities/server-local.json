@@ -1,0 +1,13 @@
+{
+  "identifier": "server-local",
+  "local": true,
+  "webviews": [
+    "server"
+  ],
+  "permissions": [
+    "allow-ui-language",
+    "allow-set-ui-language",
+    "allow-current-server",
+    "allow-switch-server"
+  ]
+}

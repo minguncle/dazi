@@ -1,0 +1,31 @@
+{
+  "identifier": "panel-remote",
+  "description": "Commands available only to the panel webview on the listed origins.",
+  "local": false,
+  "remote": {
+    "urls": []
+  },
+  "webviews": [
+    "panel"
+  ],
+  "permissions": [
+    "allow-panel-report-inbox",
+    "allow-panel-report-theme",
+    "allow-panel-report-accent",
+    "allow-panel-handoff",
+    "allow-panel-duty-start",
+    "allow-panel-ready",
+    "allow-panel-open-sign-in",
+    "allow-panel-sign-in-with-browser",
+    "allow-panel-sign-out",
+    "allow-panel-forget-sign-in",
+    "allow-panel-diagnostics",
+    "allow-panel-client-settings",
+    "allow-panel-set-client-setting",
+    "allow-panel-update-check",
+    "allow-panel-update-install",
+    "allow-panel-wake-status",
+    "allow-panel-wake-check-now",
+    "allow-panel-settings-ready"
+  ]
+}

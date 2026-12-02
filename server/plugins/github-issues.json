@@ -1,0 +1,266 @@
+{
+  "id": "github-issues",
+  "version": 1,
+  "name": "GitHub Issues",
+  "description": {
+    "zh-CN": "只读查询项目绑定的 GitHub 仓库的 issue 和 PR。不填令牌时用未鉴权请求（只能查公开仓库，每个服务器 IP 每小时约 60 次，搜索每分钟 10 次）；私有仓库或要更高额度时填一个只读的细粒度令牌。",
+    "en": "Read-only: issues and pull requests of the project's GitHub repository. Without a token it makes unauthenticated requests (public repositories only, about 60 requests per hour per server IP, search 10 per minute); add a read-only fine-grained token for private repositories or higher limits."
+  },
+  "owner": {
+    "zh-CN": "搭伙示例插件",
+    "en": "Potluck examples"
+  },
+  "type": "data",
+  "keywords": ["github", "issue", "pull request", "合并请求", "缺陷", "工单"],
+  "adapter": {
+    "kind": "http",
+    "baseUrl": "${GITHUB_API_URL:-https://api.github.com}",
+    "headers": {
+      "Accept": "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "potluck-plugin-github-issues",
+      "Authorization": "Bearer {{project.token}}"
+    }
+  },
+  "projectParams": {
+    "owner": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$",
+      "title": {
+        "zh-CN": "仓库所属",
+        "en": "Owner"
+      },
+      "description": {
+        "zh-CN": "仓库所属的用户或组织，如 octocat",
+        "en": "Repository owner (user or organization), e.g. octocat."
+      }
+    },
+    "repo": {
+      "type": "string",
+      "pattern": "^(?!\\.\\.?$)[A-Za-z0-9._-]{1,100}$",
+      "title": {
+        "zh-CN": "仓库",
+        "en": "Repository"
+      },
+      "description": {
+        "zh-CN": "仓库名，如 hello-world",
+        "en": "Repository name, e.g. hello-world."
+      }
+    },
+    "token": {
+      "type": "string",
+      "secret": true,
+      "optional": true,
+      "title": {
+        "zh-CN": "令牌",
+        "en": "Token"
+      },
+      "description": {
+        "zh-CN": "选填：只读令牌（细粒度令牌，Issues 和 Pull requests 只读）。公开仓库可以不填",
+        "en": "Optional read-only token (fine-grained, Issues and Pull requests: read). Leave empty for public repositories."
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "list_issues",
+      "description": {
+        "zh-CN": "列出仓库的 issue，新的在前。GitHub 把 PR 也算作 issue：带 pull_request 字段的那一行是 PR。",
+        "en": "List issues of the repository, newest first. GitHub counts pull requests as issues too: a row with pull_request is a PR."
+      },
+      "request": {
+        "method": "GET",
+        "path": "/repos/{{project.owner}}/{{project.repo}}/issues",
+        "query": {
+          "state": "{{input.state}}",
+          "labels": "{{input.labels}}",
+          "sort": "{{input.sort}}",
+          "direction": "desc",
+          "per_page": "{{input.limit}}",
+          "page": "{{input.page}}"
+        }
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": { "type": "string", "enum": ["open", "closed", "all"], "default": "open", "description": "open / closed / all" },
+          "labels": { "type": "string", "maxLength": 200, "description": { "zh-CN": "逗号分隔的标签名，如 bug,help wanted", "en": "Comma-separated label names, e.g. bug,help wanted." } },
+          "sort": { "type": "string", "enum": ["created", "updated", "comments"], "default": "updated" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20, "description": { "zh-CN": "每页条数（1–50）", "en": "Rows per page (1-50)." } },
+          "page": { "type": "integer", "minimum": 1, "maximum": 100, "default": 1 }
+        }
+      },
+      "output": {
+        "rows": "",
+        "fields": ["number", "title", "state", "user", "labels", "assignees", "comments", "created_at", "updated_at", "closed_at", "html_url", "pull_request"]
+      },
+      "examples": [
+        { "ask": "What issues are open in our repo?", "input": {} },
+        { "ask": "最近关闭的 bug", "input": { "state": "closed", "labels": "bug" } }
+      ]
+    },
+    {
+      "name": "list_pulls",
+      "description": {
+        "zh-CN": "列出仓库的 PR。",
+        "en": "List pull requests of the repository."
+      },
+      "request": {
+        "method": "GET",
+        "path": "/repos/{{project.owner}}/{{project.repo}}/pulls",
+        "query": {
+          "state": "{{input.state}}",
+          "sort": "{{input.sort}}",
+          "direction": "desc",
+          "per_page": "{{input.limit}}",
+          "page": "{{input.page}}"
+        }
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": { "type": "string", "enum": ["open", "closed", "all"], "default": "open" },
+          "sort": { "type": "string", "enum": ["created", "updated", "popularity", "long-running"], "default": "updated" },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 },
+          "page": { "type": "integer", "minimum": 1, "maximum": 100, "default": 1 }
+        }
+      },
+      "output": {
+        "rows": "",
+        "fields": ["number", "title", "state", "draft", "user", "labels", "head", "base", "created_at", "updated_at", "closed_at", "merged_at", "html_url"]
+      },
+      "examples": [
+        { "ask": "Which pull requests are waiting for review?", "input": {} },
+        { "ask": "最近合并的 PR", "input": { "state": "closed" } }
+      ]
+    },
+    {
+      "name": "search_issues",
+      "description": {
+        "zh-CN": "用 GitHub 的搜索语法搜本仓库的 issue 或 PR（如 \"login crash label:bug\"）。仓库由项目绑定决定，所以不接受 repo:、org:、user: 这几种限定。",
+        "en": "Search issues or pull requests of this repository with GitHub search syntax (e.g. \"login crash label:bug\"). The repository is fixed by the project binding, so repo:, org: and user: qualifiers are refused."
+      },
+      "request": {
+        "method": "GET",
+        "path": "/search/issues",
+        "query": {
+          "q": "repo:{{project.owner}}/{{project.repo}} is:{{input.type}} {{input.query}}",
+          "per_page": "{{input.limit}}",
+          "page": "{{input.page}}"
+        }
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^(?![\\s\\S]*(?:[Rr][Ee][Pp][Oo]|[Oo][Rr][Gg]|[Uu][Ss][Ee][Rr]|[Oo][Ww][Nn][Ee][Rr])\\s*:)",
+            "description": {
+              "zh-CN": "搜索词，以及 is:open、label:bug、author:name 这类限定条件",
+              "en": "Search text and qualifiers such as is:open, label:bug, author:name."
+            }
+          },
+          "type": { "type": "string", "enum": ["issue", "pr"], "default": "issue", "description": { "zh-CN": "issue 或 pr", "en": "issue or pr" } },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 },
+          "page": { "type": "integer", "minimum": 1, "maximum": 10, "default": 1 }
+        }
+      },
+      "output": {
+        "rows": "items",
+        "fields": ["number", "title", "state", "user", "labels", "comments", "created_at", "updated_at", "closed_at", "html_url", "pull_request"]
+      },
+      "examples": [
+        { "ask": "Search issues about login timeout", "input": { "query": "login timeout" } },
+        { "ask": "搜一下和导出相关的 PR", "input": { "query": "export", "type": "pr" } }
+      ]
+    },
+    {
+      "name": "get_issue",
+      "description": {
+        "zh-CN": "按编号读一条 issue（或 PR）的详情和正文。",
+        "en": "One issue (or pull request) by number, with its body."
+      },
+      "request": {
+        "method": "GET",
+        "path": "/repos/{{project.owner}}/{{project.repo}}/issues/{{input.number}}"
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["number"],
+        "properties": {
+          "number": { "type": "integer", "minimum": 1, "description": { "zh-CN": "issue 或 PR 的编号", "en": "Issue or PR number." } }
+        }
+      },
+      "output": {
+        "rows": "",
+        "single": true,
+        "fields": ["number", "title", "state", "state_reason", "user", "labels", "assignees", "milestone", "comments", "created_at", "updated_at", "closed_at", "html_url", "body", "pull_request"]
+      },
+      "examples": [
+        { "ask": "Show issue 42", "input": { "number": 42 } }
+      ]
+    },
+    {
+      "name": "get_pull",
+      "description": {
+        "zh-CN": "按编号读一个 PR：分支、合并状态和改动规模。",
+        "en": "One pull request by number: branches, merge state and size."
+      },
+      "request": {
+        "method": "GET",
+        "path": "/repos/{{project.owner}}/{{project.repo}}/pulls/{{input.number}}"
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["number"],
+        "properties": {
+          "number": { "type": "integer", "minimum": 1 }
+        }
+      },
+      "output": {
+        "rows": "",
+        "single": true,
+        "fields": ["number", "title", "state", "draft", "user", "labels", "head", "base", "body", "merged", "merged_at", "mergeable_state", "comments", "review_comments", "commits", "additions", "deletions", "changed_files", "requested_reviewers", "created_at", "updated_at", "closed_at", "html_url"]
+      },
+      "examples": [
+        { "ask": "Is PR 7 merged?", "input": { "number": 7 } }
+      ]
+    }
+  ],
+  "limits": {
+    "maxRows": 50,
+    "timeoutMs": 15000
+  },
+  "sensitive": {
+    "dropFields": [
+      "email",
+      "repo",
+      "node_id",
+      "avatar_url",
+      "gravatar_id",
+      "url",
+      "followers_url",
+      "following_url",
+      "gists_url",
+      "starred_url",
+      "subscriptions_url",
+      "organizations_url",
+      "repos_url",
+      "events_url",
+      "received_events_url",
+      "labels_url",
+      "diff_url",
+      "patch_url",
+      "site_admin",
+      "user_view_type"
+    ]
+  }
+}

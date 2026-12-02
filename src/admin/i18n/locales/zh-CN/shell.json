@@ -1,0 +1,20 @@
+{
+  "shell.checking": "正在验证搭伙管理员身份…",
+  "shell.signOut": "退出登录",
+  "shell.forbidden": "只有搭伙管理员能进管理页",
+  "shell.unavailable": "搭伙服务暂不可用，请稍后重试",
+  "shell.switchAccount": "换个账号登录",
+  "shell.nav.workspace": "工作台",
+  "shell.nav.organization": "组织与权限",
+  "shell.nav.system": "系统",
+  "shell.page.projects": "项目",
+  "shell.page.promotions": "晋升审核",
+  "shell.page.users": "用户",
+  "shell.page.departments": "部门",
+  "shell.page.systemClients": "系统密钥",
+  "shell.page.contexts": "上下文缓存",
+  "shell.page.chat": "测试对话",
+  "shell.page.settings": "系统配置",
+  "shell.connection": "搭伙服务",
+  "shell.refreshSettings": "重新读取系统配置"
+}

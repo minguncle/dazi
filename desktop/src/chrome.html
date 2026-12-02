@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-msg="brand"></title>
+  <style>
+    :root { color-scheme: light; --frame:#f1f1f3; --surface:#fff; --elevated:#f7f7f9; --ink:#111113; --muted:#6d6d78; --line:rgba(0,0,0,.1); --hover:rgba(0,0,0,.06); --danger:#e81123; }
+    :root[data-theme="dark"] { color-scheme: dark; --frame:#09090b; --surface:#141416; --elevated:#1d1d21; --ink:#f4f4f5; --muted:#a1a1aa; --line:rgba(255,255,255,.13); --hover:rgba(255,255,255,.09); --danger:#ff5964; }
+    /* 主题色: the five presets of the 搭伙 mark, each a light-mode and a dark-mode tone (see the panel page, the same). */
+    :root, [data-accent="blue"] { --accent-l:#2F6FF2; --accent-d:#5C9BFF; }
+    [data-accent="teal"] { --accent-l:#0FA596; --accent-d:#2DD4BF; }
+    [data-accent="violet"] { --accent-l:#7A4FF0; --accent-d:#A78BFA; }
+    [data-accent="olive"] { --accent-l:#64805C; --accent-d:#9DB894; }
+    [data-accent="graphite"] { --accent-l:#1B1E22; --accent-d:#F2F4F3; }
+    :root { --accent:var(--accent-l); }
+    :root[data-theme="dark"] { --accent:var(--accent-d); }
+    * { box-sizing:border-box; }
+    html, body { width:100%; height:100%; margin:0; overflow:hidden; background:var(--frame); color:var(--ink); font:13px/1.4 "Segoe UI","Microsoft YaHei UI",sans-serif; }
+    button, input, select { font:inherit; }
+    button { border:0; color:inherit; background:none; }
+    .chrome { width:100%; height:100%; background:var(--frame); }
+    .topbar { height:34px; display:flex; align-items:center; padding-left:10px; background:var(--frame); opacity:1; transition:opacity .15s; }
+    .topbar.inactive { opacity:.72; }
+    .brand { display:flex; align-items:center; gap:7px; min-width:108px; font-weight:650; user-select:none; }
+    .mark { width:18px; height:18px; display:block; flex:none; }
+    /* Nothing is shown while the network is there; a small amber dot (with a word on hover) only when it is gone. */
+    .offline { width:6px; height:6px; border-radius:50%; background:#d97706; }
+    [data-theme="dark"] .offline { background:#fbbf24; }
+    .offline[hidden] { display:none; }
+    .drag { flex:1; height:100%; -webkit-app-region:drag; user-select:none; }
+    .bar-actions { display:flex; height:100%; align-items:stretch; -webkit-app-region:no-drag; }
+    .bar-button { min-width:42px; padding:0 10px; display:grid; place-items:center; color:var(--muted); cursor:pointer; }
+    .bar-button:hover { background:var(--hover); color:var(--ink); }
+    .bar-button.close:hover { background:var(--danger); color:#fff; }
+    .glyph { font-size:15px; line-height:1; }
+    /* The floating bar's switch: a small pill drawn in the same thin line as its neighbours; a dot in it when the bar is on. */
+    .bar-button svg { display:block; width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1; }
+    .bar-button .lit { fill:currentColor; stroke:none; opacity:0; }
+    .bar-button.on .lit { opacity:1; }
+    /* A new version is downloaded and ready: a strip under the top bar says so (the shell makes room for it, the
+       page moves down by as much). Never in the way: one line, two buttons. */
+    .update-bar { height:40px; display:flex; align-items:center; gap:10px; padding:0 10px 0 16px; background:var(--surface); border-top:1px solid var(--line); border-bottom:1px solid var(--line); white-space:nowrap; }
+    .update-bar[hidden] { display:none; }
+    .update-dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--accent); }
+    .update-bar strong { flex:none; font-weight:600; }
+    .update-notes { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--muted); }
+    .update-go, .update-later { flex:none; height:26px; padding:0 13px; border-radius:13px; cursor:pointer; }
+    .update-go { background:var(--ink); color:var(--frame); font-weight:600; }
+    .update-go:hover { opacity:.88; }
+    .update-go:disabled { opacity:.5; cursor:default; }
+    .update-later { color:var(--muted); }
+    .update-later:hover { background:var(--hover); color:var(--ink); }
+    .update-later[hidden] { display:none; }
+    /* The start screen: shown from the first frame, in place of the online page until that page is there. Two
+       pieces of movable type, 知 and 源, inked by a roller and pressed, over and over; light, and it keeps moving
+       whatever the system says about animations (it is the only sign that something is happening). */
+    .splash { --type-face:#fbfaf6; --type-edge:rgba(60,50,30,.16); --type-rim:rgba(0,0,0,.115); --teal-line:color-mix(in srgb, var(--accent) 34%, transparent); --teal-glow:color-mix(in srgb, var(--accent) 13%, transparent);
+      position:absolute; inset:34px 0 0 0; z-index:3; background:var(--frame); display:flex; flex-direction:column; align-items:center; justify-content:center; opacity:1; transition:opacity .22s ease; }
+    [data-theme="dark"] .splash { --type-face:#121215; --type-edge:rgba(0,0,0,.26); --type-rim:rgba(255,255,255,.12); --teal-line:color-mix(in srgb, var(--accent) 34%, transparent); --teal-glow:color-mix(in srgb, var(--accent) 10%, transparent); }
+    .splash[hidden] { display:none; }
+    .splash.out { opacity:0; }
+    .press { position:relative; display:flex; gap:9px; padding:8px 12px 10px; margin-top:-34px; overflow:hidden; border-radius:12px; }
+    .type { min-width:46px; height:46px; padding:0 12px 4px; border-radius:9px; display:grid; place-items:center; background:var(--type-face); color:var(--ink);
+      font:600 23px/1 "Songti SC","STSong","SimSun","Noto Serif CJK SC","Source Han Serif SC",serif; user-select:none;
+      box-shadow:inset 0 0 0 1px var(--type-rim), inset 0 -4px 0 var(--type-edge); animation:type-press 2.6s linear infinite; }
+    @keyframes type-press {
+      0%, 34% { transform:none; box-shadow:inset 0 0 0 1px var(--type-rim), inset 0 -4px 0 var(--type-edge); animation-timing-function:cubic-bezier(.6,0,.9,.5); }
+      40% { transform:translateY(3px); box-shadow:inset 0 0 0 1px var(--teal-line), inset 0 -1px 0 var(--type-edge); animation-timing-function:cubic-bezier(.34,1.56,.64,1); }
+      53%, 100% { transform:none; box-shadow:inset 0 0 0 1px var(--type-rim), inset 0 -4px 0 var(--type-edge); }
+    }
+    .roller { position:absolute; top:6px; bottom:8px; left:0; width:24px; border-radius:12px; pointer-events:none; opacity:0;
+      background:linear-gradient(90deg, transparent, var(--teal-glow) 40%, var(--teal-line) 50%, var(--teal-glow) 60%, transparent); animation:press-roll 2.6s cubic-bezier(.45,.05,.35,1) infinite; }
+    @keyframes press-roll { 0%, 4% { opacity:0; transform:translateX(-24px); } 9% { opacity:1; transform:translateX(-8px); } 28% { opacity:1; transform:translateX(108px); } 33%, 100% { opacity:0; transform:translateX(126px); } }
+    /* What it says when the page is slow or did not come goes under the type, which stays where it is. */
+    .splash-say { position:absolute; left:24px; right:24px; top:calc(50% + 34px); margin:0; text-align:center; color:var(--muted); }
+    .splash-say[hidden], .splash .esc[hidden] { display:none; }
+    .splash .esc { position:absolute; top:calc(50% + 68px); left:50%; transform:translateX(-50%); color:var(--ink); }
+    .splash .esc:hover { background:var(--hover); }
+    .esc { padding:7px 10px; border:1px solid var(--line); border-radius:7px; color:var(--muted); cursor:pointer; }
+    /* 设置 opens the panel's own settings (its 客户端 tab): shown once the page in the main view has that tab. */
+    .bar-button[hidden] { display:none; }
+  </style>
+</head>
+<body>
+  <div class="chrome">
+    <header class="topbar" id="topbar">
+      <div class="brand"><img class="mark" id="brandMark" alt="" draggable="false"><span data-msg="brand"></span><span class="offline" id="offline" data-title="offline" hidden></span></div>
+      <div class="drag" id="drag"></div>
+      <div class="bar-actions">
+        <button class="bar-button" id="islandButton" data-title="island.on" data-label="island.toggle"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="4.75" width="12" height="6.5" rx="3.25"/><circle class="lit" cx="10.75" cy="8" r="1.5"/></svg></button>
+        <button type="button" id="serverButton" data-title="server.switch" data-msg="server.short"></button>
+      <button class="bar-button" id="settingsButton" data-title="settings" hidden><span class="glyph">⚙</span></button>
+        <button class="bar-button" data-window-action="min" data-title="minimize"><span class="glyph">—</span></button>
+        <button class="bar-button" data-window-action="max" data-title="maximize"><span class="glyph">□</span></button>
+        <button class="bar-button close" data-window-action="close" data-title="close"><span class="glyph">×</span></button>
+      </div>
+    </header>
+    <div class="update-bar" id="updateBar" role="status" hidden>
+      <span class="update-dot" aria-hidden="true"></span><strong id="updateTitle"></strong><span class="update-notes" id="updateNotes"></span>
+      <button class="update-go" id="updateGo" type="button" data-msg="update.install"></button><button class="update-later" id="updateLater" type="button" data-msg="later"></button>
+    </div>
+    <section class="splash" id="splash">
+      <div class="press" role="img" data-label="brand"><i class="roller" aria-hidden="true"></i><span class="type" aria-hidden="true" data-msg="brand"></span></div>
+      <p class="splash-say" id="splashSay" role="status" hidden></p>
+      <button class="esc" id="splashRetry" type="button" hidden data-msg="retry"></button>
+    </section>
+  </div>
+  <script src="./i18n.js"></script>
+  <script src="./shell-logic.js"></script>
+  <script src="./chrome.js"></script>
+</body>
+</html>

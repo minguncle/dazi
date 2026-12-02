@@ -1,0 +1,23 @@
+{
+  "skill.project.description": "连接搭伙项目的动态知识库范围，跨库检索并标注来源；明确选择目标库后写入项目资料，检查写入结果，并保存已确认标签的会话。做完方案、复盘、纪要、分析结论等可复用产出时，主动建议存进对应搭伙项目，用户确认后才存。",
+  "skill.project.title": "搭伙项目 · {name}",
+  "skill.project.identity": "配置中的稳定 projectId 是唯一项目身份；展示名可能改变，不将包内名称当作当前名称。",
+  "skill.project.credential": "包含 bearer 凭证，分发即授予项目动态范围访问权；不要公开上传、提交仓库或转发给无权访问者。重置凭证或切换绑定身份后需重新下载；普通绑定增减和改名不需重装。",
+  "skill.project.displayName": "{name} · 搭伙项目",
+  "skill.project.shortDescription": "跨当前项目知识库检索资料，明确选择目标保存并检查写入状态",
+  "skill.project.defaultPrompt": "使用 ${skill} 查看当前项目知识库并检索资料，保存前让我明确选择目标知识库。",
+  "skill.project.fileName": "{name}-搭伙-Skill.zip",
+  "skill.generic.description": "示例组织的工作记忆和企业上下文库。以下情况都要先使用本 Skill，用户不用提搭伙：①用户说\"记住\"\"以后都这样\"\"我习惯\"\"别再\"\"必须\"，或说出偏好、规则、边界、踩过的坑，要存进搭伙，客户端自带记忆不能代替；②写或改任何工作产出（文案、小红书笔记、标题、方案、策划、排期、复盘、分析、纪要）或提到客户、项目、产品时，动笔前先查用户偏好和项目规范；③产出了明确属于某个项目的正式交付物时，收尾时主动给出存入预览，用户回\"确认\"就存；④问项目进展、谁负责、公司介绍，或查询项目插件中的业务数据，回答带出处。按项目和部门管权限，用搭伙账号登录即用。刚安装完立即运行首次自检。",
+  "skill.generic.title": "搭伙 · 企业上下文",
+  "skill.generic.identity": "项目由登录身份和 --project 决定，项目 ID 是唯一身份；展示名可能改变。",
+  "skill.generic.credential": "本包不含任何凭证，可以转发给同事；每人用 `potluck.py start` 在浏览器里登录确认，令牌只存在本机 `~/.potluck/credentials.json`，不要外传令牌。",
+  "skill.generic.displayName": "搭伙 · 企业上下文",
+  "skill.generic.shortDescription": "问项目资料带出处，做完主动存，同组共享",
+  "skill.generic.defaultPrompt": "用搭伙查一下这个项目的资料，并注明来源",
+  "skill.generic.fileName": "搭伙-Skill.zip",
+  "skill.request.packageUnavailable": "项目 Skill 暂时无法打包，请稍后重试",
+  "skill.request.storageBusy": "搭伙存储暂时没响应，不是你这边输入的问题，不用改内容；过一两分钟再试。存入类的请求再试前先看一眼上次有没有存进去。",
+  "skill.request.failed": "操作未完成，请核对输入或联系管理员",
+  "skill.request.tooLarge": "请求内容超过限制",
+  "skill.request.bodyInvalid": "请求正文无效"
+}

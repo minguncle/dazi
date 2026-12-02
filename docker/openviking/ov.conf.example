@@ -1,0 +1,26 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 1933,
+    "root_api_key": "${OPENVIKING_ROOT_API_KEY}"
+  },
+  "storage": {
+    "workspace": "/app/.openviking/data"
+  },
+  "embedding": {
+    "dense": {
+      "provider": "openai",
+      "api_base": "${OPENVIKING_MODEL_BASE_URL}",
+      "api_key": "${OPENVIKING_MODEL_API_KEY}",
+      "model": "${OPENVIKING_EMBEDDING_MODEL}",
+      "dimension": "${OPENVIKING_EMBEDDING_DIMENSION}"
+    }
+  },
+  "vlm": {
+    "provider": "openai",
+    "api_base": "${OPENVIKING_MODEL_BASE_URL}",
+    "api_key": "${OPENVIKING_MODEL_API_KEY}",
+    "model": "${OPENVIKING_CHAT_MODEL}",
+    "max_tokens": "${OPENVIKING_CHAT_MAX_TOKENS}"
+  }
+}

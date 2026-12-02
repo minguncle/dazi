@@ -1,0 +1,3258 @@
+import { randomUUID, createHash } from 'node:crypto'
+import { UPGRADE_TEXT, sendStoredFile } from './file-store.mjs'
+import { riskMark } from './message-risk.mjs'
+import { cardImages, cardText, markdownToPlain, normalizeCard, resolveCardAction } from './rich-message.mjs'
+import { SYSTEM, isReservedName, notReserved, systemName } from './system-identity.mjs'
+import { formatFor, isEvent, list, readBody, readerLocale, renderEvent, systemEvent, withRequestLocale, words } from './system-events.mjs'
+import { DEFAULT_LOCALE, LOCALES, appError, errorBody, normalizeLocale, t } from './i18n/index.mjs'
+import { touchGoalSeat } from './group-goals.mjs'
+
+// Refusals (docs/i18n.md, "Errors"): a code clients act on and words of their own (groups.json), put into the
+// reader's language when a route answers; the message itself is English, for logs. Most are GROUP_INVALID, each with a
+// key of its own; one with a code of its own is thrown as appError(CODE) where it happens.
+const err = (key, params) => appError('GROUP_INVALID', 400, params, { key })
+const missing = () => appError('GROUP_NOT_FOUND', 404)
+const forbidden = () => appError('GROUP_FORBIDDEN', 403)
+const conflict = key => appError('GROUP_CONFLICT', 409, null, { key })
+// People's names in one sentence said in `locale`: 甲、乙 the way Chinese always read, "Dana and Lee" in English.
+const namesIn = (locale, people) => formatFor(locale).list(people.map(p => p.name), normalizeLocale(locale) === 'zh-CN' ? { style: 'narrow' } : undefined)
+const active = state => ['unread', 'read', 'working'].includes(state)
+const digest = data => createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 16)
+// The group a person's duty runs in (duty.mjs) is made once under a fixed request id and found again by it, never by
+// its name: a person may have a group of their own called the same. Request ids are kept to 120 characters here.
+export const DUTY_GROUP_REQUEST_PREFIX = 'duty:'
+export function dutyGroupRequestId(userId) {
+  const id = DUTY_GROUP_REQUEST_PREFIX + userId
+  return id.length <= 120 ? id : DUTY_GROUP_REQUEST_PREFIX + createHash('sha256').update(String(userId)).digest('hex')
+}
+const isDutyGroup = (g, uid) => g.created_by === uid && g.origin_request_id === 'new:' + dutyGroupRequestId(uid)
+// Any group made under a duty's request id, whoever's: it holds one person only, so nobody is ever let into it.
+const dutyOrigin = g => String(g?.origin_request_id ?? '').startsWith('new:' + DUTY_GROUP_REQUEST_PREFIX)
+const dutyAlone = () => appError('GROUP_DUTY_ALONE', 400)
+const now = () => new Date()
+const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', dsh: 'DeepSeek Harness', antigravity: 'Antigravity', workbuddy: 'WorkBuddy' }
+// Light touches: a face on a message, a pat on the shoulder. They never remind anyone.
+// The faces people may put on a message: ten, in one row, each one a thing a team at work really says with a face:
+// fine, got it, thumbs up, thanks, love (the heart-eyed face), yes (OK and 👍 say it), the can't-even face, a salute,
+// done, praise (applause, 666 and 牛), and laughing. Faces a team hardly uses, or that only say what the row already
+// says (following someone's face already says "me too"), are left out: a face earns a place by being used, not by
+// being possibly useful; 敬礼, 666 and 无语 are here because they are the ones people enjoy putting on. The order is
+// fixed so a hand learns where each sits. Each face carries the name the picker shows and everyone reads it with (its
+// key in groups.json, groups.reaction.<picture>, said in the reader's language), and the picture the panel draws it with
+// (see REACTION_ART). A stored value is either an emoji from Emoji 11 or older (a newer one is an empty box on Windows
+// 10) or a plain word; either way it is data, the same in every language.
+// The pictures that are words: only the shape of the letters, which the panel fills with each tag's own colour for the
+// light or dark theme, and lays out a little lower and wider than a face.
+const WORD_ART = new Set(['ok', 'shoudao', 'gaoding', 'xiexie', '666'])
+// What is stored stays what it always was, so agents, the command line and older clients keep reading ✅, 🙏 and ❤️,
+// while the panel shows 搞定 and 谢谢 as tags and 喜欢 as a heart-eyed face. 敬礼, 666 and 无语 are stored as those words.
+const FACES = [['OK', 'groups.reaction.ok', 'ok'], ['收到', 'groups.reaction.shoudao', 'shoudao'], ['👍', 'groups.reaction.thumbs', 'thumbs'], ['🙏', 'groups.reaction.xiexie', 'xiexie'], ['✅', 'groups.reaction.gaoding', 'gaoding'], ['❤️', 'groups.reaction.love', 'love'], ['敬礼', 'groups.reaction.salute', 'salute'], ['666', 'groups.reaction.666', '666'], ['😂', 'groups.reaction.joy', 'joy'], ['无语', 'groups.reaction.melt', 'melt']]
+// Faces from the first eight ever offered that the row no longer has. The desktop client still offers them and messages
+// already carry them, so they are still taken, named and drawn; no picker in the panel offers them.
+const OLD_FACES = [['🎉', 'groups.reaction.party', 'party'], ['👀', 'groups.reaction.eyes', 'eyes'], ['💪', 'groups.reaction.muscle', 'muscle'], ['😄', 'groups.reaction.smile', 'smile']]
+export const REACTION_ART = [...FACES, ...OLD_FACES].map(([, , art]) => art)
+export const EMOJI_QUICK = FACES.map(([emoji]) => emoji)
+export const EMOJIS = [...EMOJI_QUICK, ...OLD_FACES.map(([emoji]) => emoji)]
+// What the `emojis` field of the panel's answers still lists: the first eight faces there ever were, for a panel left
+// open from before the row was redesigned (it lays that field out in one row). The current panel reads `emojiGroups`
+// and `emojiOld`. The server takes every face in EMOJIS from either.
+export const LEGACY_EMOJIS = ['👍', '✅', '🎉', '👀', '❤️', '🙏', '💪', '😄']
+// `name` and `labels` are in the reader's language; `nameIn` and `labelsIn` hold every language's, so a page that
+// switches language names the faces in the new one without asking again (an older page reads `labels` only).
+const design = (name, items, locale) => ({
+  name: name ? t(locale, name) : '', nameIn: Object.fromEntries(LOCALES.map(lang => [lang, name ? t(lang, name) : ''])),
+  emojis: items.map(([e]) => e), labels: items.map(([, key]) => t(locale, key)),
+  labelsIn: Object.fromEntries(LOCALES.map(lang => [lang, items.map(([, key]) => t(lang, key))])),
+  art: items.map(([, , a]) => a), words: items.map(([, , a]) => WORD_ART.has(a)),
+})
+/** The faces as the pickers lay them out, named in `locale`: what a group's detail answers with. */
+export const emojiDesign = locale => ({ emojis: LEGACY_EMOJIS, emojiGroups: [design('groups.reaction.section', FACES, locale)], emojiOld: design('', OLD_FACES, locale), emojiQuick: EMOJI_QUICK })
+export const AGENT_LIGHT_PER_DAY = 5
+export const PAT_GAP_MS = 10 * 60_000
+export const GOAL_SPEECH_ROUND_LIMIT = 3
+export const GOAL_SPEECH_PER_HOUR_LIMIT = 20
+export const GOAL_SPEECH_WINDOW_MS = 60 * 60_000
+const GOAL_SPEECH_BLOCKED_LIMIT = 200
+const AVATAR_MAX = 150 * 1024
+// Messages kept at the top of a group, for everyone in it. Few on purpose: the bar stays one line high.
+export const PIN_LIMIT = 3
+const tooOften = (key, params) => appError('GROUP_LIGHT_LIMIT', 429, params, { key })
+const marksOf = m => m.marks_json ?? {}
+// What a message says to this reader: a card in their words (it is drawn from marks.card, the body only keeps the words
+// of whoever sent it), Potluck's records from their event, anything else as it was written.
+const shownBody = (locale, m) => {
+  const marks = marksOf(m)
+  return marks.card && Array.isArray(marks.card.elements) ? cardText(marks.card, { locale }) : readBody(locale, marks.event, m.body ?? '')
+}
+// 目标里 AI 席位的进出和掉线（加入、退出、掉线、没动静）只是状态：群顶席位栏一直显示着，不用再提醒全群。
+// 这类记录照旧写进群里，首脑的 AI 靠它取事；但不算谁的未读、不当群列表的最新一条，面板也不画成一条消息，
+// 未读不涨，面板就不会为它弹系统通知。按 goalWhat 认，改版前已经写下的老记录也一样不算。
+const PRESENCE_EVENTS = ['join', 'leave', 'offline']
+const presenceEvent = m => PRESENCE_EVENTS.includes(marksOf(m).goalWhat)
+const notPresenceSql = (x = '') =>
+  `COALESCE(JSON_UNQUOTE(JSON_EXTRACT(${x}marks_json,'$.goalWhat')),'') NOT IN (${PRESENCE_EVENTS.map(w => `'${w}'`).join(',')})`
+const metaOf = g => {
+  const value = g.meta_json ?? {}
+  if (typeof value !== 'string') return value || {}
+  try { return JSON.parse(value || '{}') || {} } catch { return {} }
+}
+const removedOf = g => new Set(metaOf(g).removed ?? [])
+// A project group opened since 2026-11-27 lists whom it holds (meta_json.picked): whoever opened it, the people they
+// chose then, and whoever is let in later. The project's other people are not in it, however they reach the project
+// (directly, through a department, a client or the whole company); they stay out until someone lets them in. A group
+// without the list (opened before) holds everyone the project reaches, as it did. Either way only people who reach the
+// project now are in it, so leaving the project still takes them out of its group.
+const pickedOf = g => {
+  const list = metaOf(g).picked
+  return Array.isArray(list) ? new Set(list) : null
+}
+// Who of the people a project reaches are in its group: not taken out, and on its list where it keeps one. The SQL twin
+// is IN_PROJECT_GROUP below.
+const withoutRemoved = (g, members) => {
+  const removed = removedOf(g), picked = pickedOf(g)
+  return members.filter(person => !removed.has(person.id) && (!picked || picked.has(person.id)))
+}
+const outOfGroup = (g, uid) => removedOf(g).has(uid) || Boolean(pickedOf(g) && !pickedOf(g).has(uid))
+// withoutRemoved in SQL, for the kb_groups row `g` and one person: two placeholders, both the person's id.
+const IN_PROJECT_GROUP = "(NOT COALESCE(JSON_CONTAINS(g.meta_json, JSON_QUOTE(?), '$.removed'), 0) AND COALESCE(JSON_CONTAINS(g.meta_json, JSON_QUOTE(?), '$.picked'), 1))"
+// Lets people into a project's group: off the taken-out list and, where the group keeps one, onto its list. True when
+// anyone's place changed. Whether they reach the project is for the caller to have checked.
+function letIntoProjectGroup(g, ids) {
+  const removed = removedOf(g), picked = pickedOf(g)
+  let changed = false
+  for (const id of ids) {
+    if (removed.delete(id)) changed = true
+    if (picked && !picked.has(id)) { picked.add(id); changed = true }
+  }
+  if (changed) g.meta_json = { ...metaOf(g), removed: [...removed].sort(), ...(picked ? { picked: [...picked].sort() } : {}) }
+  return changed
+}
+// Kept on the group itself (meta_json.pins, oldest first), with the line the bar shows: a message's words never change,
+// and a message taken back is taken off the list, so nothing here goes stale. A line kept as an event (what Potluck said, a
+// report without words of its own) is pinned with its event, so each reader gets it, and Potluck's name, in their language.
+const pinsOf = g => Array.isArray(metaOf(g).pins) ? metaOf(g).pins : []
+const pinViews = (g, locale) => pinsOf(g).map(({ event, ...p }) => ({ ...p,
+  ...(p.fromId === SYSTEM.id ? { from: systemName(locale) } : {}),
+  ...(isEvent(event) ? { snippet: pinLine({ body: renderEvent(locale, event) }, locale) } : {}),
+})).reverse()
+// Whoever runs the group: its owner, and in a project's group everyone who runs the project.
+const canPin = (g, role) => role === 'owner' && !g.archived_at
+// The first line of a message, or the names of what it carries (甲、乙 / a, b), said in `locale`.
+function pinLine(m, locale) {
+  const first = m.body.split('\n').find(line => line.trim())?.trim() ?? ''
+  const text = first || formatFor(locale).list((m.attachments_json ?? []).map(f => f.title || f.fileName || t(locale, 'groups.pin.file')), { style: 'narrow' })
+  return markdownToPlain(text, 100)
+}
+
+function string(value, max, required = false) {
+  if (typeof value !== 'string' || [...value.trim()].length > max || (required && !value.trim())) throw err('groups.invalid.text', { min: required ? 1 : 0, max })
+  return value.trim()
+}
+
+function ids(value = [], max = 50) {
+  if (!Array.isArray(value) || value.some(x => typeof x !== 'string' || !x.trim())) throw err('groups.invalid.memberList')
+  const unique = [...new Set(value)]
+  if (unique.length > max) throw err('groups.invalid.tooManyPeople', { count: max })
+  return unique
+}
+
+function fields(value, keys) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some(k => !keys.includes(k))) {
+    throw err('groups.invalid.fields')
+  }
+}
+const empty = group => ({ group, members: [], messages: [], states: [], notices: [], goals: [], seats: [] })
+const defs = {
+  group: ['kb_groups', 'id',
+    'id name kind project_id purpose created_by created_name created_at roster_hash origin_message_id origin_request_id last_seq rev settled_at archived_at dissolved_at dissolved_by meta_json'
+  ],
+  members: ['kb_group_members', 'group_id user_id',
+    'group_id user_id user_name role muted last_read_seq joined_at left_at'
+  ],
+  messages: ['kb_group_messages', 'id',
+    'id group_id seq from_id from_name from_agent kind body reply_to_id mentions_json attachments_json request_id created_at recalled_at marks_json'
+  ],
+  states: ['kb_group_task_states', 'message_id user_id agent',
+    'message_id user_id agent group_id user_name state claimed_at announced_at rehand_count again_pending handoff_pending note attachments_json updated_at'
+  ],
+  notices: ['kb_group_notices', 'user_id message_id kind',
+    'user_id message_id kind group_id subject_id created_at announced_at held_by held_at read_at'
+  ],
+  goals: ['kb_group_goals', 'id',
+    'id group_id title done_when state lead_user_id lead_user_name lead_agent lead_session lead_heartbeat plan created_at expires_at ended_at summary request_id'
+  ],
+  seats: ['kb_group_goal_seats', 'goal_id user_id agent',
+    'goal_id user_id agent user_name session level state joined_seq invited_by invited_at offline_since seen_at grace_until event_grace_until wake_failed last_offline_notice_at lead_offline_notice_at lead_stale_notice_at waiting'
+  ],
+}
+export async function migrateGroups(pool) {
+  const statements = [
+    `kb_groups (
+      id CHAR(36) PRIMARY KEY, name VARCHAR(80) NOT NULL, kind ENUM('topic','project') NOT NULL,
+      project_id VARCHAR(64) UNIQUE, purpose TEXT NOT NULL, created_by VARCHAR(128) NOT NULL,
+      created_name VARCHAR(128) NOT NULL, created_at DATETIME(3) NOT NULL, roster_hash CHAR(16),
+      origin_message_id CHAR(36), origin_request_id VARCHAR(128), last_seq BIGINT NOT NULL,
+      rev BIGINT NOT NULL, settled_at DATETIME(3), archived_at DATETIME(3), dissolved_at DATETIME(3), dissolved_by VARCHAR(128), meta_json JSON,
+      UNIQUE(created_by,origin_request_id), INDEX(archived_at,settled_at),
+      CHECK ((kind='project')=(project_id IS NOT NULL)))`,
+    `kb_group_members (
+      group_id CHAR(36) NOT NULL, user_id VARCHAR(128) NOT NULL, user_name VARCHAR(128) NOT NULL,
+      role ENUM('owner','member','project') NOT NULL, muted TINYINT NOT NULL,
+      last_read_seq BIGINT NOT NULL, joined_at DATETIME(3) NOT NULL, left_at DATETIME(3),
+      PRIMARY KEY(group_id,user_id),
+      INDEX(user_id,left_at,group_id))`,
+    `kb_group_messages (
+      id CHAR(36) PRIMARY KEY, group_id CHAR(36) NOT NULL, seq BIGINT NOT NULL,
+      from_id VARCHAR(128) NOT NULL, from_name VARCHAR(128) NOT NULL, from_agent VARCHAR(32),
+      kind ENUM('message','task','report') NOT NULL, body TEXT NOT NULL, reply_to_id CHAR(36),
+      mentions_json JSON NOT NULL, attachments_json JSON NOT NULL, request_id VARCHAR(128),
+      created_at DATETIME(3) NOT NULL, recalled_at DATETIME(3), marks_json JSON,
+      UNIQUE(group_id,seq),
+      UNIQUE(from_id,request_id), INDEX(from_id,kind,created_at), INDEX(group_id,kind,seq), INDEX idx_kb_group_messages_goal_activity (group_id,created_at))`,
+    `kb_group_task_states (
+      message_id CHAR(36) NOT NULL, user_id VARCHAR(128) NOT NULL, group_id CHAR(36) NOT NULL,
+      user_name VARCHAR(128) NOT NULL,
+      agent VARCHAR(32) NOT NULL DEFAULT '',
+      state ENUM('unread','read','working','done','declined','cancelled') NOT NULL,
+      claimed_at DATETIME(3), announced_at DATETIME(3), rehand_count INT NOT NULL DEFAULT 0, again_pending TINYINT NOT NULL DEFAULT 0, handoff_pending TINYINT NOT NULL DEFAULT 0,
+      note TEXT NOT NULL, attachments_json JSON NOT NULL, updated_at DATETIME(3) NOT NULL,
+      PRIMARY KEY(message_id,user_id,agent),
+      INDEX(user_id,state),
+      INDEX(group_id,state))`,
+    `kb_group_notices (
+      user_id VARCHAR(128) NOT NULL, message_id CHAR(36) NOT NULL, kind ENUM('mention','task','outcome') NOT NULL,
+      group_id CHAR(36) NOT NULL, subject_id VARCHAR(128), created_at DATETIME(3) NOT NULL,
+      announced_at DATETIME(3), held_by VARCHAR(160), held_at DATETIME(3), read_at DATETIME(3),
+      PRIMARY KEY(user_id,message_id,kind), INDEX(user_id,read_at), INDEX(group_id))`,
+    // Existing message uploads identify the project but not the uploader's stable user id.
+    'kb_group_uploads (file_id CHAR(32) PRIMARY KEY,user_id VARCHAR(128) NOT NULL)',
+    `kb_group_avatars (group_id CHAR(36) PRIMARY KEY, mime VARCHAR(32) NOT NULL, image MEDIUMBLOB NOT NULL,
+      updated_at DATETIME(3) NOT NULL)`,
+    `kb_group_goals (
+      id CHAR(36) PRIMARY KEY, group_id CHAR(36) NOT NULL, title VARCHAR(240) NOT NULL,
+      done_when TEXT NOT NULL, state ENUM('running','done','stopped','expired') NOT NULL,
+      lead_user_id VARCHAR(128) NOT NULL, lead_user_name VARCHAR(128) NOT NULL, lead_agent VARCHAR(32) NOT NULL, lead_session VARCHAR(255) NOT NULL,
+      lead_heartbeat DATETIME(3) NOT NULL, plan TEXT NOT NULL, created_at DATETIME(3) NOT NULL,
+      expires_at DATETIME(3) NOT NULL, ended_at DATETIME(3), summary TEXT NOT NULL,
+      request_id VARCHAR(128) NOT NULL, UNIQUE(group_id,request_id), INDEX(group_id,created_at), INDEX(state,expires_at))`,
+    `kb_group_goal_seats (
+      goal_id CHAR(36) NOT NULL, user_id VARCHAR(128) NOT NULL, agent VARCHAR(32) NOT NULL,
+      user_name VARCHAR(128) NOT NULL, session VARCHAR(255) NOT NULL, level ENUM('ask','act') NOT NULL,
+      state ENUM('invited','standby','left') NOT NULL, joined_seq BIGINT NOT NULL DEFAULT 0,
+      invited_by VARCHAR(128), invited_at DATETIME(3), offline_since DATETIME(3),
+      seen_at DATETIME(3) NOT NULL, grace_until DATETIME(3), event_grace_until DATETIME(3), wake_failed TINYINT NOT NULL DEFAULT 0, last_offline_notice_at DATETIME(3),
+      lead_offline_notice_at DATETIME(3), lead_stale_notice_at DATETIME(3), waiting TINYINT NOT NULL DEFAULT 0,
+      PRIMARY KEY(goal_id,user_id,agent), INDEX(user_id,state), INDEX(goal_id,state))`,
+    // 值守 (duty.mjs). New tables only. A person has at most one duty that has not ended: active_user_id holds the
+    // person while the row is starting or on and is NULL once it is off, and it is unique.
+    // request_ids: every duty/start request this row was started or taken over by, so that one of them asked again
+    // later (even once the duty is off) gets this row back instead of opening another. lead_seq is where the goal said
+    // its current leader came in, and lead_key_hash the SHA-256 of the key handed to that leader alone.
+    // gated: whether the leader's session said it runs held to the duty's commands (the Potluck client started it so).
+    // cap_at: when this duty last reached its hourly limit of replies (for an hour from then, what comes in waits for
+    // the person untold of one by one); cap_notified_at: when the person was last told of that.
+    // stop_notice_pending: turned off from the agent's side and its person not told of that yet: how many items nobody
+    // had taken then. NULL once told (or when there is nothing to tell).
+    `kb_duty_sessions (
+      id CHAR(36) PRIMARY KEY, user_id VARCHAR(128) NOT NULL, state ENUM('starting','on','off') NOT NULL,
+      agent VARCHAR(32) NOT NULL, session VARCHAR(255), request_id VARCHAR(128), request_ids JSON, goal_id CHAR(36), group_id CHAR(36),
+      lead_seq BIGINT, lead_key_hash CHAR(64), gated TINYINT NOT NULL DEFAULT 0, cap_at DATETIME(3), cap_notified_at DATETIME(3),
+      requested_at DATETIME(3) NOT NULL, started_at DATETIME(3), ended_at DATETIME(3), end_reason VARCHAR(32),
+      broken_since DATETIME(3), broken_notified_at DATETIME(3), summary TEXT NOT NULL, stop_notice_pending INT,
+      active_user_id VARCHAR(128) GENERATED ALWAYS AS (IF(state IN ('starting','on'), user_id, NULL)) STORED,
+      UNIQUE KEY uq_kb_duty_active_user(active_user_id), INDEX(user_id,requested_at), INDEX(goal_id), INDEX(stop_notice_pending))`,
+    `kb_duty_settings (
+      user_id VARCHAR(128) PRIMARY KEY, rules_json JSON NOT NULL, extra VARCHAR(2000) NOT NULL,
+      watch_groups_json JSON NOT NULL, remind_minutes SMALLINT NOT NULL DEFAULT 30, confirmed_at DATETIME(3),
+      updated_at DATETIME(3) NOT NULL)`,
+    // Items and their one-shot wait events (duty-items.mjs). notified_at: when the person was first told of an item
+    // handed to them (escalated) or refused for them (declined); one still unset is told again by the minute check.
+    // follows: the item of the same conversation this one was put with while that one waited for the person; such an
+    // item waits for them too, and is never told of nor handed to the agent on its own.
+    // ack_at: when one of the two fixed sentences was said for it; capped_at: when it was kept for the person because
+    // the duty had reached its hourly limit (told of with the others so kept, never on its own), or refused within that
+    // hour (told of on its own all the same, and counted in the hour's summary).
+    `kb_duty_items (
+      id CHAR(36) PRIMARY KEY, duty_id CHAR(36) NOT NULL, user_id VARCHAR(128) NOT NULL,
+      source ENUM('dm','group') NOT NULL, source_id VARCHAR(128) NOT NULL, group_id CHAR(36), seq BIGINT,
+      from_id VARCHAR(128), from_name VARCHAR(128), why VARCHAR(16), urgent TINYINT NOT NULL DEFAULT 0,
+      preview VARCHAR(200), state VARCHAR(32) NOT NULL, ack_message_id VARCHAR(128), reply_message_id VARCHAR(128),
+      ask TEXT, suggest TEXT, escalated_at DATETIME(3), reminded_at DATETIME(3), owner_answer TEXT,
+      owner_answered_at DATETIME(3), resolved_at DATETIME(3), note TEXT, created_at DATETIME(3) NOT NULL,
+      notified_at DATETIME(3), follows CHAR(36), ack_at DATETIME(3), capped_at DATETIME(3),
+      UNIQUE KEY uq_kb_duty_item(duty_id,source,source_id), INDEX(user_id,state), INDEX(user_id,created_at),
+      INDEX(duty_id,state), INDEX(state,notified_at))`,
+    `kb_duty_item_delivery (
+      item_id CHAR(36) PRIMARY KEY, duty_id CHAR(36) NOT NULL, group_name VARCHAR(128),
+      thread_id VARCHAR(128) NOT NULL, delivery_event ENUM('new','answer','cancel'), INDEX(duty_id,delivery_event))`,
+  ]
+  for (const sql of statements) await pool.query('CREATE TABLE IF NOT EXISTS ' + sql +
+    ' ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_bin')
+  // 值守 tables made by an earlier version of them (a database an early branch was run against): the columns added
+  // since. Only these tables; a column already there is left as it is.
+  for (const [table, column, type] of [
+    ['kb_duty_sessions', 'request_ids', 'JSON'], ['kb_duty_sessions', 'lead_seq', 'BIGINT'], ['kb_duty_sessions', 'lead_key_hash', 'CHAR(64)'],
+    ['kb_duty_sessions', 'gated', 'TINYINT NOT NULL DEFAULT 0'], ['kb_duty_sessions', 'cap_at', 'DATETIME(3)'],
+    ['kb_duty_sessions', 'cap_notified_at', 'DATETIME(3)'],
+    ['kb_duty_items', 'notified_at', 'DATETIME(3)'], ['kb_duty_items', 'follows', 'CHAR(36)'], ['kb_duty_items', 'ack_at', 'DATETIME(3)'],
+    ['kb_duty_items', 'capped_at', 'DATETIME(3)'], ['kb_duty_sessions', 'stop_notice_pending', 'INT'],
+  ]) {
+    try { await pool.query(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`) } catch (e) {
+      if (e.code !== 'ER_DUP_FIELDNAME') throw e
+    }
+  }
+  // Tables made before these columns existed. Two instances may start together; the second finds the column there.
+  for (const [table, column] of [['kb_groups', 'meta_json'], ['kb_group_messages', 'marks_json']]) {
+    try {
+      await pool.query(`ALTER TABLE ${table} ADD COLUMN ${column} JSON`)
+    } catch (e) {
+      if (e.code !== 'ER_DUP_FIELDNAME') throw e
+    }
+  }
+  for (const [column, type] of [['dissolved_at', 'DATETIME(3)'], ['dissolved_by', 'VARCHAR(128)']]) {
+    try { await pool.query(`ALTER TABLE kb_groups ADD COLUMN ${column} ${type} NULL`) } catch (e) {
+      if (e.code !== 'ER_DUP_FIELDNAME') throw e
+    }
+  }
+  try { await pool.query('ALTER TABLE kb_group_task_states ADD COLUMN agent VARCHAR(32) NOT NULL DEFAULT \'\' AFTER user_id') } catch (e) {
+    if (e.code !== 'ER_DUP_FIELDNAME') throw e
+  }
+  for (const [column, definition] of [['claimed_at', 'DATETIME(3) NULL AFTER state'], ['announced_at', 'DATETIME(3) NULL AFTER claimed_at'], ['rehand_count', 'INT NOT NULL DEFAULT 0 AFTER announced_at'], ['again_pending', 'TINYINT NOT NULL DEFAULT 0 AFTER rehand_count'], ['handoff_pending', 'TINYINT NOT NULL DEFAULT 0 AFTER again_pending']]) {
+    try { await pool.query(`ALTER TABLE kb_group_task_states ADD COLUMN ${column} ${definition}`) } catch (e) {
+      if (e.code !== 'ER_DUP_FIELDNAME') throw e
+    }
+  }
+  try { await pool.query('ALTER TABLE kb_group_goal_seats ADD COLUMN event_grace_until DATETIME(3)') } catch (e) {
+    if (e.code !== 'ER_DUP_FIELDNAME') throw e
+  }
+  try { await pool.query('ALTER TABLE kb_group_goal_seats ADD COLUMN waiting TINYINT NOT NULL DEFAULT 0') } catch (e) {
+    if (e.code !== 'ER_DUP_FIELDNAME') throw e
+  }
+  try { await pool.query('ALTER TABLE kb_group_messages ADD INDEX idx_kb_group_messages_goal_activity (group_id,created_at)') } catch (e) {
+    if (e.code !== 'ER_DUP_KEYNAME') throw e
+  }
+  for (const [column, definition] of [['invited_by', 'VARCHAR(128) NULL AFTER joined_seq'], ['invited_at', 'DATETIME(3) NULL AFTER invited_by'], ['offline_since', 'DATETIME(3) NULL AFTER invited_at'], ['wake_failed', 'TINYINT NOT NULL DEFAULT 0']]) {
+    try { await pool.query(`ALTER TABLE kb_group_goal_seats ADD COLUMN ${column} ${definition}`) } catch (e) {
+      if (e.code !== 'ER_DUP_FIELDNAME') throw e
+    }
+  }
+  for (const [column, definition] of [['lead_offline_notice_at', 'DATETIME(3) NULL AFTER last_offline_notice_at'], ['lead_stale_notice_at', 'DATETIME(3) NULL AFTER lead_offline_notice_at']]) {
+    try { await pool.query(`ALTER TABLE kb_group_goal_seats ADD COLUMN ${column} ${definition}`) } catch (e) {
+      if (e.code !== 'ER_DUP_FIELDNAME') throw e
+    }
+  }
+  try { await pool.query("ALTER TABLE kb_group_goal_seats MODIFY COLUMN state ENUM('invited','standby','left') NOT NULL") } catch (e) {
+    if (e.code !== 'ER_DUP_FIELDNAME') throw e
+  }
+  const [primary] = await pool.query("SHOW INDEX FROM kb_group_task_states WHERE Key_name='PRIMARY'")
+  if (!primary.some(row => row.Column_name === 'agent')) {
+    await pool.query('ALTER TABLE kb_group_task_states DROP PRIMARY KEY, ADD PRIMARY KEY(message_id,user_id,agent)')
+  }
+}
+
+function groupStamp(rows, count, latest) {
+  rows.sort((a, b) => a[0].localeCompare(b[0]))
+  return digest([rows, Number(count), latest ? +new Date(latest) : 0])
+}
+
+function sameOrigin(a, b) {
+  return (a.project_id && a.project_id === b.project_id) ||
+    (a.origin_request_id && a.origin_request_id === b.origin_request_id && a.created_by === b.created_by)
+}
+
+// The latest message a group's list row shows, and its line: one kept as an event is said in the reader's language.
+const lastShown = d => d.messages.reduce((last, m) => !m.recalled_at && !presenceEvent(m) && (!last || m.seq > last.seq) ? m : last, null)
+const snippetOf = (locale, event, body) => markdownToPlain(readBody(locale, event, body ?? ''), 100)
+function activity(d, uid, unread, calls = 0, locale = DEFAULT_LOCALE) {
+  const pref = prefOf(d, uid)
+  const last = lastShown(d)
+  const open = d.states.filter(s => active(s.state))
+  return {
+    muted: Boolean(pref?.muted),
+    unread,
+    calls,
+    mentions: d.notices.filter(n => n.user_id === uid && !n.read_at && n.kind === 'mention').length,
+    openForMe: open.filter(s => s.user_id === uid).length,
+    openTotal: open.length,
+    lastAt: last?.created_at ?? d.group.created_at,
+    lastSnippet: last ? markdownToPlain(shownBody(locale, last), 100) : '',
+  }
+}
+
+// What Potluck says is not counted as unread for anyone: it reminds exactly those it names (their mention count), and the
+// rest of the project is not to be called over for a conflict that is not theirs.
+function unreadCount(d, uid, seq) {
+  return d.messages.filter(m => !m.recalled_at && m.seq > seq && m.from_id !== uid && m.from_id !== SYSTEM.id && !presenceEvent(m)).length
+}
+
+// A seat speaks under its person's name. Whether a message of a seat asks that person something is decided once, when it
+// is sent (seatAsks), and kept on the message as marks.call; everything else (unread count, 已阅, the panel) reads that.
+// Such a question is unread for the person until it has been shown to them: their agent reading the group does not count.
+const seatCall = m => Boolean(marksOf(m).call && !m.recalled_at)
+const callUnseen = (m, uid) => m.from_id === uid && seatCall(m) && !marksOf(m).callSeen
+// Still waiting on the person: neither 已阅 nor answered by them. Seen (shown) and done are two marks: shown clears the
+// unread count, done takes it off the line above the input box.
+const callWaiting = (m, uid) => m.from_id === uid && seatCall(m) && !marksOf(m).callDone
+// The person has seen their seat's question; done: they pressed 已阅 on it or answered it. False when nothing changed.
+function callSeen(m, me, done = false) {
+  if (!m || m.from_id !== me.id || !seatCall(m)) return false
+  const marks = marksOf(m), at = now().toISOString()
+  if (marks.callSeen && (!done || marks.callDone)) return false
+  m.marks_json = { ...marks, callSeen: marks.callSeen ?? at, ...(done ? { callDone: marks.callDone ?? at } : {}) }
+  return true
+}
+// Loads what is still waiting (the unseen ones are among them: done implies seen).
+const callSql = (x = '') =>
+  `${x}recalled_at IS NULL AND JSON_EXTRACT(${x}marks_json,'$.call') IS NOT NULL AND JSON_EXTRACT(${x}marks_json,'$.callDone') IS NULL`
+const callUnseenSql = (x = '') => `${callSql(x)} AND JSON_EXTRACT(${x}marks_json,'$.callSeen') IS NULL`
+// The goal a seat may speak in now: running and not past its time (a goal past expires_at may not have been closed yet).
+const liveGoal = d => d.goals?.find(g => g.state === 'running' && +new Date(g.expires_at) > Date.now())
+// A seat of the live goal names its own person, by name, in a plain message that is not part of a talk between seats:
+// not a broadcast (@所有人 is everyone, the person among them), not a task, not an answer to any other seat's message.
+// A seat is a person and an Agent together: 甲's codex and 乙's codex are two seats, 甲's claude and 甲's codex too.
+// Its session does not matter (a seat that came back on a new session is the same seat).
+function seatAsks(d, me, { agent, kind, at, parent }) {
+  if (!agent || kind !== 'message' || at.includes('all') || !at.includes(me.id)) return false
+  if (parent?.from_agent && !(parent.from_id === me.id && parent.from_agent === agent)) return false
+  const goal = liveGoal(d)
+  if (!goal) return false
+  return (goal.lead_user_id === me.id && goal.lead_agent === agent) ||
+    d.seats.some(s => s.goal_id === goal.id && s.user_id === me.id && (s.agent || '') === agent && s.state === 'standby')
+}
+export function createMemoryGroupStore() {
+  const data = new Map()
+  const uploads = new Map()
+  const pictures = new Map()
+  const jobsBySender = new Map()
+  // A task capture runs outside the group lock. Keep it until successful, including across retries of the send.
+  const pendingCaptures = new Map()
+
+  function visible(uid, projects, ids) {
+    const groups = ids ? ids.map(id => data.get(id)).filter(Boolean) : [...data.values()]
+    return groups.filter(d => !d.group.dissolved_at && (d.group.project_id ? projects.includes(d.group.project_id) :
+      d.members.some(m => m.user_id === uid && !m.left_at)) &&
+      (!d.group.project_id || !outOfGroup(d.group, uid)))
+  }
+  let tail = Promise.resolve()
+
+  function serial(fn) {
+    const work = tail.then(fn)
+    tail = work.catch(() => {})
+    return work
+  }
+  return {
+    async transaction(id, initial, fn) {
+      const committed = []
+      const result = await serial(async () => {
+        const saved = data.get(id) || (initial && [...data.values()].find(x => sameOrigin(initial, x.group)))
+        if (!saved && !initial) throw missing()
+        const d = structuredClone(saved || empty(initial))
+        // A hook which opens another group must run after this store releases its serial lock.
+        Object.defineProperty(d, 'afterCommit', { value: (record, taskId) => {
+          if (!taskId) { committed.push({ run: record }); return }
+          let work
+          // Concurrent retries share the capture. A rejection leaves it available to the next send.
+          const run = () => work ??= record().then(() => pendingCaptures.delete(taskId), error => {
+            work = null
+            throw error
+          })
+          committed.push({ taskId, run })
+        } })
+        Object.defineProperty(d, 'savedTaskStates', { value: () => data.get(d.group.id).states })
+        Object.defineProperty(d, 'retryCapture', { value: (taskId, refresh) => {
+          const run = pendingCaptures.get(taskId)
+          if (run) committed.push({ run: async () => {
+            await run()
+            if (refresh) refresh(data.get(d.group.id))
+          } })
+        } })
+        d.hasTasks = d.messages.some(m => m.kind === 'task')
+        d.countUnread = (uid, seq) => unreadCount(d, uid, seq)
+        d.countCalls = uid => d.messages.filter(m => callUnseen(m, uid)).length
+        d.hasLeadAction = async (uid, after, exceptMessageId) => d.messages.some(message =>
+          message.id !== exceptMessageId && message.from_id === uid && !message.marks_json?.goalEvent &&
+          +new Date(message.created_at) > after)
+        d.load = async ({ page, after, goalActivity } = {}) => {
+          if (after !== undefined) return d.messages.filter(m => m.seq > after).slice(0, 100)
+          if (goalActivity) {
+            const since = goalActivity.since
+            const rows = d.messages.filter(m => (!since || +new Date(m.created_at) >= +new Date(since)) &&
+              Boolean(m.from_agent) && ['message', 'task'].includes(m.kind))
+            if (goalActivity?.countOnly) return rows
+            return rows
+          }
+          if (!page) return
+          const rows = d.messages.filter(m => (!page.before || m.seq < page.before) && (!page.tasksOnly ||
+            m.kind === 'task'))
+          return { page: rows.slice(-page.limit), more: rows.length > page.limit }
+        }
+        const out = await fn(d, !saved)
+        delete d.load
+        delete d.hasTasks
+        delete d.countUnread
+        delete d.countCalls
+        delete d.hasLeadAction
+        for (const row of [...d.states, ...d.seats]) delete row._oldAgent
+        const added = d.messages.slice(saved?.messages.length ?? 0)
+        for (const m of added) {
+          if (!m.request_id) continue
+          for (const other of data.values()) {
+            if (other.group.id !== d.group.id &&
+                other.messages.some(x => x.from_id === m.from_id && x.request_id === m.request_id)) {
+              throw conflict('groups.conflict.requestId')
+            }
+          }
+        }
+        data.set(d.group.id, structuredClone(d))
+        for (const m of added) {
+          if (m.kind !== 'task') continue
+          if (!jobsBySender.has(m.from_id)) jobsBySender.set(m.from_id, [])
+          jobsBySender.get(m.from_id).push({groupId: m.group_id, seq: m.seq})
+        }
+        for (const { taskId, run } of committed) {
+          if (taskId) pendingCaptures.set(taskId, run)
+        }
+        return out
+      })
+      for (const { run } of committed) await run()
+      return result
+    },
+    async goalRevision(id) {
+      const g = data.get(id)?.group
+      return g && !g.dissolved_at ? Number(g.rev) : -1
+    },
+    async runningGoals() { return [...data.values()].filter(d => !d.group.dissolved_at && d.goals.some(g => g.state === 'running')).map(d => d.group.id) },
+    // One goal and its seats as they are kept, read outside any transaction: nothing is locked and nothing changes.
+    async goalSnapshot(id, goalId) {
+      const d = data.get(id)
+      // A missed duty-close callback can be reconciled even after the owner dissolves the group.
+      const goal = d?.goals.find(g => g.id === goalId && (!d.group.dissolved_at || g.state !== 'running'))
+      return goal ? structuredClone({ goal, seats: d.seats.filter(s => s.goal_id === goalId) }) : null
+    },
+    async goalRefs(uid) {
+      return [...data.values()].filter(d => !d.group.dissolved_at && d.goals.some(g => g.state === 'running' &&
+        (g.lead_user_id === uid || d.seats.some(s => s.goal_id === g.id && s.user_id === uid && s.state !== 'left')))
+      ).map(d => d.group.id)
+    },
+    async visible(uid, projects, ids) {
+      return visible(uid, projects, ids).map(d => d.group.id)
+    },
+    async jobRefs(uid, { prefix = '', open = false, limit, projects }) {
+      const matches = []
+      for (const ref of jobsBySender.get(uid) ?? []) {
+        const d = data.get(ref.groupId)
+        const m = d.messages[ref.seq - 1]
+        if (d.group.dissolved_at || m.recalled_at || !m.id.startsWith(prefix)) continue
+        if (projects && !visible(uid, projects, [ref.groupId]).length) continue
+        if (open && !d.states.some(s => s.message_id === m.id && active(s.state))) continue
+        matches.push(m)
+      }
+      // There is no global message clock. Within a group, seq is the write order; group_id then seq gives the
+      // same deterministic definition for the rare cross-group same-millisecond tie as the MySQL query below.
+      return matches.sort((a,b) => b.created_at - a.created_at || a.group_id.localeCompare(b.group_id) || b.seq - a.seq).slice(0, limit)
+        .map(({id, group_id}) => ({id, group_id}))
+    },
+    async summaries(uid, projects, all) {
+      return visible(uid, projects).filter(d => all || !d.group.settled_at && !d.group.archived_at).map(d => {
+        const stats = activity(d, uid, unreadCount(d, uid, prefOf(d, uid)?.last_read_seq ?? 0),
+          d.messages.filter(m => callUnseen(m, uid)).length)
+        const last = lastShown(d)
+        return {
+          ...d.group,
+          ...stats,
+          // The last line when it is kept as an event (Potluck's records, a pat, …): the list says it in the reader's words.
+          lastEvent: last ? marksOf(last).event ?? null : null,
+          lastCard: last ? marksOf(last).card ?? null : null,
+          role: prefOf(d, uid)?.role,
+          members: d.members.filter(m => !m.left_at && m.role !== 'project').length
+        }
+      }).sort((a, b) => b.lastAt - a.lastAt || a.id.localeCompare(b.id))
+    },
+    async inboxGroups(uid, { unread, claim, outcomes }) {
+      return [...data.values()].filter(d => !d.group.dissolved_at && (!d.group.project_id || !outOfGroup(d.group, uid)) && (
+        d.notices.some(n => n.user_id === uid && !n.read_at && (n.kind === 'outcome') === outcomes) ||
+        !unread && !claim && !outcomes && d.states.some(s => s.user_id === uid && active(s.state))
+      )).map(d => d.group.id)
+    },
+    async stamp(uid, projects) {
+      const rows = visible(uid, projects).filter(d => !d.group.archived_at).map(d => {
+        if (d.group.settled_at) return [d.group.id]
+        const pref = prefOf(d, uid)
+        return [d.group.id, Number(d.group.rev), Number(pref?.last_read_seq ?? 0), Number(pref?.muted ?? 0)]
+      })
+      const notices = [...data.values()].flatMap(d => d.notices.filter(n => !d.group.dissolved_at && (!d.group.project_id || !outOfGroup(d.group, uid)) && n.user_id === uid && !n.read_at))
+      const latest = notices.reduce((last, n) => Math.max(last, +new Date(n.created_at)), 0)
+      return groupStamp(rows, notices.length, latest)
+    },
+    async projectVersions(projects) {
+      return [...data.values()].map(d => d.group).filter(g => !g.dissolved_at && projects.includes(g.project_id))
+        .map(({ id, project_id, roster_hash, meta_json }) => ({ id, project_id, roster_hash, meta_json }))
+    },
+    async origin(uid, request) {
+      return [...data.values()].find(d => d.group.created_by === uid && d.group.origin_request_id === request)
+        ?.group.id
+    },
+    async locate(mid) {
+      return [...data.values()].find(d => d.messages.some(m => m.id === mid))?.group.id
+    },
+    async saidBeforeDissolved(from, request) {
+      for (const d of data.values()) {
+        const m = d.group.dissolved_at && d.messages.find(x => x.from_id === from && x.request_id === request)
+        if (m) return { id: m.id, groupId: d.group.id, mentions: m.mentions_json ?? [] }
+      }
+      return null
+    },
+    async remember(uid, id) {
+      if (uploads.has(id) && uploads.get(id) !== uid) throw conflict('groups.conflict.fileOwner')
+      uploads.set(id, uid)
+    },
+    async owns(uid, id) {
+      return uploads.get(id) === uid
+    },
+    async faces(ids) {
+      return new Map(ids.filter(id => !data.get(id)?.group.dissolved_at).map(id => [id, (data.get(id)?.members ?? []).filter(m => !m.left_at && m.role !== 'project')
+        .map(m => ({ id: m.user_id, name: m.user_name }))]))
+    },
+    async setPicture(id, picture) {
+      if (picture) pictures.set(id, picture)
+      else pictures.delete(id)
+    },
+    async picture(id) {
+      return pictures.get(id)
+    },
+  }
+}
+
+// Preserve one mutable object per key. A later query must not overwrite uncommitted edits.
+async function loadTransaction(c, d, previous) {
+  const gid = d.group.id
+  const query = async (sql, args = []) => (await c.query(sql, [gid, ...args]))[0]
+
+  function merge(key, rows) {
+    const pk = defs[key][1].split(' ')
+    const identity = row => JSON.stringify(pk.map(k => row[k]))
+    const known = new Map(d[key].map(row => [identity(row), row]))
+    return rows.map(row => {
+      const id = identity(row)
+      if (known.has(id)) return known.get(id)
+      known.set(id, row)
+      previous[key].push(structuredClone(row))
+      d[key].push(row)
+      return row
+    })
+  }
+  async function messages(rows) {
+    const known = new Set(d.messages.map(m => m.id))
+    const added = rows.filter(m => !known.has(m.id))
+    const result = merge('messages', rows)
+    if (added.length) {
+      const seqs = new Map(added.map(m => [m.id, m.seq]))
+      const states = await query('SELECT * FROM kb_group_task_states WHERE group_id=? AND message_id IN (?)', [
+        [...seqs.keys()]
+      ])
+      merge('states', states.map(s => ({ ...s, message_seq: seqs.get(s.message_id) })))
+      const parents = added.filter(m => m.kind === 'report').map(m => m.reply_to_id)
+      await byIds(parents)
+    }
+    return result
+  }
+  async function byIds(ids = []) {
+    const known = new Set(d.messages.map(m => m.id))
+    const missing = [...new Set(ids)].filter(id => id && !known.has(id))
+    if (missing.length) await messages(await query(
+      'SELECT * FROM kb_group_messages WHERE group_id=? AND id IN (?)', [missing]))
+  }
+  const loadedUnread = new Set()
+  async function notices(where, args) {
+    const rows = await query(`SELECT n.*, m.seq AS message_seq FROM kb_group_notices n
+      JOIN kb_group_messages m ON m.id=n.message_id WHERE n.group_id=? AND ${where}`, args)
+    merge('notices', rows)
+    await byIds(rows.map(n => n.message_id))
+  }
+
+  d.load = async what => {
+    if (what.runningGoals) {
+      merge('goals', await query("SELECT * FROM kb_group_goals WHERE group_id=? AND state='running'"))
+      return
+    }
+    if (what.goal) {
+      const rows = await query('SELECT * FROM kb_group_goals WHERE group_id=? ORDER BY created_at DESC,id DESC LIMIT 1')
+      merge('goals', rows)
+      if (rows.length) merge('seats', (await c.execute('SELECT * FROM kb_group_goal_seats WHERE goal_id=?', [rows[0].id]))[0])
+      const states = await query("SELECT s.*, m.seq AS message_seq FROM kb_group_task_states s JOIN kb_group_messages m ON m.id=s.message_id WHERE s.group_id=? AND s.state IN ('unread','read','working')")
+      merge('states', states)
+      await byIds(states.map(state => state.message_id))
+      if (what.goalRequest) merge('goals', await query('SELECT * FROM kb_group_goals WHERE group_id=? AND request_id=?', [what.goalRequest]))
+    }
+    if (what.after !== undefined) {
+      const rows = await query('SELECT * FROM kb_group_messages WHERE group_id=? AND seq>? ORDER BY seq LIMIT 100', [what.after])
+      const result = await messages(rows)
+      await byIds(rows.map(m => m.reply_to_id))
+      return result
+    }
+    if (what.goalActivity) {
+      const since = what.goalActivity.since
+      const columns = what.goalActivity.countOnly
+        ? 'seq,from_id,from_agent,kind,created_at,marks_json'
+        : `id,group_id,seq,from_id,from_name,from_agent,kind,body,reply_to_id,
+        mentions_json,attachments_json,request_id,created_at,recalled_at,marks_json`
+      const rows = await query(`SELECT ${columns}
+        FROM kb_group_messages FORCE INDEX (idx_kb_group_messages_goal_activity) WHERE group_id=? AND created_at>=?
+        AND from_agent IS NOT NULL AND kind IN ('message','task')`, [new Date(since)])
+      return what.goalActivity.countOnly ? rows : messages(rows)
+    }
+    await byIds(what.ids)
+    if (what.calls) await messages(await query(`SELECT * FROM kb_group_messages WHERE group_id=? AND from_id=? AND ${callSql()}`, [what.calls]))
+    if (what.request) {
+      await messages(await query('SELECT * FROM kb_group_messages WHERE group_id=? AND from_id=? AND request_id=?',
+        [what.request.from, what.request.id]))
+    }
+    if (what.noticesOf) await notices('n.message_id=?', [what.noticesOf])
+    if (what.allNotices) {
+      await notices('n.read_at IS NULL', [])
+    } else if (what.noticesFor && !loadedUnread.has(what.noticesFor)) {
+      await notices('n.user_id=? AND n.read_at IS NULL', [what.noticesFor])
+      loadedUnread.add(what.noticesFor)
+    }
+    if (what.fileId || what.attachments) {
+      const fileId = !what.attachments && what.fileId
+      const predicate = fileId ? "JSON_CONTAINS(attachments_json,JSON_OBJECT('fileId',?))" :
+        'JSON_LENGTH(attachments_json)>0'
+      const args = fileId ? [fileId, gid, fileId] : [gid]
+      const refs = await query(`SELECT id FROM kb_group_messages WHERE group_id=? AND recalled_at IS NULL AND ${predicate}
+        UNION SELECT message_id AS id FROM kb_group_task_states WHERE group_id=? AND ${predicate}`, args)
+      await byIds(refs.map(r => r.id))
+    }
+    if (what.page) {
+      const { before, limit, tasksOnly } = what.page
+      const rows = await query(`SELECT * FROM kb_group_messages WHERE group_id=? ${before ? 'AND seq<?' : ''}
+        ${tasksOnly ? "AND kind='task'" : ''} ORDER BY seq DESC LIMIT ?`, [...(before ? [before] : []), limit + 1])
+      return { page: await messages(rows.slice(0, limit).reverse()), more: rows.length > limit }
+    }
+  }
+  d.countUnread = async (uid, seq) => {
+    const [row] = await query(`SELECT COUNT(*) AS n FROM kb_group_messages
+      WHERE group_id=? AND seq>? AND from_id<>? AND from_id<>? AND recalled_at IS NULL AND ${notPresenceSql()}`, [seq, uid, SYSTEM.id])
+    return Number(row.n)
+  }
+  // Loaded rather than counted, so a question this transaction has just marked seen is not counted again.
+  d.countCalls = async uid => {
+    await d.load({ calls: uid })
+    return d.messages.filter(m => callUnseen(m, uid)).length
+  }
+  d.hasLeadAction = async (uid, after, exceptMessageId) => {
+    const rows = await query(
+      'SELECT marks_json FROM kb_group_messages WHERE group_id=? AND from_id=? AND id<>? AND created_at>?',
+      [uid, exceptMessageId, new Date(after)])
+    return rows.some(row => {
+      const marks = typeof row.marks_json === 'string' ? JSON.parse(row.marks_json) : row.marks_json
+      return !marks?.goalEvent
+    })
+  }
+
+  if (d.group.dissolved_at) return
+  merge('members', await query('SELECT * FROM kb_group_members WHERE group_id=?'))
+  const latest = await query('SELECT * FROM kb_group_messages WHERE group_id=? AND recalled_at IS NULL ORDER BY seq DESC LIMIT 2')
+  // 群列表的最新一条跳过席位状态记录（见 presenceEvent）：最近几条都是状态时，也要带上最新一条真正说的话。
+  const rowPresence = row => presenceEvent({ marks_json: typeof row.marks_json === 'string' ? JSON.parse(row.marks_json) : row.marks_json })
+  const shown = latest.length && latest.every(rowPresence)
+    ? await query(`SELECT * FROM kb_group_messages WHERE group_id=? AND recalled_at IS NULL AND ${notPresenceSql()} ORDER BY seq DESC LIMIT 1`)
+    : []
+  await messages([...latest, ...shown])
+  const open = await query("SELECT DISTINCT message_id FROM kb_group_task_states WHERE group_id=? AND state IN ('unread','read','working')")
+  await byIds(open.map(s => s.message_id))
+  const [history] = await query("SELECT EXISTS(SELECT 1 FROM kb_group_messages WHERE group_id=? AND kind='task') AS hasTasks")
+  d.hasTasks = Boolean(history.hasTasks)
+}
+
+export function createGroupStore(pool, dedicated) {
+  async function insert(c, key, row, onDuplicate = '') {
+    const [table, , cols] = defs[key]
+    const names = cols.split(' ')
+    await c.execute(
+      `INSERT INTO ${table} (${names.join(',')}) VALUES (${names.map(() => '?').join(',')})${onDuplicate}`,
+      names.map(k => k.endsWith('_json') ? JSON.stringify(row[k]) : row[k] ?? null))
+  }
+  async function sync(c, key, before, after) {
+    const [table, pk, cols] = defs[key]
+    const keys = pk.split(' ')
+    const identity = row => JSON.stringify(keys.map(k => row[k]))
+    const old = new Map(before.map(row => [identity(row), row]))
+    for (const row of after) {
+      // An invited task can be rebound from the placeholder agent to the agent that accepted it.
+      // Keep the update on the old primary key so MySQL does not leave the placeholder row behind.
+      const previousIdentity = key === 'states' && row._oldAgent !== undefined
+        ? JSON.stringify([row.message_id, row.user_id, row._oldAgent])
+        : key === 'seats' && row._oldAgent !== undefined
+          ? JSON.stringify([row.goal_id, row.user_id, row._oldAgent])
+          : identity(row)
+      const prev = old.get(previousIdentity)
+      if (!prev) {
+        const upsert = key === 'notices' ? ` ON DUPLICATE KEY UPDATE
+          subject_id=VALUES(subject_id), created_at=VALUES(created_at), announced_at=VALUES(announced_at),
+          held_by=VALUES(held_by), held_at=VALUES(held_at), read_at=VALUES(read_at)` : ''
+        await insert(c, key, row, upsert)
+        continue
+      }
+      const changes = cols.split(' ').filter(k => JSON.stringify(prev[k]) !== JSON.stringify(row[k]))
+      if (!changes.length) continue
+      // The group lock orders notice claims with reads and recalls; check the observed hold as well.
+      const claim = key === 'notices' && row.held_by && (changes.includes('held_by') || changes.includes('held_at'))
+      const where = keys.map(k => k + '=?').join(' AND ') + (claim ? ' AND held_by <=> ? AND read_at IS NULL' : '')
+      const values = changes.map(k => k.endsWith('_json') ? JSON.stringify(row[k]) : row[k])
+      const [updated] = await c.execute(`UPDATE ${table} SET ${changes.map(k => k + '=?').join(',')} WHERE ${where}`,
+        [...values, ...keys.map(k => prev[k]), ...(claim ? [prev.held_by] : [])])
+      if (claim && !updated.affectedRows) throw conflict('groups.conflict.noticeClaimed')
+    }
+  }
+  return {
+    async transaction(id, initial, fn, connection) {
+      const c = connection || (dedicated ? await dedicated() : await pool.getConnection())
+      try {
+        if (!connection) await c.beginTransaction()
+        let created = false
+        if (initial) {
+          // A unique-key collision locks the existing group even if another instance just created it.
+          await insert(c, 'group', initial, ' ON DUPLICATE KEY UPDATE id=kb_groups.id')
+          if (initial.project_id || initial.origin_request_id) {
+            const [rows] = initial.project_id
+              ? await c.execute('SELECT id FROM kb_groups WHERE project_id=? FOR UPDATE', [initial.project_id])
+              : await c.execute('SELECT id FROM kb_groups WHERE created_by=? AND origin_request_id=? FOR UPDATE',
+                [initial.created_by, initial.origin_request_id])
+            id = rows[0].id
+          }
+          created = id === initial.id
+        }
+        const [[group]] = await c.query('SELECT * FROM kb_groups WHERE id=? FOR UPDATE', [id])
+        if (!group) throw missing()
+        const d = empty(group)
+        const previous = empty(structuredClone(group))
+        await loadTransaction(c, d, previous)
+        Object.defineProperty(d, 'connection', { value: c })
+        Object.defineProperty(d, 'savedTaskStates', { value: async mid =>
+          (await c.execute('SELECT * FROM kb_group_task_states WHERE group_id=? AND message_id=?', [id, mid]))[0] })
+        const afterWrite = []
+        Object.defineProperty(d, 'afterWrite', { value: fn => afterWrite.push(fn) })
+        const result = await fn(d, created)
+        await sync(c, 'group', [previous.group], [d.group])
+        for (const key of ['members', 'messages', 'states', 'notices', 'goals', 'seats']) await sync(c, key, previous[key], d[key])
+        for (const record of afterWrite) await record()
+        if (!connection) await c.commit()
+        return result
+      } catch (e) {
+        if (!connection) await c.rollback()
+        if (e.code === 'ER_DUP_ENTRY') throw conflict('groups.conflict.requestId')
+        throw e
+      } finally {
+        if (!connection) {
+          if (dedicated) await c.end()
+          else c.release()
+        }
+      }
+    },
+    async goalRevision(id) {
+      const [[row]] = await pool.execute('SELECT rev FROM kb_groups WHERE id=? AND dissolved_at IS NULL', [id])
+      return Number(row?.rev ?? -1)
+    },
+    async runningGoals() {
+      const [rows] = await pool.query("SELECT group_id FROM kb_group_goals JOIN kb_groups ON kb_groups.id=group_id WHERE dissolved_at IS NULL AND state='running'")
+      return rows.map(r => r.group_id)
+    },
+    // A non-locking read. A duty action uses the connection it already holds.
+    async goalSnapshot(id, goalId, connection = pool) {
+      const [[goal]] = await connection.query(`SELECT g.* FROM kb_group_goals g JOIN kb_groups b ON b.id=g.group_id
+        WHERE g.id=? AND g.group_id=? AND (b.dissolved_at IS NULL OR g.state<>'running')`, [goalId, id])
+      if (!goal) return null
+      const [seats] = await connection.query('SELECT * FROM kb_group_goal_seats WHERE goal_id=?', [goalId])
+      return { goal, seats }
+    },
+    async goalRefs(uid) {
+      const [rows] = await pool.query(`SELECT DISTINCT g.group_id FROM kb_group_goals g JOIN kb_groups b ON b.id=g.group_id AND b.dissolved_at IS NULL
+        LEFT JOIN kb_group_goal_seats s ON s.goal_id=g.id AND s.user_id=? AND s.state<>'left'
+        WHERE g.state='running' AND (g.lead_user_id=? OR s.user_id IS NOT NULL)`, [uid, uid])
+      return rows.map(r => r.group_id)
+    },
+    async visible(uid, projects, ids) {
+      if (ids && !ids.length) return []
+      const [rows] = await pool.query(`SELECT g.id FROM kb_groups g WHERE g.dissolved_at IS NULL AND
+        ((kind='topic' AND EXISTS (SELECT 1 FROM kb_group_members m WHERE m.group_id=g.id AND m.user_id=? AND m.left_at IS NULL))
+          ${projects.length ? 'OR project_id IN (?)' : ''})
+        AND ${IN_PROJECT_GROUP}
+        ${ids ? 'AND g.id IN (?)' : ''}`,
+        [uid, ...(projects.length ? [projects] : []), uid, uid, ...(ids ? [ids] : [])])
+      return rows.map(r => r.id)
+    },
+    async jobRefs(uid, { prefix, open, limit, projects }) {
+      const args = [uid]
+      const conditions = ['g.dissolved_at IS NULL', 'm.from_id=?', "m.kind='task'", 'm.recalled_at IS NULL']
+      if (prefix) {
+        conditions.push('m.id LIKE ?')
+        args.push(prefix + '%')
+      }
+      if (open) {
+        conditions.push(`EXISTS (SELECT 1 FROM kb_group_task_states s WHERE s.message_id=m.id
+          AND s.state IN ('unread','read','working'))`)
+      }
+      if (projects) {
+        // Apply membership before LIMIT so a departed group cannot displace a visible result.
+        conditions.push(`(EXISTS (SELECT 1 FROM kb_group_members p WHERE p.group_id=m.group_id AND p.user_id=?
+          AND p.role<>'project' AND p.left_at IS NULL)
+          ${projects.length ? `OR (g.project_id IN (?) AND ${IN_PROJECT_GROUP})` : ''})`)
+        args.push(uid, ...(projects.length ? [projects, uid, uid] : []))
+      }
+      const [rows] = await pool.query(`SELECT m.id,m.group_id FROM kb_group_messages m JOIN kb_groups g ON g.id=m.group_id
+        WHERE ${conditions.join(' AND ')} ORDER BY m.created_at DESC,m.group_id,m.seq DESC LIMIT ?`, [...args, limit])
+      return rows
+    },
+    async projectVersions(projects) {
+      if (!projects.length) return []
+      const [rows] = await pool.query('SELECT id, project_id, roster_hash, meta_json FROM kb_groups WHERE dissolved_at IS NULL AND project_id IN (?)', [projects])
+      return rows
+    },
+    async summaries(uid, projects, all) {
+      // The sidebar needs counts for the whole group, without fetching or locking its message history.
+      const args = [uid, uid, uid, uid, uid]
+      const visible = ["(g.kind='topic' AND m.user_id IS NOT NULL AND m.left_at IS NULL)"]
+      if (projects.length) {
+        visible.push(`(g.project_id IN (?) AND ${IN_PROJECT_GROUP})`)
+        args.push(projects, uid, uid)
+      }
+      const [rows] = await pool.query(`SELECT g.*, m.role, m.muted, last.created_at AS lastAt, LEFT(last.body,100) AS lastSnippet, last.marks_json AS lastMarks,
+        (SELECT COUNT(*) FROM kb_group_members x WHERE x.group_id=g.id AND x.role<>'project' AND x.left_at IS NULL) AS members,
+        (SELECT COUNT(*) FROM kb_group_messages x WHERE x.group_id=g.id AND x.seq>COALESCE(m.last_read_seq,0) AND x.recalled_at IS NULL AND x.from_id<>? AND x.from_id<>'${SYSTEM.id}' AND ${notPresenceSql('x.')}) AS unread,
+        (SELECT COUNT(*) FROM kb_group_notices x WHERE x.group_id=g.id AND x.user_id=? AND x.kind='mention' AND x.read_at IS NULL) AS mentions,
+        (SELECT COUNT(*) FROM kb_group_messages x WHERE x.group_id=g.id AND x.from_id=? AND ${callUnseenSql('x.')}) AS calls,
+        (SELECT COUNT(*) FROM kb_group_task_states x WHERE x.group_id=g.id AND x.user_id=? AND x.state IN ('unread','read','working')) AS openForMe,
+        (SELECT COUNT(*) FROM kb_group_task_states x WHERE x.group_id=g.id AND x.state IN ('unread','read','working')) AS openTotal
+        FROM kb_groups g LEFT JOIN kb_group_members m ON m.group_id=g.id AND m.user_id=?
+        LEFT JOIN kb_group_messages last ON last.id=(SELECT x.id FROM kb_group_messages x WHERE x.group_id=g.id AND x.recalled_at IS NULL AND ${notPresenceSql('x.')} ORDER BY x.seq DESC LIMIT 1)
+        WHERE g.dissolved_at IS NULL AND (${visible.join(' OR ')}) ${all ? '' : 'AND g.settled_at IS NULL AND g.archived_at IS NULL'}
+        ORDER BY COALESCE(last.created_at,g.created_at) DESC,g.id`, args)
+      // The last line when it is kept as an event goes along, for the list to say it in the reader's words.
+      // So does a card, for the list to draw its words in the reader's language.
+      const marksIn = marks => {
+        try { return (typeof marks === 'string' ? JSON.parse(marks) : marks) ?? {} } catch { return {} }
+      }
+      return rows.map(({ lastMarks, ...row }) => {
+        const marks = marksIn(lastMarks)
+        return { ...row, lastSnippet: markdownToPlain(row.lastSnippet ?? '', 100), lastEvent: marks.event ?? null, lastCard: marks.card ?? null }
+      })
+    },
+    async inboxGroups(uid, { unread, claim, outcomes }) {
+      const kinds = outcomes ? ['outcome'] : ['mention', 'task']
+      const args = [uid, kinds, uid, uid]
+      let sql = `SELECT DISTINCT group_id FROM kb_group_notices JOIN kb_groups g ON g.id=group_id WHERE g.dissolved_at IS NULL AND user_id=? AND kb_group_notices.kind IN (?) AND read_at IS NULL
+        AND (g.project_id IS NULL OR ${IN_PROJECT_GROUP})`
+      if (!unread && !claim && !outcomes) {
+        sql += ` UNION SELECT group_id FROM kb_group_task_states JOIN kb_groups g ON g.id=group_id WHERE g.dissolved_at IS NULL AND user_id=? AND state IN ('unread','read','working')
+          AND (g.project_id IS NULL OR ${IN_PROJECT_GROUP})`
+        args.push(uid, uid, uid)
+      }
+      const [rows] = await pool.query(sql, args)
+      return rows.map(r => r.group_id)
+    },
+    async stamp(uid, projects) {
+      const [rows] = await pool.query(`SELECT g.id,g.rev,g.settled_at,COALESCE(m.last_read_seq,0) AS seq,COALESCE(m.muted,0) AS muted
+        FROM kb_groups g LEFT JOIN kb_group_members m ON m.group_id=g.id AND m.user_id=?
+        WHERE g.dissolved_at IS NULL AND g.archived_at IS NULL AND ((g.kind='topic' AND m.left_at IS NULL AND m.user_id IS NOT NULL)
+          ${projects.length ? `OR (g.project_id IN (?) AND ${IN_PROJECT_GROUP})` : ''})`, [uid, ...(projects.length ? [projects, uid, uid] : [])])
+      const [[notices]] = await pool.execute(`SELECT COUNT(*) AS total,MAX(n.created_at) AS latest FROM kb_group_notices n JOIN kb_groups g ON g.id=n.group_id
+        WHERE g.dissolved_at IS NULL AND user_id=? AND read_at IS NULL
+          AND (g.project_id IS NULL OR ${IN_PROJECT_GROUP})`, [uid, uid, uid])
+      const versions = rows.map(r => r.settled_at ? [r.id] : [r.id, Number(r.rev), Number(r.seq), Number(r.muted)])
+      return groupStamp(versions, notices.total, notices.latest)
+    },
+    async origin(uid, request) {
+      const [[row]] = await pool.execute('SELECT id FROM kb_groups WHERE created_by=? AND origin_request_id=?', [uid, request])
+      return row?.id
+    },
+    async locate(mid) {
+      const [[row]] = await pool.execute('SELECT group_id FROM kb_group_messages WHERE id=?', [mid])
+      return row?.group_id
+    },
+    async saidBeforeDissolved(from, request) {
+      const [[row]] = await pool.execute(`SELECT m.id,m.group_id,m.mentions_json FROM kb_group_messages m JOIN kb_groups g ON g.id=m.group_id
+        WHERE m.from_id=? AND m.request_id=? AND g.dissolved_at IS NOT NULL`, [from, request])
+      if (!row) return null
+      const mentions = typeof row.mentions_json === 'string' ? JSON.parse(row.mentions_json) : row.mentions_json
+      return { id: row.id, groupId: row.group_id, mentions: mentions ?? [] }
+    },
+    async remember(uid, id) {
+      await pool.execute(`INSERT INTO kb_group_uploads(file_id,user_id) VALUES (?,?)
+        ON DUPLICATE KEY UPDATE file_id=kb_group_uploads.file_id`, [id, uid])
+      if (!await this.owns(uid, id)) throw conflict('groups.conflict.fileOwner')
+    },
+    async owns(uid, id) {
+      const [[row]] = await pool.execute('SELECT 1 FROM kb_group_uploads WHERE file_id=? AND user_id=?', [id, uid])
+      return Boolean(row)
+    },
+    async faces(ids) {
+      const out = new Map()
+      if (!ids.length) return out
+      const [rows] = await pool.query(`SELECT group_id,user_id,user_name FROM kb_group_members
+        JOIN kb_groups g ON g.id=group_id WHERE g.dissolved_at IS NULL AND group_id IN (?) AND left_at IS NULL AND role<>'project' ORDER BY joined_at,user_id`, [ids])
+      for (const r of rows) {
+        if (!out.has(r.group_id)) out.set(r.group_id, [])
+        out.get(r.group_id).push({ id:r.user_id, name:r.user_name })
+      }
+      return out
+    },
+    async setPicture(id, picture) {
+      if (!picture) return void await pool.execute('DELETE FROM kb_group_avatars WHERE group_id=?', [id])
+      await pool.query(`INSERT INTO kb_group_avatars (group_id,mime,image,updated_at) VALUES (?,?,?,?)
+        ON DUPLICATE KEY UPDATE mime=VALUES(mime), image=VALUES(image), updated_at=VALUES(updated_at)`,
+        [id, picture.mime, picture.image, new Date()])
+    },
+    async picture(id) {
+      const [[row]] = await pool.query('SELECT mime,image FROM kb_group_avatars WHERE group_id=?', [id])
+      return row && { mime: row.mime, image: row.image }
+    },
+  }
+}
+
+const publicFiles = items => items.map(({ sharedWith, ...file }) => file)
+
+// Who a message was meant for: the people it reminded and the people it gave work to, never its sender.
+function audience(d, m) {
+  const names = new Map(m.mentions_json.map(p => [p.id, p.name]))
+  for (const s of d.states) {
+    if (s.message_id === m.id && s.state !== 'cancelled') names.set(s.user_id, s.user_name)
+  }
+  // A seat speaks under its person's name. When it names that person, it is asking them something, and the person
+  // may press 已阅 on it like on anyone else's: the panel keeps the question above the input box until then.
+  if (!marksOf(m).call) names.delete(m.from_id)
+  return names
+}
+
+// A person pressing 已阅 and their agent having read the message are different facts; keep both, show the stronger.
+function receiptView(d, m, me) {
+  const names = audience(d, m)
+  if (!names.size) return
+  const acks = marksOf(m).acks ?? []
+  const people = [...names].map(([id, name]) => {
+    const hit = acks.find(x => x.id === id && x.by === 'human') || acks.find(x => x.id === id)
+    return { id, name, by: hit?.by ?? null, ...(hit ? { at: hit.at } : {}) }
+  })
+  const mine = people.find(p => p.id === me.id)
+  return {
+    total: people.length, acked: people.filter(p => p.by === 'human').length,
+    ...(mine ? { mine: mine.by } : {}), canAck: Boolean(mine) && mine.by !== 'human', people,
+  }
+}
+
+export function reactionView(list = [], me) {
+  const out = []
+  for (const r of list) {
+    let row = out.find(x => x.emoji === r.emoji)
+    if (!row) out.push(row = { emoji: r.emoji, count: 0, mine: false, people: [] })
+    row.count++
+    if (r.id === me.id && r.by === 'human') row.mine = true
+    row.people.push({ id: r.id, name: r.name, by: r.by, ...(r.agent ? { agent: r.agent } : {}) })
+  }
+  return out
+}
+
+/**
+ * 已阅 by the person themself: recorded, their reminder for it cleared, work given to them no longer unread.
+ * The caller has loaded this person's notices. False when nothing changed.
+ */
+function seenByPerson(d, a, m, me) {
+  let changed = noteSeen(d, m, me, 'human')
+  if (callSeen(m, me, true)) changed = true
+  for (const n of d.notices) {
+    if (n.user_id === me.id && n.message_id === m.id && !n.read_at) {
+      n.read_at = now()
+      changed = true
+    }
+  }
+  const s = d.states.find(s => s.user_id === me.id && s.message_id === m.id && s.state === 'unread')
+  if (s && a.canPost && !goalAgentTask(d, m, s)) {
+    Object.assign(s, { state: 'read', updated_at: now() })
+    changed = true
+  }
+  return changed
+}
+
+// A goal assignment has its own seat. Human acknowledgement clears the reminder, but only that seat's
+// goal-wait may move the assignment from unread to read.
+function goalAgentTask(d, m, state) {
+  if (!m || m.kind !== 'task' || !state.agent || !d.goals?.length) return false
+  return d.goals.some(goal => goal.state === 'running' && taskOfGoal(d, goal, m))
+}
+
+// A task belongs to a goal when it was handed out after the goal started, by its lead or by one of its seats.
+function taskOfGoal(d, goal, m) {
+  const start = d.messages.find(item => item.request_id === `goal-start:${goal.id}`)
+  if (!(start ? Number(m.seq) > Number(start.seq) : +new Date(m.created_at) > +new Date(goal.created_at))) return false
+  return m.from_id === goal.lead_user_id || (d.seats ?? []).some(seat =>
+    seat.goal_id === goal.id && seat.user_id === m.from_id && seat.state !== 'left' && seat.state !== 'invited')
+}
+
+/**
+ * The goal seat that owns this assignment, if one still does: a named Agent's job in a goal that is still on,
+ * which that Agent has taken or is sitting in the goal waiting for. Nobody owns a job held for a seat that never
+ * came (agent 'pending'), and once the goal has ended or run past its deadline no seat owns anything, so any of
+ * the person's own AIs may then report it for them.
+ */
+function owningSeat(d, m, s) {
+  if (!m || m.kind !== 'task' || !s.agent || s.agent === 'pending' || !active(s.state)) return null
+  for (const goal of d.goals ?? []) {
+    if (goal.state !== 'running' || +new Date(goal.expires_at) <= Date.now() || !taskOfGoal(d, goal, m)) continue
+    const seated = (d.seats ?? []).some(seat => seat.goal_id === goal.id && seat.user_id === s.user_id &&
+      seat.agent === s.agent && seat.state !== 'left' && seat.state !== 'invited')
+    if (s.claimed_at || seated) return { goal, agent: s.agent }
+  }
+  return null
+}
+
+/** Records that this person, or their agent, has seen a message meant for them. False when there was nothing to add. */
+function noteSeen(d, m, me, by, agent) {
+  if (m.recalled_at || !audience(d, m).has(me.id)) return false
+  const acks = marksOf(m).acks ?? []
+  if (acks.some(x => x.id === me.id && x.by === by)) return false
+  m.marks_json = { ...marksOf(m), acks: [...acks, {
+    id: me.id, name: me.name, by, at: now().toISOString(), ...(agent ? { agent } : {}),
+  }] }
+  return true
+}
+
+function messageView(d, m, me, includeSeatJoined = false) {
+  const people = d.states.filter(s => s.message_id === m.id).map(s => {
+    const goal = includeSeatJoined && d.goals.find(item => item.state === 'running' && +new Date(item.expires_at) > Date.now())
+    const joined = goal && d.seats.some(seat => seat.goal_id === goal.id && seat.state !== 'left' && seat.user_id === s.user_id && (seat.agent || '') === (s.agent || ''))
+    return ({
+    id: s.user_id, name: s.user_name, state: s.state, note: s.note,
+    ...(s.agent ? {agent:s.agent} : {}),
+    attachments: publicFiles(s.attachments_json), at: s.updated_at,
+      ...(includeSeatJoined && s.agent && !joined ? { seatJoined: false } : {}),
+  })})
+  const count = status => people.filter(s => s.state === status).length
+  const mine = people.find(s => s.id === me.id)?.state
+  // What Potluck said, kept as an event, is put into words for this reader; a record from before shows its body as it was.
+  const marks = marksOf(m), locale = readerLocale(me)
+  const view = {
+    id: m.id, seq: Number(m.seq), groupId: m.group_id, kind: m.kind, from: m.from_id === SYSTEM.id ? systemName(locale) : m.from_name, fromId: m.from_id,
+    ...(m.from_agent ? {fromAgent:m.from_agent} : {}), mine: m.from_id === me.id, body: m.recalled_at ? '' : shownBody(locale, m),
+    ...(m.reply_to_id ? {replyToId:m.reply_to_id} : {}), mentions: m.mentions_json,
+    attachments: m.recalled_at ? [] : publicFiles(m.attachments_json), sentAt: m.created_at, recalled: Boolean(m.recalled_at),
+  }
+  if (marks.duty) view.marks = { duty: marks.duty }
+  // Which of Potluck's own sentences the body is (its dictionary key: groups.event.reportDeclined …): a reader that
+  // needs to know what was said, not only to show it, reads this rather than the words.
+  if (isEvent(marks.event)) view.event = marks.event.type
+  if (marks.app) view.fromApp = { id: marks.app.id, name: marks.app.name, avatar: marks.app.avatar ?? null }
+  if (marks.bot) view.fromBot = { id: marks.bot.id, name: marks.bot.name }
+  if (marks.card) view.card = marks.card
+  if (marks.all) view.mentionsAll = true
+  // The seat asks its person: decided when it was sent. callSeen: shown to that person; callDone: 已阅 or answered by them.
+  if (marks.call && !m.recalled_at) Object.assign(view, { seatCall: true, callSeen: Boolean(marks.callSeen), callDone: Boolean(marks.callDone) })
+  if (marks.pat) view.pat = marks.pat
+  if (marks.urgent) view.urgent = true
+  if (marks.goalEvent) view.goalEvent = marks.goalEvent
+  if (marks.goalWhat) view.goalWhat = marks.goalWhat
+  if (marks.goalSeat) view.goalSeat = marks.goalSeat
+  if (marks.offlineReason) view.offlineReason = marks.offlineReason
+  if (marks.decision) view.decision = marks.decision
+  // What Potluck itself said, and the conflict it said it about (事实冲突设计 7.8).
+  if (m.from_id === SYSTEM.id) view.system = true
+  if (marks.conflict) view.conflict = marks.conflict
+  if (!m.recalled_at) Object.assign(view, riskMark(m.body))
+  if (!m.recalled_at) {
+    view.reactions = reactionView(marks.reactions, me)
+    const receipt = receiptView(d, m, me)
+    if (receipt) view.receipt = receipt
+  }
+  if (m.kind === 'task' && !m.recalled_at) {
+    view.task = {
+      total: people.length, done: count('done'), declined: count('declined'), cancelled: count('cancelled'),
+      working: count('working'), open: people.filter(s => active(s.state)).length, ...(mine ? {mine} : {}), people,
+    }
+  }
+  return view
+}
+
+const bool = v => [true, '1', 'true'].includes(v)
+const prefOf = (d, id) => d.members.find(m => m.user_id === id)
+
+function msgOf(d, id) {
+  const m = d.messages.find(x => x.id === id && !x.recalled_at)
+  if (!m) throw missing()
+  return m
+}
+
+function settle(d) {
+  const goalRunning = d.goals.some(goal => goal.state === 'running' && +new Date(goal.expires_at) > Date.now())
+  if (goalRunning) { d.group.settled_at = null; return }
+  const hadTasks = d.hasTasks || d.messages.some(m => m.kind === 'task')
+  if (hadTasks && !d.states.some(s => active(s.state))) d.group.settled_at ??= now()
+  else d.group.settled_at = null
+}
+
+function join(d, p, role) {
+  const row = prefOf(d, p.id) || {}
+  if (!row.user_id) d.members.push(row)
+  Object.assign(row, {
+    group_id: d.group.id, user_id: p.id, user_name: p.name, role,
+    joined_at: now(), left_at: null, muted: 0, last_read_seq: 0,
+  })
+  return row
+}
+
+function notice(d, m, uid, kind, subject = null) {
+  if (uid === m.from_id) return
+  const existing = d.notices.find(n => n.user_id === uid && n.message_id === m.id && n.kind === kind)
+  const row = {
+    user_id: uid, message_id: m.id, message_seq: m.seq, group_id: d.group.id,
+    kind, subject_id: subject, created_at: now(), read_at: null, held_by: null, held_at: null, announced_at: null,
+  }
+  if (existing) Object.assign(existing, row)
+  else d.notices.push(row)
+}
+
+// shown: the seat questions the panel has actually put in front of the person (ids, loaded by the caller). Reading up to
+// seq does not cover the others: an older question that never came on screen stays unseen.
+function markRead(d, me, seq, canWork, shown = []) {
+  const pref = prefOf(d, me.id) || join(d, me, 'project')
+  let changed = seq > pref.last_read_seq
+  pref.last_read_seq = Math.max(seq, pref.last_read_seq)
+  for (const id of shown) {
+    if (callSeen(d.messages.find(m => m.id === id), me)) changed = true
+  }
+  for (const n of d.notices) {
+    if (n.user_id === me.id && n.message_seq <= seq && !n.read_at) {
+      n.read_at = now()
+      changed = true
+    }
+  }
+  for (const s of d.states) {
+    const message = d.messages.find(item => item.id === s.message_id)
+    if (canWork && s.user_id === me.id && s.message_seq <= seq && s.state === 'unread' && !goalAgentTask(d, message, s)) {
+      Object.assign(s, {state:'read', updated_at:now()})
+      changed = true
+    }
+  }
+  if (changed) d.group.rev++
+}
+
+export function createGroups({
+  store, identity, accessible = async () => [], projectMembers, projectRosters, cards = async () => new Map(),
+  fileMeta, openFile, share, readEntry, rosterTtlMs = 0, accessTtlMs = 0, goalsEnabled = false, allowed = async () => true,
+  notifyPersonal = null, speechRoundLimit = GOAL_SPEECH_ROUND_LIMIT, speechPerHourLimit = GOAL_SPEECH_PER_HOUR_LIMIT,
+  joinProject = null,
+  // Whose AI is on duty for them now, by user id (duty.mjs): said with the people of a group. One lookup for all of them.
+  onDuty = null, onDutyMessage = null,
+}) {
+  // allowed: who groups are open to while they are being tried out by a few people. For everyone else the
+  // feature reads as switched off: no list, no reminders, and handing a job to several people stays as it was.
+  const unavailable = () => appError('GROUP_UNAVAILABLE', 503, null, { key: 'groups.unavailable.forYou' })
+  function user(p) {
+    if (p?.kind !== 'user') throw forbidden()
+    return p
+  }
+  async function environment(me) {
+    user(me)
+    if (!await allowed(me)) throw unavailable()
+    return new Map((await accessible(me)).map(r => [r.project.id, r]))
+  }
+
+  // Only polling may reuse access. Every operation on a group checks current permissions.
+  const accessCache = new Map()
+  const rosterCache = new Map()
+  const hashes = new WeakMap()
+  function cached(cache, key) {
+    const entry = cache.get(key)
+    if (entry?.until > Date.now()) return entry.value
+    cache.delete(key)
+  }
+  function remember(cache, key, value, ttl) {
+    if (!ttl) return
+    const time = Date.now()
+    // Entries in each cache have the same TTL and are inserted in expiry order.
+    for (const [k, entry] of cache) {
+      if (entry.until > time) break
+      cache.delete(k)
+    }
+    const entry = {value, until:time + ttl}
+    cache.set(key, entry)
+    value.catch(() => { if (cache.get(key) === entry) cache.delete(key) })
+  }
+  function rosterHash(project, members) {
+    const prev = hashes.get(members)
+    if (rosterTtlMs && prev?.name === project.name) return prev.hash
+    const roles = members.map(p => [p.id, p.name, p.role]).sort((a, b) => a[0].localeCompare(b[0]))
+    const hash = digest([project.name, roles])
+    if (rosterTtlMs) hashes.set(members, { name: project.name, hash })
+    return hash
+  }
+  async function loadRosters(env, projects) {
+    env.rosters ??= new Map()
+    const missing = []
+    for (const project of projects) {
+      if (env.rosters.has(project.id)) continue
+      const members = cached(rosterCache, project.id)
+      if (members) env.rosters.set(project.id, members)
+      else missing.push(project)
+    }
+    if (!missing.length) return
+    // Concurrent panels waiting on the same roster share the in-flight batch.
+    const batch = projectRosters ? projectRosters(missing)
+      : Promise.all(missing.map(async p => [p.id, await projectMembers(p)])).then(rows => new Map(rows))
+    for (const p of missing) {
+      const members = Promise.resolve(batch).then(lists => lists.get(p.id))
+      env.rosters.set(p.id, members)
+      remember(rosterCache, p.id, members, rosterTtlMs)
+    }
+    await Promise.all(missing.map(p => env.rosters.get(p.id)))
+  }
+  async function roster(env, project) {
+    await loadRosters(env, [project])
+    return env.rosters.get(project.id)
+  }
+  // The roster as it is this moment, past the cache: for the one write whose list of people is kept for good.
+  async function freshRoster(project) {
+    const members = projectRosters ? (await projectRosters([project])).get(project.id) : await projectMembers(project)
+    if (!Array.isArray(members)) throw appError('GROUP_INVALID', 503, null, { key: 'groups.roster.unavailable' })
+    return members
+  }
+  async function reconcileRoster(d, project, members) {
+    const token = rosterHash(project, members)
+    if (token === d.group.roster_hash) return
+    // Membership changes are infrequent. Serialize historical grants with admission.
+    await d.load({ attachments: true, allNotices: true })
+    const eligible = new Map(members.map(p => [p.id, p.role]))
+    for (const n of d.notices) {
+      if (!eligible.has(n.user_id) || n.kind === 'task' && eligible.get(n.user_id) === 'viewer') {
+        n.read_at ??= now()
+      }
+    }
+    const entries = entryBindings(d).filter(row => row.items.some(f => f.uri))
+    if (entries.length) {
+      for (const person of members) await shareHistory(entries, person)
+    }
+    d.group.roster_hash = token
+    d.group.rev++
+  }
+  async function syncProjectGroups(env) {
+    const projects = await store.projectVersions([...env.keys()])
+    await loadRosters(env, projects.map(row => env.get(row.project_id).project))
+    for (const row of projects) {
+      const project = env.get(row.project_id).project
+      if (row.roster_hash === rosterHash(project, withoutRemoved(row, await roster(env, project)))) continue
+      await store.transaction(row.id, null, async d => {
+        const members = withoutRemoved(d.group, await roster(env, project))
+        // A newer request may already have reconciled this group while we waited for its lock.
+        if (!d.group.dissolved_at && d.group.roster_hash !== rosterHash(project, members)) {
+          await reconcileRoster(d, project, members)
+          await d.load({ goal: true })
+          const current = new Set(members.map(member => member.id))
+          const departed = d.seats.filter(seat => seat.state !== 'left' && !current.has(seat.user_id)).map(seat => seat.user_id)
+          await closeRemovedGoalSeats(d, [...new Set(departed)])
+        }
+      })
+    }
+  }
+  function canDissolve(g, role, uid) {
+    return !g.archived_at && role === 'owner' &&
+      (g.kind === 'topic' || g.created_by !== SYSTEM.id && g.created_by === uid)
+  }
+  async function access(d, me, env, withMembers = true) {
+    const g = d.group
+    if (g.dissolved_at) {
+      if (g.dissolved_by === me.id || metaOf(g).dissolved?.members?.some(p => p.id === me.id)) throw appError('GROUP_DISSOLVED', 404)
+      throw missing()
+    }
+    const project = env.get(g.project_id)
+    // A project's group is for those who reach the project now. Whoever read it once has a row of their own on it (what
+    // they last read, whether they muted it); that row is not a way in once they have left the project.
+    if (g.project_id && !project) throw missing()
+    const allMembers = project ? await roster(env, project.project) : d.members.filter(m => !m.left_at).map(m => ({
+      id: m.user_id,
+      name: m.user_name,
+      role: m.role
+    }))
+    const members = project ? withoutRemoved(g, allMembers) : allMembers
+    const person = members.find(member => member.id === me.id)
+    const role = project ? project.role : person?.role
+    if (!role || project && !person) throw missing()
+    if (!withMembers) return { role, canPost: role !== 'viewer' && !g.archived_at }
+    if (project) await reconcileRoster(d, project.project, members)
+    return { role, project: project?.project, members, ...(project ? { roster: allMembers } : {}), canPost: role !== 'viewer' && !g.archived_at }
+  }
+  // Use the membership that authorized the write. In MySQL the message and its duty items commit together.
+  async function captureMessages(d, a, after, connection, sent) {
+    if (!onDutyMessage || d.group.last_seq <= after || isDutyGroup(d.group, d.group.created_by)) return
+    for (const m of d.messages.filter(m => m.seq > after)) {
+      if (m.from_id === SYSTEM.id || marksOf(m).goalEvent || /^(app|bot):/.test(m.from_id)) continue
+      const assignments = d.states.filter(s => s.message_id === m.id)
+      // Seat checks need goal history only when a duty would otherwise take an agent-specific task.
+      const seatOwners = assignments.filter(s => s.agent)
+      const parent = m.reply_to_id && d.messages.find(p => p.id === m.reply_to_id)
+      const event = { source: 'group', id: m.id, body: m.body, from: m.from_id, name: m.from_name, agent: m.from_agent,
+        // What a duty itself said (a reply, one of its fixed answers) is nobody's duty item.
+        duty: Boolean(marksOf(m).duty),
+        groupId: d.group.id, groupName: d.group.name, seq: m.seq, members: (a.members || []).map(p => p.id),
+        mentions: m.dutyMentions || m.mentions_json.map(p => p.id), tasks: assignments.map(s => s.user_id),
+        seatOwns: async id => {
+          if (!seatOwners.some(s => s.user_id === id)) return false
+          await d.load?.({ goal: true })
+          return assignments.filter(s => s.user_id === id).every(s => goalAgentTask(d, m, s))
+        },
+        parent: m.reply_to_id, parentOwner: parent?.from_id, urgent: marksOf(m).urgent, at: m.created_at,
+        thread: async () => {
+          let root = m
+          while (root.reply_to_id) {
+            await d.load?.({ ids: [root.reply_to_id] })
+            const prior = d.messages.find(p => p.id === root.reply_to_id)
+            if (!prior || prior.seq >= root.seq) break
+            root = prior
+          }
+          return root.id
+        },
+      }
+      const record = async () => {
+        const updated = await onDutyMessage(event, d.connection || connection)
+        if (updated === true && assignments.length && sent?.id === m.id) {
+          // The capped receipt changed the assignment in another group draft, on the same connection in MySQL.
+          const states = await d.savedTaskStates(m.id)
+          sent.task = messageView({ ...d, states }, m, { id: m.from_id }, seatOwners.length > 0).task
+        }
+      }
+      if (d.afterCommit) d.afterCommit(record, assignments.length ? m.id : null)
+      // A capped duty can mark the new assignment immediately. Its rows must be visible on this connection first.
+      else if (assignments.length && d.afterWrite) d.afterWrite(record)
+      else await record()
+    }
+  }
+  async function withGroup(me, id, fn, env, withMembers = true, connection) {
+    if (me?.kind !== 'user') throw missing()
+    env ??= await environment(me)
+    return store.transaction(id, null, async d => {
+      const a = await access(d, me, env, withMembers)
+      const after = d.group.last_seq
+      const result = await fn(d, a)
+      if (onDutyMessage) await captureMessages(d, a, after, connection, result?.message)
+      return result
+    }, connection)
+  }
+  async function each(me, fn, { withMembers = true, candidates, env } = {}) {
+    env ??= await environment(me)
+    const out = []
+    const visible = await store.visible(me.id, [...env.keys()], candidates)
+    for (const id of visible) {
+      try {
+        out.push(await withGroup(me, id, fn, env, withMembers))
+      } catch (e) {
+        if (!['GROUP_NOT_FOUND','GROUP_DISSOLVED'].includes(e.code)) throw e
+      }
+    }
+    return out
+  }
+
+  // `locale`: the reader's language, for what Potluck itself made or said (its name, the lines it pinned).
+  function groupView(g, role, project, uid, activity, locale = DEFAULT_LOCALE) {
+    return {
+      id: g.id,
+      name: g.name,
+      kind: g.kind,
+      ...(project ? { project: { id: project.id, name: project.name } } : {}),
+      // A project group that holds only the people let into it, not everyone the project reaches (pickedOf).
+      ...(project && pickedOf(g) ? { pickedOnly: true } : {}),
+      purpose: g.purpose,
+      createdBy: { id: g.created_by, name: g.created_by === SYSTEM.id ? systemName(locale) : g.created_name },
+      myRole: role,
+      canDissolve: canDissolve(g, role, uid),
+      canTransfer: g.kind === 'topic' && role === 'owner' && !g.archived_at,
+      canPost: role !== 'viewer' && !g.archived_at,
+      settled: Boolean(g.settled_at),
+      archived: Boolean(g.archived_at),
+      ...(metaOf(g).avatar ? { avatar: metaOf(g).avatar } : {}),
+      canPin: canPin(g, role),
+      pins: pinViews(g, locale),
+      // The group this person's own duty runs in: the panel keeps it out of the list of conversations.
+      ...(isDutyGroup(g, uid) ? { duty: true } : {}),
+      ...activity,
+    }
+  }
+  const firstFaces = people => people.slice(0, 4).map(({ id, name }) => ({ id, name }))
+  // The faces a group without a picture of its own is drawn from. Looked up outside the group's lock.
+  async function withFaces(list) {
+    const people = new Map(list.flatMap(g => g.faces ?? []).map(p => [p.id, p]))
+    if (!people.size) return
+    const profiles = await cards([...people.values()])
+    for (const g of list) g.faces = (g.faces ?? []).map(p => ({ ...p, avatar: profiles.get(p.id)?.avatar ?? '' }))
+  }
+  async function summary(d, a, me) {
+    await d.load({ noticesFor: me.id })
+    const unread = await d.countUnread(me.id, prefOf(d, me.id)?.last_read_seq ?? 0), locale = readerLocale(me)
+    return groupView(d.group, a.role, a.project, me.id, {
+      memberCount: a.members.length,
+      faces: firstFaces(a.members),
+      ...activity(d, me.id, unread, await d.countCalls(me.id), locale)
+    }, locale)
+  }
+  // An agent's light touches are meant to be rare: a handful a day in one group, counted on the group itself.
+  function spendAgentTouch(d, me) {
+    const day = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
+    const light = Object.fromEntries(Object.entries(metaOf(d.group).light ?? {}).filter(([, v]) => v.day === day))
+    const used = light[me.id]?.n ?? 0
+    if (used >= AGENT_LIGHT_PER_DAY) throw tooOften('groups.light.agentDaily')
+    light[me.id] = { day, n: used + 1 }
+    d.group.meta_json = { ...metaOf(d.group), light }
+  }
+  async function resolvePeople(values) {
+    const out = []
+    for (const id of ids(values, 50)) {
+      const p = await identity.getUser(id)
+      if (!p || p.disabled) throw err('groups.invalid.memberGone')
+      // Someone the feature is not open to would be reminded of a group they cannot open.
+      if (!await allowed({ kind: 'user', id: p.id, name: p.name })) throw err('groups.invalid.memberNotOpen', { name: p.name })
+      out.push({ id: p.id, name: p.name })
+    }
+    return out
+  }
+
+  function requiredMembers(a, values, limit, write = false) {
+    return ids(values, limit).map(id => {
+      const p = a.members.find(x => x.id === id)
+      if (!p || write && p.role === 'viewer') throw err('groups.invalid.notAssignable')
+      return { id: p.id, name: p.name }
+    })
+  }
+  async function requiredAssignees(d, a, me, values = [], kind = 'message') {
+    if (!Array.isArray(values)) return requiredMembers(a, values, 49, true)
+    if (!goalsEnabled) return requiredMembers(a, values, 49, true)
+    await d.load({goal: true})
+    const goal = d.goals.find(g => g.state === 'running' && +new Date(g.expires_at) > Date.now())
+    if (!goal) {
+      if (values.some(value => typeof value !== 'string')) throw appError('GOAL_FORBIDDEN', 403, null, { key: 'groups.goal.notRunning' })
+      return requiredMembers(a, values, 49, true)
+    }
+    const participant = goal.lead_user_id === me.id || d.seats.some(seat => seat.goal_id === goal.id && seat.user_id === me.id && seat.state === 'standby')
+    if (goal.lead_user_id !== me.id && values.some(value => typeof value !== 'string')) throw appError('GOAL_FORBIDDEN', 403, null, { key: 'groups.goal.leadOnlyAgent' })
+    if (kind === 'task' && participant && goal.lead_user_id !== me.id) throw appError('GOAL_FORBIDDEN', 403, null, { key: 'groups.goal.leadOnlyTask' })
+    if (goal.lead_user_id !== me.id) return requiredMembers(a, values, 49, true)
+    // Handing a job to one agent of a person wakes a seat that waits unattended. In phase one only the person whose
+    // goal it is may do that; it also keeps everyone goals are not open to from writing rows that carry an agent.
+    if (!goal || goal.lead_user_id !== me.id) throw appError('GOAL_FORBIDDEN', 403, null, { key: 'groups.goal.starterOnlyAgent' })
+    const people = new Map()
+    const seats = d.seats.filter(s => s.goal_id === goal.id && s.state === 'standby')
+    for (const value of values) {
+      const item = typeof value === 'string' ? {id: value} : value
+      fields(item, ['id', 'agent'])
+      const [person] = requiredMembers(a, [item.id], 1, true)
+      const personSeats = d.seats.filter(seat => seat.goal_id === goal.id && seat.user_id === person.id && seat.state !== 'left')
+      // 保留第一期的预先派活兼容性：首脑可以先把活排给尚未登记的成员，成员接受邀请或登记后再取走。
+      if (!personSeats.length) {
+        if (person.id !== me.id && !personSeats.some(seat => seat.state === 'invited')) throw err('groups.goal.notParticipant', { name: person.name })
+        person.agent = typeof value === 'string' ? '' : item.agent
+        people.set(JSON.stringify([person.id, person.agent]), person)
+        continue
+      }
+      if ('agent' in item) {
+        if (typeof item.agent !== 'string' || !item.agent.trim()) throw err('groups.goal.agentMissing')
+        if (!['claude', 'codex', 'antigravity', 'dsh', 'workbuddy'].includes(item.agent)) throw err('groups.goal.agentUnknown', { agent: item.agent })
+        if (!personSeats.some(seat => seat.agent === item.agent || seat.state === 'invited') && person.id !== me.id) throw err('groups.goal.noSeat', { name: person.name, agent: item.agent })
+        person.agent = item.agent
+      } else {
+        const latest = personSeats.sort((x, y) => +new Date(y.seen_at) - +new Date(x.seen_at) || Number(y.joined_seq || 0) - Number(x.joined_seq || 0))[0]
+        person.agent = latest.agent
+      }
+      people.set(JSON.stringify([person.id, person.agent]), person)
+    }
+    if (people.size > 49) throw err('groups.goal.tooManySeats', { count: 49 })
+    return [...people.values()]
+  }
+  const speechMarks = message => {
+    const marks = marksOf(message)
+    return typeof marks === 'string' ? (() => { try { return JSON.parse(marks) } catch { return {} } })() : marks
+  }
+  const runningGoalFor = (d, me, agent) => {
+    const goal = d.goals.find(item => item.state === 'running' && +new Date(item.expires_at) > Date.now())
+    if (!goal) return null
+    const seat = d.seats.find(item => item.goal_id === goal.id && item.user_id === me.id && item.agent === agent && item.state === 'standby')
+    return seat ? { goal, seat } : null
+  }
+  const goalStartSeq = (d, goal) => Number(d.messages.find(item => item.request_id === `goal-start:${goal.id}`)?.seq ?? 0)
+  const goalMessage = (d, goal, message, startSeq = goalStartSeq(d, goal)) => {
+    if (Number(message.seq) <= startSeq) return false
+    return message.from_id === goal.lead_user_id || d.seats.some(item => item.goal_id === goal.id && item.user_id === message.from_id && item.state === 'standby')
+  }
+  function seatRef(id, name, agent) {
+    return { id, name, agent }
+  }
+  function uniqueSeats(seats) {
+    return [...new Map(seats.filter(item => item?.id).map(item => [`${item.id}:${item.agent || '*'}`, item])).values()]
+  }
+  async function conversationTarget(d, goal, me, agent, input, mentioned) {
+    const accepted = d.seats.filter(item => item.goal_id === goal.id && item.state === 'standby' &&
+      (item.user_id !== me.id || item.agent !== agent))
+    const allAccepted = d.seats.filter(item => item.goal_id === goal.id && item.state === 'standby')
+    const parent = input.replyToId && d.messages.find(item => item.id === input.replyToId)
+    if (parent?.from_agent) {
+      const seat = allAccepted.find(item => item.user_id === parent.from_id && item.agent === parent.from_agent)
+      if (seat) {
+        const prior = speechMarks(parent).goalSpeech
+        return {
+          target: { id: parent.from_id, name: parent.from_name, agent: parent.from_agent },
+          thread: prior?.thread || `root:${parent.id}`,
+        }
+      }
+    }
+    const person = mentioned.find(item => accepted.some(seat => seat.user_id === item.id))
+    if (!person) return null
+    const seat = accepted.find(item => item.user_id === person.id)
+    return {
+      target: { id: person.id, name: person.name, agent: seat?.agent || '*' },
+      thread: `pair:${threadKey(me, agent, { id: person.id, agent: seat?.agent || '*' })}`,
+    }
+  }
+  const threadKey = (me, agent, target) => [`${me.id}:${agent}`, `${target.id}:${target.agent || '*'}`].sort().join('|')
+  const emptyGoalSpeech = goal => ({
+    goalId: goal.id,
+    epoch: 0,
+    threads: {},
+    blocked: [],
+    quotaNotices: {},
+  })
+  const guardMeta = (d, goal) => {
+    const meta = metaOf(d.group)
+    const stored = meta.goalSpeech
+    // Speech accounting belongs to one running goal. Old group-level ledgers must never
+    // affect a newly started goal in the same group.
+    const goalSpeech = stored?.goalId === goal.id ? {
+      goalId: goal.id,
+      epoch: Number(stored.epoch || 0),
+      threads: stored.threads || {},
+      blocked: stored.blocked || [],
+      quotaNotices: stored.quotaNotices || {},
+    } : emptyGoalSpeech(goal)
+    const quotaNotices = Object.fromEntries(Object.entries(goalSpeech.quotaNotices || {})
+      .filter(([, at]) => Date.now() - Number(at) < GOAL_SPEECH_WINDOW_MS))
+    return {
+      ...meta,
+      goalSpeech: {
+        ...goalSpeech,
+        threads: { ...(goalSpeech.threads || {}) },
+        blocked: [...(goalSpeech.blocked || [])],
+        quotaNotices,
+      }
+    }
+  }
+  const persistGoalSpeech = (d, meta) => {
+    d.group.meta_json = { ...metaOf(d.group), goalSpeech: meta.goalSpeech }
+  }
+  const clearGoalSpeechThreads = async (d, actor = {}) => {
+    await d.load({ goal: true })
+    const goal = d.goals.find(item => item.state === 'running' && +new Date(item.expires_at) > Date.now())
+    if (!goal) return
+    if (actor.message) await d.load({ request: { from: goal.lead_user_id, id: `goal-start:${goal.id}` } })
+    const participant = actor.userId === goal.lead_user_id || d.seats.some(seat => seat.goal_id === goal.id &&
+      seat.user_id === actor.userId && seat.state === 'standby')
+    const progress = actor.message ? goalMessage(d, goal, actor.message) : participant
+    if (!progress) return
+    const current = guardMeta(d, goal).goalSpeech
+    current.epoch = Number(current.epoch || 0) + 1
+    current.threads = {}
+    d.group.meta_json = { ...metaOf(d.group), goalSpeech: current }
+  }
+  function rememberThread(meta, thread, entry) {
+    const threads = { ...(meta.goalSpeech.threads || {}), [thread]: entry }
+    const keys = Object.keys(threads)
+    if (keys.length > 200) {
+      const keep = keys.sort((a, b) => Number(threads[b].count || 0) - Number(threads[a].count || 0)).slice(0, 200)
+      meta.goalSpeech.threads = Object.fromEntries(keep.map(key => [key, threads[key]]))
+      return
+    }
+    meta.goalSpeech.threads = threads
+  }
+  async function notifyGuard(meta, d, goal, people, body, request) {
+    let success = true
+    for (const person of [...new Map(people.map(item => [item.id, item])).values()]) {
+      const key = `${request}:${person.id}`
+      if (notifyPersonal) {
+        try {
+          await notifyPersonal(person, body, key)
+        } catch (error) {
+          console.error('[groups] goal speech notification failed', error)
+          success = false
+          continue
+        }
+      }
+    }
+    return success
+  }
+  async function loadSeatSpeech(d, goal, nowMs) {
+    // Loading the start marker makes the activity window exclude messages that
+    // predate this goal, even when timestamps share the same millisecond.
+    await d.load({ request: { from: goal.lead_user_id, id: `goal-start:${goal.id}` } })
+    // Whether a message belongs to this goal is decided by its order after the start marker, not by the
+    // clock. If the server clock steps back after the goal starts, later messages carry earlier timestamps
+    // than the goal itself, and a created_at >= goal start bound would silently drop them from the quota.
+    // Only without a start marker does the goal's own timestamp stand in as the boundary.
+    const windowStart = nowMs - GOAL_SPEECH_WINDOW_MS
+    const startSeq = goalStartSeq(d, goal)
+    const since = new Date(startSeq ? windowStart : Math.max(+new Date(goal.created_at), windowStart))
+    const recentRows = await d.load({ goalActivity: { since, countOnly: true } })
+    const bySeat = new Map()
+    for (const message of recentRows) {
+      if (!goalMessage(d, goal, message, startSeq)) continue
+      const key = `${message.from_id}:${message.from_agent}`
+      const stats = bySeat.get(key) || { count: 0, firstAt: Infinity }
+      stats.count++
+      stats.firstAt = Math.min(stats.firstAt, +new Date(message.created_at))
+      bySeat.set(key, stats)
+    }
+    return (userId, agent) => bySeat.get(`${userId}:${agent}`) || { count: 0 }
+  }
+  async function guardAgentSpeech(d, a, me, input, via, agent, kind, mentioned, preview = false) {
+    if (via === 'human' || !agent || !goalsEnabled) return null
+    await d.load({ goal: true })
+    const context = runningGoalFor(d, me, agent)
+    if (!context) return null
+    const { goal, seat } = context
+    const conversation = kind === 'message' ? await conversationTarget(d, goal, me, agent, input, mentioned) : null
+    if (kind !== 'task' && !conversation) return null
+    const nowMs = Date.now()
+    const speechForSeat = await loadSeatSpeech(d, goal, nowMs)
+    const recent = speechForSeat(me.id, agent)
+    const meta = guardMeta(d, goal)
+    const speech = kind === 'task'
+      ? { kind: 'task' }
+      : { kind: 'conversation', thread: conversation.thread }
+    if (recent.count >= speechPerHourLimit) {
+      // The time as it always read in Chinese (China's clock), in the words of the one refused.
+      const nextAt = new Date(recent.firstAt + GOAL_SPEECH_WINDOW_MS).toLocaleString(readerLocale(me), { timeZone: 'Asia/Shanghai' })
+      const request = `goal-speech-limit:${goal.id}:${me.id}:${agent}:${Math.floor(nowMs / GOAL_SPEECH_WINDOW_MS)}`
+      const blockedEntry = { goalId: goal.id, userId: me.id, agent, at: nowMs, kind: 'quota', request }
+      const seatKey = `${goal.id}:${me.id}:${agent}`
+      const lastNotice = Number(meta.goalSpeech.quotaNotices?.[seatKey] || 0)
+      let noticeSent = false
+      if (nowMs - lastNotice >= GOAL_SPEECH_WINDOW_MS) {
+        const sent = await notifyGuard(meta, d, goal, [{ id: me.id, name: me.name }],
+          systemEvent('groups.event.speechLimit', { title: goal.title, name: me.name, agent, count: recent.count }),
+          request)
+        noticeSent = sent
+        if (sent) meta.goalSpeech.quotaNotices = { ...(meta.goalSpeech.quotaNotices || {}), [seatKey]: nowMs }
+      }
+      const error = appError('GOAL_SPEECH_LIMIT', 429, { count: recent.count, at: nextAt })
+      error.goalGuardMeta = { goalId: goal.id, quota: { seatKey, at: nowMs, epoch: Number(meta.goalSpeech.epoch || 0), noticeSent, request, blockedEntry } }
+      throw error
+    }
+    if (speech.kind === 'conversation') {
+      const key = speech.thread
+      const previous = meta.goalSpeech.threads[key] || { count: 0, seats: [], noticed: false }
+      const participants = uniqueSeats([
+        ...previous.seats,
+        seatRef(me.id, me.name, agent),
+        seatRef(conversation.target.id, conversation.target.name, conversation.target.agent)
+      ])
+      if (Number(previous.count || 0) >= speechRoundLimit * 2) {
+        const request = `goal-speech-round:${goal.id}:${digest([key, meta.goalSpeech.epoch || 0])}`
+        const blockedEntry = { goalId: goal.id, userId: me.id, agent, at: nowMs, kind: 'round', thread: key, request }
+        let noticeSent = Boolean(previous.noticed)
+        if (!previous.noticed) {
+          noticeSent = await notifyGuard(meta, d, goal, participants,
+            systemEvent('groups.event.speechRounds', { title: goal.title, seats: list(participants.map(item => item.name), 'names') }),
+            request)
+        }
+        const error = appError('GOAL_SPEECH_ROUNDS', 429)
+        error.goalGuardMeta = {
+          goalId: goal.id,
+          round: { thread: key, epoch: Number(meta.goalSpeech.epoch || 0), noticeSent, request, blockedEntry }
+        }
+        throw error
+      }
+      const entry = {
+        count: Number(previous.count || 0) + 1,
+        seats: participants,
+        noticed: Boolean(previous.noticed)
+      }
+      rememberThread(meta, key, entry)
+      if (!preview) persistGoalSpeech(d, meta)
+    }
+    return speech
+  }
+  async function prepare(me, members, items = []) {
+    if (!Array.isArray(items) || items.length > 10) throw err('groups.invalid.tooManyFiles')
+    const out = []
+    // Validate the whole attachment list before granting the first recipient access.
+    for (const item of items) {
+      fields(item, ['fileId', 'uri'])
+      if (Object.keys(item).length !== 1) throw err('groups.invalid.attachment')
+      if (item.fileId) {
+        if (typeof item.fileId !== 'string' || !await store.owns(me.id, item.fileId)) throw missing()
+        out.push(await fileMeta(item.fileId))
+      } else {
+        const uri = string(item.uri, 2048, true)
+        const entry = await readEntry(me, uri)
+        out.push({ uri: entry.uri ?? uri, title: entry.title ?? uri.split('/').at(-1) })
+      }
+    }
+    return finishSharing(me, members, out)
+  }
+  async function finishSharing(me, members, out) {
+    for (const item of out.filter(f => f.uri)) {
+      item.sharedWith ??= [me.id]
+      for (const person of members) {
+        if (item.sharedWith.includes(person.id)) continue
+        const shared = await share(me, item.uri, person)
+        item.uri = shared.uri ?? item.uri
+        item.title = shared.title ?? item.title
+        if (shared.project) item.project = shared.project
+        item.sharedWith.push(person.id)
+      }
+    }
+    return out
+  }
+  async function writeWithFiles(me, id, items, operation) {
+    let prepared = []
+    if (Array.isArray(items) && items.length) {
+      const check = await withGroup(me, id, (d, a) => operation(d, a, true))
+      if (!check.members) return check
+      prepared = await prepare(me, check.members, items)
+    }
+    // Recheck permissions and idempotency after I/O, and share only with intervening arrivals.
+    return withGroup(me, id, (d, a) => operation(d, a, false, prepared))
+  }
+
+  function entryBindings(d) {
+    const live = new Set(d.messages.filter(m => !m.recalled_at).map(m => m.id))
+    return [
+      ...d.messages.filter(m => live.has(m.id)).map(m => ({
+        mid: m.id,
+        from: { kind: 'user', id: m.from_id, name: m.from_name },
+        items: m.attachments_json
+      })),
+      ...d.states.filter(s => live.has(s.message_id)).map(s => ({
+        mid: s.message_id,
+        from: { kind: 'user', id: s.user_id, name: s.user_name },
+        items: s.attachments_json
+      })),
+    ]
+  }
+  async function shareHistory(bindings, person) {
+    for (const { from, items } of bindings) {
+      for (const item of items) {
+        if (!item.uri || item.sharedWith?.includes(person.id)) continue
+        // Record the admission once. Reading an old message must never recreate a revoked share.
+        try {
+          if (from.id !== person.id) await share(from, item.uri, person)
+        } catch (e) {
+          if (![403, 404].includes(e.statusCode)) throw e
+        }
+        item.sharedWith = [...(item.sharedWith ?? []), person.id]
+      }
+    }
+  }
+
+  function append(d, me, data) {
+    const m = {
+      id: randomUUID(),
+      group_id: d.group.id,
+      seq: ++d.group.last_seq,
+      from_id: me.id,
+      from_name: me.name,
+      from_agent: null,
+      created_at: now(),
+      recalled_at: null,
+      reply_to_id: null,
+      request_id: null,
+      mentions_json: [],
+      attachments_json: [],
+      marks_json: {},
+      ...data
+    }
+    d.messages.push(m)
+    d.group.rev++
+    if (m.kind !== 'report' && !data.marks_json?.goalEvent && !data.marks_json?.dissolved) d.group.settled_at = null
+    return m
+  }
+
+  // `locale`: the language of whoever took people out (the summary kept on the goal, and the words kept with the record).
+  async function closeRemovedGoalSeats(d, userIds, locale = DEFAULT_LOCALE) {
+    if (!d.group.project_id || !userIds.length) return false
+    await d.load({ goal: true })
+    const goal = d.goals.find(item => item.state === 'running')
+    if (!goal) return false
+    const removed = new Set(userIds)
+    let changed = false
+    for (const seat of d.seats.filter(item => item.goal_id === goal.id && removed.has(item.user_id) && item.state !== 'left')) {
+      seat.state = 'left'
+      seat.seen_at = now()
+      changed = true
+    }
+    if (removed.has(goal.lead_user_id)) {
+      goal.state = 'stopped'
+      goal.ended_at = now()
+      goal.summary = t(locale, 'groups.goal.leadLeftSummary')
+      for (const seat of d.seats.filter(item => item.goal_id === goal.id && item.state !== 'left')) {
+        seat.state = 'left'
+        seat.seen_at = now()
+      }
+      const event = systemEvent('groups.event.goalLeadLeft', { title: goal.title })
+      append(d, SYSTEM, {
+        kind: 'message', body: renderEvent(locale, event),
+        request_id: `goal-group-member-left:${goal.id}:${goal.lead_user_id}`,
+        marks_json: { goalEvent: 'closed', goalWhat: 'closed', event },
+      })
+      settle(d)
+      changed = true
+    }
+    if (changed && !removed.has(goal.lead_user_id)) d.group.rev++
+    return changed
+  }
+
+  function assign(d, m, p) {
+    const agent = p.agent || ''
+    const prev = d.states.find(s => s.message_id === m.id && s.user_id === p.id && (s.agent || '') === agent)
+    if (prev && prev.state !== 'cancelled') return false
+    const row = {
+      message_id: m.id,
+      message_seq: m.seq,
+      group_id: d.group.id,
+      user_id: p.id,
+      agent,
+      user_name: p.name,
+      state: 'unread',
+      claimed_at: null,
+      announced_at: null,
+      rehand_count: 0,
+      again_pending: false,
+      handoff_pending: false,
+      note: '',
+      attachments_json: [],
+      updated_at: now()
+    }
+    if (m.from_id === p.id && (m.from_agent || '') === agent && agent) {
+      row.claimed_at = now()
+      row.announced_at = row.claimed_at
+    }
+    if (prev) Object.assign(prev, row)
+    else d.states.push(row)
+    notice(d, m, p.id, 'task')
+    return true
+  }
+  async function send(d, a, me, input, preview, prepared, via = 'agent') {
+    fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'urgent'])
+    if (!a.canPost) throw forbidden()
+    const request = string(input.requestId, 128, true)
+    const opening = d.group.created_by === me.id && d.group.origin_request_id === request && d.group.origin_message_id
+    await d.load({ request: { from: me.id, id: request }, ids: [input.replyToId, opening].filter(Boolean) })
+    const prior = d.messages.find(m => m.id === opening || m.from_id === me.id && m.request_id === request)
+    if (prior?.kind === 'report') throw conflict('groups.conflict.requestId')
+    if (prior) {
+      const out = { message: messageView(d, prior, me) }
+      if (prior.kind === 'task') d.retryCapture?.(prior.id, saved => {
+        out.message = messageView(saved, saved.messages.find(m => m.id === prior.id), me)
+      })
+      return out
+    }
+    const kind = input.kind ?? 'message'
+    if (input.body !== undefined && input.body !== null && input.card !== undefined && input.card !== null) throw err('groups.invalid.bodyOrCard')
+    const card = input.card === undefined || input.card === null ? null : normalizeCard(input.card, { sender: 'person' })
+    // A card's words are kept in the sender's language; every reader gets them in their own (shownBody).
+    const body = string(card ? cardText(card, { locale: readerLocale(me) }) : input.body ?? '', 4000)
+    if (card) {
+      const images = card.elements.filter(item => item.type === 'image').map(item => item.fileId)
+      if (images.some(fileId => !(prepared ?? []).some(item => item.fileId === fileId))) throw err('groups.invalid.cardImage')
+    }
+    if (!['task', 'message'].includes(kind) || !body && !input.attachments?.length) throw err('groups.invalid.empty')
+    const at = ids(input.mentions, 20)
+    const named = requiredMembers(a, at.filter(id => id !== 'all'), 20)
+    let mentionAgents = []
+    if (input.mentionAgents !== undefined) {
+      if (!Array.isArray(input.mentionAgents) || input.mentionAgents.length > 20) throw err('groups.invalid.mentionAgents')
+      try {
+        const seen = new Set()
+        mentionAgents = input.mentionAgents.map(item => {
+          if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => !['id', 'agent'].includes(key)) || typeof item.id !== 'string' || typeof item.agent !== 'string') throw err('groups.invalid.mentionAgents')
+          const [person] = requiredMembers(a, [item.id], 1)
+          const agent = notReserved(string(item.agent, 32, true), 'auth.reserved.agentName')
+          const key = `${person.id}:${agent}`
+          if (seen.has(key)) throw err('groups.invalid.mentionAgents')
+          seen.add(key)
+          return { ...person, agent }
+        })
+      } catch (error) {
+        if (error?.i18nKey === 'groups.invalid.mentionAgents' || error?.statusCode === 400) throw err('groups.invalid.mentionAgents')
+        throw error
+      }
+    }
+    const mentionedMap = new Map((at.includes('all') ? a.members : named).map(person => [person.id, person]))
+    for (const person of mentionAgents) mentionedMap.set(person.id, person)
+    const mentioned = [...mentionedMap.values()]
+    const assignees = await requiredAssignees(d, a, me, input.assignees, kind)
+    if ((kind === 'task') !== Boolean(assignees.length)) throw err('groups.invalid.taskNeedsAssignee')
+    // 加急 is a mark on the message and on its reminder. It does not get past anyone's 免打扰.
+    if (input.urgent !== undefined && typeof input.urgent !== 'boolean') throw err('groups.invalid.urgent')
+    if (input.urgent && !mentioned.some(p => p.id !== me.id) && !assignees.length) throw err('groups.invalid.urgentNobody')
+    if (input.replyToId) msgOf(d, input.replyToId)
+    if (input.attachments !== undefined && !Array.isArray(input.attachments)) throw err('groups.invalid.tooManyFiles')
+    const agent = via === 'human' ? null : input.fromAgent ? notReserved(string(input.fromAgent, 32), 'auth.reserved.agentName') : null
+    const speech = await guardAgentSpeech(d, a, me, input, via, agent, kind, mentioned, preview)
+    if (preview) return { members: a.members }
+    if (via === 'human' || kind === 'task') await clearGoalSpeechThreads(d, { userId: me.id })
+    const parent = input.replyToId ? d.messages.find(x => x.id === input.replyToId) : null
+    if (agent && kind === 'message' && at.includes(me.id)) await d.load({ goal: true })
+    const asks = seatAsks(d, me, { agent, kind, at, parent })
+    const m = append(d, me, {
+      kind,
+      body,
+      from_agent: agent,
+      request_id: request,
+      reply_to_id: input.replyToId || null,
+      mentions_json: mentioned.map(({ id, name }) => {
+        const agents = mentionAgents.filter(item => item.id === id).map(item => item.agent)
+        return { id, name, ...(at.includes(id) || at.includes('all') || !agents.length ? {} : { agents }) }
+      }),
+      attachments_json: await finishSharing(me, a.members, prepared),
+      marks_json: { ...(at.includes('all') ? { all: true } : {}), ...(input.urgent ? { urgent: true } : {}), ...(speech ? { goalSpeech: speech } : {}), ...(asks ? { call: true } : {}), ...(card ? { card } : {}) }
+    })
+    if (onDutyMessage && at.includes('all')) {
+      // @all is expanded for group receipts. Keep only the explicitly named people for duty classification.
+      Object.defineProperty(m, 'dutyMentions', { value: [...named, ...mentionAgents].map(p => p.id) })
+    }
+    if (via === 'human' && m.reply_to_id) callSeen(msgOf(d, m.reply_to_id), me, true)
+    for (const p of mentioned) {
+      // 点自己的某个 Agent 是叫醒它，不给自己记一条 @我。
+      if (p.id === me.id && !at.includes(me.id)) continue
+      if (!prefOf(d, p.id)?.muted || named.some(n => n.id === p.id)) notice(d, m, p.id, 'mention')
+    }
+    for (const p of assignees) assign(d, m, p)
+    if (agent) {
+      await d.load({ goal: true })
+      touchGoalSeat(d, me.id, agent)
+    }
+    const includeSeatJoined = assignees.some(p => p.agent)
+    if (includeSeatJoined) await d.load({ goal: true })
+    return { message: messageView(d, m, me, includeSeatJoined) }
+  }
+  async function create(me, input, task) {
+    fields(input, ['name', 'purpose', 'memberIds', 'projectId', 'requestId'])
+    const env = await environment(me)
+    const project = env.get(input.projectId)
+    if (input.projectId && !project) throw missing()
+    if (project && project.role !== 'owner') throw forbidden()
+    const people = await resolvePeople(input.memberIds)
+    // A duty's group holds its person and nobody else, from the first moment on.
+    if (typeof input.requestId === 'string' && input.requestId.startsWith(DUTY_GROUP_REQUEST_PREFIX) &&
+        (project || people.some(p => p.id !== me.id))) throw dutyAlone()
+    // The project's people as they are now, read past the cache, and only when something needs them.
+    let projectPeople = null
+    const projectNow = async () => projectPeople ??= await freshRoster(project.project)
+    // A project group holds whoever opens it and the people they choose (pickedOf), never the whole project by being
+    // the project: in a project a department or a client reaches, that is everyone there. Whoever is chosen must reach
+    // the project now; the group is the project's, and what is shared in it is shared with them.
+    if (project) {
+      const reach = people.some(p => p.id !== me.id) ? new Set((await projectNow()).map(p => p.id)) : null
+      const outside = people.filter(p => p.id !== me.id && !reach.has(p.id))
+      if (outside.length) {
+        throw appError('GROUP_NOT_IN_PROJECT', 400, { count: outside.length, names: namesIn(readerLocale(me), outside), project: project.project.name })
+      }
+    }
+    // An administrator is not one of a project's people by being an administrator. An administrator who opens a
+    // project's group runs it: they are made the project's owner, once the group is otherwise ready to be made. Only
+    // when it is opened for the first time: a group that is already there (opened by the system, by someone else, or by
+    // an earlier try of this same request) changes no one's place in the project. Anyone else may open it only as an
+    // owner already, which access() checks.
+    const joining = Boolean(project && joinProject &&
+      !(await store.projectVersions([project.project.id])).length &&
+      (await projectNow()).find(person => person.id === me.id)?.role !== 'owner' &&
+      (await identity.getUser(me.id))?.isAdmin)
+    const id = randomUUID()
+    if (new Set([me.id, ...people.map(p => p.id)]).size > 50) throw err('groups.invalid.groupFullSeparate')
+    const initial = {
+      id,
+      name: notReserved(string(input.name, 80, true), 'auth.reserved.groupName'),
+      kind: project ? 'project' : 'topic',
+      project_id: project?.project.id || null,
+      purpose: string(input.purpose ?? '', 500),
+      created_by: me.id,
+      created_name: me.name,
+      created_at: now(),
+      roster_hash: null,
+      origin_message_id: null,
+      // A group made by hand may carry a request id too: the answer to the first try can be lost, and trying again
+      // must find that group rather than make a second one. The prefix keeps it apart from the ids of handed-out jobs.
+      origin_request_id: task ? string(task.requestId, 128, true)
+        : input.requestId !== undefined ? 'new:' + string(input.requestId, 120, true) : null,
+      last_seq: 0,
+      rev: 1,
+      settled_at: null,
+      archived_at: null, dissolved_at: null, dissolved_by: null,
+      meta_json: project ? { picked: [...new Set([me.id, ...people.map(p => p.id)])].sort() } : {}
+    }
+    const openingTask = d => {
+      d.retryCapture?.(d.group.origin_message_id)
+      return { kind: 'task', task: d.group.origin_message_id, group: { id: d.group.id, name: d.group.name } }
+    }
+    let prepared = []
+    if (task?.attachments?.length) {
+      // On a retry with different recipients, do not grant access to a second audience.
+      const existing = await store.origin(me.id, initial.origin_request_id)
+      if (existing) return withGroup(me, existing, openingTask)
+      prepared = await prepare(me, [me, ...people], task.attachments)
+    }
+    // A duty's group is asked for by the same request id every time. Once its owner has archived it (left it), the old
+    // group stays as history and gives the request id back, so the same request makes the next usable group. Only for
+    // the duty's request id: any other request id still finds the group it made, archived or not.
+    if (!task && typeof input.requestId === 'string' && input.requestId.startsWith(DUTY_GROUP_REQUEST_PREFIX)) {
+      const existingId = await store.origin(me.id, initial.origin_request_id)
+      if (existingId) await store.transaction(existingId, null, async d => {
+        if (d.group.origin_request_id === initial.origin_request_id && d.group.archived_at) {
+          d.group.origin_request_id = `duty-archived:${randomUUID()}`
+        }
+      })
+    }
+    if (joining) await joinProject(me, project.project)
+    if (project) {
+      // The group is checked against the project's people next: read them as they are now, not from the cache.
+      rosterCache.delete(project.project.id)
+      env.rosters?.delete(project.project.id)
+    }
+    const made = await store.transaction(id, initial, async (d, fresh) => {
+      if (fresh && !project) {
+        join(d, me, 'owner')
+        for (const p of people) {
+          if (p.id !== me.id) join(d, p, 'member')
+        }
+      }
+      // The project has its group already (Potluck opened it, another owner did, or an earlier try of this request): an
+      // owner opening it again comes in, with the people they chose, the way an owner in it would let them in.
+      // Counted before access(), which shares the group's history with whoever is new in it: a refusal shares nothing.
+      if (project && !fresh && letIntoProjectGroup(d.group, [me.id, ...people.map(p => p.id)])) {
+        if (pickedOf(d.group) && withoutRemoved(d.group, await projectNow()).length > 50) throw err('groups.invalid.groupFull')
+        d.group.rev++
+      }
+      const a = await access(d, me, env)
+        if (task) {
+        // The group's origin key deduplicates creation. Its opening message needs a new key after dissolution.
+          const opening = task.card ? { ...task, body: undefined } : task
+          if (fresh) {
+            const after = d.group.last_seq
+            d.group.origin_message_id = (await send(d, a, me, {...opening, requestId:`group-open:${id}`}, false, prepared)).message.id
+            await captureMessages(d, a, after)
+          }
+        return openingTask(d)
+      }
+      return { group: await summary(d, a, me) }
+    })
+    if (made.group) await withFaces([made.group])
+    return made
+  }
+  const api = {
+    // A small membership check for integrations. It intentionally uses the same access path as every group
+    // operation, so project roster changes, picked members, departures and dissolution are reflected immediately.
+    async membership(me, id) {
+      return withGroup(me, id, d => ({ id: d.group.id, name: d.group.name, kind: d.group.kind }), undefined, false)
+    },
+    create,
+    remember: (uid, id) => store.remember(uid, id),
+    locate: id => store.locate(id),
+    async shared(me, people, body, input) {
+      if (people.length > 49) throw err('groups.invalid.tooManyRecipients')
+      // The group is named after the job's first sentence, or, when it has none, in the words of whoever hands it out.
+      const name = [...(body.split(/[。！？.!?\n]/u).find(s => s.trim())?.trim() ||
+        t(readerLocale(me), 'groups.name.task', { at: now().toISOString().slice(5,16).replace('T',' ') }))].slice(0, 30).join('')
+      const memberIds = people.map(p => p.id)
+      return create(me, { name, purpose: [...body].slice(0, 200).join(''), memberIds },
+        { ...input, body, kind: 'task', assignees:memberIds })
+    },
+    async externalSend({ groupId, actor, body, requestId, marks = {} } = {}) {
+      const text = string(body, 4000, true)
+      const request = string(requestId, 128, true)
+      return store.transaction(groupId, null, async d => {
+        if (d.group.dissolved_at) throw appError('GROUP_DISSOLVED', 410)
+        await d.load({ request: { from: actor.id, id: request } })
+        const prior = d.messages.find(message => message.from_id === actor.id && message.request_id === request)
+        if (prior) return { id: prior.id, groupId: d.group.id, sentAt: prior.created_at, recalled: Boolean(prior.recalled_at), created: false }
+        const message = append(d, actor, { kind: 'message', body: text, request_id: request, marks_json: marks })
+        return { id: message.id, groupId: d.group.id, sentAt: message.created_at, recalled: false, created: true }
+      })
+    },
+    async externalGroup(groupId) {
+      return store.transaction(groupId, null, async d => {
+        if (d.group.dissolved_at) throw appError('GROUP_DISSOLVED', 410)
+        return { id: d.group.id, name: d.group.name }
+      })
+    },
+    async externalMessage(messageId, senderId) {
+      const groupId = await store.locate(messageId)
+      if (!groupId) throw missing()
+      return store.transaction(groupId, null, async d => {
+        await d.load({ ids: [messageId] })
+        const message = d.messages.find(item => item.id === messageId && item.from_id === senderId)
+        if (!message) throw missing()
+        return { id: message.id, groupId: d.group.id, kind: 'message', sentAt: message.created_at, recalled: Boolean(message.recalled_at) }
+      })
+    },
+    /** An app puts a new card in place of one it sent to a group: the same message, for everyone in it. */
+    async externalCard(messageId, senderId, card) {
+      const groupId = await store.locate(messageId)
+      if (!groupId) throw missing()
+      return store.transaction(groupId, null, async d => {
+        await d.load({ ids: [messageId] })
+        const message = d.messages.find(item => item.id === messageId && item.from_id === senderId)
+        if (!message || message.recalled_at) throw missing()
+        if (!marksOf(message).card) throw err('groups.invalid.notCard')
+        message.marks_json = { ...marksOf(message), card }
+        message.body = cardText(card)
+        d.group.rev++
+        return { id: message.id, groupId: d.group.id, kind: 'message', sentAt: message.created_at, recalled: false }
+      })
+    },
+    /**
+     * Someone in the group presses a callback button on an app's card. The app is asked outside any transaction (it
+     * may take seconds); its new card, if it gives one, then takes the old one's place for the whole group.
+     */
+    async cardAction(me, gid, mid, input, appEvents) {
+      const found = await withGroup(me, gid, async (d, access) => {
+        await d.load({ ids: [mid] })
+        const m = msgOf(d, mid), marks = marksOf(m)
+        // Pressing is taking part: whoever may not speak here (a viewer, an archived group) may not press either.
+        if (!access.canPost) throw appError('GROUP_INVALID', 403, null, { key: 'groups.card.readOnly' })
+        if (!marks.app?.id || !marks.card || m.recalled_at) throw err('groups.invalid.noButtons')
+        return { appId: marks.app.id, card: marks.card }
+      })
+      if (!appEvents) throw appError('GROUP_INVALID', 503, null, { key: 'groups.card.callbackUnavailable' })
+      const action = resolveCardAction(found.card, input)
+      const result = await appEvents.cardAction({ appId: found.appId, messageId: mid, groupId: gid, user: { id: me.id, name: me.name }, action, locale: readerLocale(me) })
+      return withGroup(me, gid, async d => {
+        await d.load({ ids: [mid] })
+        const m = msgOf(d, mid)
+        if (result.card && !m.recalled_at && !d.group.archived_at && JSON.stringify(marksOf(m).card) === JSON.stringify(found.card)) {
+          m.marks_json = { ...marksOf(m), card: result.card }
+          m.body = result.body
+          d.group.rev++
+        }
+        return { ...(result.toast ? { toast: result.toast } : {}), message: messageView(d, m, me) }
+      })
+    },
+    /** Who sent the card of this group message that shows this picture, for someone in the group. */
+    async cardImage(me, gid, mid, fileId) {
+      return withGroup(me, gid, async d => {
+        await d.load({ ids: [mid] })
+        const m = msgOf(d, mid)
+        if (!cardImages(marksOf(m).card).includes(fileId)) throw missing()
+        return m.from_id
+      })
+    },
+    /**
+     * Potluck says something in a project's group: the one way anything that is not a person writes there. The group is
+     * opened when the project has none. Whoever is named must hold the project now, read-only people included; a name
+     * that does not is left out rather than refused, since nobody is there to hand the refusal to. The same requestId
+     * finds the message it made before. `settles` are the request ids of earlier messages of its own whose reminders
+     * no longer need anyone.
+     */
+    async announce(project, { body, event = null, mentions = [], requestId, replyToId = null, marks = {}, settles = [], quiet = false } = {}) {
+      // `event` (system-events.mjs): what happened, put into words for each reader; the body kept with it is its words
+      // in the default language, for whatever reads the body as it is.
+      const said0 = isEvent(event) ? renderEvent(DEFAULT_LOCALE, event) : body
+      const text = string(said0, 4000, true), request = string(requestId, 128, true)
+      if (isEvent(event)) marks = { ...marks, event }
+      const members = await roster({}, project) ?? []
+      const named = [...new Set(mentions)].map(id => members.find(p => p.id === id)).filter(Boolean).slice(0, 20)
+      // A group Potluck opens keeps no list of its own: it holds the whole project, which sees what is put to it while only
+      // those named are called (docs/design/fact-conflicts.zh-CN.md 7). Only a group someone opened by hand holds the people they chose.
+      const initial = {
+        // A project may itself be called Potluck or 搭伙; its group then says what it is, so nobody takes it for the sender. The
+        // name is kept as it is made: nobody asked for it, so it is in the default language.
+        id: randomUUID(), name: [...String(isReservedName(project.name) ? t(DEFAULT_LOCALE, 'groups.name.reservedProject', { name: project.name }) : project.name || t(DEFAULT_LOCALE, 'groups.name.project'))].slice(0, 80).join(''), kind: 'project', project_id: project.id, purpose: '',
+        created_by: SYSTEM.id, created_name: SYSTEM.name, created_at: now(), roster_hash: null, origin_message_id: null, origin_request_id: null,
+        last_seq: 0, rev: 1, settled_at: null, archived_at: null, dissolved_at: null, dissolved_by: null, meta_json: {},
+      }
+      // Someone named who is not in the group (not chosen into it, or taken out) cannot read it there. Potluck does not
+      // let them in, since its group is the people's as much as its own: it tells them on their own instead, once per
+      // line and person, so a retry of the same line tells nobody twice.
+      const tellOutside = async (people, groupId) => {
+        if (!notifyPersonal || !people.length) return
+        // Kept as an event, the line itself too when it is one, so each is put into the words of whoever reads it.
+        const said = systemEvent('groups.event.namedOutside', { project: project.name, text: isEvent(event) ? words(event.type, event.params) : text })
+        let failed = 0
+        for (const person of people) {
+          const key = `${request}:${person.id}`
+          try {
+            await notifyPersonal(person, said, key.length <= 128 ? key : `group-named:${createHash('sha256').update(key).digest('hex')}`)
+          } catch {
+            failed++
+            console.error('[groups] failed to tell someone named outside the group', groupId)
+          }
+        }
+        // Thrown so the caller tries the line again: it is found said already, and only those not told are told.
+        if (failed) throw appError('GROUP_NOTIFY_FAILED', 503, { count: failed })
+      }
+      // Said already, into a group that has since been dissolved: a retry of the same event ends here. Saying it
+      // again in a new group would run into the old line's request id, and the people were told the first time.
+      const saidThen = async () => {
+        const gone = await store.saidBeforeDissolved(SYSTEM.id, request)
+        return gone && { groupId: gone.groupId, messageId: gone.id, mentioned: gone.mentions, opened: false }
+      }
+      const already = await saidThen()
+      if (already) return already
+      const { outside, ...said } = await store.transaction(initial.id, initial, async (d, fresh) => {
+        await d.load({ request: { from: SYSTEM.id, id: request }, ids: [replyToId].filter(Boolean) })
+        for (const earlier of settles) {
+          await d.load({ request: { from: SYSTEM.id, id: earlier } })
+          const said = d.messages.find(m => m.from_id === SYSTEM.id && m.request_id === earlier)
+          if (!said) continue
+          await d.load({ noticesOf: said.id })
+          for (const n of d.notices) if (n.message_id === said.id && !n.read_at) { n.read_at = now(); d.group.rev++ }
+        }
+        const inside = new Set(withoutRemoved(d.group, members).map(p => p.id))
+        const outside = named.filter(p => !inside.has(p.id))
+        const prior = d.messages.find(m => m.from_id === SYSTEM.id && m.request_id === request)
+        if (prior) return { groupId: d.group.id, messageId: prior.id, mentioned: prior.mentions_json, opened: false, outside }
+        const put = d.group.settled_at
+        const m = append(d, SYSTEM, {
+          kind: 'message', body: text, request_id: request, reply_to_id: replyToId && d.messages.some(x => x.id === replyToId) ? replyToId : null,
+          mentions_json: named.map(({ id, name }) => ({ id, name })), marks_json: marks,
+        })
+        // A closing line is no reason to bring back a group everyone had put away.
+        if (quiet) d.group.settled_at = put
+        for (const p of named) if (inside.has(p.id)) notice(d, m, p.id, 'mention')
+        return { groupId: d.group.id, messageId: m.id, mentioned: m.mentions_json, opened: fresh, outside }
+      }).catch(async error => {
+        // The group was dissolved between that look and this write: the line is in the old group after all.
+        const late = error.code === 'GROUP_CONFLICT' && await saidThen()
+        if (late) return { ...late, outside: [] }
+        throw error
+      })
+      await tellOutside(outside, said.groupId)
+      return said
+    },
+    /** Who holds a project now, with their roles: whom Potluck may name there. */
+    projectPeople: async project => await roster({}, project) ?? [],
+    availableFor: me => me?.kind === 'user' ? allowed(me) : false,
+    async list(me, query = {}) {
+      if (me?.kind === 'user' && !await allowed(me)) return { available: false, groups: [] }
+      const all = bool(query.all)
+      const env = await environment(me)
+      await syncProjectGroups(env)
+      const rows = await store.summaries(me.id, [...env.keys()], all)
+      const topicFaces = await store.faces(rows.filter(row => !row.project_id).map(row => row.id))
+      const groups = [], locale = readerLocale(me)
+      for (const row of rows) {
+        const project = env.get(row.project_id)?.project
+        const allMembers = project && await roster(env, project)
+        const members = project ? withoutRemoved(row, allMembers) : null
+        if (project && !members.some(person => person.id === me.id)) continue
+        const role = project ? members.find(person => person.id === me.id)?.role : row.role
+        if (!role) continue
+        const memberCount = project ? members.length : Number(row.members)
+        groups.push(groupView(row, role, project, me.id, {
+          memberCount,
+          faces: firstFaces(project ? members : topicFaces.get(row.id) ?? []),
+          muted: Boolean(row.muted),
+          unread: Number(row.unread),
+          calls: Number(row.calls ?? 0),
+          mentions: Number(row.mentions),
+          openForMe: Number(row.openForMe),
+          openTotal: Number(row.openTotal),
+          lastAt: row.lastAt ?? row.created_at,
+          // The latest line: in this reader's language when it is kept as an event, as it was written otherwise.
+          lastSnippet: isEvent(row.lastEvent) ? snippetOf(locale, row.lastEvent) : row.lastCard?.elements ? markdownToPlain(cardText(row.lastCard, { locale }), 100) : row.lastSnippet ?? ''
+        }, locale))
+      }
+      await withFaces(groups)
+      return { available: true, groups }
+    },
+    async dissolve(me, id, input = {}) {
+      const env = await environment(me)
+      const { group, snapshot, already } = await store.transaction(id, null, async d => {
+        const g = d.group
+        const group = { id:g.id, name:g.name }
+        // Whoever dissolved it may ask again: that is how notices that failed to go out are sent a second time.
+        const replay = g.dissolved_at && g.dissolved_by === me.id
+        let a
+        if (!replay) {
+          if (g.archived_at && !g.dissolved_at && d.members.some(m => m.user_id === me.id)) {
+            throw appError('GROUP_DISSOLVE_NOT_OWNER', 403)
+          }
+          // The role alone: on the way to a refusal nothing is reconciled, shared or marked read. A dissolved
+          // group keeps its history exactly as it was.
+          a = await access(d, me, env, false)
+          if (g.kind === 'project' && g.created_by === SYSTEM.id) throw appError('GROUP_DISSOLVE_SYSTEM', 403)
+          if (!canDissolve(g, a.role, me.id)) throw appError('GROUP_DISSOLVE_NOT_OWNER', 403)
+        }
+        if (typeof input?.name !== 'string' || input.name.trim() !== g.name.trim()) throw appError('GROUP_DISSOLVE_NAME', 400)
+        if (replay) return { group, snapshot:metaOf(g).dissolved, already:true }
+        await d.load({runningGoals: true})
+        if (d.goals.some(g => g.state === 'running')) throw appError('GROUP_HAS_GOAL', 409)
+        const n = new Set(d.states.filter(s => active(s.state)).map(s => s.message_id)).size
+        if (n) throw appError('GROUP_HAS_OPEN_TASKS', 409, { count: n })
+        // Who is told, and who may later be told it was dissolved, is fixed here for good: a project's people are
+        // read anew, inside the lock, once nothing else stands in the way.
+        const project = env.get(g.project_id)?.project
+        // A project's group: those of the project's people who are in it, not everyone the project reaches.
+        const people = project ? withoutRemoved(g, await freshRoster(project)) :
+          d.members.filter(m => !m.left_at).map(m => ({id:m.user_id, name:m.user_name, role:m.role}))
+        if (project) {
+          // The role was read before the lock. The list just read is newer: it has the last word on whether
+          // this person still runs the project.
+          const now = people.find(p => p.id === me.id)?.role
+          if (!now) throw missing()
+          if (now !== 'owner') throw appError('GROUP_DISSOLVE_NOT_OWNER', 403)
+        }
+        // Kept as an event, for each reader's language; the words kept with it are those of whoever dissolved it.
+        const event = systemEvent('groups.event.dissolved', {name:me.name})
+        const m = append(d, SYSTEM, {kind:'message', body:renderEvent(readerLocale(me), event), marks_json:{dissolved:true, event}})
+        const dissolved = {by:{id:me.id,name:me.name}, at:m.created_at.toISOString(), kind:g.kind,
+          projectId:g.project_id, projectName:project?.name ?? null, originRequestId:g.origin_request_id,
+          members:people.map(({id,name,role}) => ({id,name,role}))}
+        // The project and the request that opened the group are handed back, so either can open a new group later.
+        Object.assign(g, {meta_json:{...metaOf(g), dissolved}, dissolved_at:m.created_at, dissolved_by:me.id,
+          origin_request_id:null, project_id:null, kind:'topic'})
+        return { group, snapshot:dissolved }
+      })
+      let notified = 0, failed = 0
+      if (notifyPersonal) {
+        // An event: each person is told in their own language (notifyPersonal keeps the words in theirs too).
+        const body = systemEvent('groups.event.dissolvedNotice', { by: snapshot.by.name, name: group.name })
+        for (const person of snapshot.members) {
+          if (person.id === snapshot.by.id) continue
+          try {
+            // The message store keeps request ids to 128 characters: an id too long to fit is folded, not cut.
+            const key = `group-dissolved:${group.id}:${person.id}`
+            await notifyPersonal(person, body, key.length <= 128 ? key :
+              `group-dissolved:${group.id}:${createHash('sha256').update(person.id).digest('hex')}`, { info: true })
+            notified++
+          } catch {
+            failed++
+            console.error('[groups] failed to deliver dissolution notice', group.id)
+          }
+        }
+      }
+      return { dissolved:true, group, notified, ...(failed ? { failed } : {}), ...(already ? { already:true } : {}) }
+    },
+    async transfer(me, id, input = {}, via) {
+      const result = await withGroup(me, id, async (d, a) => {
+        fields(input, ['to'])
+        if (d.group.project_id) throw appError('GROUP_TRANSFER_PROJECT', 400)
+        if (d.group.archived_at) throw appError('GROUP_FORBIDDEN', 403, null, { key: 'groups.transfer.archived' })
+        if (a.role !== 'owner') throw appError('GROUP_TRANSFER_NOT_OWNER', 403)
+        if (typeof input.to !== 'string' || !input.to.trim()) throw err('groups.invalid.transferTo')
+        const to = input.to.trim()
+        if (to === me.id) throw appError('GROUP_TRANSFER_SELF', 400)
+        const target = d.members.find(member => member.user_id === to && !member.left_at)
+        if (!target) throw appError('GROUP_TRANSFER_NOT_MEMBER', 400)
+        const profile = await identity.getUser(to)
+        if (!profile || profile.disabled) throw appError('GROUP_TRANSFER_DISABLED', 400)
+        // Someone groups are not open to could not run the group they were handed (the same check as letting them in).
+        if (!await allowed({ kind: 'user', id: target.user_id, name: target.user_name })) {
+          throw appError('GROUP_TRANSFER_UNAVAILABLE', 400, { name: target.user_name })
+        }
+        const from = { id: me.id, name: me.name }, transferredTo = { id: target.user_id, name: target.user_name }
+        const settled = d.group.settled_at
+        const event = systemEvent('groups.event.ownerTransferred', { from: me.name, to: target.user_name })
+        const m = append(d, SYSTEM, {
+          kind: 'message',
+          body: renderEvent(readerLocale(me), event),
+          mentions_json: [transferredTo],
+          marks_json: { ownerTransfer: { from, to: transferredTo }, event },
+        })
+        d.group.settled_at = settled
+        const mine = d.members.find(member => member.user_id === me.id && !member.left_at)
+        mine.role = 'member'
+        target.role = 'owner'
+        notice(d, m, target.user_id, 'mention')
+        d.group.rev++
+        const current = await access(d, me, new Map())
+        return { group: await summary(d, current, me), transferred: { from, to: transferredTo } }
+      // Only the caller's role is read on the way in: a project's group is refused without bringing its list up to date,
+      // which would hand its history to the project's newcomers on behalf of a request that changes nothing.
+      }, undefined, false)
+      await withFaces([result.group])
+      return result
+    },
+    async detail(me, id, q = {}, via) {
+      const result = await withGroup(me, id, async (d, a) => {
+        const limit = Number(q.limit ?? 50)
+        const before = q.before == null ? undefined : Number(q.before)
+        const offset = Number(q.memberOffset ?? 0)
+        if (!Number.isInteger(limit) || limit < 1 || limit > 200 ||
+            (before != null && (!Number.isSafeInteger(before) || before < 1)) ||
+            !Number.isSafeInteger(offset) || offset < 0) throw err('groups.invalid.paging')
+        const only = bool(q.tasksOnly)
+        await d.load({ noticesFor: me.id })
+        const { page, more } = await d.load({ page: { before, limit, tasksOnly: only } })
+        // peek: the panel refreshes an open group in the background and whenever anything changes; that is not the
+        // person reading it. The panel says so itself (POST read) once the latest page is actually on screen.
+        if (!before && !only && !bool(q.peek) && page.length) {
+          await d.load({ goal: true })
+          markRead(d, me, page.at(-1).seq, a.canPost)
+          // Read from the command line, it is the agent that has seen these, not the person.
+          if (via === 'agent' && page.filter(m => noteSeen(d, m, me, 'agent')).length) d.group.rev++
+        }
+        const outstanding = new Set(d.states.filter(s => active(s.state)).map(s => s.message_id))
+        const openTasks = d.messages.filter(m => !m.recalled_at && outstanding.has(m.id))
+          .sort((a, b) => a.seq - b.seq).map(m => messageView(d, m, me))
+        const group = await summary(d, a, me)
+        return {
+          group,
+          // The person's seat questions still waiting on them, wherever they are in the history: the panel lists them above
+          // the input box (one line each) and jumps to the message itself, so an older one is not left behind a red dot.
+          seatCalls: d.messages.filter(m => callWaiting(m, me.id)).sort((x, y) => x.seq - y.seq).map(m => messageView(d, m, me)),
+          // A project's group, for whoever runs the project: the project's people not in it, whom they may let in.
+          ...(a.roster && a.role === 'owner' && a.canPost ? {
+            addable: a.roster.filter(p => !a.members.some(m => m.id === p.id)).map(({ id, name }) => ({ id, name })),
+          } : {}),
+          members: a.members.slice(offset, offset + 50),
+          membersMore: a.members.length > offset + 50,
+          openTasks,
+          messages: page.map(m => messageView(d, m, me)),
+          hasMore: more,
+          // The faces and their names, in the reader's language (emojis, emojiGroups, emojiOld, emojiQuick).
+          ...emojiDesign(readerLocale(me)),
+          // What the send button may offer beyond plain sending. The panel shows only what is listed.
+          sendOptions: ['urgent'],
+        }
+      })
+      await withFaces([result.group])
+      const profiles = await cards(result.members, { locale: readerLocale(me) })
+      // An Agent with no card of its own goes by its person's name, said in the reader's language.
+      const agentName = name => t(readerLocale(me), 'groups.agent.defaultName', { name })
+      result.members = result.members.map(p => {
+        const { name, avatar, bio, clients, named = false } = profiles.get(p.id) || { name: agentName(p.name), avatar: '', bio: '', clients: [] }
+        return { ...p, agent: { name, avatar, bio, clients, named: Boolean(named) } }
+      })
+      // Whose AI is on duty for them now: one lookup for everyone on this page of members.
+      const duties = onDuty ? await onDuty(result.members.map(p => p.id)) : new Map()
+      if (duties.size) result.members = result.members.map(p => duties.has(p.id) ? { ...p, onDuty: duties.get(p.id) } : p)
+      return result
+    },
+    // What a duty may still say of these messages of one group, by id: { body } while this person can read it there,
+    // { gone: 'recalled' } once it is taken back. Someone no longer in the group gets the group's own refusal.
+    async dutyOriginals(me, groupId, messageIds, connection) {
+      return withGroup(me, groupId, async d => {
+        await d.load({ ids: messageIds })
+        // A line kept as an event (a pat, a report without words of its own) is said in this person's language.
+        return new Map(messageIds.map(id => {
+          const m = d.messages.find(x => x.id === id)
+          return [id, !m || m.recalled_at ? { gone: 'recalled' } : { body: shownBody(readerLocale(me), m) }]
+        }))
+      }, undefined, false, connection)
+    },
+    // One such message with what came before it up its reply chain (at most `limit`, oldest first; taken-back ones
+    // left out): { original: { body } | { gone }, before: [{ from, text, at, duty }] }. Refused as dutyOriginals is.
+    async dutyContext(me, groupId, messageId, limit = 5) {
+      return withGroup(me, groupId, async d => {
+        await d.load({ ids: [messageId] })
+        const m = d.messages.find(x => x.id === messageId)
+        if (!m || m.recalled_at) return { original: { gone: 'recalled' }, before: [] }
+        const before = []
+        // Each step goes to an earlier message of this group; a chain is followed so far at most.
+        for (let at = m, steps = 0; at.reply_to_id && before.length < limit && steps < 4 * limit; steps++) {
+          await d.load({ ids: [at.reply_to_id] })
+          const prior = d.messages.find(x => x.id === at.reply_to_id)
+          if (!prior || Number(prior.seq) >= Number(at.seq)) break
+          if (!prior.recalled_at) before.push(prior)
+          at = prior
+        }
+        const locale = readerLocale(me)
+        return { original: { body: shownBody(locale, m) }, before: before.reverse().map(p => ({
+          from: { id: p.from_id, name: p.from_id === SYSTEM.id ? systemName(locale) : p.from_name },
+          text: shownBody(locale, p), at: p.created_at, duty: Boolean(marksOf(p).duty) })) }
+      }, undefined, false)
+    },
+    // body null: nothing is said (one of the duty's fixed sentences held back by its limits); only the task the original
+    // hands the person goes with the item's state, with `note` as its line, where there still is such a task open. Null then.
+    async dutyReply(me, item, { body, note, mark, state }, connection) {
+      return withGroup(me, item.group_id, async (d, a) => {
+        const silent = body == null
+        if (!a.canPost) { if (silent) return null; throw forbidden() }
+        await d.load({ ids: [item.source_id], goal: true, noticesOf: item.source_id })
+        const parent = silent ? d.messages.find(x => x.id === item.source_id && !x.recalled_at) : msgOf(d, item.source_id)
+        if (!parent) return null
+        const owned = d.states.filter(s => s.message_id === parent.id && s.user_id === me.id && !goalAgentTask(d, parent, s))
+        const assignment = owned.find(s => s.agent === mark.agent) || owned.find(s => !s.agent) || owned[0]
+        if (assignment && parent.kind === 'task') {
+          if (!active(assignment.state)) { if (silent) return null; throw conflict('groups.conflict.assignmentSettled') }
+          Object.assign(assignment, { state: { escalated: 'working', declined: 'declined', replied: 'done' }[state],
+            note: [...(body ?? note ?? '')].slice(0, 1000).join(''), updated_at: now() })
+          for (const n of d.notices.filter(n => n.message_id === parent.id && n.user_id === me.id)) n.read_at ??= now()
+        }
+        if (!assignment && item.why === 'task') { if (silent) return null; throw conflict('groups.conflict.otherSeat') }
+        if (silent) {
+          if (assignment) settle(d)
+          return null
+        }
+        const report = assignment && state !== 'escalated'
+        const m = append(d, me, { kind: report ? 'report' : 'message', body, from_agent: mark.agent,
+          reply_to_id: parent.id, marks_json: { duty: mark } })
+        if (report) notice(d, m, parent.from_id, 'outcome', me.id)
+        if (assignment) settle(d)
+        return messageView(d, m, me)
+      }, undefined, true, connection)
+    },
+    async send(me, id, input, via) {
+      try {
+        return await writeWithFiles(me, id, input.attachments, (d, a, preview, prepared) =>
+          send(d, a, me, input, preview, prepared, via))
+      } catch (error) {
+        if (!error.goalGuardMeta) throw error
+        await withGroup(me, id, async d => {
+          const incoming = error.goalGuardMeta
+          await d.load({ goal: true })
+          const goal = d.goals.find(item => item.id === incoming.goalId && item.state === 'running' &&
+            +new Date(item.expires_at) > Date.now())
+          if (!goal) return
+          // The original write transaction rolled back. Re-read under the group lock and
+          // merge only this rejection's additive marker. Never restore the stale snapshot.
+          const current = guardMeta(d, goal).goalSpeech
+          const rejection = incoming.round || incoming.quota
+          current.blocked = [...current.blocked, rejection.blockedEntry]
+            .filter(item => Date.now() - Number(item.at) < GOAL_SPEECH_WINDOW_MS)
+            .slice(-GOAL_SPEECH_BLOCKED_LIMIT)
+          if (incoming.round) {
+            const entry = current.threads?.[incoming.round.thread]
+            if (entry && Number(current.epoch || 0) === Number(incoming.round.epoch)) {
+              if (incoming.round.noticeSent) entry.noticed = true
+            }
+          }
+          if (incoming.quota && Number(current.epoch || 0) === Number(incoming.quota.epoch)) {
+            const { seatKey, at, noticeSent } = incoming.quota
+            if (noticeSent && at > Number(current.quotaNotices?.[seatKey] || 0)) {
+              current.quotaNotices[seatKey] = at
+            }
+          }
+          d.group.meta_json = { ...metaOf(d.group), goalSpeech: current }
+        }, undefined, false)
+        throw error
+      }
+    },
+    async update(me, id, action, input = {}, via = 'agent') {
+      const result = await withGroup(me, id, async (d, a) => {
+        fields(input, {
+          read: ['seq', 'shown'],
+          prefs: ['muted'],
+          patch: ['name', 'purpose'],
+          members: ['add', 'remove'],
+          leave: []
+        }[action])
+        if (action === 'read') {
+          if (!Number.isSafeInteger(input.seq) || input.seq < 0 || input.seq > d.group.last_seq) throw err(
+            'groups.invalid.seq')
+          // shown: the seat questions the panel has put in front of the person. Only the panel (the person) may say so.
+          if (input.shown !== undefined && (!Array.isArray(input.shown) || input.shown.length > 100 ||
+            input.shown.some(id => typeof id !== 'string' || id.length > 64))) throw err('groups.invalid.shown')
+          const shown = via === 'human' ? [...new Set(input.shown ?? [])] : []
+          await d.load({ noticesFor: me.id, goal: true, ids: shown })
+          markRead(d, me, input.seq, a.canPost, shown)
+        } else if (action === 'prefs') {
+          if (typeof input.muted !== 'boolean') throw err('groups.invalid.muted')
+          const pref = prefOf(d, me.id) || join(d, me, 'project')
+          if (Number(pref.muted) !== Number(input.muted)) {
+            pref.muted = Number(input.muted)
+            d.group.rev++
+          }
+        } else {
+          if ((action !== 'leave' && !a.canPost) || (action !== 'leave' && a.role !== 'owner') ||
+              (action === 'leave' && !d.group.project_id && !a.canPost)) throw forbidden()
+          // A duty's group is its person's own record: nobody is let into it, by whatever way they would come.
+          if (action === 'members' && dutyOrigin(d.group) && ids(input.add).length) throw dutyAlone()
+          if (action === 'patch') {
+            if (d.group.project_id) throw forbidden()
+            if (input.name !== undefined) d.group.name = notReserved(string(input.name, 80, true), 'auth.reserved.groupName')
+            if (input.purpose !== undefined) d.group.purpose = string(input.purpose, 500)
+          } else {
+            const remove = action === 'leave' ? [me.id] : ids(input.remove)
+            if (action !== 'leave' && remove.includes(me.id)) throw err('groups.invalid.useLeave')
+            if (d.group.project_id) {
+              const current = new Set(a.members.map(member => member.id))
+              if (remove.some(uid => !current.has(uid))) throw err('groups.invalid.notInGroup')
+              if (action === 'leave' && a.role === 'owner' &&
+                  a.members.filter(member => member.role === 'owner' && member.id !== me.id).length === 0) {
+                throw err('groups.invalid.ownerCannotLeave')
+              }
+              const add = action === 'leave' ? [] : await resolvePeople(input.add)
+              const projectRoster = new Map((await freshRoster(a.project)).map(member => [member.id, member]))
+              const outside = add.filter(person => !projectRoster.has(person.id))
+              if (outside.length) {
+                throw appError('GROUP_NOT_IN_PROJECT', 400, { count: outside.length, names: namesIn(readerLocale(me), outside), project: a.project.name })
+              }
+              const removed = removedOf(d.group), picked = pickedOf(d.group)
+              for (const uid of remove) {
+                removed.add(uid)
+                picked?.delete(uid)
+              }
+              await closeRemovedGoalSeats(d, remove, readerLocale(me))
+              d.group.meta_json = { ...metaOf(d.group), removed: [...removed].sort(), ...(picked ? { picked: [...picked].sort() } : {}) }
+              letIntoProjectGroup(d.group, add.map(person => person.id))
+              a.members = withoutRemoved(d.group, [...projectRoster.values()])
+              // A group that keeps its own list keeps to the size of any group; one that holds a whole project does not.
+              if (picked && a.members.length > 50) throw err('groups.invalid.groupFull')
+            } else {
+              const add = await resolvePeople(action === 'leave' ? [] : input.add)
+              const remaining = a.members.map(m => m.id).filter(uid => !remove.includes(uid))
+              if (new Set([...remaining, ...add.map(p => p.id)]).size > 50) throw err('groups.invalid.groupFull')
+              for (const uid of remove) {
+                const p = prefOf(d, uid)
+                if (!p || p.left_at) throw err('groups.invalid.notInGroup')
+                await d.load({ noticesFor: uid })
+                p.left_at = now()
+                for (const n of d.notices) {
+                  if (n.user_id === uid) n.read_at ??= now()
+                }
+              }
+              // Serialize admission and its historical grants; ordinary sends share outside the lock.
+              if (add.some(p => !a.members.some(x => x.id === p.id))) await d.load({ attachments: true })
+              for (const p of add) {
+                if (!a.members.some(x => x.id === p.id)) {
+                  join(d, p, 'member')
+                  await shareHistory(entryBindings(d), p)
+                }
+              }
+              if (action === 'leave' && a.role === 'owner') {
+                const next = d.members.filter(m => !m.left_at).sort((x, y) => x.joined_at - y.joined_at ||
+                  Buffer.compare(Buffer.from(x.user_id), Buffer.from(y.user_id)))[0]
+                if (next) next.role = 'owner'
+                else d.group.archived_at = now()
+              }
+            }
+          }
+          d.group.rev++
+        }
+        if (action === 'leave') return { left: true }
+        const current = d.group.project_id ? a : await access(d, me, new Map())
+        return { group: await summary(d, current, me) }
+      })
+      if (result.group) await withFaces([result.group])
+      return result
+    },
+    /** 已阅, pressed by the person in the panel. From the command line it is only their agent having seen it. */
+    ack(me, id, mid, via) {
+      return withGroup(me, id, async (d, a) => {
+          await d.load({ ids: [mid], noticesFor: me.id, goal: true })
+        const m = msgOf(d, mid)
+        if (!audience(d, m).has(me.id)) throw err('groups.invalid.notForYou')
+        if (via === 'human' ? seenByPerson(d, a, m, me) : noteSeen(d, m, me, 'agent')) d.group.rev++
+        return { message: messageView(d, m, me) }
+      }, undefined, false)
+    },
+    react(me, id, mid, input = {}, via) {
+      return withGroup(me, id, async (d, a) => {
+        if (!a.canPost) throw forbidden()
+        fields(input, ['emoji', 'on', 'fromAgent'])
+        if (!EMOJIS.includes(input.emoji)) throw err('groups.invalid.emoji', { emojis: EMOJIS.join(' ') })
+        if (input.on !== undefined && typeof input.on !== 'boolean') throw err('groups.invalid.emojiOn')
+        const by = via === 'human' ? 'human' : 'agent'
+        const agent = by === 'agent' && input.fromAgent ? notReserved(string(input.fromAgent, 32), 'auth.reserved.agentName') : ''
+        await d.load({ ids: [mid], ...(by === 'human' ? { noticesFor: me.id, goal: true } : agent ? { goal: true } : {}) })
+        const m = msgOf(d, mid)
+        if (marksOf(m).pat) throw err('groups.invalid.reactPat')
+        const list = marksOf(m).reactions ?? []
+        const same = r => r.id === me.id && r.emoji === input.emoji && r.by === by
+        const has = list.some(same)
+        if (has === (input.on !== false)) return { message: messageView(d, m, me) }
+        if (has) {
+          m.marks_json = { ...marksOf(m), reactions: list.filter(r => !same(r)) }
+        } else {
+          if (by === 'agent' && m.from_id === me.id) throw err('groups.invalid.reactOwn')
+          if (list.length >= 200) throw err('groups.invalid.tooManyReactions')
+          if (by === 'agent') spendAgentTouch(d, me)
+          m.marks_json = { ...marksOf(m), reactions: [...list, {
+            emoji: input.emoji, id: me.id, name: me.name, by, at: now().toISOString(), ...(agent ? { agent } : {}),
+          }] }
+          // A person who puts a face on a message meant for them has seen it: one press does both.
+          if (by === 'human' && audience(d, m).has(me.id)) seenByPerson(d, a, m, me)
+        }
+        if (agent) touchGoalSeat(d, me.id, agent)
+        d.group.rev++
+        return { message: messageView(d, m, me) }
+      }, undefined, false)
+    },
+    /**
+     * Keeps a message at the top of the group for everyone, or takes it down again. For whoever runs the group; at most
+     * PIN_LIMIT at a time. Asking twice for the same thing changes nothing.
+     */
+    async pin(me, id, mid, on = true) {
+      const result = await withGroup(me, id, async (d, a) => {
+        if (!canPin(d.group, a.role)) throw appError('GROUP_FORBIDDEN', 403, null, { key: 'groups.pin.forbidden' })
+        const pins = pinsOf(d.group)
+        const pinned = pins.some(p => p.id === mid)
+        if (on && !pinned) {
+          await d.load({ ids: [mid] })
+          const m = d.messages.find(x => x.id === mid)
+          if (!m) throw missing()
+          if (m.recalled_at) throw conflict('groups.conflict.pinRecalled')
+          const marks = marksOf(m), locale = readerLocale(me)
+          if (marks.pat || marks.goalEvent || marks.dissolved) throw err('groups.invalid.pinKind')
+          if (pins.length >= PIN_LIMIT) throw appError('GROUP_PIN_LIMIT', 409, { count: PIN_LIMIT })
+          // A line kept as an event is pinned with it, so that every reader's bar says it in their own words.
+          d.group.meta_json = { ...metaOf(d.group), pins: [...pins, {
+            id: m.id, seq: Number(m.seq), from: m.from_name, fromId: m.from_id,
+            snippet: pinLine({ ...m, body: shownBody(locale, m) }, locale),
+            by: { id: me.id, name: me.name }, at: now().toISOString(), ...(isEvent(marks.event) ? { event: marks.event } : {}),
+          }] }
+          d.group.rev++
+        } else if (!on && pinned) {
+          d.group.meta_json = { ...metaOf(d.group), pins: pins.filter(p => p.id !== mid) }
+          d.group.rev++
+        }
+        return { pins: pinViews(d.group, readerLocale(me)), group: await summary(d, a, me) }
+      })
+      await withFaces([result.group])
+      return result
+    },
+    /** A pat: one small line in the group, no reminder. */
+    pat(me, id, input = {}, via) {
+      return withGroup(me, id, async (d, a) => {
+        if (!a.canPost) throw forbidden()
+        fields(input, ['userId', 'requestId', 'fromAgent'])
+        const request = string(input.requestId, 128, true)
+        const [target] = requiredMembers(a, [input.userId], 1)
+        await d.load({ request: { from: me.id, id: request } })
+        const prior = d.messages.find(m => m.from_id === me.id && m.request_id === request)
+        if (prior && !marksOf(prior).pat) throw conflict('groups.conflict.requestId')
+        if (prior) return { message: messageView(d, prior, me) }
+        if (target.id === me.id) throw err('groups.invalid.patSelf')
+        const at = Date.now()
+        const pats = Object.fromEntries(Object.entries(metaOf(d.group).pats ?? {}).filter(([, when]) => at - when < PAT_GAP_MS))
+        const key = me.id + '>' + target.id
+        if (pats[key]) throw tooOften('groups.light.patAgain', { name: target.name })
+        const agent = via === 'human' ? null : input.fromAgent ? notReserved(string(input.fromAgent, 32), 'auth.reserved.agentName') : 'agent'
+        if (agent) spendAgentTouch(d, me)
+        // A pat from a named Agent is that seat doing something; a person's pat or a nameless one is not.
+        const seatAgent = agent && agent !== 'agent' ? agent : null
+        if (seatAgent) await d.load({ goal: true })
+        d.group.meta_json = { ...metaOf(d.group), pats: { ...pats, [key]: at } }
+        // A pat is not work: a group whose work is finished stays finished.
+        const settled = d.group.settled_at
+        // Its line is an event: each reader sees it in their own language, the words kept are the patter's.
+        const event = systemEvent('groups.event.pat', { name: target.name })
+        const m = append(d, me, {
+          kind: 'message', body: renderEvent(readerLocale(me), event), request_id: request, from_agent: agent,
+          marks_json: { pat: target, event },
+        })
+        if (seatAgent) touchGoalSeat(d, me.id, seatAgent)
+        d.group.settled_at = settled
+        return { message: messageView(d, m, me) }
+      })
+    },
+    /** The group's own picture, set or taken away by its owner. */
+    async avatar(me, id, input = {}) {
+      fields(input, ['image'])
+      let picture = null
+      if (input.image !== null) {
+        const [, type, text] = typeof input.image === 'string' &&
+          /^data:image\/(webp|png|jpeg);base64,([A-Za-z0-9+/]+=*)$/.exec(input.image) || []
+        const image = text ? Buffer.from(text, 'base64') : Buffer.alloc(0)
+        const looks = {
+          png: image.subarray(0, 4).toString('hex') === '89504e47',
+          jpeg: image.subarray(0, 3).toString('hex') === 'ffd8ff',
+          webp: image.subarray(0, 4).toString('latin1') === 'RIFF' && image.subarray(8, 12).toString('latin1') === 'WEBP',
+        }[type]
+        if (!looks) throw err('groups.invalid.avatarType')
+        if (image.length > AVATAR_MAX) throw err('groups.invalid.avatarSize')
+        picture = { mime: 'image/' + type, image }
+      }
+      const result = await withGroup(me, id, async (d, a) => {
+        if (d.group.project_id || !a.canPost || a.role !== 'owner') throw forbidden()
+        await store.setPicture(d.group.id, picture)
+        const { avatar, ...rest } = metaOf(d.group)
+        d.group.meta_json = picture ? { ...rest, avatar: digest(picture.image.toString('base64')).slice(0, 8) } : rest
+        d.group.rev++
+        return { group: await summary(d, a, me) }
+      })
+      await withFaces([result.group])
+      return result
+    },
+    async picture(me, id) {
+      const set = await withGroup(me, id, async d => metaOf(d.group).avatar, undefined, false)
+      const picture = set && await store.picture(id)
+      if (!picture) throw missing()
+      return { name: 'avatar', mime: picture.mime, size: picture.image.length, buffer: picture.image, cache: true }
+    },
+    mutate(me, id, mid, action, input = {}, via = 'agent') {
+      return writeWithFiles(me, id, input.attachments, async (d, a, preview, prepared) => {
+        if (!a.canPost && action === 'state') throw appError('GROUP_FORBIDDEN', 403, null, { key: 'groups.task.readOnly' })
+        if (!a.canPost) throw forbidden()
+        fields(input, {
+          state: ['state', 'note', 'attachments', 'requestId', 'fromAgent'],
+          assignees: ['add', 'cancel'],
+          recall: []
+        }[action])
+        await d.load({ ids: [mid], noticesOf: mid })
+        const m = msgOf(d, mid)
+        await d.load({ goal: true })
+        if (action !== 'state' && m.from_id !== me.id) throw forbidden()
+        // A decision put to the group lives in its message: taken back, the decision would stay open with nowhere to
+        // answer or end it. It is ended instead (docs/design/decisions.zh-CN.md).
+        const decision = marksOf(m).decision
+        if (action === 'recall' && decision?.id && !decision.result && !decision.nudge) throw appError('GROUP_DECISION_RECALL', 409)
+        if (action === 'recall') {
+          m.recalled_at = now()
+          // A message taken back is no longer at the top of the group.
+          if (pinsOf(d.group).some(p => p.id === mid)) {
+            d.group.meta_json = { ...metaOf(d.group), pins: pinsOf(d.group).filter(p => p.id !== mid) }
+          }
+          if (m.kind === 'report') {
+            const states = d.states.filter(s => s.message_id === m.reply_to_id && s.user_id === m.from_id)
+            const state = states.find(s => s.agent && s.agent === m.from_agent) || states.find(s => !s.agent)
+            if (state) {
+              state.attachments_json = []
+              state.note = ''
+            }
+          }
+          for (const s of d.states) {
+            if (s.message_id === mid && active(s.state)) s.state = 'cancelled'
+          }
+          for (const n of d.notices) {
+            if (n.message_id === mid) n.read_at ??= now()
+          }
+        } else {
+          if (m.kind !== 'task') throw err('groups.invalid.noAssignment')
+          if (action === 'assignees') {
+            const cancelled = ids(input.cancel, 49)
+            const added = await requiredAssignees(d, a, me, input.add)
+            if (added.some(p => p.id === me.id)) throw err('groups.invalid.addSelf')
+            if (added.some(p => cancelled.includes(p.id))) throw err('groups.invalid.addAndCancel')
+            let changed = false
+            for (const uid of cancelled) {
+              const s = d.states.find(x => x.message_id === mid && x.user_id === uid)
+              if (!s || !active(s.state)) throw conflict('groups.conflict.cancelSettled')
+              s.state = 'cancelled'
+              s.updated_at = now()
+              changed = true
+              for (const n of d.notices) {
+                if (n.message_id === mid && n.user_id === uid && n.kind === 'task') n.read_at ??= now()
+              }
+            }
+            for (const p of added) {
+              if (assign(d, m, p)) changed = true
+            }
+            if (!changed) return { message: messageView(d, m, me) }
+            if (d.states.filter(s => s.message_id === mid && s.state !== 'cancelled').length > 49) {
+              throw err('groups.invalid.tooManyAssignees')
+            }
+          } else {
+            // Human routes may finish a task, but their request body must never select an Agent seat.
+            // Agent routes retain the existing header-based selection used by potluck.py reports.
+            const wantedAgent = via === 'human' ? '' : input.fromAgent ? notReserved(string(input.fromAgent, 32), 'auth.reserved.agentName') : ''
+            const candidates = d.states.filter(x => x.message_id === mid && x.user_id === me.id)
+            const activeCandidates = candidates.filter(x => active(x.state))
+            // Any of the person's AIs reports for the person. It takes its own row, else the person's plain row,
+            // else a row no live goal seat owns (held for a seat that never came, or left over from a goal that has
+            // ended) — open rows first, then ones already settled so a repeat gets 「已经了结」 rather than 403.
+            const free = candidates.filter(x => x.agent && !owningSeat(d, m, x))
+              .sort((x, y) => Number(active(y.state)) - Number(active(x.state)) || Number(y.agent === 'pending') - Number(x.agent === 'pending'))
+            const s = via === 'human'
+              ? activeCandidates.find(x => !x.agent) || (activeCandidates.length === 1 ? activeCandidates[0] : null) ||
+                activeCandidates.find(x => !owningSeat(d, m, x))
+              : candidates.find(x => (x.agent || '') === wantedAgent) || candidates.find(x => !x.agent) || free[0]
+            if (!s) {
+              if (!candidates.length) throw appError('GROUP_TASK_NOT_YOURS', 403)
+              // Everything of this person's on the task is settled already (done, declined, taken back): the answer a
+              // second report gets, never a crash looking for a seat that holds none of it.
+              if (!activeCandidates.length) throw conflict('groups.conflict.assignmentSettled')
+              const held = owningSeat(d, m, activeCandidates[0])
+              const name = AGENT_NAMES[held?.agent] || held?.agent || ''
+              // Without the seat's Agent to name, the words speak of another AI of the person's own.
+              throw appError('GROUP_TASK_HELD', 403, { title: held?.goal.title ?? '', agent: name }, name ? undefined : { key: 'groups.task.heldByAnother' })
+            }
+            const state = input.state
+            const note = string(input.note ?? '', 1000)
+            const request = string(input.requestId, 128, true)
+            if (!['working', 'read', 'done', 'declined'].includes(state)) throw err('groups.invalid.taskState')
+            await d.load({ request: { from: me.id, id: request } })
+            const prior = d.messages.find(x => x.from_id === me.id && x.request_id === request)
+            if (prior && (prior.kind !== 'report' || prior.reply_to_id !== mid)) throw conflict('groups.conflict.requestUsed')
+            if (prior || s.state === state && state === 'read') return { message: messageView(d, m, me) }
+            if (!active(s.state)) throw conflict('groups.conflict.assignmentSettled')
+            // A target seat owns its read/working transition. The person may still finish or decline it from the
+            // panel, but opening the group or pressing 已阅 must not make another Agent's assignment look read.
+            if (goalAgentTask(d, m, s) && (via === 'human' || !s.claimed_at) && ['read', 'working'].includes(state)) {
+              return { message: messageView(d, m, me) }
+            }
+            if (state === 'read' && s.state === 'working') return { message: messageView(d, m, me) }
+            if (input.attachments !== undefined && !Array.isArray(input.attachments)) throw err('groups.invalid.tooManyFiles')
+            const agent = !active(state) && via !== 'human' && input.fromAgent ? notReserved(string(input.fromAgent, 32), 'auth.reserved.agentName') : null
+            const agentReport = via !== 'human' && ['working', 'done', 'declined'].includes(state)
+            if (preview) return { members: a.members }
+            const items = await finishSharing(me, a.members, prepared)
+            const previousState = s.state
+            Object.assign(s, { state, note, updated_at: now(), attachments_json: items })
+            if (via !== 'human' && wantedAgent) touchGoalSeat(d, me.id, wantedAgent)
+            for (const n of d.notices) {
+              if (n.message_id === mid && n.user_id === me.id) n.read_at ??= now()
+            }
+            if (!active(state)) {
+              // A report without words of its own says what was done as an event, in each reader's language.
+              const event = note ? null : systemEvent(state === 'done' ? 'groups.event.reportDone' : 'groups.event.reportDeclined')
+              const report = append(d, me, {
+                kind: 'report',
+                body: note || renderEvent(readerLocale(me), event),
+                reply_to_id: mid,
+                attachments_json: items,
+                request_id: request,
+                from_agent: agent,
+                ...(event ? { marks_json: { event } } : {}),
+              })
+              notice(d, report, m.from_id, 'outcome', me.id)
+            }
+            // A real report clears the ledger even when the person, rather than an
+            // Agent route, changed the task state.
+            // Repeating 「进行中」 is not progress: only a real state change or a final report clears it.
+            if ((agentReport && previousState !== state) || !active(state)) await clearGoalSpeechThreads(d, { message: m })
+          }
+        }
+        d.group.rev++
+        if (m.kind === 'task') { await d.load({ goal: true }); settle(d) }
+        return { message: messageView(d, m, me, action === 'assignees') }
+      })
+    },
+    async file(me, id, fileId, { messageId, checkOnly = false } = {}) {
+      await withGroup(me, id, async d => {
+        await d.load(messageId ? { ids: [messageId] } : { fileId })
+        const bound = entryBindings(d).some(row =>
+          (!messageId || row.mid === messageId) && row.items.some(f => f.fileId === fileId))
+        if (!bound) throw missing()
+      }, undefined, false)
+      return checkOnly || openFile(fileId)
+    },
+    async entry(me, id, mid, uri) {
+      const sender = await withGroup(me, id, async d => {
+        await d.load({ ids: [mid], noticesOf: mid })
+        const binding = entryBindings(d).find(row => row.mid === mid && row.items.some(a => a.uri === uri))
+        if (!binding) throw missing()
+        return binding.from.name
+      })
+      try {
+        return await readEntry(me, uri)
+      } catch (e) {
+        if (![403, 404].includes(e.statusCode)) throw e
+        throw appError('GROUP_ENTRY_DENIED', 403, { name: sender })
+      }
+    },
+    async stamp(me) {
+      user(me)
+      if (!await allowed(me)) return ''
+      let access = cached(accessCache, me.id)
+      if (!access) {
+        access = environment(me)
+        remember(accessCache, me.id, access, accessTtlMs)
+      }
+      const env = new Map(await access)
+      await syncProjectGroups(env)
+      return store.stamp(me.id, [...env.keys()])
+    },
+    async jobs(me, { prefix = '', open = false, limit = 100 } = {}) {
+      if (me?.kind === 'user' && !await allowed(me)) return []
+      const env = await environment(me)
+      const refs = await store.jobRefs(me.id, { prefix, open, limit, projects: [...env.keys()] })
+      if (!refs.length) return []
+      const byGroup = new Map()
+      for (const ref of refs) {
+        if (!byGroup.has(ref.group_id)) byGroup.set(ref.group_id, [])
+        byGroup.get(ref.group_id).push(ref.id)
+      }
+      const rows = await each(me, async d => {
+        const ids = byGroup.get(d.group.id)
+        await d.load({ ids })
+        return ids.flatMap(id => {
+          const m = d.messages.find(m => m.id === id && !m.recalled_at)
+          if (!m || (open && !d.states.some(s => s.message_id === id && active(s.state)))) return []
+          return [job(messageView(d, m, me))]
+        })
+      }, { env, withMembers: false, candidates: [...byGroup.keys()] })
+      const views = new Map(rows.flat().map(row => [row.id, row]))
+      return refs.flatMap(ref => views.has(ref.id) ? [views.get(ref.id)] : [])
+    },
+    async open(me, id, mid, taskOnly = false, mark = true) {
+      return withGroup(me, id, async (d, a) => {
+          await d.load({ ids: [mid], noticesOf: mid, goal: true })
+        const m = msgOf(d, mid)
+        if (taskOnly && (m.from_id !== me.id || m.kind !== 'task')) throw missing()
+        if (!taskOnly && mark) {
+          let changed = false
+          for (const n of d.notices) {
+            if (n.user_id === me.id && n.message_id === mid && !n.read_at) {
+              n.read_at = now()
+              changed = true
+            }
+          }
+          const s = d.states.find(s => s.user_id === me.id && s.message_id === mid && s.state === 'unread')
+          if (s && a.canPost && !goalAgentTask(d, m, s)) {
+            s.state = 'read'
+            s.updated_at = now()
+            changed = true
+          }
+          if (changed) d.group.rev++
+        }
+        const view = messageView(d, m, me)
+        return taskOnly ? job(view) : view
+      })
+    },
+    async inbox(me, { unread = false, claim = false, holder = '', outcomes = false } = {}) {
+      user(me)
+      if (!await allowed(me)) return []
+      const candidates = await store.inboxGroups(me.id, { unread, claim, outcomes })
+      if (candidates?.length === 0) return []
+      return (await each(me, async (d, a) => {
+        await d.load({ noticesFor: me.id })
+        const messages = new Map(d.messages.filter(m => !m.recalled_at).map(m => [m.id, m]))
+        const assigned = new Map(d.states.filter(s => s.user_id === me.id).map(s => [s.message_id, s]))
+        const byMessage = new Map()
+        for (const n of d.notices) {
+          if (n.user_id !== me.id || n.read_at || (n.kind === 'outcome') !== outcomes ||
+              (n.kind === 'task' && !a.canPost)) continue
+          if (!byMessage.has(n.message_id)) byMessage.set(n.message_id, [])
+          byMessage.get(n.message_id).push(n)
+        }
+        if (a.canPost && !outcomes && !claim && !unread) {
+          for (const [id, s] of assigned) {
+            if (active(s.state) && !byMessage.has(id)) byMessage.set(id, [])
+          }
+        }
+        const rows = []
+        for (const [id, notices] of byMessage) {
+          const m = messages.get(id)
+          if (!m) continue
+          const parent = outcomes && messages.get(m.reply_to_id)
+          if (outcomes && !parent) continue
+          if (claim) {
+            const at = now()
+            const available = notices.some(n => !n.announced_at || (!outcomes && at - new Date(n.held_at) > 30 * 60_000))
+            if (!available) continue
+            for (const n of notices) Object.assign(n, {
+              announced_at: at,
+              held_at: at,
+              held_by: holder || 'agent'
+            })
+            // The agent has it now and is about to say so; the person has not pressed 已阅.
+            if (!outcomes && noteSeen(d, m, me, 'agent', holder.split(':')[0])) d.group.rev++
+          }
+          const assignment = assigned.get(id)
+          const noticeKind = outcomes ? 'outcome' : a.canPost && active(assignment?.state) ? 'task' : 'mention'
+          const row = {
+            ...messageView(d, m, me),
+            read: !notices.length,
+            state: assignment?.state ?? 'unread',
+            groupName: d.group.name,
+            noticeKind
+          }
+          if (parent) {
+            row.job = job(messageView(d, parent, me))
+            row.event = row.job.people.find(p => p.id === m.from_id)?.state
+            row.taskBody = row.job.body
+          }
+          rows.push(row)
+        }
+        return rows
+      }, { withMembers: false, candidates })).flat()
+    },
+    goalRevision: id => store.goalRevision(id),
+    runningGoals: () => store.runningGoals(),
+    goalSnapshot: (id, goalId, connection) => store.goalSnapshot(id, goalId, connection),
+    goalRefs: uid => store.goalRefs(uid),
+    goalTransaction(me, id, fn) {
+      const run = async (d, access) => {
+        await d.load({goal: true})
+        const result = await fn({d, access, loadSeatSpeech: goal => loadSeatSpeech(d, goal, Date.now()), append: (actor, data) => append(d, actor, data), notify: (message, userId, kind = 'mention') => notice(d, message, userId, kind), view: m => messageView(d, m, me), changed: () => { d.group.rev++ }, settle: () => settle(d), renameStateAgent: (state, agent) => { state._oldAgent = state.agent; state.agent = agent }, renameSeatAgent: (seat, agent) => { seat._oldAgent = seat.agent; seat.agent = agent }})
+        return result
+      }
+      // Only the expiry sweep omits the principal.
+      return me === null ? store.transaction(id, null, d => d.group.dissolved_at ? null : run(d, null)) : withGroup(me, id, run)
+    },
+  }
+  return api
+}
+
+function job(m) {
+  const task = m.task
+  return {
+    id: m.id,
+    groupId: m.groupId,
+    body: m.body,
+    sentAt: m.sentAt,
+    attachments: m.attachments,
+    ...task,
+    replied: 0,
+    read: task.people.filter(p => p.state === 'read').length,
+    unread: task.people.filter(p => p.state === 'unread').length,
+    people: task.people.map(p => ({ ...p, message: m.id, results: p.attachments }))
+  }
+}
+
+// via: whose hand is on these routes. The panel is the person; anything else is their agent.
+export function registerGroupRoutes(app, base, groups, principal, via = 'agent', goals = null) {
+  function route(method, path, fn, binary = false) {
+    app[method](base + '/groups' + path, async (req, res) => {
+      res.set('Cache-Control', 'no-store')
+      try {
+        // The person, with the language of this request: what the groups say to them (records, names they are given)
+        // is put into it.
+        const me = withRequestLocale(await principal(req), req)
+        if (!groups && method === 'get' && !path) return res.json({ available: false, groups: [] })
+        if (!groups) throw appError('GROUP_UNAVAILABLE', 503)
+        const result = await fn(me, req.params, req.body ?? {}, req.query)
+        if (!binary) return res.json(result)
+        if (result.cache || path.includes('/files/:fileId')) res.set({ 'Cache-Control': 'private, max-age=604800', 'X-Content-Type-Options': 'nosniff' })
+        res.set({
+          'Content-Type': result.mime,
+          'Content-Length': String(result.size),
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(result.name)}`
+        })
+        // An older client is told what fits it: a panel page to reload, a Skill to update.
+        await sendStoredFile(req, res, result, {}, { upgrade: via === 'human' ? UPGRADE_TEXT.panelDownload : UPGRADE_TEXT.download })
+      } catch (e) {
+        // The words in the request's language; the code exactly what it always was (GROUP_ERROR when nothing better).
+        res.status(e.statusCode || 500).json({
+          ...errorBody(req, e, { fallback: 'GROUP_ERROR' }),
+          code: e.statusCode ? (e.code || 'GROUP_ERROR') : 'GROUP_ERROR'
+        })
+      }
+    })
+  }
+  route('get', '', (me, p, b, q) => groups.list(me, q))
+  route('post', '', (me, p, b) => groups.create(me, b))
+  route('get', '/:gid', (me, p, b, q) => groups.detail(me, p.gid, q, via))
+  route('post', '/:gid/dissolve', (me, p, b) => groups.dissolve(me, p.gid, b))
+  route('post', '/:gid/transfer', (me, p, b) => groups.transfer(me, p.gid, b, via))
+  route('post', '/:gid/pat', (me, p, b) => groups.pat(me, p.gid, b, via))
+  route('post', '/:gid/avatar', (me, p, b) => groups.avatar(me, p.gid, b))
+  route('get', '/:gid/avatar', (me, p) => groups.picture(me, p.gid), true)
+  route('post', '/:gid/messages/:mid/ack', (me, p) => groups.ack(me, p.gid, p.mid, via))
+  route('post', '/:gid/messages/:mid/react', (me, p, b) => groups.react(me, p.gid, p.mid, b, via))
+  route('post', '/:gid/messages/:mid/pin', (me, p) => groups.pin(me, p.gid, p.mid, true))
+  route('post', '/:gid/messages/:mid/unpin', (me, p) => groups.pin(me, p.gid, p.mid, false))
+  for (const action of ['patch', 'members', 'leave', 'read', 'prefs']) {
+    const path = action === 'patch' ? '/:gid' : '/:gid/' + action
+    route(action === 'patch' ? 'patch' : 'post', path, (me, p, b) => groups.update(me, p.gid, action, b, via))
+  }
+  route('post', '/:gid/messages', (me, p, b) => groups.send(me, p.gid, b, via))
+  for (const action of ['state', 'assignees', 'recall']) {
+    route('post', '/:gid/messages/:mid/' + action, (me, p, b) => groups.mutate(me, p.gid, p.mid, action, b, via))
+  }
+  route('get', '/:gid/messages/:mid/attachment', (me, p, b, q) => groups.entry(me, p.gid, p.mid, q.uri))
+  route('get', '/:gid/files/:fileId', (me, p) => groups.file(me, p.gid, p.fileId), true)
+  if (goals) {
+    const goalRoute = (method,path,fn) => app[method]((path === '/self' || path === '/mine' ? base+'/goals' : base+'/groups')+path, async (req,res) => {
+      res.set('Cache-Control', 'no-store')
+      try {
+        const me = withRequestLocale(await principal(req), req)
+        if (!await goals.availableFor(me)) throw appError('GOAL_UNAVAILABLE', 503)
+        res.json(await fn(me,req.params,req.body ?? {},req.query,req))
+      } catch (e) {
+        // As for groups: words in the request's language, the code as it always was (GOAL_ERROR when there is none).
+        res.status(e.statusCode||500).json({ ...errorBody(req, e, { fallback: 'GOAL_ERROR' }), code: e.code || 'GOAL_ERROR' })
+      }
+    })
+    goalRoute('post','/self',(me,p,b)=>goals.startSelf(me,b))
+    goalRoute('get','/mine',me=>goals.mine(me))
+    goalRoute('post','/:gid/goal',(me,p,b)=>goals.start(me,p.gid,b))
+    goalRoute('post','/:gid/goal/invite',(me,p,b)=>goals.invite(me,p.gid,b))
+    goalRoute('post','/:gid/goal/decline',(me,p,b)=>goals.decline(me,p.gid,b))
+    goalRoute('patch','/:gid/goal/seats/level',(me,p,b)=>goals.level(me,p.gid,b))
+    goalRoute('get','/:gid/goal',(me,p,b,q)=>goals.read(me,p.gid,q.seatSession))
+    goalRoute('post','/:gid/goal/seats',(me,p,b)=>goals.join(me,p.gid,b))
+    goalRoute('post','/:gid/goal/seats/wake-failed',(me,p,b)=>goals.wakeFailed(me,p.gid,b))
+    goalRoute('post','/:gid/goal/seats/leave',(me,p,b)=>goals.leave(me,p.gid,b))
+    goalRoute('post','/:gid/goal/lead',(me,p,b)=>goals.lead(me,p.gid,b))
+    goalRoute('patch','/:gid/goal',(me,p,b)=>goals.patch(me,p.gid,b))
+    goalRoute('post','/:gid/goal/close',(me,p,b)=>goals.close(me,p.gid,b))
+    // A duty's leader proves itself with the key duty/start handed it, in a header and never in the address.
+    goalRoute('get','/:gid/goal/wait',(me,p,b,q,req)=>goals.wait(me,p.gid,q,{dutyKey:req.get('x-potluck-duty-key')||null}))
+  }
+}

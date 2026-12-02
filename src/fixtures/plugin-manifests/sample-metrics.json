@@ -1,0 +1,93 @@
+{
+  "id": "sample-metrics",
+  "version": 1,
+  "name": "示例指标",
+  "description": "用于验证项目绑定和参数过滤",
+  "owner": "测试",
+  "projectKey": "projectId",
+  "type": "数据",
+  "keywords": [
+    "小红书",
+    "笔记",
+    "达人",
+    "博主",
+    "热点",
+    "互动",
+    "指标"
+  ],
+  "adapter": {
+    "kind": "http",
+    "baseUrl": "${SAMPLE_METRICS_API_URL}",
+    "headers": {
+      "X-Api-Key": "{{project.apiKey}}"
+    }
+  },
+  "projectParams": {
+    "projectId": {
+      "type": "string",
+      "description": "指标里的项目 ID（UUID），与凭据对应"
+    },
+    "apiKey": {
+      "type": "string",
+      "secret": true,
+      "description": "指标发放的项目只读凭据，加密保存，不会回显"
+    }
+  },
+  "tools": [
+    {
+      "name": "get_overview",
+      "description": "本项目在指标的数据概览：笔记数、达人数、监测名单人数、已复核/已打标数量和统计口径。reviewed、target_tagged、automatic_label_recorded 含义不同；tagged、analyzed 是兼容字段，不能当作复核完成。",
+      "request": {
+        "method": "GET",
+        "path": "/read/overview",
+        "query": {
+          "project_id": "{{project.projectId}}"
+        }
+      },
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "output": {
+        "rows": "",
+        "single": true,
+        "fields": [
+          "notes",
+          "creator_count",
+          "roster_count",
+          "eligible",
+          "reviewed",
+          "target_reviewed",
+          "target_tagged",
+          "automatic_label_recorded",
+          "source_analyzed",
+          "unknown_metrics",
+          "interaction_threshold",
+          "metric_definition",
+          "metric_observed_at",
+          "date_basis",
+          "timezone",
+          "source_updated_at",
+          "scope",
+          "source_count"
+        ]
+      },
+      "examples": [
+        {
+          "ask": "指标里样例项目一共有多少篇笔记",
+          "input": {}
+        }
+      ]
+    }
+  ],
+  "limits": {
+    "maxRows": 50,
+    "timeoutMs": 30000
+  },
+  "sensitive": {
+    "dropFields": [
+      "source_workspace_id"
+    ]
+  }
+}

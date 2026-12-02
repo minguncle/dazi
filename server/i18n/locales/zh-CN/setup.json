@@ -1,0 +1,15 @@
+{
+  "setup.createAdmin.usage": "用法：node server/cli/create-admin.mjs [--login 登录名或邮箱] [--name 显示名] [--password-stdin | --password 密码]",
+  "setup.createAdmin.missingValue": "{option} 后面要跟一个值",
+  "setup.createAdmin.unknownArgument": "不认识的参数：{argument}（用 --help 看用法）",
+  "setup.createAdmin.askLogin": "管理员登录名（通常是邮箱）：",
+  "setup.createAdmin.askName": "显示名（直接回车用「{name}」）：",
+  "setup.createAdmin.askPassword": "密码（至少 8 位，输入时不显示）：",
+  "setup.createAdmin.askAgain": "再输入一次：",
+  "setup.createAdmin.notSame": "两次输入的密码不一样",
+  "setup.createAdmin.noTerminalLogin": "没有终端可问，请用 --login 给出登录名",
+  "setup.createAdmin.noTerminalPassword": "没有终端可问，请用 --password-stdin 从标准输入给出密码",
+  "setup.createAdmin.cancelled": "已取消",
+  "setup.createAdmin.created": "已创建管理员「{name}」（用户 ID {id}），登录名 {login}",
+  "setup.createAdmin.reset": "已把「{name}」（用户 ID {id}）设为管理员并重设密码，原来登录着的浏览器都要重新登录"
+}

@@ -745,6 +745,33 @@ print(h.recall_text(Memory(), '查', None, 's1'))`)
     expect(text).toContain('由你来审'); expect(text).toContain('memory accept'); expect(text).toContain('memory dismiss'); expect(text).toContain('在回复最后问用户')
   })
 
+  it('leaves versioned project packages untouched even when a newer generic package is available', () => {
+    run(`
+from pathlib import Path
+base = Path(${JSON.stringify(dir)})
+calls = []
+h.spawn_worker = lambda *args: calls.append('spawn')
+h.urlopen = lambda *args, **kwargs: calls.append('download')
+h.ensure_hooks = lambda: calls.append('hooks')
+h.ensure_new_task_pref = lambda: calls.append('preference')
+def snapshot():
+    return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in base.rglob('*') if p.is_file()}
+for folder, config in [('renamed-project', {'projectId':'example'}), ('other-folder', {'credential':'fixture'}),
+                       ('potluck-project-example', {})]:
+    root = base / folder
+    root.mkdir()
+    (root / 'config.json').write_text(json.dumps(config), encoding='utf-8')
+    (root / 'SKILL.md').write_text('---\\nversion: 1.37.0\\n---\\n', encoding='utf-8')
+    h.skill_root = lambda: root
+    before = snapshot()
+    assert h.local_version() == '1.37.0'
+    assert h.maybe_update('1.38.0') is False
+    assert h.main(['hook', 'update-worker']) == 0
+    assert h.ensure_once() == ''
+    assert calls == []
+    assert snapshot() == before`)
+  })
+
   it('updates itself from the package the server hands out, once it learns of a newer version', () => {
     const out = run(`
 import io, zipfile, pathlib
@@ -752,6 +779,7 @@ root = pathlib.Path(${JSON.stringify(dir)}) / 'skill'
 (root / 'scripts').mkdir(parents=True, exist_ok=True)
 (root / 'SKILL.md').write_text('---\\nname: potluck\\nversion: 1.9.6\\n---\\n', encoding='utf-8')
 (root / 'scripts' / 'keep.txt').write_text('mine', encoding='utf-8')
+(root / 'config.json').write_text(json.dumps({'schemaVersion': 2, 'platformApiBaseUrl': 'https://potluck.test/api'}), encoding='utf-8')
 h.skill_root = lambda: root
 print(h.local_version(), h.version_key('1.10.2') > h.version_key('1.9.6'), h.version_key('') == ())
 def package(version):

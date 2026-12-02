@@ -6,7 +6,7 @@ import dotenv from 'dotenv'
 import { createIdentityStore, migrateIdentity } from '../server/identity-store.mjs'
 import { createAccountStore, createMemoryAccountStore, migrateAccounts } from '../server/account-store.mjs'
 import { createMemoryIdentityStore } from '../server/identity-store.mjs'
-import { createPanelStore, migratePanel } from '../server/panel.mjs'
+import { createMemoryPanelStore, createPanelStore, migratePanel } from '../server/panel.mjs'
 import { createMemorySessionStore, createWebSessions } from '../server/web-session.mjs'
 import { sessionCookie } from './test/web-session.mjs'
 import { createOrResetAdmin, ensureFirstAdmin } from '../server/local-auth.mjs'
@@ -120,6 +120,25 @@ it('the memory account store keeps the contract', async () => {
   await promotion(identity, accounts, createWebSessions({ store: createMemorySessionStore(), identity }))
 })
 
+it('promotion clears a panel ticket redeemed from a device during the final sweep', async () => {
+  const identity = createMemoryIdentityStore(), accounts = createMemoryAccountStore({ identity })
+  const panel = createMemoryPanelStore()
+  const user = await accounts.createAccount({ login: 'candidate', name: 'Candidate' })
+  let issued = false
+  await accounts.promoteToAdmin(user.id, 'replacement', async id => {
+    await panel.dropUser(id)
+    if (issued || !(await identity.getUser(id)).isAdmin) return
+    const device = await identity.createDevice({ kind: 'client' })
+    await identity.approveDevice(device.userCode, id)
+    const approval = await identity.pollDevice(device.deviceCode)
+    expect(approval.status).toBe('approved')
+    await panel.put('late-ticket', 'pticket', approval.user.id, 60_000)
+    issued = true
+  })
+  expect(issued).toBe(true)
+  expect(await panel.take('late-ticket')).toBeNull()
+})
+
 async function withDatabase(check) {
   if (process.env.KB_PROJECT_TEST_ENV) dotenv.config({ path: process.env.KB_PROJECT_TEST_ENV, quiet: true })
   const options = { host: process.env.MYSQL_HOST || '127.0.0.1', port: Number(process.env.MYSQL_PORT || 3306), user: process.env.MYSQL_USER || 'root', password: process.env.MYSQL_PASSWORD || '' }
@@ -178,10 +197,20 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('promotion sweeps crede
   await migratePanel(pool)
   const identity = createIdentityStore(pool), panel = createPanelStore(pool)
   const user = await createAccountStore(pool).createAccount({ login: 'candidate', name: 'Candidate' })
-  let token, device, client
+  let token, device, client, lateDevice
   const state = 'x'.repeat(32)
+  let issuedLate = false
   const accounts = createAccountStore({
-    query: pool.query.bind(pool),
+    async query(sql, params) {
+      const result = await pool.query(sql, params)
+      if (!issuedLate && sql.startsWith('DELETE FROM kb_panel_sessions')) {
+        const approval = await identity.pollDevice(lateDevice.deviceCode)
+        expect(approval.status).toBe('approved')
+        await panel.put('late-ticket', 'pticket', approval.user.id, 60_000)
+        issuedLate = true
+      }
+      return result
+    },
     async getConnection() {
       const db = await pool.getConnection()
       return {
@@ -192,6 +221,8 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('promotion sweeps crede
           token = await identity.createToken(user.id, 'agent')
           device = await identity.createDevice({})
           await identity.approveDevice(device.userCode, user.id)
+          lateDevice = await identity.createDevice({ kind: 'client' })
+          await identity.approveDevice(lateDevice.userCode, user.id)
           client = await identity.createClientLogin(user.id, state)
           await panel.put('ticket', 'pticket', user.id, 60_000)
           await panel.put('session', 'psession', user.id, 60_000)
@@ -203,6 +234,8 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('promotion sweeps crede
   expect(await identity.findToken(token.token)).toBeNull()
   expect(await identity.redeemClientLogin(client.code, state)).toBeNull()
   await expect(identity.pollDevice(device.deviceCode)).rejects.toMatchObject({ code: 'DEVICE_CODE_INVALID' })
+  expect(issuedLate).toBe(true)
+  expect(await panel.take('late-ticket')).toBeNull()
   expect(await panel.take('ticket')).toBeNull()
   expect(await panel.find('session', 'psession')).toBeNull()
 }), 60_000)

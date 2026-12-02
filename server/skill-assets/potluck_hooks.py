@@ -295,6 +295,14 @@ def skill_root():
     return Path(__file__).resolve().parent.parent
 
 
+def is_project_package():
+    root = skill_root()
+    if root.name.startswith('potluck-project-'):
+        return True
+    config = read_json(root / 'config.json', {})
+    return isinstance(config, dict) and ('projectId' in config or 'credential' in config)
+
+
 def local_version():
     try:
         found = re.search(r'^version:\s*(\S+)', (skill_root() / 'SKILL.md').read_text(encoding='utf-8'), re.M)
@@ -310,7 +318,7 @@ def version_key(value):
 
 def maybe_update(latest):
     """A newer Skill on the server is fetched in the background; the next turn runs it. Tried at most every few hours."""
-    if not version_key(latest) or not local_version() or version_key(latest) <= version_key(local_version()) or (home() / UPDATE_OFF).exists():
+    if is_project_package() or not version_key(latest) or not local_version() or version_key(latest) <= version_key(local_version()) or (home() / UPDATE_OFF).exists():
         return False
     state_file = home() / f'update-{hashlib.sha256(str(skill_root()).encode()).hexdigest()[:12]}.json'
     state = read_json(state_file, {}) or {}
@@ -1094,7 +1102,7 @@ ANTIGRAVITY_RESTART_NOTICE = t('hooks.agy.restart')
 
 def ensure_once():
     """After the Skill updates itself, hooks for a client it has since learned about are installed on the next turn."""
-    if not local_version():
+    if is_project_package() or not local_version():
         return ''
     marker = home() / f'ensured-{local_version()}'
     if marker.exists():
@@ -2334,6 +2342,8 @@ def main(argv):
         if args.action == 'recall':
             return hook_recall(args.agent)
         if args.action == 'update-worker':
+            if is_project_package():
+                return 0
             try:
                 log(f'update: {json.dumps(update_skill(), ensure_ascii=False)}')
             except Exception as error:

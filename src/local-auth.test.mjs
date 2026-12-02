@@ -191,7 +191,7 @@ test('the command line makes an administrator, or makes one again with a new pas
   await identity.updateUser(first.user.id, { isAdmin: false, disabled: true })
   const again = await createOrResetAdmin({ identity, accounts, login: 'OPS@example.com', password: 'ops-password-2', endSessions: async id => ended.push(id), passwordParams: FAST_PASSWORD_PARAMS })
   expect(again).toMatchObject({ created: false, user: { id: first.user.id, isAdmin: true, disabled: false } })
-  expect(ended).toEqual([first.user.id, first.user.id])
+  expect(ended).toEqual([first.user.id, first.user.id, first.user.id])
   expect(await verifyPassword('ops-password-2', (await accounts.credentialOf(first.user.id)).passwordHash)).toBe(true)
   await expect(createOrResetAdmin({ identity, accounts, login: 'ops@example.com', password: 'short' })).rejects.toMatchObject({ statusCode: 400 })
   await expect(createOrResetAdmin({ identity, accounts, login: ' ', password: 'long-enough-1' })).rejects.toMatchObject({ statusCode: 400 })

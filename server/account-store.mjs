@@ -191,6 +191,8 @@ export function createMemoryAccountStore({ identity }) {
       await identity.updateUser(userId, { isAdmin: true, disabled: false })
       await endSessions(userId)
       tokens += await identity.clearPromotedLogins(userId)
+      // A device approval could issue a panel ticket during the preceding cleanup.
+      await endSessions(userId)
       return { tokens, bindings, links }
     },
     async findOidc(issuer, subject) { return oidc.get(oidcKey(issuer, subject))?.userId ?? null },
@@ -371,6 +373,8 @@ export function createAccountStore(pool) {
       })
       // Catch credentials issued while the promotion transaction was committing.
       revoked.tokens += await clearLogins(pool)
+      // A device approval could issue a panel ticket during the preceding cleanup.
+      await pool.query('DELETE FROM kb_panel_sessions WHERE user_id=?', [userId])
       return revoked
     },
 

@@ -94,6 +94,11 @@ describe('uploads straight from the client', () => {
   it('lets the bucket refuse a part that arrived damaged, when the client sends its Content-MD5', async () => {
     const { store } = await setup()
     const started = await store.startUpload({ owner, purpose: 'message', name: 'a.bin', size: 3 })
+    const digest = 'kAFQmDzST7DWlj99KOF/cg=='
+    const { parts: [signed] } = await store.signParts(started.ticket, owner, [{ partNumber: 1, contentMD5: digest }])
+    expect(new URL(signed.url).searchParams.get('X-Amz-SignedHeaders').split(';')).toEqual(expect.arrayContaining(['content-length', 'content-md5']))
+    expect((await fetch(signed.url, { method: 'PUT', body: 'abc' })).status).toBe(403)
+    expect((await fetch(signed.url, { method: 'PUT', headers: signed.headers, body: 'abc' })).status).toBe(200)
     const [part] = started.parts
     const wrong = await fetch(part.url, { method: part.method, headers: { ...part.headers, 'Content-MD5': Buffer.alloc(16).toString('base64') }, body: 'abc' })
     expect(wrong.status).toBe(400)
@@ -109,7 +114,14 @@ describe('uploads straight from the client', () => {
     await putParts(started.parts.slice(0, 1), data, 4)
     await expect(store.finishUpload(started.ticket, owner, 'message')).rejects.toMatchObject({ statusCode: 409, code: 'UPLOAD_INCOMPLETE', missing: [2, 3] })
     await putParts(started.parts.slice(1, 2), data, 4)
-    await fetch(started.parts[2].url, { method: 'PUT', headers: started.parts[2].headers, body: Buffer.from('too-long') })
+    const refusedPart = await fetch(started.parts[2].url, { method: 'PUT', headers: started.parts[2].headers, body: Buffer.from('too-long') })
+    expect(refusedPart.status).toBe(403)
+    expect(await refusedPart.text()).toContain('SignatureDoesNotMatch')
+    const upload = [...fake.uploads.values()][0]
+    expect(upload.parts.has(3)).toBe(false)
+    expect(fake.requests.at(-1)).toMatchObject({ denied: 'SignatureDoesNotMatch', bytes: 0 })
+    // Simulate a legacy, already stored oversized part. Completion must still check it.
+    upload.parts.set(3, { data: Buffer.from('too-long'), etag: '"old"' })
     await expect(store.finishUpload(started.ticket, owner, 'message')).rejects.toMatchObject({ statusCode: 422, code: 'UPLOAD_SIZE' })
     // What went up is taken away again, and nothing is left in the bucket.
     expect(fake.uploads.size).toBe(0)

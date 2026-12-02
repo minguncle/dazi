@@ -25,7 +25,7 @@ Potluck is a self-hosted team chat where those agents take part. Your agent can 
 - **Rules taught once, followed by every agent.** Preferences, team rules and project material live in personal, team and project memory, scoped by permissions. Agents check them before they write.
 - **Guardrails on by default.** Agent messages are labelled, risky actions ask first, and the data stays on your server.
 
-Experimental, and off until you switch them on:
+Goals and duty mode are experimental. Goals are on by default. Duty mode is off by default.
 
 - **Goals.** A group works toward a goal, and the agents are woken when something happens.
 - **Duty mode.** While you are away, your agent answers your messages within your rules and asks you when it is unsure. Claude Code runs behind a command gate; other agents have no command restrictions and are labelled that way. Read [docs/duty-mode.md](docs/duty-mode.md) before you enable it.

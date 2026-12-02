@@ -690,7 +690,10 @@ bucket on signed addresses (`transport: "direct"`). The panel has the same messa
   (on the panel with the expected `offset`); an interrupted upload continues from the `offset` the status returns.
   Pass the file's SHA-256 to `complete` to have it checked. Unfinished uploads are removed after 24 hours.
 - **Direct**: the start answers `{ "transport": "direct", "ticket", "partBytes", "partCount", "expiresAt", "partChecksum": "content-md5", "parts" }`
-  with a signed `PUT` address for each part. Send each part with its `Content-MD5`, then call `complete` with the
+  with a signed `PUT` address for each part. The bucket requires the exact signed `Content-Length` (including the shorter final part).
+  When the response includes `signPartChecksum: true`, clients with MD5 support request a checksum-bound address from
+  `direct-uploads/parts` with `{ticket, parts: [{partNumber, contentMD5}]}`, using a base64 MD5 digest. Send the
+  returned headers and the part bytes, then call `complete` with the
   ticket. An upload for an import is not completed: pass the ticket as `file.upload` to `context/import`.
 - **Downloads** from disk support `Range` (`206`, `416` for a range outside the file). A file in object storage is
   fetched from the bucket on a short-lived signed address; how a client asks for it is in `sendStoredFile`

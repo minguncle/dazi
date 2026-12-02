@@ -48,7 +48,7 @@ Notes on each:
 - **ics-calendar** — The subscription address of a private calendar is as good as a password, so it is a `secret`
   parameter: sealed on save, never shown again, never returned in answers or logs. By default the adapter refuses feed
   addresses that resolve to loopback, private, link-local or other reserved networks (a guard against requests into the
-  server's own network). Set `POTLUCK_ICS_ALLOW_PRIVATE=1` only if you need to read a calendar on your intranet.
+  server's own network). Each connection uses the checked DNS addresses, including after a redirect. Set `POTLUCK_ICS_ALLOW_PRIVATE=1` only if you need to read a calendar on your intranet.
 
 ## How a call flows
 

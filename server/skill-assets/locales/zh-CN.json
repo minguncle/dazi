@@ -421,6 +421,8 @@
   "cli.duty.item.words": "原话：",
   "cli.duty.item.gone": "没有了（{why}），这件不用再回。",
   "cli.duty.item.goneDefault": "原消息已撤回或看不到",
+  "cli.duty.item.material": "共同项目资料《{title}》\n{text}",
+  "cli.duty.item.scope": "只用当前事项、该事项的对话上下文和 duty <事项> 返回的共同项目资料。其他资料一律用 duty-escalate 转本人确认。",
   "cli.duty.item.context": "之前的几句：",
   "cli.duty.item.contextLine": "- {moment}{name}{byAgent}：{words}",
   "cli.duty.item.byAgent": "（AI 代回）",

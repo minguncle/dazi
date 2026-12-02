@@ -95,6 +95,7 @@ test.skipIf(!python)('一份大附件直接传到对象存储：分片并发、�
     expect(part.headers.authorization).toBeUndefined()
     expect(part.headers['x-potluck-agent']).toBeUndefined()
     expect(part.headers['content-type']).toBe('application/octet-stream')
+    expect(part.query['X-Amz-SignedHeaders'].split(';')).toEqual(expect.arrayContaining(['content-length', 'content-md5']))
     expect(part.headers['content-md5']).toMatch(/^[A-Za-z0-9+/]{22}==$/)
   }
   // The expired address was signed again with the ticket; nothing of the file went to 搭伙.

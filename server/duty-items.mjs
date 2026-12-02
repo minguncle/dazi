@@ -1,5 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { GOAL_SPEECH_ROUND_LIMIT, GOAL_SPEECH_PER_HOUR_LIMIT, GOAL_SPEECH_WINDOW_MS } from './groups.mjs'
+import { PERSONAL_SPACE_CLIENT } from './knowledge-base-project-store.mjs'
 import { SYSTEM } from './system-identity.mjs'
 import { DEFAULT_LOCALE, appError, t } from './i18n/index.mjs'
 import { readerLocale } from './system-events.mjs'
@@ -251,6 +252,23 @@ export function createSqlDutyItems(pool, dedicated) {
   }
   return {
     ...access(pool),
+    // Only entries named in this item's original. Direct project membership and active accounts are
+    // checked in the same query that reads the text. In a group, also require its own project.
+    async materials(row, ids) {
+      const [found] = await pool.query(`SELECT c.id, c.title, LEFT(c.content, 4000) AS text
+        FROM context_caches c
+        JOIN kb_project_state s ON s.state_key='catalogue-identity'
+        JOIN kb_projects p ON c.space_id=CONCAT('kbproject:',p.id,':',s.state_value)
+        JOIN kb_project_members owner ON owner.project_id=p.id AND owner.user_id=?
+        JOIN kb_project_members sender ON sender.project_id=p.id AND sender.user_id=?
+        JOIN kb_users u ON u.id=owner.user_id AND u.disabled=0
+        JOIN kb_users v ON v.id=sender.user_id AND v.disabled=0
+        WHERE c.id IN (?) AND c.deleted_at IS NULL AND p.deleted_at IS NULL AND p.client<>?
+          AND p.department_id IS NULL AND (?='dm' OR EXISTS
+            (SELECT 1 FROM kb_groups g WHERE g.id=? AND g.project_id=p.id AND g.dissolved_at IS NULL))
+        ORDER BY c.id`, [row.user_id, row.from_id, ids, PERSONAL_SPACE_CLIENT, row.source, row.group_id])
+      return found
+    },
     candidates(ids, connection, own) { return access(connection || pool).candidates(ids, own) },
     async locked(id, fn, connection, groupId) {
       const c = connection || (dedicated ? await dedicated() : await pool.getConnection())
@@ -751,7 +769,11 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
       row = await ledger.item(row.id, me.id) ?? row
     }
     const there = typeof body === 'string'
+    const references = lead && there && row.state === 'claimed'
+      ? [...new Set(Array.from(body.matchAll(/\/contexts\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b/gi), m => m[1]))].slice(0, 5) : []
+    const materials = references.length && ledger.materials ? await ledger.materials(row, references) : []
     return { item: { ...view(row, readerLocale(me)), text: there ? body : '', gone: !there,
+      ...(materials.length ? { materials } : {}),
       context: there ? (found.before ?? []).slice(-CONTEXT_MAX).map(m => ({ from: { id: m.from?.id ?? null, name: m.from?.name ?? '' },
         text: clip(m.text, CONTEXT_TEXT_MAX), at: m.at, duty: Boolean(m.duty) })) : [] } }
   }

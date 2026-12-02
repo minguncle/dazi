@@ -79,7 +79,7 @@ claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,
 ```
 
 - The duty prompt and session name follow the client's UI language: `开始搭伙值守` / `Start Potluck duty` and `搭伙值守` / `Potluck duty`. The Skill must accept either.
-- `<rules>` are `PowerShell(python "<cli>" <command>)` and `PowerShell(python "<cli>" <command> *)`, and the same for `Bash` (on Windows the PowerShell path has backslashes and the Bash path forward slashes), for each of `duty-start`, `duty-stop`, `duty`, `duty-reply`, `duty-escalate`, `duty-decline`, `duty-skip`, `goal-wait`, `goal`, `search`, `browse`, `read`, `taxonomy`, `resolve`, `directory`, `agents` and `projects` (68 rules). This list must match `DUTY_ALLOWED_COMMANDS` in `potluck.py`. When the command line would be too long through `claude.cmd`, the Bash rules are dropped first. npm's `claude.cmd` is started as the `claude.exe` beside it when present.
+- `<rules>` are `PowerShell(python "<cli>" <command>)` and `PowerShell(python "<cli>" <command> *)`, and the same for `Bash` (on Windows the PowerShell path has backslashes and the Bash path forward slashes), for each of `duty-start`, `duty-stop`, `duty`, `duty-reply`, `duty-escalate`, `duty-decline`, `duty-skip`, `goal-wait` and `goal` (36 rules). This list must match `DUTY_ALLOWED_COMMANDS` in `potluck.py`. When the command line would be too long through `claude.cmd`, the Bash rules are dropped first. npm's `claude.cmd` is started as the `claude.exe` beside it when present.
 - `duty-settings.json` holds `disableAllHooks: false` and one `PreToolUse` hook for every tool (`matcher: "*"`, `timeout: 10`): `"<python>" "<cli>" hook duty-gate`. `<python>` is the absolute path found on `PATH`. Paths with `"`, `$`, a backquote, `%`, `!`, two backslashes in a row or control characters are not used.
 - Environment: inherited `POTLUCK_TOKEN`, `POTLUCK_URL`, `POTLUCK_PROJECT`, `POTLUCK_DUTY_ID` and `POTLUCK_SESSION_ID` (any letter case) and Claude's own session variables are removed. `POTLUCK_HOME` (the instance folder, absolute), `POTLUCK_SERVER_ORIGIN`, `POTLUCK_DUTY_ID` (the requested duty), `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` are set.
 
@@ -104,6 +104,7 @@ A duty leader's seat file has two more fields: `duty` (the duty ID) and `gated` 
 
 ### Known limits
 
+- The Skill reads item context and explicitly referenced project entries through `duty <item>`. The server checks both people’s current direct membership. Requests beyond the returned material go to the owner. Items handled in one agent conversation share its history.
 - User-level hooks and plugins still run in the duty session (`--setting-sources user`). Managed settings are not inspected. Only common broad rules are recognized; a rule such as `Bash(npx *)` is not.
 - Broad user settings are checked when duty starts or resumes, not while a session is running.
 - The command line must be installed at the fixed Skill path above, and typed by the agent exactly as the rules spell it.

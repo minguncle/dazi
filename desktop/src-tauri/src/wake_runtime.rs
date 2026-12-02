@@ -2523,7 +2523,7 @@ mod tests {
     #[cfg(windows)]
     const GATE_OK_LOGGED: &str = "（命令关卡自测：whoami 退出码 2，用时 _ 秒；Bash whoami 退出码 2，用时 _ 秒；别的 Skill 退出码 2，用时 _ 秒；duty 退出码 0，用时 _ 秒）";
     #[cfg(windows)]
-    const DUTY_LOGGED: &str ="claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 68 条> -n \"搭伙值守\" <开始值守的话>";
+    const DUTY_LOGGED: &str ="claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 36 条> -n \"搭伙值守\" <开始值守的话>";
     /// A computer of this test's own: the person's folder, the instance folder (handed to the session as its home, with
     /// the wake log in it and the duty settings beside that, as the client keeps them), a folder for temporary files,
     /// and the stand-in.
@@ -3282,7 +3282,7 @@ mod tests {
         let work = stage.seat_folder("work", None);
         let program = stage.dir.join("claude.cmd");
         let settings = stage.settings();
-        let first = |which: Option<DutyRules>| (15..=DUTY_CLI_MAX_CHARS).map(cli_of).find(|v| duty_start_fit(&program, v, &settings).rules == which).unwrap();
+        let first = |which: Option<DutyRules>| (15..=2 * DUTY_CLI_MAX_CHARS).map(cli_of).find(|v| duty_start_fit(&program, v, &settings).rules == which).unwrap();
         let (reduced, too_long) = (first(Some(DutyRules::PowerShellOnly)), first(None));
         let mut w = Worker::default();
         let mut status = WakeStatus::default();
@@ -3298,7 +3298,7 @@ mod tests {
         let logged = stage.logged();
         assert_eq!(logged[0]["result"].as_str(), Some("已开始值守 · Claude"));
         let command = logged[0]["command"].as_str().unwrap();
-        assert!(command.contains("<值守放行规则 34 条，只有 PowerShell 的>") && command.contains(&format!("（全套规则命令行 {} 字符，超过 8000，降级为只留 PowerShell 的规则：{} 字符）", fit.full.unwrap(), fit.reduced.unwrap())), "{command}");
+        assert!(command.contains("<值守放行规则 18 条，只有 PowerShell 的>") && command.contains(&format!("（全套规则命令行 {} 字符，超过 8000，降级为只留 PowerShell 的规则：{} 字符）", fit.full.unwrap(), fit.reduced.unwrap())), "{command}");
         assert!(!command.contains("potluck.py") && !command.contains("PowerShell(python"));
         // Too long either way: nothing at all is started, not even `claude agents`.
         let means = DutyMeans { cli: Some(too_long.clone()), ..stage.means() };
@@ -3416,7 +3416,7 @@ mod tests {
         let ctx = PlanCtx { claude_bin: Some(claude_program(shim.clone())), claude_cwd: Some(work), duty_cli: Some(long.clone()), duty_settings: Some(settings.clone()), ..Default::default() };
         let seat = SeatFile { agent: Some("claude".into()), session: Some("s".into()), group: Some("demo-group".into()), duty: Some("d-1".into()), gated: Some(true), ..Default::default() };
         let p = build_plan(&seat, Reason::SessionGone, &ctx);
-        assert_eq!((p.program.as_ref(), p.args.iter().filter(|a| a.starts_with("Bash(")).count()), (Some(&exe), 34));
+        assert_eq!((p.program.as_ref(), p.args.iter().filter(|a| a.starts_with("Bash(")).count()), (Some(&exe), 18));
         w.execute(&|_| {}, &p, "s", &stage.home).unwrap();
         assert_eq!(echoed(&exe).unwrap(), p.args);
         assert!(!dir.join("calls.txt").exists());

@@ -211,10 +211,12 @@ export function createObjectStore(config, { now = () => Date.now(), partBytes = 
     return value
   }
   const partCount = value => Math.max(1, Math.ceil(value.s / value.b))
+  const partSize = (value, n) => Math.min(value.b, value.s - (n - 1) * value.b)
   // Each part: the method, the address and the headers to send it with. That is all a client needs to know.
-  const signedParts = (value, numbers) => Promise.all(numbers.map(async partNumber => ({
-    partNumber, method: 'PUT', headers: { ...PART_HEADERS },
-    url: await presign(new UploadPartCommand({ Bucket: bucket, Key: value.k, UploadId: value.u, PartNumber: partNumber }), PART_URL_SECONDS),
+  const signedParts = (value, numbers, checksums = new Map()) => Promise.all(numbers.map(async partNumber => ({
+    partNumber, method: 'PUT', headers: { ...PART_HEADERS, ...(checksums.has(partNumber) && { 'Content-MD5': checksums.get(partNumber) }) },
+    url: await presign(new UploadPartCommand({ Bucket: bucket, Key: value.k, UploadId: value.u, PartNumber: partNumber,
+      ContentLength: partSize(value, partNumber), ContentMD5: checksums.get(partNumber) }), PART_URL_SECONDS),
   })))
   // An upload that is over no longer counts against its person. Should taking it off the list fail, it stops counting
   // when its ticket runs out, as one never finished does.
@@ -238,7 +240,7 @@ export function createObjectStore(config, { now = () => Date.now(), partBytes = 
     return {
       transport: 'direct', ticket: seal(value), partBytes, partCount: count, expiresAt: new Date(value.e).toISOString(),
       // Content-MD5 on each part lets the bucket refuse one that arrived damaged (it answers 400 BadDigest).
-      partChecksum: 'content-md5',
+      partChecksum: 'content-md5', signPartChecksum: true,
       parts: await signedParts(value, Array.from({ length: count }, (_, i) => i + 1)),
     }
   }
@@ -246,8 +248,19 @@ export function createObjectStore(config, { now = () => Date.now(), partBytes = 
   async function signParts(ticket, owner, numbers, purpose) {
     const value = unseal(ticket, owner, purpose), count = partCount(value)
     const wanted = numbers === undefined ? Array.from({ length: count }, (_, i) => i + 1) : numbers
-    if (!Array.isArray(wanted) || !wanted.length || wanted.length > count || wanted.some(n => !Number.isInteger(n) || n < 1 || n > count)) throw appError('UPLOAD_PARTS_INVALID', 400, { max: count })
-    return { parts: await signedParts(value, [...new Set(wanted)]) }
+    const invalid = () => appError('UPLOAD_PARTS_INVALID', 400, { max: count })
+    if (!Array.isArray(wanted) || !wanted.length || wanted.length > count) throw invalid()
+    const checksums = new Map()
+    const parts = wanted.map(part => {
+      const n = part?.partNumber ?? part
+      if (!Number.isInteger(n) || n < 1 || n > count) throw invalid()
+      if (typeof part === 'object') {
+        if (typeof part.contentMD5 !== 'string' || !/^[A-Za-z0-9+/]{21}[AQgw]==$/.test(part.contentMD5)) throw invalid()
+        checksums.set(n, part.contentMD5)
+      }
+      return n
+    })
+    return { parts: await signedParts(value, [...new Set(parts)], checksums) }
   }
   /**
    * Puts the parts together once all of them are there, each the size agreed at the start: the object is then exactly
@@ -266,8 +279,7 @@ export function createObjectStore(config, { now = () => Date.now(), partBytes = 
     const byNumber = new Map(parts.map(part => [part.partNumber, part]))
     const missing = Array.from({ length: count }, (_, i) => i + 1).filter(n => !byNumber.has(n))
     if (missing.length) throw appError('UPLOAD_INCOMPLETE', 409, null, { missing })
-    const sizeOf = n => (n < count ? value.b : value.s - value.b * (count - 1))
-    if (parts.length !== count || parts.some(part => part.size !== sizeOf(part.partNumber))) {
+    if (parts.length !== count || parts.some(part => part.size !== partSize(value, part.partNumber))) {
       await abortParts(value.k, value.u).catch(() => {})
       await ended(value)
       throw appError('UPLOAD_SIZE', 422)

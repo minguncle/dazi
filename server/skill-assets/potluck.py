@@ -932,11 +932,11 @@ DUTY_SETTLE = t('cli.core.listSeparator').join(('duty-reply', 'duty-escalate', '
 # may make (the four that settle an item, and the seat's wait). Never printed, never logged.
 DUTY_KEY_HEADER = 'X-Potluck-Duty-Key'
 DUTY_KEY_MISSING = t('cli.duty.keyMissing')
-# What a duty session may run: its own commands, its wait, a look at the goal, and lookups that only read from Potluck —
-# nothing that says anything to anyone, sends or saves a file, or changes any state (not even a message's read mark).
+# A duty seat may act on its items and inspect or wait on its own goal.
 DUTY_ALLOWED_COMMANDS = ('duty-start', 'duty-stop', 'duty', 'duty-reply', 'duty-escalate', 'duty-decline', 'duty-skip',
-                         'goal-wait', 'goal',
-                         'search', 'browse', 'read', 'taxonomy', 'resolve', 'directory', 'agents', 'projects')
+                         'goal-wait', 'goal')
+# Older Skills may still attempt these. They can receive a stop/ended notice, never lookup results.
+DUTY_FORMER_LOOKUPS = ('search', 'browse', 'read', 'taxonomy', 'resolve', 'directory', 'agents', 'projects')
 # Run by the client's own hooks and by the watcher goal-wait keeps for a Codex seat, never typed by the agent. The duty
 # seat needs them as any seat does; the client's allow rules for a duty session do not name them.
 DUTY_MACHINE_COMMANDS = ('hook', 'goal-watch')
@@ -1336,7 +1336,7 @@ def duty_ended_here(command):
     answers to them) is shown to this one or done from it. A session the client started for its duty alone starts no
     duty again either; one of the person's own may (duty-start, which takes the mark away). None anywhere else, and for
     every other command (the machine's, and what the duty session may not run, refused before this)."""
-    if command not in DUTY_ALLOWED_COMMANDS:
+    if command not in DUTY_ALLOWED_COMMANDS and command not in DUTY_FORMER_LOOKUPS:
         return None
     try:
         agent, session = agent_session()
@@ -1423,7 +1423,7 @@ def duty_ended_clear(agent, session, person=False):
             return
 
 
-def in_duty_session():
+def in_duty_session(*, include_ended=True):
     """Whether this process runs in a duty session, read from the seat file itself: a seat of any client that may lead a
     duty (DUTY_AGENTS) that carries duty, under any session number the environment names; or such a session whose
     duty has ended since its person last spoke (duty_ended). Nothing named, nothing readable: not a duty session (the client's allow rules would not
@@ -1435,7 +1435,7 @@ def in_duty_session():
             seat = read_json(goals / (re.sub(r'[^A-Za-z0-9_.-]', '_', f'{agent}-{session}') + '.json'))
             if isinstance(seat, dict) and seat.get('duty'):
                 return True
-            if duty_ended(agent, session):
+            if include_ended and duty_ended(agent, session):
                 return True
     return False
 
@@ -1645,6 +1645,8 @@ def duty_item_lines(item):
             moment = _duty_moment(entry.get('at'))
             lines.append(t('cli.duty.item.contextLine', moment=moment + ' ' if moment else '', name=name,
                            byAgent=t('cli.duty.item.byAgent') if entry.get('duty') else '', words=words))
+    for material in item.get('materials') or []:
+        lines.append(t('cli.duty.item.material', title=material['title'], text=material['text']))
     if item.get('ask'):
         lines.append(t('cli.duty.item.ask', ask=' '.join(str(item['ask']).split())))
     if item.get('ownerAnswer'):
@@ -1739,7 +1741,7 @@ def duty_unguarded(command):
     """For a command of the duty's (DUTY_ALLOWED_COMMANDS, goal-wait among them): this session's seat, as (agent,
     session, path, seat), when it is one the Potluck client started behind the gate (gated: true) for a duty and this
     process does not carry that duty's number (duty_asked_for); None otherwise. Only reads."""
-    if command not in DUTY_ALLOWED_COMMANDS:
+    if command not in DUTY_ALLOWED_COMMANDS and command not in DUTY_FORMER_LOOKUPS:
         return None
     try:
         agent, session = agent_session()
@@ -1913,6 +1915,7 @@ def duty_start_locked(client, agent, session, path, entry=None):
         '',
         DUTY_COLLEAGUE_NOTE,
         DUTY_RISK_NOTE,
+        t('cli.duty.item.scope'),
         '',
         goal_next(agent, 'lead', group_id, duty=True) + (t('cli.duty.agent.warning', warning=warning) if warning else ''),
     ]}
@@ -1996,7 +1999,7 @@ def duty_command(client, args):
         item.pop('leadKey', None)
         said = duty_item_lines(item)
         # The JSON keeps the item without the words already printed above, as goal-wait does.
-        for words in ('text', 'preview', 'ownerAnswer'):
+        for words in ('text', 'preview', 'ownerAnswer', 'materials'):
             item.pop(words, None)
         if isinstance(item.get('context'), list):
             item['context'] = [{k: v for k, v in entry.items() if k != 'text'} if isinstance(entry, dict) else entry for entry in item['context']]
@@ -2766,6 +2769,15 @@ def goal_command(client, args):
     revive_codex_watchers(exclude_session=waiting_codex)
     agent, session = agent_session()
     target = getattr(args, 'target', None)
+    duty_goal = None
+    if args.command in ('goal', 'goal-wait') and (getattr(args, '_duty_entry', None) or duty_asked_for() or in_duty_session(include_ended=False)):
+        seat = read_json(goal_state_path(agent, session), {}) or {}
+        entry = getattr(args, '_duty_entry', None)
+        if entry and duty_generation(seat) != tuple(entry):
+            return {'_dutyOnly': True, '_dutyOutput': [DUTY_SUPERSEDED if seat.get('duty') else (duty_ended_note(agent, session) or DUTY_OVER_HERE)]}
+        if not seat.get('duty') or not seat.get('group') or (target and target != seat['group']):
+            raise ValueError(DUTY_REFUSAL)
+        duty_goal = seat['group']
     if args.command == 'goal-start':
         binary = codex_binary() if agent == 'codex' else None
         if agent == 'codex' and not binary:
@@ -2852,7 +2864,7 @@ def goal_command(client, args):
         if entry and duty_generation(state) != tuple(entry):
             # It came in as a duty this session leads no more: nothing of the seat there now is waited for in its name.
             return {'_dutyOnly': True, '_dutyOutput': [DUTY_SUPERSEDED if state.get('duty') else (duty_ended_note(agent, session) or DUTY_OVER_HERE)]}
-        target = goal_target(client, target)
+        target = duty_goal or goal_target(client, target)
         wait_timeout = args.timeout if args.timeout is not None else (DUTY_WAIT_MAX_SECONDS if state.get('duty') else GOAL_WAIT_MAX_SECONDS)
         # A duty seat of Claude or WorkBuddy waits in the background as a doorbell (DUTY_DOORBELL_AGENTS): it looks and
         # takes nothing; what is there is taken by goal-wait --timeout 0 in the foreground.
@@ -2969,7 +2981,7 @@ def goal_command(client, args):
                 duty_remember_items(path, seen, generation)
         return result
     if args.command == 'goal':
-        resolved = goal_target(client, target)
+        resolved = duty_goal or goal_target(client, target)
         path = quote(resolved, safe='') + '/goal'
         seat = (read_json(goal_state_path(agent, session), {}) or {}) if agent == 'codex' else {}
         if seat.get('wakeFailed') and seat.get('group') == resolved:
@@ -3145,6 +3157,7 @@ class ContextClient:
         part_bytes = int(started['partBytes'])
         # The bucket checks each part against its MD5 where Potluck says it does, and refuses one that arrived damaged.
         with_md5 = started.get('partChecksum') == 'content-md5'
+        sign_checksum = with_md5 and started.get('signPartChecksum')
         parts = {int(part['partNumber']): part for part in started['parts']}
         # Nothing of ours goes to the bucket: no credential, no agent name; the signed address is all it needs.
         bucket = build_opener()
@@ -3162,11 +3175,14 @@ class ContextClient:
                     handle.seek((number - 1) * part_bytes)
                     piece = handle.read(min(part_bytes, size - (number - 1) * part_bytes))
                 expired = False
+                checksum = base64.b64encode(hashlib.md5(piece).digest()).decode('ascii') if with_md5 else None
+                if sign_checksum and parts[number].get('headers', {}).get('Content-MD5') != checksum:
+                    resign([{'partNumber': number, 'contentMD5': checksum}])
                 part = parts[number]
                 headers = dict(part.get('headers') or {})
                 headers.setdefault('Content-Type', 'application/octet-stream')
                 if with_md5:
-                    headers['Content-MD5'] = base64.b64encode(hashlib.md5(piece).digest()).decode('ascii')
+                    headers['Content-MD5'] = checksum
                 try:
                     with bucket.open(Request(part['url'], data=piece, headers=headers, method=part.get('method') or 'PUT'), timeout=300) as response:
                         response.read()
@@ -3188,7 +3204,7 @@ class ContextClient:
                     raise RuntimeError(t('cli.upload.partFailed', name=source.name)) from None
                 time.sleep(RETRY_DELAYS[failures - 1] * scale)
                 if expired:
-                    resign([number])
+                    resign([{'partNumber': number, 'contentMD5': checksum} if sign_checksum else number])
 
         def send_all(numbers):
             from concurrent.futures import ThreadPoolExecutor
@@ -5274,24 +5290,19 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if reply_text is not None:
         args.text = reply_text
-    # 值守：a duty session runs only what DUTY_ALLOWED_COMMANDS names, told before anything else is done or asked.
-    # The command is the one argparse found, whatever options came before it.
-    if args.command not in DUTY_ALLOWED_COMMANDS and args.command not in DUTY_MACHINE_COMMANDS and in_duty_session():
-        LAST_CLI_ERROR = DUTY_REFUSAL
-        print(DUTY_REFUSAL)
-        return 1
-    # A session whose duty has just ended runs its duty's commands no more: it is told so, and nothing is asked of the
-    # service (duty_ended_here).
+    # Preserve the stop/ended notice for lookups from older duty guides, without running the lookup.
     ended = duty_ended_here(args.command)
     if ended:
         print(ended)
         return 0
-    # A duty session the client started behind the gate, run on by a process the client did not start or continue for
-    # that duty: its duty is stopped, and nothing more of it is done (duty_unguarded).
     unguarded = duty_unguarded(args.command)
     if unguarded:
-        print(duty_unguarded_stop(getattr(args, 'config', None), *unguarded))
+        print(duty_unguarded_stop(None if args.command in DUTY_FORMER_LOOKUPS else getattr(args, 'config', None), *unguarded))
         return 0
+    if args.command not in DUTY_ALLOWED_COMMANDS and args.command not in DUTY_MACHINE_COMMANDS and in_duty_session():
+        LAST_CLI_ERROR = DUTY_REFUSAL
+        print(DUTY_REFUSAL)
+        return 1
     # The duty this session leads as the command comes in, before anything is asked of the service (duty_entry).
     args._duty_entry = duty_entry(args.command)
     if args.command == 'message' and sum([bool(args.delete), bool(args.close), bool(args.dismiss), args.done is not None, args.declined is not None, args.working is not None]) > 1:

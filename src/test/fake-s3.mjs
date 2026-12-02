@@ -73,8 +73,8 @@ export async function startFakeS3({ bucket = 'potluck-files-test', region = 'us-
       }
       if (!rawPath.startsWith(`/${bucket}/`)) return send(res, 404, xmlError('NoSuchBucket', 'The specified bucket does not exist.'))
       const key = decodeURIComponent(rawPath.slice(`/${bucket}/`.length))
-      const data = await readBody(req)
       const denied = verify(req, rawPath, url, key)
+      const data = denied ? Buffer.alloc(0) : await readBody(req)
       const q = url.searchParams
       requests.push({ method: req.method, key, query: Object.fromEntries(q), headers: req.headers, bytes: data.length, denied })
       if (denied) return send(res, 403, req.method === 'HEAD' ? '' : xmlError(denied, denied))

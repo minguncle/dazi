@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { expect, test } from 'vitest'
+import http from 'node:http'
+import { expect, test, vi } from 'vitest'
 import express from 'express'
 import { calendarWindow, fetchCalendar, formatInZone, parseIcs, privateAddress, queryCalendar, zoneName, zonedToUtc } from '../server/plugin-ics.mjs'
 import { errorMessage } from '../server/i18n/index.mjs'
@@ -174,4 +175,38 @@ test('feeds are fetched over http(s) or webcal, size-capped, redirects followed,
   }
   expect(['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '100.64.1.1', '::1', 'fd00::1', 'fe80::1', '::ffff:10.0.0.1'].filter(a => !privateAddress(a))).toEqual([])
   expect(['8.8.8.8', '1.1.1.1', '172.32.0.1', '2001:4860::8888'].filter(privateAddress)).toEqual([])
+})
+
+test('each connection uses the checked DNS answer, including a redirect to the same hostname', async t => {
+  const hits = [], lookups = []
+  const app = express().use((req, res) => {
+    hits.push(req.path)
+    res.redirect(req.path === '/literal' ? 'http://[::ffff:7f00:1]/denied' : '/denied')
+  })
+  const base = await listen(t, app)
+  const original = http.get
+  // Route the simulated public IP to the local upstream only after the connection's lookup accepts it.
+  const stub = vi.spyOn(http, 'get').mockImplementation((url, options, receive) => {
+    return original(url, { ...options, lookup: (host, opts, done) => options.lookup(host, opts, (err, accepted) => {
+      if (err) return done(err)
+      expect(opts.all ? accepted[0].address : accepted).toBe('8.8.8.8')
+      return opts.all ? done(null, [{ address: '127.0.0.1', family: 4 }]) : done(null, '127.0.0.1', 4)
+    }) }, receive)
+  })
+  try {
+    for (const path of ['/rebind', '/literal']) {
+      const lookup = (host, _opts, done) => {
+        lookups.push(host)
+        done(null, [{ address: lookups.length === 1 ? '8.8.8.8' : '127.0.0.1', family: 4 }])
+      }
+      lookups.length = 0
+      await expect(fetchCalendar(base.replace('127.0.0.1', 'feed.test') + path, { lookup })).rejects.toMatchObject({ code: 'PLUGIN_CALENDAR_PRIVATE' })
+      expect(lookups).toEqual(path === '/rebind' ? ['feed.test', 'feed.test'] : ['feed.test'])
+    }
+    expect(hits).toEqual(['/rebind', '/literal'])
+  } finally { stub.mockRestore() }
+  for (const host of ['::ffff:127.0.0.1', '::ffff:7f00:1', '0:0:0:0:0:FFFF:7F00:0001']) {
+    expect(privateAddress(host)).toBe(true)
+    await expect(fetchCalendar('http://[' + host + ']/')).rejects.toMatchObject({ code: 'PLUGIN_CALENDAR_PRIVATE' })
+  }
 })

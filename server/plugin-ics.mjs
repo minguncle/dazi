@@ -1,5 +1,7 @@
-import { lookup } from 'node:dns/promises'
-import { isIP } from 'node:net'
+import { lookup as dnsLookup } from 'node:dns'
+import http from 'node:http'
+import https from 'node:https'
+import { BlockList, isIP } from 'node:net'
 import { appError } from './i18n/index.mjs'
 
 /**
@@ -312,60 +314,56 @@ export function expandEvents(calendar, { fromMs, toMs, timezone }) {
   return occurrences.sort((a, b) => a.startMs - b.startMs || String(a.row.summary ?? '').localeCompare(String(b.row.summary ?? ''))).map(item => item.row)
 }
 
-const ipv4 = text => text.split('.').reduce((n, part) => n * 256 + Number(part), 0)
-// Loopback, private, link-local, carrier-grade NAT, benchmarking, multicast and reserved ranges.
-const PRIVATE_V4 = ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.0.0.0/24', '192.168.0.0/16', '198.18.0.0/15', '224.0.0.0/4', '240.0.0.0/4']
-  .map(cidr => { const [base, bits] = cidr.split('/'); return { base: ipv4(base), size: 2 ** (32 - Number(bits)) } })
+const inside = new BlockList()
+for (const [base, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3]]) inside.addSubnet(base, bits, 'ipv4')
+for (const [base, bits] of [['::', 127], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) inside.addSubnet(base, bits, 'ipv6')
 export function privateAddress(address) {
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)
-  if (mapped) return privateAddress(mapped[1])
-  if (isIP(address) === 4) {
-    const value = ipv4(address)
-    return PRIVATE_V4.some(({ base, size }) => value >= base && value < base + size)
-  }
-  const text = address.toLowerCase()
-  return text === '::' || text === '::1' || /^f[cd]/.test(text) || /^fe[89ab]/.test(text) || /^ff/.test(text)
-}
-/** A calendar address is someone's private feed or a public one; never this server's own network, unless allowed. */
-async function assertPublicHost(hostname) {
-  const host = hostname.replace(/^\[|\]$/g, '')
-  if (/^localhost$|\.localhost$/i.test(host)) throw appError('PLUGIN_CALENDAR_PRIVATE', 422)
-  let addresses
-  try { addresses = isIP(host) ? [host] : (await lookup(host, { all: true, verbatim: true })).map(item => item.address) }
-  catch { throw appError('PLUGIN_CALENDAR_UNRESOLVED', 502) }
-  if (!addresses.length || addresses.some(privateAddress)) throw appError('PLUGIN_CALENDAR_PRIVATE', 422)
+  const family = isIP(address)
+  return !family || inside.check(address, family === 4 ? 'ipv4' : 'ipv6')
 }
 
 const allowPrivate = env => ['1', 'true', 'yes'].includes(String(env?.POTLUCK_ICS_ALLOW_PRIVATE ?? '').toLowerCase())
 
 /** Fetches a calendar feed: http(s) or webcal, at most `maxBytes`, following at most three redirects. */
-export async function fetchCalendar(address, { headers = {}, signal, env = {}, maxBytes = 5 * 1024 * 1024 } = {}) {
+export async function fetchCalendar(address, { headers = {}, signal, env = {}, lookup = dnsLookup, maxBytes = 5 * 1024 * 1024 } = {}) {
   let url
   try { url = new URL(String(address).trim().replace(/^webcals?:/i, 'https:')) } catch { throw appError('PLUGIN_CALENDAR_ADDRESS_INVALID', 422) }
   for (let hop = 0; ; hop++) {
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw appError('PLUGIN_CALENDAR_ADDRESS_INVALID', 422, null, { key: 'plugins.calendar.protocol' })
-    if (!allowPrivate(env)) await assertPublicHost(url.hostname)
-    const response = await fetch(url, { headers: { Accept: 'text/calendar, text/plain;q=0.8, */*;q=0.1', ...headers }, signal, redirect: 'manual' })
-    if ([301, 302, 303, 307, 308].includes(response.status) && response.headers.get('location')) {
+    const host = url.hostname.replace(/^\[|\]$/g, '')
+    const guarded = !allowPrivate(env)
+    if (guarded && (/(^|\.)localhost\.?$/i.test(host) || (isIP(host) && privateAddress(host)))) throw appError('PLUGIN_CALENDAR_PRIVATE', 422)
+    // As in the callback transport, the socket connects to an address returned by this guarded lookup.
+    const response = await new Promise((resolve, reject) => {
+      const transport = url.protocol === 'https:' ? https : http
+      transport.get(url, { headers: { Accept: 'text/calendar, text/plain;q=0.8, */*;q=0.1', ...headers }, signal, agent: false,
+        lookup: (name, options, done) => lookup(name, { ...options, all: true }, (err, answers) => {
+          if (err || !answers?.length) return done(appError('PLUGIN_CALENDAR_UNRESOLVED', 502))
+          if (guarded && answers.some(({ address }) => privateAddress(address))) return done(appError('PLUGIN_CALENDAR_PRIVATE', 422))
+          return options.all ? done(null, answers) : done(null, answers[0].address, answers[0].family)
+        }),
+      }, resolve).on('error', reject)
+    })
+    const status = response.statusCode
+    if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
+      response.destroy()
       if (hop >= 3) throw appError('PLUGIN_CALENDAR_REDIRECTS', 502)
-      await response.body?.cancel()
-      try { url = new URL(response.headers.get('location'), url) } catch { throw appError('PLUGIN_CALENDAR_REDIRECT_INVALID', 502) }
+      try { url = new URL(response.headers.location, url) } catch { throw appError('PLUGIN_CALENDAR_REDIRECT_INVALID', 502) }
       continue
     }
-    if (!response.ok) {
-      await response.body?.cancel()
-      throw Object.assign(new Error('上游请求失败'), { upstreamStatus: response.status, upstreamReason: '' })
+    if (status < 200 || status > 299) {
+      response.destroy()
+      throw Object.assign(new Error('上游请求失败'), { upstreamStatus: status, upstreamReason: '' })
     }
-    const declared = Number(response.headers.get('content-length'))
-    if (declared > maxBytes) { await response.body?.cancel(); throw appError('PLUGIN_CALENDAR_TOO_LARGE', 502, { max: Math.round(maxBytes / 1024 / 1024) }) }
-    const reader = response.body.getReader(), chunks = []
+    const tooLarge = () => appError('PLUGIN_CALENDAR_TOO_LARGE', 502, { max: Math.round(maxBytes / 1024 / 1024) })
+    if (Number(response.headers['content-length']) > maxBytes) { response.destroy(); throw tooLarge() }
+    const chunks = []
     let size = 0
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > maxBytes) { await reader.cancel(); throw appError('PLUGIN_CALENDAR_TOO_LARGE', 502, { max: Math.round(maxBytes / 1024 / 1024) }) }
-      chunks.push(value)
+    for await (const chunk of response) {
+      size += chunk.length
+      if (size > maxBytes) throw tooLarge()
+      chunks.push(chunk)
     }
     return Buffer.concat(chunks).toString('utf8')
   }

@@ -22,7 +22,7 @@ export const DECISION_LIMITS = { question: 200, detail: 1000, label: 60, note: 1
 // How soon the one who asked may remind the same people again, and how far ahead a decision may be set to end.
 export const DECISION_NUDGE_GAP_MS = 30 * 60_000
 export const DECISION_MAX_DUE_MS = 30 * 24 * 60 * 60_000
-const AGENTS = ['claude', 'codex', 'dsh', 'antigravity']
+const AGENTS = ['claude', 'codex', 'dsh', 'antigravity', 'workbuddy']
 const START_FIELDS = ['question', 'detail', 'options', 'multi', 'dueAt', 'to', 'group', 'requestId', 'fromAgent']
 const VOTE_FIELDS = ['choices', 'reason', 'fromAgent']
 const CLOSE_FIELDS = ['conclusion', 'fromAgent']
@@ -109,7 +109,7 @@ function readChoices(value, count, multi) {
   return [...choices].sort((a, b) => a - b)
 }
 
-const agentOf = value => AGENTS.includes(String(value ?? '').toLowerCase()) ? String(value).toLowerCase() : null
+const agentOf = value => AGENTS.includes(String(value ?? '').toLowerCase()) ? String(value).toLowerCase() : 'Agent'
 const namesOf = value => [...new Set((Array.isArray(value) ? value : String(value ?? '').split(/[,，、;；\n]+/)).map(name => String(name ?? '').trim()).filter(Boolean))]
 
 // The time as people in the company read it: 11-28 18:00, Beijing time.
@@ -862,8 +862,8 @@ export function createDecisions({ store, messages = null, messageStore = null, g
   }
 }
 
-// via: whose hand is on these routes. The panel is the person; anything else is their agent.
-export function registerDecisionRoutes(app, base, decisions, principal, via = 'agent', fileScope = null) {
+// Resolve panel attribution after authenticating this request.
+export function registerDecisionRoutes(app, base, decisions, principal, source = 'agent', fileScope = null) {
   const route = (method, path, fn) => app[method](base + '/decisions' + path, async (req, res) => {
     res.set('Cache-Control', 'no-store')
     try {
@@ -873,8 +873,9 @@ export function registerDecisionRoutes(app, base, decisions, principal, via = 'a
       const me = withRequestLocale(await principal(req), req)
       const body = plainObject(req.body) ? req.body : {}
       // The Skill names the agent it runs in on every call; that is the agent a vote is recorded by.
+      const via = typeof source === 'function' ? source(req) : source
       const input = via === 'agent' && method === 'post' && path !== '/:id/nudge' && !body.fromAgent && req.get('X-Potluck-Agent') ? { ...body, fromAgent: req.get('X-Potluck-Agent') } : body
-      res.json(await fn(me, req.params, input, req.query, req))
+      res.json(await fn(me, req.params, input, req.query, req, via))
     } catch (error) {
       // Words in the request's language; the code as it always was (DECISION_ERROR for anything unexpected).
       const known = Boolean(error?.statusCode), locale = localeOf(req)
@@ -882,9 +883,9 @@ export function registerDecisionRoutes(app, base, decisions, principal, via = 'a
     }
   })
   route('get', '', (me, _params, _body, query) => decisions.list(me, { box: query?.box }))
-  route('post', '', (me, _params, body, _query, req) => decisions.start(me, body, via, { fileScope: fileScope ? () => fileScope(req) : null }))
+  route('post', '', (me, _params, body, _query, req, via) => decisions.start(me, body, via, { fileScope: fileScope ? () => fileScope(req) : null }))
   route('get', '/:id', (me, params) => decisions.get(me, params.id))
-  route('post', '/:id/vote', (me, params, body) => decisions.vote(me, params.id, body, via))
-  route('post', '/:id/close', (me, params, body) => decisions.close(me, params.id, body, via))
+  route('post', '/:id/vote', (me, params, body, _query, _req, via) => decisions.vote(me, params.id, body, via))
+  route('post', '/:id/close', (me, params, body, _query, _req, via) => decisions.close(me, params.id, body, via))
   route('post', '/:id/nudge', (me, params) => decisions.nudge(me, params.id))
 }

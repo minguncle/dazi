@@ -46,15 +46,17 @@ export async function migratePanel(pool) {
   await pool.query(`CREATE TABLE IF NOT EXISTS kb_panel_sessions (
     secret_hash CHAR(64) NOT NULL PRIMARY KEY, kind VARCHAR(8) NOT NULL, user_id VARCHAR(128) NOT NULL,
     created_at DATETIME(3) NOT NULL, expires_at DATETIME(3) NOT NULL, used_at DATETIME(3) NULL,
-    INDEX idx_kb_panel_sessions_expires (expires_at)) CHARACTER SET utf8mb4`)
+    source_token_id CHAR(36) NULL, INDEX idx_kb_panel_sessions_expires (expires_at)) CHARACTER SET utf8mb4`)
+  await pool.query('ALTER TABLE kb_panel_sessions ADD COLUMN source_token_id CHAR(36) NULL').catch(error => {
+    if (error.code !== 'ER_DUP_FIELDNAME') throw error
+  })
 }
 
 /**
- * Two ways into the panel, kept apart by the row's kind (no new column): a link the person's own sign-in gave
+ * Two ways into the panel, kept apart by the row's kind: a link the person's own sign-in gave
  * (unified login, in the browser or the desktop client) is `pticket` and opens a `psession`; a link made with a
  * personal token (the Skill's `panel` command, a notice's link) is `ticket` and opens a `session`. An agent holds the
- * personal token, so only the first kind shows that the person is the one at the page. Sessions from before this
- * are all `session`: one more sign-in is asked where it matters.
+ * personal token, so only the first kind shows that the person is the one at the page. Unproven links and sessions without a source token ID must be issued again.
  */
 const PROVEN_TICKET = 'pticket', PROVEN_SESSION = 'psession'
 const TICKET_KINDS = ['ticket', PROVEN_TICKET], SESSION_KINDS = ['session', PROVEN_SESSION]
@@ -63,16 +65,21 @@ const TICKET_KINDS = ['ticket', PROVEN_TICKET], SESSION_KINDS = ['session', PROV
 export function createMemoryPanelStore({ now = () => Date.now() } = {}) {
   const rows = new Map()
   return {
-    async put(secretHash, kind, userId, ttlMs) { rows.set(secretHash, { kind, userId, expiresAt: now() + ttlMs, usedAt: null }) },
+    async put(secretHash, kind, userId, ttlMs, sourceTokenId = null) { rows.set(secretHash, { kind, userId, sourceTokenId, expiresAt: now() + ttlMs, usedAt: null }) },
     /** Takes a ticket exactly once: two redemptions racing leave one winner. */
     async take(secretHash) {
       const row = rows.get(secretHash)
       if (!row || !TICKET_KINDS.includes(row.kind) || row.usedAt !== null || row.expiresAt <= now()) return null
       row.usedAt = now()
-      return { userId: row.userId, proven: row.kind === PROVEN_TICKET }
+      return { userId: row.userId, sourceTokenId: row.sourceTokenId, proven: row.kind === PROVEN_TICKET }
     },
     /** A session is found whichever way it was opened; asking for `psession` finds only one the person's sign-in opened. */
-    async find(secretHash, kind = 'session') { const row = rows.get(secretHash); return row && (row.kind === kind || kind === 'session' && row.kind === PROVEN_SESSION) && row.expiresAt > now() ? row.userId : null },
+    async lookup(secretHash, kind = 'session') {
+      const row = rows.get(secretHash)
+      if (!row || row.expiresAt <= now() || !(row.kind === kind || kind === 'session' && row.kind === PROVEN_SESSION)) return null
+      return { userId: row.userId, kind: row.kind, sourceTokenId: row.sourceTokenId }
+    },
+    async find(secretHash, kind) { return (await this.lookup(secretHash, kind))?.userId ?? null },
     async drop(secretHash) { rows.delete(secretHash) },
     /** Every session and unused link of this person but `keep` (a password changed, an account switched off). */
     async dropUser(userId, keep = '') { for (const [key, row] of rows) if (row.userId === userId && key !== keep) rows.delete(key) },
@@ -81,9 +88,9 @@ export function createMemoryPanelStore({ now = () => Date.now() } = {}) {
 
 export function createPanelStore(pool) {
   return {
-    async put(secretHash, kind, userId, ttlMs) {
+    async put(secretHash, kind, userId, ttlMs, sourceTokenId = null) {
       const at = new Date()
-      await pool.query('INSERT INTO kb_panel_sessions (secret_hash,kind,user_id,created_at,expires_at) VALUES (?,?,?,?,?)', [secretHash, kind, userId, at, new Date(at.getTime() + ttlMs)])
+      await pool.query('INSERT INTO kb_panel_sessions (secret_hash,kind,user_id,created_at,expires_at,source_token_id) VALUES (?,?,?,?,?,?)', [secretHash, kind, userId, at, new Date(at.getTime() + ttlMs), sourceTokenId])
       // Old rows are of no use to anyone; clearing them here keeps the table small without a timer.
       await pool.query('DELETE FROM kb_panel_sessions WHERE expires_at < ?', [new Date(at.getTime() - 24 * 60 * 60_000)]).catch(() => {})
     },
@@ -91,13 +98,14 @@ export function createPanelStore(pool) {
       const at = new Date()
       const [taken] = await pool.query("UPDATE kb_panel_sessions SET used_at=? WHERE secret_hash=? AND kind IN ('ticket','pticket') AND used_at IS NULL AND expires_at > ?", [at, secretHash, at])
       if (!taken.affectedRows) return null
-      const [rows] = await pool.query('SELECT user_id, kind FROM kb_panel_sessions WHERE secret_hash=?', [secretHash])
-      return rows[0] ? { userId: rows[0].user_id, proven: rows[0].kind === PROVEN_TICKET } : null
+      const [rows] = await pool.query('SELECT user_id, kind, source_token_id FROM kb_panel_sessions WHERE secret_hash=?', [secretHash])
+      return rows[0] ? { userId: rows[0].user_id, sourceTokenId: rows[0].source_token_id, proven: rows[0].kind === PROVEN_TICKET } : null
     },
-    async find(secretHash, kind = 'session') {
-      const [rows] = await pool.query('SELECT user_id FROM kb_panel_sessions WHERE secret_hash=? AND kind IN (?) AND expires_at > ?', [secretHash, kind === 'session' ? SESSION_KINDS : [kind], new Date()])
-      return rows[0]?.user_id ?? null
+    async lookup(secretHash, kind = 'session') {
+      const [rows] = await pool.query('SELECT user_id, kind, source_token_id FROM kb_panel_sessions WHERE secret_hash=? AND kind IN (?) AND expires_at > ?', [secretHash, kind === 'session' ? SESSION_KINDS : [kind], new Date()])
+      return rows[0] ? { userId: rows[0].user_id, kind: rows[0].kind, sourceTokenId: rows[0].source_token_id } : null
     },
+    async find(secretHash, kind) { return (await this.lookup(secretHash, kind))?.userId ?? null },
     async drop(secretHash) { await pool.query('DELETE FROM kb_panel_sessions WHERE secret_hash=?', [secretHash]) },
     async dropUser(userId, keep = '') { await pool.query('DELETE FROM kb_panel_sessions WHERE user_id=? AND secret_hash<>?', [userId, keep]) },
   }
@@ -220,13 +228,18 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
    */
   // The language each request's person is spoken to in, kept beside the person read for that request.
   const viewLocales = new WeakMap()
+  const sourceActive = row => row.sourceTokenId && identity.tokenActive(row.userId, row.sourceTokenId)
+  const via = req => req.panelSourceTokenId ? 'agent' : 'human'
   const viewer = async req => {
     if (req._panelViewer) return req._panelViewer
     const token = bearer(req.headers.authorization)
     let user = null
     if (token) {
-      const userId = token.startsWith(SESSION_PREFIX) ? await store.find(hash(token)) : null
-      user = userId ? await identity.getUser(userId) : null
+      const session = token.startsWith(SESSION_PREFIX) ? await store.lookup(hash(token)) : null
+      if (session && (session.kind === PROVEN_SESSION || await sourceActive(session))) {
+        user = await identity.getUser(session.userId)
+        req.panelSourceTokenId = session.sourceTokenId
+      }
     } else if (webSessions) user = await webSessions.user(req)
     if (!user) throw appError('PANEL_SESSION_EXPIRED', 401)
     if (user.disabled) throw appError('ACCOUNT_DISABLED', 403)
@@ -243,19 +256,19 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
   const inPerson = async (req, key = 'auth.inPerson.appButton') => {
     const user = await viewer(req)
     // The sign-in cookie is always the person's own sign-in; a bearer token only when its link came from one.
-    if (bearer(req.headers.authorization) && await store.find(hash(bearer(req.headers.authorization)), PROVEN_SESSION) !== user.id) throw appError('PANEL_SIGN_IN_NEEDED', 403, null, { key })
+    if (via(req) === 'agent') throw appError('PANEL_SIGN_IN_NEEDED', 403, null, { key })
     return user
   }
   // A principal carries the language to speak to its person in (system-events.mjs): here the one this request came to.
   const principalOf = (user, role = 'member', inherited = false) => ({ kind: 'user', id: user.id, name: user.name, role, ...(inherited ? { inherited: true } : {}), ...personLanguage(user, viewLocales.get(user)) })
-  registerGroupRoutes(app, base+'/api', groups, async req => principalOf(await viewer(req)), 'human', goals)
+  registerGroupRoutes(app, base+'/api', groups, async req => principalOf(await viewer(req)), via, goals)
   // Answering what a duty handed the person is their own decision: an agent holding their personal token must not.
   // Nor may it read an item in full there (the whole of a colleague's message and what came before it).
   if (duty) registerDutyRoutes(app, { base: base+'/api', principal: async req => principalOf(await viewer(req)),
     owner: async req => principalOf(await inPerson(req, 'auth.inPerson.dutyAnswer')),
     reader: async req => principalOf(await inPerson(req, 'auth.inPerson.dutyRead')), duty, via: 'human' })
   if (apps) registerAppPanelRoutes(app, base+'/api', apps, viewer, appCallbacks)
-  registerDecisionRoutes(app, base+'/api', decisions, async req => principalOf(await viewer(req)), 'human', async req => ownSpace(await viewer(req)))
+  registerDecisionRoutes(app, base+'/api', decisions, async req => principalOf(await viewer(req)), via, async req => ownSpace(await viewer(req)))
   /** What this person can open; a personal space only when it is their own. */
   // A parent project read through a child project is listed as well (`inherited`): to browse and search, read-only.
   const reach = async user => (await policy.accessible(user, { inherited: true })).filter(r => r.project.client !== PERSONAL_CLIENT || r.sources.some(s => s.type === 'direct'))
@@ -289,18 +302,22 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
    * deployment settings, never from the request) that is the short /app; without one the long address under the
    * module's namespace.
    */
-  const link = async (req, userId, ttlMs, { relative = false, proven = false } = {}) => {
+  const link = async (req, userId, ttlMs, { relative = false, proven = false, sourceTokenId = null } = {}) => {
     const ticket = secret()
-    await store.put(hash(ticket), proven ? PROVEN_TICKET : 'ticket', userId, ttlMs)
+    await store.put(hash(ticket), proven ? PROVEN_TICKET : 'ticket', userId, ttlMs, sourceTokenId)
     const short = panelAppUrl?.()
     return `${short || `${publicBase(req, { relative })}/kb-projects/${PANEL_KEY}/skill-api/app`}#t=${ticket}`
   }
+  const personalToken = async req => {
+    const found = await identity.findToken(bearer(req.headers.authorization))
+    if (!found?.tokenId) throw appError('TOKEN_INVALID', 401)
+    if (found.user.disabled) throw appError('ACCOUNT_DISABLED', 403)
+    return found
+  }
   // The Skill asks for a link with the personal token it already holds.
   app.post(`${base}/ticket`, route(async req => {
-    const found = await identity.findToken(bearer(req.headers.authorization))
-    if (!found) throw appError('TOKEN_INVALID', 401)
-    if (found.user.disabled) throw appError('ACCOUNT_DISABLED', 403)
-    return { url: await link(req, found.user.id, TICKET_TTL_MS), expiresIn: TICKET_TTL_MS / 1000 }
+    const found = await personalToken(req)
+    return { url: await link(req, found.user.id, TICKET_TTL_MS, { sourceTokenId: found.tokenId }), expiresIn: TICKET_TTL_MS / 1000 }
   }))
   // The page itself holds nothing: it is the same for everyone and useless without a ticket or a session.
   // The avatar pictures: public, the same for everyone, and cached, since they never change under one name.
@@ -332,10 +349,10 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
   app.post(`${base}/session`, route(async req => {
     const ticket = typeof req.body?.ticket === 'string' ? req.body.ticket.trim() : ''
     const taken = ticket ? await store.take(hash(ticket)) : null
-    const user = taken ? await identity.getUser(taken.userId) : null
+    const user = taken && (taken.proven || await sourceActive(taken)) ? await identity.getUser(taken.userId) : null
     if (!user || user.disabled) throw appError('PANEL_LINK_USED', 401)
     const token = SESSION_PREFIX + secret()
-    await store.put(hash(token), taken.proven ? PROVEN_SESSION : 'session', user.id, SESSION_TTL_MS)
+    await store.put(hash(token), taken.proven ? PROVEN_SESSION : 'session', user.id, SESSION_TTL_MS, taken.sourceTokenId)
     return { token, expiresIn: SESSION_TTL_MS / 1000, user: { name: user.name } }
   }))
   if (diagnostics) app.post(`${base}/api/report`, route(async req => {
@@ -526,9 +543,10 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     if (toOwnAgent(user, req.body)) await refuseWithoutAssistant(user)
     const { attach, files, scopeOf: from } = await carried(user, req.body)
     return messages.send(files.length ? await ownSpace(user) : { principal: me }, {
+      fromAgent: req.body?.fromAgent || req.get('X-Potluck-Agent'),
       to: req.body?.to, body: req.body?.body, card: req.body?.card, agent: req.body?.agent, kind: req.body?.kind, departments: req.body?.departments, shared:req.body?.shared, requestId:req.body?.requestId,
       ...(attach.length ? { attach } : {}), ...(files.length ? { files } : {}),
-    }, { scopeOf: from })
+    }, { scopeOf: from, via: via(req) })
   }))
   // A local file for a message, dropped on or picked in the panel: kept as it is in the sender's own space and named
   // in the message by the id this answers. The person is known before a byte of it is taken in.
@@ -616,12 +634,12 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     const user = await viewer(req)
     return messages.handoff(principalOf(user), req.params.id, req.body?.agent, { prompt: req.body?.prompt, ready: () => refuseWithoutAssistant(user) })
   }))
-  // Opened in the panel, it is the person who has seen it, also when their agent read it before them.
-  app.post(`${base}/api/messages/:id/read`, route(async req => messages.open(principalOf(await viewer(req)), req.params.id, 'human')))
+  // Only opening from a personal sign-in records a human read receipt.
+  app.post(`${base}/api/messages/:id/read`, route(async req => messages.open(principalOf(await viewer(req)), req.params.id, via(req))))
   app.post(`${base}/api/messages/:id/close`, route(async req => messages.close(principalOf(await viewer(req)), req.params.id)))
   app.post(`${base}/api/messages/:id/outcome-seen`, route(async req => messages.seen(principalOf(await viewer(req)), req.params.id)))
   // The light touches a group has, between two people: a face on a message, a pat. Neither reminds anyone.
-  app.post(`${base}/api/messages/pat`, route(async req => messages.pat(principalOf(await viewer(req)), { to: req.body?.to }, 'human')))
+  app.post(`${base}/api/messages/pat`, route(async req => messages.pat(principalOf(await viewer(req)), { to: req.body?.to }, via(req))))
   // A press of a callback button on an app's card (a one-to-one message or a group's): the person, here, only.
   // Only the person presses: a session a personal token opened (an agent holds that token) is sent to sign in.
   // An app that does not answer is not a fault of this server: told as "not now" (503), and kept out of the error log.
@@ -645,17 +663,17 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
       res.sendStatus([401, 403, 404].includes(error?.statusCode) ? error.statusCode : 500)
     }
   })
-  app.post(`${base}/api/messages/:id/react`, route(async req => messages.react(principalOf(await viewer(req)), req.params.id, { emoji: req.body?.emoji, on: req.body?.on }, 'human')))
+  app.post(`${base}/api/messages/:id/react`, route(async req => messages.react(principalOf(await viewer(req)), req.params.id, { emoji: req.body?.emoji, on: req.body?.on }, via(req))))
   // How a message ended, with what was made for it: the same entries and uploaded files a message can carry.
   app.post(`${base}/api/messages/:id/outcome`, route(async req => {
     const user = await viewer(req), { attach, files, scopeOf: from } = await carried(user, req.body)
     return messages.report(principalOf(user), req.params.id, { outcome: req.body?.outcome, note: req.body?.note, ...(attach.length ? { attach } : {}), ...(files.length ? { files } : {}) },
-      { ...(files.length ? { scope: await ownSpace(user) } : {}), scopeOf: from, via: 'human' })
+      { ...(files.length ? { scope: await ownSpace(user) } : {}), scopeOf: from, via: via(req) })
   }))
   app.post(`${base}/api/messages/:id/delete`, route(async req => messages.remove(principalOf(await viewer(req)), req.params.id)))
   // The text of an entry attached to a message, for the two people the message is between.
   app.get(`${base}/api/messages/:id/attachment`, route(async req => {
-    const user = await viewer(req), message = await messages.open(principalOf(user), req.params.id, 'human'), uri = String(req.query.uri ?? '')
+    const user = await viewer(req), message = await messages.open(principalOf(user), req.params.id, via(req)), uri = String(req.query.uri ?? '')
     if (![...(message.attachments ?? []), ...(message.outcomeAttachments ?? [])].some(a => a.uri === uri)) throw appError('PANEL_ATTACHMENT_NOT_FOUND', 404)
     // Read from the project it lives in when this person is in it, otherwise from their own space (the share lets them).
     const spaces = await reach(user), home = locate ? await locate(uri) : null
@@ -676,14 +694,14 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     await messages.hasFile(principalOf(user), id, fileId)
     const token = secret()
     const meta = fileMeta ? await fileMeta(fileId) : null
-    await store.put(viewKey(token, id, fileId), 'view', user.id, meta && meta.fileSize >= 20 * 1024 * 1024 ? 2 * 60 * 60_000 : VIEW_TTL_MS)
+    await store.put(viewKey(token, id, fileId), 'view', user.id, meta && meta.fileSize >= 20 * 1024 * 1024 ? 2 * 60 * 60_000 : VIEW_TTL_MS, req.panelSourceTokenId)
     return { url: `${publicBase(req)}/kb-projects/${PANEL_KEY}/skill-api/view/${encodeURIComponent(id)}/${encodeURIComponent(fileId)}?t=${token}` }
   }))
   app.get(`${base}/view/:id/:fileId`, async (req, res) => {
     try {
       const { id, fileId } = req.params, token = String(req.query.t ?? '')
-      const userId = token ? await store.find(viewKey(token, id, fileId), 'view') : null
-      const user = userId ? await identity.getUser(userId) : null
+      const record = token ? await store.lookup(viewKey(token, id, fileId), 'view') : null
+      const user = record && (!record.sourceTokenId || await sourceActive(record)) ? await identity.getUser(record.userId) : null
       if (!user || user.disabled) throw appError('FILE_VIEW_LINK_EXPIRED', 401)
       adoptUserLocale(req, user)
       const file = await messages.file(principalOf(user), id, fileId)
@@ -778,7 +796,7 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     const user = await viewer(req), scope = await scopeOf(user, req.body?.project), id = String(req.body?.id ?? '')
     webPage(await originalInfo(scope, id))
     const token = secret()
-    await store.put(previewKey(token, scope.project.id, id), 'preview', user.id, VIEW_TTL_MS)
+    await store.put(previewKey(token, scope.project.id, id), 'preview', user.id, VIEW_TTL_MS, req.panelSourceTokenId)
     return { url: `${publicBase(req)}/kb-projects/${PANEL_KEY}/skill-api/preview/${encodeURIComponent(scope.project.id)}/${encodeURIComponent(id)}?t=${token}` }
   }))
   // An original never changes under its id, so a page cleaned once is kept for the next look: a reader coming back to
@@ -792,8 +810,8 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
   app.get(`${base}/preview/:project/:fileId`, async (req, res) => {
     try {
       const { project, fileId } = req.params, token = String(req.query.t ?? '')
-      const userId = token ? await store.find(previewKey(token, project, fileId), 'preview') : null
-      const user = userId ? await identity.getUser(userId) : null
+      const record = token ? await store.lookup(previewKey(token, project, fileId), 'preview') : null
+      const user = record && (!record.sourceTokenId || await sourceActive(record)) ? await identity.getUser(record.userId) : null
       if (!user || user.disabled) throw appError('FILE_PREVIEW_LINK_EXPIRED', 401)
       adoptUserLocale(req, user)
       // Asked again now: someone taken out of the project since the address was handed out, or an original deleted
@@ -825,7 +843,11 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
   })
   // For a notice about messages: the person clicks through to the panel instead of asking their agent to open it.
   return {
-    noticeLink: (req, userId) => link(req, userId, NOTICE_LINK_TTL_MS),
+    async noticeLink(req, userId) {
+      const found = await personalToken(req)
+      if (found.user.id !== userId) throw appError('TOKEN_INVALID', 401)
+      return link(req, userId, NOTICE_LINK_TTL_MS, { sourceTokenId: found.tokenId })
+    },
     // Asked for by the sign-in routes only, after the unified login said who it is: the person is at the page.
     ticketLink: (req, userId, options) => link(req, userId, TICKET_TTL_MS, { ...options, proven: true }),
   }

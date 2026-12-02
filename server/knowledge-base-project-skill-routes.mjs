@@ -259,7 +259,8 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
       app.post(`${base}/context/messages/files/uploads/:uploadId/abort`,read(async(req,s)=>{access.requireWrite?.(s);requireFileStore();return fileStore.abort(req.params.uploadId,uploadOwner(s))}))
       app.post(`${base}/context/messages`,read(async(req,s)=>{
         const input=bodyFields(req.body||{},['to','body','card','attach','files','agent','fromAgent','kind','departments','shared','requestId'])
-        const sent=await messages.send(s,input,{scopeOf:await homes(req,s,input.attach)})
+        const fromAgent = input.fromAgent || req.get('X-Potluck-Agent')
+        const sent = await messages.send(s, { ...input, fromAgent }, { via: 'agent', scopeOf: await homes(req,s,input.attach) })
         // Where the sender sees whether it was read and how it ended.
         return !sent.group&&panelLink&&s.principal?.kind==='user'?{...sent,panelUrl:await panelLink(req,s.principal.id).catch(()=>undefined)}:sent
       }))

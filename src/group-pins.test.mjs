@@ -137,7 +137,7 @@ it('面板和命令行走同一套接口：置顶、取消置顶、读群时先�
   }
   app.get('/api/auth/me', (req, res) => res.json({ user: person(req.headers.authorization), projects: [project] }))
   app.get('/api/auth/users', (req, res) => res.json({ users: [a, b, c].filter(u => u.name === req.query.q) }))
-  registerPanelRoutes(app, { store: { find: async () => a.id }, identity, groups, messages })
+  registerPanelRoutes(app, { store: { lookup: async () => ({ userId: a.id, kind: 'psession' }) }, identity, groups, messages })
   registerProjectSkillRoutes(app, { groups, messages, context: { capabilities: async () => ({}) },
     access: { authenticate: scope, resolve: scope, assertCurrent: async () => {} } })
   const server = app.listen(0, '127.0.0.1')

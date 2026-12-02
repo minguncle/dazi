@@ -1127,7 +1127,7 @@ describe('值守：接口', () => {
       return { project, principal: sessions[token] }
     }
     const call = await serve(t, app => {
-      registerPanelRoutes(app, { store: { find: async () => me.id }, identity, groups: f.groups, goals: f.goals, duty: f.duty, messages, agents })
+      registerPanelRoutes(app, { store: { lookup: async () => ({ userId: me.id, kind: 'psession' }) }, identity, groups: f.groups, goals: f.goals, duty: f.duty, messages, agents })
       registerProjectSkillRoutes(app, {
         groups: f.groups, goals: f.goals, duty: f.duty, messages, context: { capabilities: async () => ({}) },
         access: { authenticate: scope, resolve: scope, assertCurrent: async () => {} },

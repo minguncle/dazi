@@ -230,6 +230,10 @@ export function createMemoryIdentityStore({ personalSpaceSlots = PERSONAL_SPACE_
       const user = users.get(row.userId)
       return user ? { tokenId: row.id, user: { ...user } } : null
     },
+    async tokenActive(userId, tokenId) {
+      const row = tokens.get(tokenId)
+      return Boolean(row && row.userId === userId && !row.revokedAt)
+    },
     async listTokens(userId) {
       return [...tokens.values()].filter(t => t.userId === userId && !t.revokedAt)
         .map(({ id, label, createdAt, lastUsedAt }) => ({ id, label, createdAt, lastUsedAt })).sort((a, b) => b.createdAt - a.createdAt)
@@ -540,6 +544,9 @@ export function createIdentityStore(pool, { personalSpaceSlots = PERSONAL_SPACE_
       if (!row) return null
       await pool.query('UPDATE kb_user_tokens SET last_used_at=? WHERE id=?', [now(), row.token_id])
       return { tokenId: row.token_id, user: userRow(row) }
+    },
+    async tokenActive(userId, tokenId) {
+      return Boolean(await one('SELECT id FROM kb_user_tokens WHERE id=? AND user_id=? AND revoked_at IS NULL', [tokenId, userId]))
     },
     async listTokens(userId) {
       return (await all('SELECT id,label,created_at,last_used_at FROM kb_user_tokens WHERE user_id=? AND revoked_at IS NULL ORDER BY created_at DESC', [userId]))

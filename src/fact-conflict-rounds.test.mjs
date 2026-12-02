@@ -27,7 +27,7 @@ async function rounds(t, options) {
   w.onChange = () => { void w.push.kick() }
   const sessions = new Map(people.map(person => [createHash('sha256').update(`zps_${person.id}`).digest('hex'), person.id]))
   const app = express()
-  registerPanelRoutes(app, { store: { find: async token => sessions.get(token) ?? null }, identity, groups: w.groups, conflicts: w.facts,
+  registerPanelRoutes(app, { store: { lookup: async token => sessions.has(token) ? { userId: sessions.get(token), kind: 'psession' } : null }, identity, groups: w.groups, conflicts: w.facts,
     messages: createMessages({ store: createMemoryMessageStore(), identity, groups: w.groups, keptFile: async () => ({ fileName: '文件' }) }) })
   const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve))
   t.onTestFinished(() => server.close())

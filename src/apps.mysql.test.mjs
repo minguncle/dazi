@@ -58,5 +58,10 @@ databaseTest('MySQL 存储契约覆盖应用、机器人、进群、发送幂等
   expect((await second.apps.sends(users[0], created.app.id, { limit: 1 })).sends).toHaveLength(1)
   expect(await second.apps.mute(users[0], senderId, true)).toMatchObject({ muted: true })
   expect(await first.apps.isMuted('u1', senderId)).toBe(true)
+  await Promise.all([first.apps.disable(users[0], created.app.id), second.apps.disable(users[1], created.app.id, { reason: 'admin hold' })])
+  const held = await first.apps.disable(users[0], created.app.id)
+  expect(held.app).toMatchObject({ status: 'disabled', disabledByAdmin: true, disabledReason: 'admin hold' })
+  await expect(first.apps.enable(users[0], created.app.id)).rejects.toMatchObject({ code: 'APP_FORBIDDEN' })
+  await expect(second.apps.issueToken({ appId: created.app.id, appSecret: rotated.appSecret })).rejects.toMatchObject({ code: 'APP_DISABLED' })
   // Two pools, every table migrated and a long run of statements: the same allowance as the other MySQL contracts.
 }), 120000)

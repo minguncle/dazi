@@ -15,6 +15,7 @@ import { createAccessPolicy } from '../server/access-policy.mjs'
 import { registerIdentityRoutes } from '../server/identity-routes.mjs'
 import { createMemoryPanelStore, registerPanelRoutes } from '../server/panel.mjs'
 import { AGENTS, createMessages, createMemoryMessageStore } from '../server/messages.mjs'
+import { createDecisions, createMemoryDecisionStore } from '../server/decisions.mjs'
 import { createGroups, createMemoryGroupStore } from '../server/groups.mjs'
 import { createAgentProfiles, createMemoryAgentProfileStore } from '../server/agent-profiles.mjs'
 import { createProjectParents } from '../server/project-parents.mjs'
@@ -34,7 +35,7 @@ export const PANEL = '/api/kb-projects/panel/skill-api'
  * `groupOptions` and `messageOptions` go to createGroups and createMessages after the fixture's own, so a caller can put in
  * what it needs instead (the file a message or a report carries, as the README screenshots do: scripts/readme-shots.mjs).
  */
-export async function openPanelFixture({ people, port = 0, before = null, objectStore = null, fileStore = null, context = null, goals = null, duty = null, groupOptions = {}, messageOptions = {} } = {}) {
+export async function openPanelFixture({ people, port = 0, before = null, objectStore = null, fileStore = null, context = null, goals = null, duty = null, groupOptions = {}, messageOptions = {}, decisionsEnabled = false } = {}) {
   const identity = createMemoryIdentityStore(), org = createMemoryOrgStore(), kb = createMemoryKnowledgeBaseProjectStore()
   const live = async () => (await kb.snapshot()).projects.filter(p => !p.deletedAt)
   const policy = createAccessPolicy({ identity, org, projects: live })
@@ -64,7 +65,8 @@ export async function openPanelFixture({ people, port = 0, before = null, object
   // (measured 11-29), and a message stamped just after that sorted before one sent earlier.
   let stamped = 0
   const ascending = () => { stamped = Math.max(Date.now(), stamped + 1); return new Date(stamped) }
-  const messages = createMessages({ store: createMemoryMessageStore({ now: ascending, ...(duty ? { onDutyMessage } : {}) }), identity, org, groups,
+  const messageStore = createMemoryMessageStore({ now: ascending, ...(duty ? { onDutyMessage } : {}) })
+  const messages = createMessages({ store: messageStore, identity, org, groups,
     share: async (_scope, uri) => ({ uri, title: '条目' }), keptFile: async (_scope, id) => ({ fileId: id, fileName: '文件', fileSize: 1 }), ...messageOptions })
   const goalService = typeof goals === 'function' ? await goals({ identity, org, kb, agents, groups, messages })
     : goals ?? (duty ? createGroupGoals({ groups, enabled: true, stepMs: 5, dutyItems: () => dutyService?.items, onGoalClosed: goal => dutyService?.goalClosed(goal) }) : null)
@@ -85,7 +87,7 @@ export async function openPanelFixture({ people, port = 0, before = null, object
       return map
     } })
   panel = registerPanelRoutes(app, {
-    parents,
+    parents, decisions: decisionsEnabled ? createDecisions({ enabled: true, store: createMemoryDecisionStore(), messages, messageStore, groups, identity }) : null,
     store: panelStore, webSessions: sessions, identity, identityRoutes, policy, messages, groups, goals: goalService, duty: dutyService, agents,
     context: context ?? { keepFile: async () => { throw Object.assign(new Error('本机演示不存文件'), { statusCode: 503 }) } }, objectStore, fileStore,
     publicBase: () => '/api', scopeFor: async (project, principal) => ({ project, principal, config: {} }), locate: async () => null,

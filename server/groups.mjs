@@ -1933,7 +1933,7 @@ export function createGroups({
     notice(d, m, p.id, 'task')
     return true
   }
-  async function send(d, a, me, input, preview, prepared, via = 'agent') {
+  async function send(d, a, me, input, preview, prepared, via) {
     fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'urgent'])
     if (!a.canPost) throw forbidden()
     const request = string(input.requestId, 128, true)
@@ -1989,7 +1989,7 @@ export function createGroups({
     if (input.urgent && !mentioned.some(p => p.id !== me.id) && !assignees.length) throw err('groups.invalid.urgentNobody')
     if (input.replyToId) msgOf(d, input.replyToId)
     if (input.attachments !== undefined && !Array.isArray(input.attachments)) throw err('groups.invalid.tooManyFiles')
-    const agent = via === 'human' ? null : input.fromAgent ? notReserved(string(input.fromAgent, 32), 'auth.reserved.agentName') : null
+    const agent = via === 'human' ? null : notReserved(string(input.fromAgent ?? '', 32), 'auth.reserved.agentName') || (via === 'agent' ? 'Agent' : null)
     const speech = await guardAgentSpeech(d, a, me, input, via, agent, kind, mentioned, preview)
     if (preview) return { members: a.members }
     if (via === 'human' || kind === 'task') await clearGoalSpeechThreads(d, { userId: me.id })
@@ -2028,7 +2028,7 @@ export function createGroups({
     if (includeSeatJoined) await d.load({ goal: true })
     return { message: messageView(d, m, me, includeSeatJoined) }
   }
-  async function create(me, input, task) {
+  async function create(me, input, task, via) {
     fields(input, ['name', 'purpose', 'memberIds', 'projectId', 'requestId'])
     const env = await environment(me)
     const project = env.get(input.projectId)
@@ -2131,7 +2131,7 @@ export function createGroups({
           const opening = task.card ? { ...task, body: undefined } : task
           if (fresh) {
             const after = d.group.last_seq
-            d.group.origin_message_id = (await send(d, a, me, {...opening, requestId:`group-open:${id}`}, false, prepared)).message.id
+            d.group.origin_message_id = (await send(d, a, me, {...opening, requestId:`group-open:${id}`}, false, prepared, via)).message.id
             await captureMessages(d, a, after)
           }
         return openingTask(d)
@@ -2150,14 +2150,14 @@ export function createGroups({
     create,
     remember: (uid, id) => store.remember(uid, id),
     locate: id => store.locate(id),
-    async shared(me, people, body, input) {
+    async shared(me, people, body, input, via) {
       if (people.length > 49) throw err('groups.invalid.tooManyRecipients')
       // The group is named after the job's first sentence, or, when it has none, in the words of whoever hands it out.
       const name = [...(body.split(/[。！？.!?\n]/u).find(s => s.trim())?.trim() ||
         t(readerLocale(me), 'groups.name.task', { at: now().toISOString().slice(5,16).replace('T',' ') }))].slice(0, 30).join('')
       const memberIds = people.map(p => p.id)
       return create(me, { name, purpose: [...body].slice(0, 200).join(''), memberIds },
-        { ...input, body, kind: 'task', assignees:memberIds })
+        { ...input, body, kind: 'task', assignees:memberIds }, via)
     },
     async externalSend({ groupId, actor, body, requestId, marks = {} } = {}) {
       const text = string(body, 4000, true)
@@ -2967,7 +2967,7 @@ export function createGroups({
             }
             if (state === 'read' && s.state === 'working') return { message: messageView(d, m, me) }
             if (input.attachments !== undefined && !Array.isArray(input.attachments)) throw err('groups.invalid.tooManyFiles')
-            const agent = !active(state) && via !== 'human' && input.fromAgent ? notReserved(string(input.fromAgent, 32), 'auth.reserved.agentName') : null
+            const agent = via === 'human' ? null : wantedAgent || 'Agent'
             const agentReport = via !== 'human' && ['working', 'done', 'declined'].includes(state)
             if (preview) return { members: a.members }
             const items = await finishSharing(me, a.members, prepared)
@@ -3175,8 +3175,8 @@ function job(m) {
   }
 }
 
-// via: whose hand is on these routes. The panel is the person; anything else is their agent.
-export function registerGroupRoutes(app, base, groups, principal, via = 'agent', goals = null) {
+// Resolve panel attribution after authenticating this request.
+export function registerGroupRoutes(app, base, groups, principal, source = 'agent', goals = null) {
   function route(method, path, fn, binary = false) {
     app[method](base + '/groups' + path, async (req, res) => {
       res.set('Cache-Control', 'no-store')
@@ -3186,7 +3186,8 @@ export function registerGroupRoutes(app, base, groups, principal, via = 'agent',
         const me = withRequestLocale(await principal(req), req)
         if (!groups && method === 'get' && !path) return res.json({ available: false, groups: [] })
         if (!groups) throw appError('GROUP_UNAVAILABLE', 503)
-        const result = await fn(me, req.params, req.body ?? {}, req.query)
+        const via = typeof source === 'function' ? source(req) : source
+        const result = await fn(me, req.params, req.body ?? {}, req.query, via)
         if (!binary) return res.json(result)
         if (result.cache || path.includes('/files/:fileId')) res.set({ 'Cache-Control': 'private, max-age=604800', 'X-Content-Type-Options': 'nosniff' })
         res.set({
@@ -3195,7 +3196,7 @@ export function registerGroupRoutes(app, base, groups, principal, via = 'agent',
           'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(result.name)}`
         })
         // An older client is told what fits it: a panel page to reload, a Skill to update.
-        await sendStoredFile(req, res, result, {}, { upgrade: via === 'human' ? UPGRADE_TEXT.panelDownload : UPGRADE_TEXT.download })
+        await sendStoredFile(req, res, result, {}, { upgrade: source === 'agent' ? UPGRADE_TEXT.download : UPGRADE_TEXT.panelDownload })
       } catch (e) {
         // The words in the request's language; the code exactly what it always was (GROUP_ERROR when nothing better).
         res.status(e.statusCode || 500).json({
@@ -3207,23 +3208,23 @@ export function registerGroupRoutes(app, base, groups, principal, via = 'agent',
   }
   route('get', '', (me, p, b, q) => groups.list(me, q))
   route('post', '', (me, p, b) => groups.create(me, b))
-  route('get', '/:gid', (me, p, b, q) => groups.detail(me, p.gid, q, via))
+  route('get', '/:gid', (me, p, b, q, via) => groups.detail(me, p.gid, q, via))
   route('post', '/:gid/dissolve', (me, p, b) => groups.dissolve(me, p.gid, b))
-  route('post', '/:gid/transfer', (me, p, b) => groups.transfer(me, p.gid, b, via))
-  route('post', '/:gid/pat', (me, p, b) => groups.pat(me, p.gid, b, via))
+  route('post', '/:gid/transfer', (me, p, b, q, via) => groups.transfer(me, p.gid, b, via))
+  route('post', '/:gid/pat', (me, p, b, q, via) => groups.pat(me, p.gid, b, via))
   route('post', '/:gid/avatar', (me, p, b) => groups.avatar(me, p.gid, b))
   route('get', '/:gid/avatar', (me, p) => groups.picture(me, p.gid), true)
-  route('post', '/:gid/messages/:mid/ack', (me, p) => groups.ack(me, p.gid, p.mid, via))
-  route('post', '/:gid/messages/:mid/react', (me, p, b) => groups.react(me, p.gid, p.mid, b, via))
+  route('post', '/:gid/messages/:mid/ack', (me, p, b, q, via) => groups.ack(me, p.gid, p.mid, via))
+  route('post', '/:gid/messages/:mid/react', (me, p, b, q, via) => groups.react(me, p.gid, p.mid, b, via))
   route('post', '/:gid/messages/:mid/pin', (me, p) => groups.pin(me, p.gid, p.mid, true))
   route('post', '/:gid/messages/:mid/unpin', (me, p) => groups.pin(me, p.gid, p.mid, false))
   for (const action of ['patch', 'members', 'leave', 'read', 'prefs']) {
     const path = action === 'patch' ? '/:gid' : '/:gid/' + action
-    route(action === 'patch' ? 'patch' : 'post', path, (me, p, b) => groups.update(me, p.gid, action, b, via))
+    route(action === 'patch' ? 'patch' : 'post', path, (me, p, b, q, via) => groups.update(me, p.gid, action, b, via))
   }
-  route('post', '/:gid/messages', (me, p, b) => groups.send(me, p.gid, b, via))
+  route('post', '/:gid/messages', (me, p, b, q, via) => groups.send(me, p.gid, b, via))
   for (const action of ['state', 'assignees', 'recall']) {
-    route('post', '/:gid/messages/:mid/' + action, (me, p, b) => groups.mutate(me, p.gid, p.mid, action, b, via))
+    route('post', '/:gid/messages/:mid/' + action, (me, p, b, q, via) => groups.mutate(me, p.gid, p.mid, action, b, via))
   }
   route('get', '/:gid/messages/:mid/attachment', (me, p, b, q) => groups.entry(me, p.gid, p.mid, q.uri))
   route('get', '/:gid/files/:fileId', (me, p) => groups.file(me, p.gid, p.fileId), true)

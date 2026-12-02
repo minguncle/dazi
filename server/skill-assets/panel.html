@@ -7577,7 +7577,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
 
         const meta = el('div', { class: 'msg-meta' },
           unhandled ? el('span', { class: 'state-dot' }) : null,
-          el('strong', { class: 'msg-author', text: m.toSelf ? t('panel.a.dm.handoffFrom', { agent: AGENT_SHORT[m.fromAgent] || t('panel.a.dm.otherClient') }) : sender.shown }),
+          el('strong', { class: 'msg-author', text: m.toSelf ? t('panel.a.dm.handoffFrom', { agent: AGENT_SHORT[m.fromAgent] || m.fromAgent || t('panel.a.dm.otherClient') }) : sender.shown }),
           fromApp ? el('span', { class: 'sender-tag', text: t(machineKind === 'bot' ? 'panel.a.dm.bot' : 'panel.a.contact.app') }) : null,
           dutyReplyTag(m),
           el('span', { text: when(m.sentAt) }),

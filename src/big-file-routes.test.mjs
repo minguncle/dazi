@@ -22,7 +22,8 @@ async function panelFixture({ fileStoreEnabled = true } = {}) {
   const user = { id: 'u1', name: '李四' }
   const other = { id: 'u2', name: '王五' }
   const identity = {
-    findToken: async token => token === 'personal' ? { user } : token === 'personal2' ? { user: other } : null,
+    findToken: async token => token === 'personal' ? { user, tokenId: 'one' } : token === 'personal2' ? { user: other, tokenId: 'two' } : null,
+    tokenActive: async (id, tokenId) => id === user.id && tokenId === 'one' || id === other.id && tokenId === 'two',
     getUser: async id => id === user.id ? user : id === other.id ? other : null,
     listUsers: async () => [other],
   }
@@ -228,7 +229,7 @@ it('a message file from the Skill is kept in the sender\'s own space only: from 
   // The message itself goes to the colleague, from the same project.
   result = await work.call('POST', '/context/messages', { body: { to: '赵六', body: '排期我晚点发你' } })
   expect(result.response.status).toBe(200)
-  expect(result.data).toMatchObject({ to: '赵六', body: '排期我晚点发你' })
+  expect(result.data).toMatchObject({ to: '赵六', body: '排期我晚点发你', fromAgent: 'Agent' })
 
   // From the personal space: kept there, and sent with the message.
   const own = await skillFixture(); servers.push(own.close)

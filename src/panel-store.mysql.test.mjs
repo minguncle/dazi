@@ -8,16 +8,17 @@ import { createMemoryPanelStore, createPanelStore, migratePanel } from '../serve
 
 const databaseTest = it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')
 const check = async store => {
-  await store.put('t1', 'ticket', 'li', 60_000)
+  await store.put('t1', 'ticket', 'li', 60_000, 'source')
   await store.put('t2', 'pticket', 'li', 60_000)
-  expect(await store.take('t1')).toEqual({ userId: 'li', proven: false })
+  expect(await store.take('t1')).toEqual({ userId: 'li', proven: false, sourceTokenId: 'source' })
   expect(await store.take('t1')).toBeNull()
-  expect(await store.take('t2')).toEqual({ userId: 'li', proven: true })
+  expect(await store.take('t2')).toEqual({ userId: 'li', proven: true, sourceTokenId: null })
   expect(await store.take('nope')).toBeNull()
-  await store.put('s1', 'session', 'li', 60_000)
+  await store.put('s1', 'session', 'li', 60_000, 'source')
   await store.put('s2', 'psession', 'li', 60_000)
   await store.put('v1', 'view', 'li', 60_000)
   // a session is one whichever way it was opened; only the signed-in kind counts as the person at the page
+  expect(await store.lookup('s1')).toEqual({ kind: 'session', userId: 'li', sourceTokenId: 'source' })
   expect(await store.find('s1')).toBe('li')
   expect(await store.find('s2')).toBe('li')
   expect(await store.find('s1', 'psession')).toBeNull()
@@ -41,7 +42,12 @@ databaseTest('库里的面板会话：两种链接分得开', async () => {
   try {
     await admin.query(`CREATE DATABASE ${db} CHARACTER SET utf8mb4`)
     pool = mysql.createPool({ ...options, database: db, connectionLimit: 4 })
+    await migratePanel(pool)
+    // Simulate an existing installation, then run startup twice against its populated table.
+    await pool.query('ALTER TABLE kb_panel_sessions DROP COLUMN source_token_id')
+    await pool.query("INSERT INTO kb_panel_sessions (secret_hash,kind,user_id,created_at,expires_at) VALUES ('legacy','session','li',NOW(),NOW()+INTERVAL 1 DAY)")
     await migratePanel(pool); await migratePanel(pool)
+    expect(await createPanelStore(pool).lookup('legacy')).toEqual({ userId: 'li', kind: 'session', sourceTokenId: null })
     await check(createPanelStore(pool))
   } finally {
     await pool?.end()

@@ -2,6 +2,7 @@
 import { expect, test, vi } from 'vitest'
 import { JSDOM } from 'jsdom'
 import express from 'express'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,7 +28,8 @@ async function setup(t, options = {}) {
   const tokens = new Map([['zyp_li', 'li'], ['zyp_zhao', 'zhao'], ['zyp_off', 'off']])
   const createdTokenRows = []
   const identity = {
-    findToken: async token => tokens.has(token) ? { user: users.get(tokens.get(token)) } : null,
+    findToken: async token => tokens.has(token) ? { user: users.get(tokens.get(token)), tokenId: `id-${tokens.get(token)}` } : null,
+    tokenActive: async (id, tokenId) => tokenId === `id-${id}` && [...tokens.values()].includes(id),
     getUser: async id => users.get(id) ?? null,
     listUsers: async ({ q }) => [...users.values()].filter(u => u.name.includes(q) || u.id.includes(q)),
     // 赵六 signed an older Skill in long ago: a personal token on file, and no "seen" note, which only newer Skills send.
@@ -187,6 +189,60 @@ async function setupRealIdentity(t) {
   }
   return { identity, projects, tokens, call, signIn, panel, base }
 }
+
+test('votes and messages retain the authentication source across the panel ticket exchange', async t => {
+  const f = await openPanelFixture({ people: { lee: { id: 'li', name: 'Lee' }, sam: { id: 'sam', name: 'Sam' } }, decisionsEnabled: true })
+  t.onTestFinished(f.close)
+  const cookie = await f.signedIn('lee'), sam = (await f.webSignIn('sam')).session
+  const browser = async (path, body) => (await fetch(f.origin + PANEL + '/api/' + path, { method: 'POST',
+    headers: { Cookie: cookie, Origin: f.origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json()
+  const personal = await f.installSkill('lee')
+  const ticket = (await f.call(personal, 'POST', '../ticket', {})).data.url.split('#t=')[1]
+  const session = (await f.call(null, 'POST', '../session', { ticket })).data.token
+  const poll = await f.call(sam, 'POST', 'decisions', { question: 'Which?', options: ['A', 'B'], to: 'Lee' })
+  const vote = `decisions/${poll.data.decision.id}/vote`
+  expect((await f.call(session, 'POST', vote, { choices: [1] })).data.mine).toMatchObject({ by: 'agent', agent: 'Agent' })
+  expect((await browser(vote, { choices: [2], fromAgent: 'codex' })).mine).toMatchObject({ by: 'human', agent: null })
+  const dm = { to: 'Sam', body: 'Hello' }
+  expect((await f.call(session, 'POST', 'messages', dm)).data).toMatchObject({ body: 'Hello', fromAgent: 'Agent' })
+  const human = await browser('messages', dm)
+  expect(human.body).toBe('Hello')
+  expect(human).not.toHaveProperty('fromAgent')
+  const group = await browser('groups', { name: 'Chat', memberIds: ['sam'] })
+  const path = `groups/${group.group.id}/messages`
+  expect((await f.call(session, 'POST', path, { body: 'Hello', requestId: 'agent-post' })).data.message.fromAgent).toBe('Agent')
+  const reply = await browser(path, { body: 'Hi', requestId: 'human-post', fromAgent: 'codex' })
+  expect(reply.message.body).toBe('Hi')
+  expect(reply.message).not.toHaveProperty('fromAgent')
+})
+
+test('unproven credentials issued before source token IDs were recorded require a fresh link', async t => {
+  const store = createMemoryPanelStore()
+  const { call } = await setup(t, { store })
+  const digest = value => createHash('sha256').update(value).digest('hex')
+  await store.put(digest('legacy-ticket'), 'ticket', 'li', TICKET_TTL_MS)
+  await store.put(digest('zps_legacy'), 'session', 'li', SESSION_TTL_MS)
+  await store.put(digest('zps_person'), 'psession', 'li', SESSION_TTL_MS)
+  expect(await call('POST', '/session', { body: { ticket: 'legacy-ticket' } })).toMatchObject({ status: 401, data: { code: 'PANEL_LINK_USED' } })
+  expect(await call('GET', '/api/me', { token: 'zps_legacy' })).toMatchObject({ status: 401, data: { code: 'PANEL_SESSION_EXPIRED' } })
+  expect((await call('GET', '/api/me', { token: 'zps_person' })).status).toBe(200)
+})
+
+test('revocation ends the derived session and both kinds of unredeemed personal-token link', async t => {
+  const { identity, tokens, panel, call, signIn } = await setupRealIdentity(t)
+  const token = tokens.get('owner'), session = await signIn('owner')
+  const other = await identity.createToken('owner', 'second')
+  const issue = async token => (await call('POST', '/ticket', { token })).data.url.split('#t=')[1]
+  const redeem = ticket => call('POST', '/session', { body: { ticket } })
+  const otherSession = (await redeem(await issue(other.token))).data.token
+  const ticket = await issue(token)
+  const notice = (await panel.noticeLink({ headers: { authorization: `Bearer ${token}` } }, 'owner')).split('#t=')[1]
+  expect((await call('GET', '/api/me', { token: session })).status).toBe(200)
+  await identity.revokeToken('owner', (await identity.findToken(token)).tokenId)
+  expect(await call('GET', '/api/me', { token: session })).toMatchObject({ status: 401, data: { code: 'PANEL_SESSION_EXPIRED' } })
+  for (const link of [ticket, notice]) expect(await redeem(link)).toMatchObject({ status: 401, data: { code: 'PANEL_LINK_USED' } })
+  expect((await call('GET', '/api/me', { token: otherSession })).status).toBe(200)
+})
 
 test('a personal token buys a link that works once, for two minutes, and opens a session for a month', async t => {
   const { call, advance } = await setup(t)
@@ -674,7 +730,7 @@ test('the search box looks across a whole space the person may open: this space 
 test('a link handed out with a message notice opens the panel once, and lasts the month a reply may wait to be read', async t => {
   const { call, panel, advance } = await setup(t)
   expect(NOTICE_LINK_TTL_MS).toBe(30 * 24 * 60 * 60_000)
-  const url = await panel.noticeLink({}, 'li')
+  const url = await panel.noticeLink({ headers: { authorization: 'Bearer zyp_li' } }, 'li')
   expect(url).toMatch(/^https:\/\/potluck\.example\/api\/ov-platform\/kb-projects\/panel\/skill-api\/app#t=[\w-]{40,}$/)
   // Still good long after a link from `potluck.py panel` would be gone.
   advance(NOTICE_LINK_TTL_MS - 1000)
@@ -683,7 +739,7 @@ test('a link handed out with a message notice opens the panel once, and lasts th
   expect((await call('GET', '/api/me', { token: session.data.token })).data.user).toEqual({ id: 'li', name: '李四', isAdmin: false })
   // Once, like any other.
   expect((await call('POST', '/session', { body: { ticket: url.split('#t=')[1] } })).status).toBe(401)
-  const late = (await panel.noticeLink({}, 'li')).split('#t=')[1]
+  const late = (await panel.noticeLink({ headers: { authorization: 'Bearer zyp_li' } }, 'li')).split('#t=')[1]
   advance(NOTICE_LINK_TTL_MS + 1)
   expect((await call('POST', '/session', { body: { ticket: late } })).status).toBe(401)
 })
@@ -4321,7 +4377,7 @@ test('a button of an app is pressed by the person: a session opened with a perso
   expect(await call('POST', '/api/messages/m1/card-action', { token: bySkill, body: { element: 0, button: 0, text: '同意', form: {} }, language: 'en' }))
     .toMatchObject({ status: 403, data: { code: 'PANEL_SIGN_IN_NEEDED', error: "Before you press an app's button, we need to confirm it's you. Please sign in once." } })
   // a notice's link is made for the agent to hand over, so it is the same
-  const byNotice = (await call('POST', '/session', { body: { ticket: (await panel.noticeLink({}, 'li')).split('#t=')[1] } })).data.token
+  const byNotice = (await call('POST', '/session', { body: { ticket: (await panel.noticeLink({ headers: { authorization: 'Bearer zyp_li' } }, 'li')).split('#t=')[1] } })).data.token
   expect((await press(byNotice)).status).toBe(403)
   expect(pressed).toEqual([])
   // everything else in the panel goes on as before for such a session

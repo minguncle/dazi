@@ -206,7 +206,7 @@ test('the panel is the person: its reading, its face, its pat', async () => {
   await once(server, 'listening')
   try {
     const base = `http://127.0.0.1:${server.address().port}/api/kb-projects/panel/skill-api`
-    const ticket = (await panel.noticeLink({}, 'zhao')).split('#t=')[1]
+    const ticket = (await panel.ticketLink({}, 'zhao')).split('#t=')[1]
     const session = (await (await fetch(`${base}/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket }) })).json()).token
     // A panel shown in Chinese: it says so with every call, and the words checked here are the Chinese ones.
     const call = async (path, body, lang = 'zh-CN') => {

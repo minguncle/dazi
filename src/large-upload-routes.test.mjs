@@ -42,7 +42,7 @@ async function panelFixture() {
   const { fake, objectStore, fileStore } = await storage()
   const app = express(), files = new Map(), messages = new Map(), remembered = []
   const user = { id: 'u1', name: '李四' }
-  const identity = { findToken: async token => token === 'personal' ? { user } : null, getUser: async id => id === user.id ? user : null, listUsers: async () => [] }
+  const identity = { findToken: async token => token === 'personal' ? { user, tokenId: 'personal-id' } : null, tokenActive: async (id, tokenId) => id === user.id && tokenId === 'personal-id', getUser: async id => id === user.id ? user : null, listUsers: async () => [] }
   const context = {
     keepObjectFile: async (scope, info) => { files.set(info.id, { ...info, projectId: scope.project.id, by: scope.principal.name }); return { fileId: info.id, fileName: info.name, fileSize: info.size } },
   }

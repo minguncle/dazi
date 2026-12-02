@@ -57,6 +57,8 @@ endpoints refuse a request the browser marks as cross-site; a request without su
 
 **Personal token.** Starts with `zyu_`, does not expire, and stops working when it is revoked
 (`DELETE /auth/tokens/:id`, which `potluck.py logout` calls) or its account is switched off. Only its hash is stored.
+Messages and votes made with a personal token are attributed to the user's agent. When no specific agent is identified,
+the sender is shown as `Agent`. This also applies to group actions and votes in a panel opened from that token.
 On every project API call the person's current role in that project is looked up: direct membership, department and
 client grants, company-wide projects, a parent project read through a child project (read-only). Administrators count
 as owners of every project except other people's personal spaces. A `viewer` can read; every write answers `403`.
@@ -717,6 +719,9 @@ An **app** is a program that sends messages and cards to people and groups, and 
 its buttons or replies. People create apps in the panel (Settings → Apps); the owner sees the app ID and secret there.
 A **webhook bot** belongs to one group and posts there through its address alone.
 
+An app disabled by an administrator stays disabled when its owner repeats the disable request. Only an
+administrator can lift that hold. While disabled, the app cannot exchange its secret for a token.
+
 | Method | Path | Purpose | Credential |
 |---|---|---|---|
 | POST | `{apps}/v1/token` | Trade `appId` and `appSecret` for an app token valid for two hours | none |
@@ -790,7 +795,9 @@ and may change with it; this is an outline.
 The panel session is a bearer token (`Authorization: Bearer zps_…`) kept by the tab or the desktop client; without one,
 the browser session cookie is accepted. Groups, goals, votes and message files work as described above under
 `{panel}/api/...`. A few actions (pressing an app's button) need a session that came from the person's own sign-in,
-not from a link made with a personal token: otherwise `403 PANEL_SIGN_IN_NEEDED`.
+not from a link made with a personal token. Revoking the personal token invalidates its unused links and its open
+panel sessions immediately. After upgrading from a version that did not store the source token ID, obtain a fresh
+token-derived link. Attempting an in-person action from a token-derived session returns `403 PANEL_SIGN_IN_NEEDED`.
 
 ## Desktop client downloads
 
@@ -847,6 +854,7 @@ endpoints above.
 
 - 路径：对外统一在 `/api/ov-platform` 下（即 `POTLUCK_PUBLIC_URL`），服务端进路由前把它改写成 `/api/`，两种写法到同一个处理函数；`ov-platform` 是保留的历史标识。本文的路径都相对这个前缀，`{project}`、`{panel}`、`{apps}` 是三个长前缀的简写。
 - 三种身份：浏览器会话 Cookie `potluck_session`（登录后自动带上，改东西的请求必须来自本站页面，脚本要带 `Origin`）、个人令牌 `Authorization: Bearer zyu_…`（设备登录或登录后的页面领取，不过期、可吊销，每次调用按当时的项目角色判权限）、系统密钥 `Authorization: Bearer zys_…`（管理员创建，按可读、可写项目范围；写只能存条目）。管理接口要管理员的浏览器会话；面板、应用和机器人各有自己的凭证。
+- 个人令牌及其派生的面板会话发送私信、群消息或投票时，服务端按 Agent 记录，缺少名称时显示为「Agent」。撤销来源令牌后，其面板链接和会话立即失效。升级前未记录来源的令牌派生链接和会话需重新领取。
 - 请求头：Skill 每次调用都带 `X-Potluck-Agent`（在哪个 Agent 里跑）和 `X-Potluck-Skill`（版本）；值守首脑带 `X-Potluck-Duty-Key`；下载对象存储里的文件时带 `X-Potluck-Link: 1` 换签名地址，回答带 `X-Potluck-File-Link: 1`；应用回调带 `X-Potluck-Event`、`X-Potluck-Event-Id`、`X-Potluck-Timestamp`、`X-Potluck-Signature`。
 - 请求头还有 `X-Potluck-Lang`（`zh-CN` 或 `en`）：首页和面板每次都带，命令行在设了 `POTLUCK_LANG` 时带，回答里的文字按它。
 - 错误统一是 `{ "error": "…", "code": "…" }`，`error` 给人看，`code` 给程序判断，不随语言变；常见 code 见上表，按服务端各部分分的前缀和老的对外 code 见 [i18n.md 的 Error codes](i18n.md#error-codes)。`error` 的语言：`X-Potluck-Lang` > 账号的语言设置 > 浏览器 Cookie `potluck_lang` > `Accept-Language` > 英文（见 [i18n.md](i18n.md)），所有接口都这样回；code 不随语言变，对外用过的 code 不改名，程序按 code 判断、不比较 `error` 的字。

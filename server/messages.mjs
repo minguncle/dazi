@@ -656,7 +656,7 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
      * message as `marks.event` and put into words for whoever reads it (system-events.mjs). The body kept with it is
      * the words in the sender's language: the caller's `body`, or, without one, made here from the event.
      */
-    async send(scope, { to, body, card, attach, files, agent, fromAgent, kind, departments, shared, requestId } = {}, { scopeOf, event } = {}) {
+    async send(scope, { to, body, card, attach, files, agent, fromAgent, kind, departments, shared, requestId } = {}, { scopeOf, event, via } = {}) {
       const me = mine(scope.principal), lang = readerLocale(me)
       const notice = isEvent(event) ? event : null
       if (notice && (body === undefined || body === null || body === '')) body = renderEvent(lang, notice)
@@ -692,7 +692,7 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
       if (text.length > BODY_MAX) throw appError('MESSAGE_BODY_TOO_LONG', 400, { max: BODY_MAX })
       const toAgent = agent === undefined || agent === null || agent === '' ? null : String(agent).trim().toLowerCase()
       if (toAgent && !AGENTS.includes(toAgent)) throw appError('MESSAGE_AGENT_INVALID', 400, { agents: joined(lang, AGENTS) })
-      const sentFrom = AGENTS.includes(String(fromAgent ?? '').toLowerCase()) ? String(fromAgent).toLowerCase() : null
+      const sentFrom = via === 'human' ? null : agentOf(fromAgent) || (via === 'agent' ? 'Agent' : null)
       const wanted = namesOf(to)
       const isSelf = name => SELF.includes(name.toLowerCase()) || name === me.id || name === me.name
       if (wanted.length > 1 || groups.length) {
@@ -710,7 +710,7 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
         for (const person of reached.people) add(person)
         if (mayGroup && grouping && people.length > 1) {
           const attachments = [...uris.map(uri => ({uri})), ...fileIds.map(fileId => ({fileId}))]
-          return groupService.shared(me,people,text,{requestId,fromAgent:sentFrom,attachments, ...(rich ? { card: rich } : {})})
+          return groupService.shared(me,people,text,{requestId,fromAgent:sentFrom,attachments, ...(rich ? { card: rich } : {})}, sentFrom ? 'agent' : 'human')
         }
         if (!people.length) throw appError('MESSAGE_NOBODY_TO_SEND', 400, null, { key: 'messages.invalid.departmentsEmpty' })
         if (people.length > RECIPIENTS_MAX) throw appError('MESSAGE_TOO_MANY_RECIPIENTS', 400, { total: people.length, max: RECIPIENTS_MAX }, { key: 'messages.invalid.recipientsTotal' })
@@ -1052,7 +1052,7 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
         const file = await keptFile(scope, fileId)
         results.push({ ...file, title: file.fileName.replace(/\.[^.]+$/, ''), project: scope.project?.name ?? '' })
       }
-      // Reported from the panel, it is the person who dealt with it; from anywhere else, their agent.
+      // The authenticated source determines who dealt with the task.
       const by = via === 'human' ? 'human' : 'agent'
       if (!row.readAt || (by === 'human' && !row.seenAt)) await store.read(me.id, row.id, by)
       const applied = await store.outcome(me.id, row.id, outcome, text, results)

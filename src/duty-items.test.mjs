@@ -344,7 +344,7 @@ describe('评审第一轮回归', () => {
     const [event] = (await f.wait()).events.filter(e => e.type === 'duty')
     await f.act(event.itemId, 'escalate', { ask: '选哪天', suggest: '周三' })
     const app = express()
-    const identity = { getUser: async id => [me, peer].find(p => p.id === id), findToken: async token => token === 'zyp_me' ? { user: me } : null }
+    const identity = { getUser: async id => [me, peer].find(p => p.id === id), findToken: async token => token === 'zyp_me' ? { user: me, tokenId: 'personal-id' } : null, tokenActive: async (id, tokenId) => id === me.id && tokenId === 'personal-id' }
     const panel = registerPanelRoutes(app, { store: createMemoryPanelStore(), identity, groups: f.groups, goals: f.goals, duty: f.duty, publicBase: () => 'http://127.0.0.1/api' })
     const call = await listen(t, app)
     const base = '/api/kb-projects/panel/skill-api'
@@ -837,7 +837,7 @@ describe('第二轮复审回归', () => {
     await f.dm('面板里点开看全文')
     const [event] = dutyEvents(await f.wait())
     const app = express()
-    const identity = { getUser: async id => [me, peer].find(p => p.id === id), findToken: async token => token === 'zyp_me' ? { user: me } : null }
+    const identity = { getUser: async id => [me, peer].find(p => p.id === id), findToken: async token => token === 'zyp_me' ? { user: me, tokenId: 'personal-id' } : null, tokenActive: async (id, tokenId) => id === me.id && tokenId === 'personal-id' }
     const panel = registerPanelRoutes(app, { store: createMemoryPanelStore(), identity, groups: f.groups, goals: f.goals, duty: f.duty, publicBase: () => 'http://127.0.0.1/api' })
     const call = await listen(t, app)
     const base = '/api/kb-projects/panel/skill-api'

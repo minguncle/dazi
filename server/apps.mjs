@@ -101,9 +101,10 @@ export function createMemoryAppStore({ now = () => new Date() } = {}) {
       return apps.has(id) ? { ...apps.get(id) } : null
     },
     // Update application fields and return the new record.
-    async updateApp(id, patch) {
+    async updateApp(id, patch, expected) {
       const row = apps.get(id)
       if (!row) return null
+      if (expected && (row.status !== expected.status || row.disabledByAdmin !== expected.disabledByAdmin || row.tokenEpoch !== expected.tokenEpoch)) return null
       const next = { ...row, ...patch }
       if (next.status === 'active' && [...apps.values()].some(item => item.id !== id && item.status === 'active' && item.name === next.name)) throw nameConflict()
       Object.assign(row, patch)
@@ -232,13 +233,16 @@ export function createAppStore(pool) {
       return normalizeApp(rows[0])
     },
     // Update application fields and return the stored record.
-    async updateApp(id, patch) {
+    async updateApp(id, patch, expected) {
       const db = {}
       const columns = { ownerId: 'owner_id', ownerName: 'owner_name', secretSealed: 'secret_sealed', secretHash: 'secret_hash', previousSecretHash: 'previous_secret_hash', previousExpiresAt: 'previous_expires_at', tokenEpoch: 'token_epoch', callbackUrl: 'callback_url', disabledBy: 'disabled_by', disabledByAdmin: 'disabled_by_admin', disabledAt: 'disabled_at', disabledReason: 'disabled_reason', avatarVersion: 'avatar_version', createdAt: 'created_at', updatedAt: 'updated_at', lastUsedAt: 'last_used_at' }
       for (const [key, value] of Object.entries(patch)) db[columns[key] || key] = key.endsWith('Sealed') ? JSON.stringify(value) : value
       if (!Object.keys(db).length) return this.getApp(id)
       try {
-        await pool.query('UPDATE kb_apps SET ? WHERE id=?', [db, id])
+        const condition = expected ? ' AND status=? AND disabled_by_admin=? AND token_epoch=?' : ''
+        const [result] = await pool.query('UPDATE kb_apps SET ? WHERE id=?' + condition,
+          expected ? [db, id, expected.status, expected.disabledByAdmin, expected.tokenEpoch] : [db, id])
+        if (expected && !result.affectedRows) return null
       } catch (error) {
         if (error.code === 'ER_DUP_ENTRY') throw nameConflict()
         throw error
@@ -425,6 +429,21 @@ export function createApps({ store, identity, getKey, getSigningSecret, groupAcc
   const nameValue = async value => { const name=text(value,'apps.invalid.name',40); try { notReserved(name) } catch (error) { throw appError('APP_NAME_RESERVED', error.statusCode || 400) }; const users=await identity.listUsers({q:name}); if(users.some(u=>u.name===name)) throw appError('APP_NAME_CONFLICT',400,null,{key:'apps.conflict.userName'}); return name }
   const descriptionValue = value => value===undefined ? undefined : text(value,'apps.invalid.description',200,{empty:true,newline:true})
   const appView = (row,user,full=false) => publicApp(row,base(),user?.id===row.ownerId,full)
+  async function setStatus(user, appId, status, reason = '') {
+    for (;;) {
+      const row = await get(appId), { owner, admin } = ownerOrAdmin(user, row)
+      const disabling = status === 'disabled', adminHold = disabling && admin && !owner
+      if (!disabling && row.disabledByAdmin && !admin) throw appError('APP_FORBIDDEN', 403, null, { key: 'apps.forbidden.adminDisabled' })
+      if (row.status === status && (!adminHold || row.disabledByAdmin)) return { app: appView(row, user, true) }
+      const at = now()
+      const updated = await store.updateApp(appId, { status, disabledBy: disabling ? user.id : null,
+        disabledByAdmin: adminHold, disabledAt: disabling ? at : null, disabledReason: disabling ? reason : null,
+        ...(disabling ? { tokenEpoch: row.tokenEpoch + 1 } : {}), updatedAt: at }, row)
+      if (!updated) continue // A concurrent transition won. Check its state and permissions again.
+      log(JSON.stringify({ event: disabling ? 'app.disabled' : 'app.enabled', appId, by: user.id }))
+      return { app: appView(updated, user, true) }
+    }
+  }
   const api = {
     // Create an application and return its initial secret.
     async create(user, input = {}) { const name=await nameValue(input.name), description=text(input.description??'','apps.invalid.description',200,{empty:true,newline:true}); if(await store.findAppByName(name,true)) throw nameConflict(); if(await store.countApps(user.id)>=20) throw appError('APP_LIMIT',429); const appSecret=secret(32), at=now(); const row={id:id(APP_PREFIX),name,description,ownerId:user.id,ownerName:user.name,secretSealed:sealSecret(appSecret,await getKey()),secretHash:hash(appSecret),previousSecretHash:null,previousExpiresAt:null,tokenEpoch:1,callbackUrl:null,status:'active',disabledBy:null,disabledByAdmin:false,disabledAt:null,disabledReason:null,avatarVersion:null,createdAt:at,updatedAt:at,lastUsedAt:null}; await store.createApp(row); log(JSON.stringify({event:'app.created',appId:row.id,by:user.id})); return {app:appView(row,user,true),appSecret}
@@ -470,18 +489,18 @@ export function createApps({ store, identity, getKey, getSigningSecret, groupAcc
     async rotate(user, appId, { revokeNow = false } = {}) { if(typeof revokeNow!=='boolean') throw appError('APP_BAD_REQUEST',400,{field:'revokeNow'},{key:'apps.badRequest.boolean'}); const row=await get(appId); if(user.id!==row.ownerId) throw appError('APP_FORBIDDEN',403,null,{key:'apps.forbidden.rotate'}); const appSecret=secret(32), at=now(); const patch={secretSealed:sealSecret(appSecret,await getKey()),secretHash:hash(appSecret),updatedAt:at}; if(revokeNow){patch.previousSecretHash=null;patch.previousExpiresAt=null;patch.tokenEpoch=row.tokenEpoch+1}else{patch.previousSecretHash=row.secretHash;patch.previousExpiresAt=new Date(at.getTime()+DAY)} await store.updateApp(appId,patch); log(JSON.stringify({event:'app.secret.rotated',appId,by:user.id,revokeNow:Boolean(revokeNow)})); return {appId,appSecret}
     },
     // Disable an application as its owner or an administrator.
-    async disable(user, appId, { reason = '' } = {}) { const row=await get(appId), permissions=ownerOrAdmin(user,row); const disabledReason=text(reason,'apps.invalid.reason',200,{empty:true}); const updated=await store.updateApp(appId,{status:'disabled',disabledBy:user.id,disabledByAdmin:permissions.admin&&!permissions.owner,disabledAt:now(),disabledReason,tokenEpoch:row.tokenEpoch+1,updatedAt:now()}); log(JSON.stringify({event:'app.disabled',appId,by:user.id})); return {app:appView(updated,user,true)}
+    async disable(user, appId, { reason = '' } = {}) {
+      return setStatus(user, appId, 'disabled', text(reason, 'apps.invalid.reason', 200, { empty: true }))
     },
-    // Re-enable an application.
-    async enable(user,appId) {
-      const row=await get(appId); const permissions=ownerOrAdmin(user,row); if(row.disabledByAdmin&&!permissions.admin) throw appError('APP_FORBIDDEN',403,null,{key:'apps.forbidden.adminDisabled'}); const updated=await store.updateApp(appId,{status:'active',disabledBy:null,disabledByAdmin:false,disabledAt:null,disabledReason:null,updatedAt:now()}); log(JSON.stringify({event:'app.enabled',appId,by:user.id})); return {app:appView(updated,user,true)}
+    async enable(user, appId) {
+      return setStatus(user, appId, 'active')
     },
     // Issue a short-lived application token after checking the application secret.
     async issueToken({ appId, appSecret }) { if(typeof appId!=='string'||typeof appSecret!=='string') throw appError('APP_UNAUTHORIZED',401); const row=await get(appId).catch(e=>{if(e.code==='APP_NOT_FOUND')throw appError('APP_UNAUTHORIZED',401);throw e}); const at=now(), current=sameHash(row.secretHash,hash(appSecret)), previous=row.previousSecretHash&&row.previousExpiresAt>at&&sameHash(row.previousSecretHash,hash(appSecret)); if(!current&&!previous) throw appError('APP_UNAUTHORIZED',401); if(row.status!=='active') throw appError('APP_DISABLED',403); cleanupRateTables(at); const bucket=Math.floor(at.getTime()/60000); const key=`${row.id}:${bucket}`, n=rate.get(key)||0; if(n>=tokenCallsPerMinute) throw appError('APP_RATE_LIMIT',429); rate.set(key,n+1); const payload=Buffer.from(JSON.stringify([row.id,row.tokenEpoch,at.getTime()+TOKEN_TTL])).toString('base64url'), sig=createHmac('sha256',await getSigningSecret()).update(`potluck-app-token:v1\n${payload}`).digest('base64url'), token=`zyt_${payload}.${sig}`; await store.updateApp(row.id,{lastUsedAt:at}); log(JSON.stringify({event:'app.token.issued',appId:row.id})); return {token,expiresIn:7200,tokenType:'Bearer'}
     },
     // Verify an application bearer token.
     async verifyToken(token) {
-      const m=/^zyt_([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(String(token??'')); if(!m) throw appError('APP_TOKEN_INVALID',401); const expected=createHmac('sha256',await getSigningSecret()).update(`potluck-app-token:v1\n${m[1]}`).digest('base64url'); if(!sameHash(hash(m[2]),hash(expected))) throw appError('APP_TOKEN_INVALID',401); let payload; try{payload=JSON.parse(Buffer.from(m[1],'base64url').toString())}catch{throw appError('APP_TOKEN_INVALID',401)} const [appId,epoch,expires]=Array.isArray(payload)?payload:[]; if(!Array.isArray(payload)||payload.length!==3||typeof appId!=='string'||!Number.isInteger(epoch)||!Number.isInteger(expires)) throw appError('APP_TOKEN_INVALID',401); const row=await store.getApp(appId); if(!row||row.status!=='active'&&row.status!=='disabled'||expires<=now().getTime()||epoch!==row.tokenEpoch) throw row?.status==='disabled'?appError('APP_DISABLED',403):appError('APP_TOKEN_INVALID',401); return {id:row.id,name:row.name,owner:{id:row.ownerId,name:row.ownerName},avatar:appAvatar(row,base()),callbackUrl:row.callbackUrl}
+      const m=/^zyt_([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(String(token??'')); if(!m) throw appError('APP_TOKEN_INVALID',401); const expected=createHmac('sha256',await getSigningSecret()).update(`potluck-app-token:v1\n${m[1]}`).digest('base64url'); if(!sameHash(hash(m[2]),hash(expected))) throw appError('APP_TOKEN_INVALID',401); let payload; try{payload=JSON.parse(Buffer.from(m[1],'base64url').toString())}catch{throw appError('APP_TOKEN_INVALID',401)} const [appId,epoch,expires]=Array.isArray(payload)?payload:[]; if(!Array.isArray(payload)||payload.length!==3||typeof appId!=='string'||!Number.isInteger(epoch)||!Number.isInteger(expires)) throw appError('APP_TOKEN_INVALID',401); const row=await store.getApp(appId); if(!row||row.status!=='active'||expires<=now().getTime()||epoch!==row.tokenEpoch) throw row?.status==='disabled'?appError('APP_DISABLED',403):appError('APP_TOKEN_INVALID',401); return {id:row.id,name:row.name,owner:{id:row.ownerId,name:row.ownerName},avatar:appAvatar(row,base()),callbackUrl:row.callbackUrl}
     },
     // Add an application to a group.
     async addToGroup(user,groupId,appId) {

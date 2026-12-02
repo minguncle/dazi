@@ -986,7 +986,7 @@ const notInPerson = () => appError('PANEL_SIGN_IN_NEEDED', 403, null, { key: 'au
 // the Skill only the duty's leader reads one, with its key.
 // The service gets the principal with this request's language (withRequestLocale), and a refusal is said in it; the
 // code is the one the error carries, as it always was, and DUTY_ERROR for anything unexpected.
-export function registerDutyRoutes(app, { base, principal, owner = null, reader = null, duty, via = 'agent' }) {
+export function registerDutyRoutes(app, { base, principal, owner = null, reader = null, duty, requireSkillVersion = false, via = 'agent' }) {
   const route = (method, path, handler, who = principal) => app[method](base + path, async (req, res) => {
     res.set('Cache-Control', 'no-store')
     try {
@@ -1001,7 +1001,7 @@ export function registerDutyRoutes(app, { base, principal, owner = null, reader 
   route('get', '/duty', me => duty.get(me))
   const starting = action => (me, body, req) => {
     const version = req.get('X-Potluck-Skill')
-    if (version !== undefined && (!parseVersion(version, { loose: true }) || needsUpdate(version, '1.37.0'))) {
+    if ((requireSkillVersion || version !== undefined) && (!parseVersion(version, { loose: true }) || needsUpdate(version, '1.37.0'))) {
       throw appError('DUTY_SKILL_UPDATE_REQUIRED', 409)
     }
     return action(me, body)

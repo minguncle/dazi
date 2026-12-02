@@ -39,6 +39,7 @@
   "facts.side.quote": " — “{quote}”",
   "facts.side.unsigned": "unsigned",
   "facts.how": "choose right under this message in the panel, or tell your Agent “handle fact conflict {id}”",
+  "facts.settled.agentAuthor": "{name}'s AI",
   "facts.settled.owner": "The owner",
   "facts.outcome.new": "The new one is right. The earlier {retired}.",
   "facts.outcome.existing": "The earlier one is right. The new {retired}.",

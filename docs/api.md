@@ -80,7 +80,7 @@ should use personal tokens or system keys.
 |---|---|---|
 | `X-Potluck-Lang` | the home page and the panel, on every call; the command line when `POTLUCK_LANG` is set | `zh-CN` or `en`: the language the caller shows. Error words and other words in the answer are in it, whatever the person's setting or the browser says ([i18n.md](i18n.md)). |
 | `X-Potluck-Agent` | the Skill, on every call | The agent the command runs in (`claude`, `codex`, `antigravity`, `workbuddy` or `dsh`). Messages, reports and votes sent from there are marked with it, and a call with it counts as that agent having been used. |
-| `X-Potluck-Skill` | the Skill, on every call | The Skill's version. Starting or requesting duty requires 1.37.0 or later when this header is present. |
+| `X-Potluck-Skill` | the Skill, on every call | The Skill's version. Starting or requesting duty requires 1.37.0 or later on the project API, including project-specific packages. |
 | `X-Potluck-Duty-Key` | the session leading a duty | The lead key `duty/start` handed out (see [Duty mode](#duty-mode)). |
 | `X-Potluck-Link: 1` | the panel and the Skill, downloading a file | For a file kept in an S3-compatible bucket: answer with a signed address as JSON (`{ url, name, size, mime }`) instead of the bytes. Such an answer carries `X-Potluck-File-Link: 1`. |
 
@@ -643,8 +643,8 @@ answer `409 DUTY_NOT_LEAD`.
 | Method | Path | Purpose | Credential |
 |---|---|---|---|
 | GET | `{project}/context/duty` | The person's duty: `state` (`off`, `starting`, `on`, `broken`), the duty itself (`gated` says whether its session runs behind the desktop client's command gate) and how many items ended which way | personal |
-| POST | `{project}/context/duty/request` | Ask for a duty for one agent (`agent`: `claude`, `codex`, `antigravity` or `workbuddy`; any other is `400 DUTY_AGENT_UNSUPPORTED`); the panel calls it before the agent is started | personal |
-| POST | `{project}/context/duty/start` | The agent's session starts the duty or takes it over (`agent`, `session`, `requestId`, optional `gated` and `dutyId`): the duty, its goal and group, the cursor to wait from, the rules, and `leadKey`, once (asked again with the same `requestId` it is `null`). A `dutyId` that has ended is `409 DUTY_ENDED`. Project API only | personal |
+| POST | `{project}/context/duty/request` | Ask for a duty for one agent (`agent`: `claude`, `codex`, `antigravity` or `workbuddy`; any other is `400 DUTY_AGENT_UNSUPPORTED`); a missing or older Skill version returns `409 DUTY_SKILL_UPDATE_REQUIRED`; the panel uses its own route | personal |
+| POST | `{project}/context/duty/start` | The agent's session starts the duty or takes it over (`agent`, `session`, `requestId`, optional `gated` and `dutyId`): the duty, its goal and group, the cursor to wait from, the rules, and `leadKey`, once (asked again with the same `requestId` it is `null`). A `dutyId` that has ended is `409 DUTY_ENDED`. A missing or older Skill version returns `409 DUTY_SKILL_UPDATE_REQUIRED`. Project API only | personal |
 | POST | `{project}/context/duty/stop` | Turn the duty off (`dutyId`, `summary`); `stale: true` when another duty has begun since | personal |
 | GET | `{project}/context/duty/items` | The person's items (`state`, a comma-separated list; `limit`; `before`) | personal |
 | GET | `{project}/context/duty/items/:id` | One item in full, with up to five messages before it. On the project API for the lead only (**key**); on the panel only from the person's own sign-in | personal, panel |

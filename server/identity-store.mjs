@@ -1,6 +1,17 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { DEFAULT_LOCALE, appError, t } from './i18n/index.mjs'
 
+/** A revocation may commit while the derived credential is being written. Check its source before delivery. */
+export async function confirmIssued(stillValid, discard) {
+  try {
+    if (await stillValid()) return
+    throw appError('SIGN_IN_NEEDED', 401)
+  } catch (error) {
+    await discard()
+    throw error
+  }
+}
+
 /**
  * People and systems that call the server (docs/api.md, "Credentials"):
  * - people sign in with a local account (or the configured OIDC provider) and get long-lived, revocable personal tokens
@@ -238,13 +249,34 @@ export function createMemoryIdentityStore({ personalSpaceSlots = PERSONAL_SPACE_
       return [...tokens.values()].filter(t => t.userId === userId && !t.revokedAt)
         .map(({ id, label, createdAt, lastUsedAt }) => ({ id, label, createdAt, lastUsedAt })).sort((a, b) => b.createdAt - a.createdAt)
     },
-    async revokeToken(userId, tokenId) {
+    async discardToken(userId, tokenId) {
       const row = tokens.get(tokenId)
-      if (!row || row.userId !== userId || row.revokedAt) throw appError('TOKEN_NOT_FOUND', 404)
+      if (!row || row.userId !== userId || row.revokedAt) return false
       row.revokedAt = now()
+      return true
+    },
+    async revokeToken(userId, tokenId) {
+      if (!await store.discardToken(userId, tokenId)) throw appError('TOKEN_NOT_FOUND', 404)
       return { revoked: true }
     },
 
+    async clearPromotedLogins(userId) {
+      let count = 0
+      for (const row of tokens.values()) if (row.userId === userId && !row.revokedAt) {
+        row.revokedAt = now()
+        count++
+      }
+      for (const [id, row] of devices) if (row.userId === userId) devices.delete(id)
+      return count
+    },
+    async consumedDevice(userId, code, state) {
+      const hash = state === undefined ? hashSecret(code) : clientLoginHash(code, state)
+      return [...devices.values()].some(row => row.userId === userId && row.status === 'consumed' && row.deviceHash === hash)
+    },
+    async dropClientLogin(userId, code, state) {
+      const hash = clientLoginHash(code, state)
+      for (const [id, row] of devices) if (row.userId === userId && row.deviceHash === hash) devices.delete(id)
+    },
     async createDevice({ label, kind } = {}) {
       const deviceCode = secret(DEVICE_PREFIX), at = now(), type = deviceKind(kind), ttl = deviceTtl(type)
       let code; do code = userCode(); while ([...devices.values()].some(d => d.userCode === code && d.expiresAt > at))
@@ -257,11 +289,17 @@ export function createMemoryIdentityStore({ personalSpaceSlots = PERSONAL_SPACE_
       if (!row || row.expiresAt <= now() || row.status !== 'pending') return null
       return { userCode: row.userCode, label: row.label, kind: row.kind, expiresAt: row.expiresAt }
     },
-    async approveDevice(code, userId) {
+    async approveDevice(code, userId, stillValid) {
       const row = [...devices.values()].find(d => d.kind !== LOOPBACK && d.userCode === normalizeUserCode(code))
       if (!row || row.expiresAt <= now()) throw appError('DEVICE_CODE_EXPIRED', 404)
       if (row.status !== 'pending') throw appError('DEVICE_CODE_USED', 409)
-      row.status = 'approved'; row.userId = userId
+      row.userId = userId
+      if (stillValid) {
+        row.status = 'checking'
+        await confirmIssued(stillValid, () => devices.delete(row.id))
+        if (!devices.has(row.id)) throw appError('SIGN_IN_NEEDED', 401)
+      }
+      row.status = 'approved'
       return { approved: true, kind: row.kind }
     },
     async createClientLogin(userId, state) {
@@ -284,12 +322,14 @@ export function createMemoryIdentityStore({ personalSpaceSlots = PERSONAL_SPACE_
       if (row.expiresAt <= now() && row.status !== 'consumed') return { status: 'expired' }
       if (row.lastPollAt && now() - row.lastPollAt < (POLL_INTERVAL_S * 1000) - 500) return { status: 'slow_down' }
       row.lastPollAt = now()
-      if (row.status === 'pending') return { status: 'pending' }
+      if (row.status === 'pending' || row.status === 'checking') return { status: 'pending' }
       if (row.status === 'consumed') return { status: 'consumed' }
       row.status = 'consumed'
       // The desktop client is given a panel link by the route, never a personal token.
       if (row.kind === 'client') return { status: 'approved', kind: 'client', user: await store.getUser(row.userId) }
-      const issued = await store.createToken(row.userId, row.label)
+      const userId = row.userId
+      const issued = await store.createToken(userId, row.label)
+      await confirmIssued(() => store.consumedDevice(userId, deviceCode), () => store.discardToken(userId, issued.id))
       return { status: 'approved', token: issued.token, tokenId: issued.id, user: await store.getUser(row.userId) }
     },
 
@@ -552,12 +592,22 @@ export function createIdentityStore(pool, { personalSpaceSlots = PERSONAL_SPACE_
       return (await all('SELECT id,label,created_at,last_used_at FROM kb_user_tokens WHERE user_id=? AND revoked_at IS NULL ORDER BY created_at DESC', [userId]))
         .map(r => ({ id: r.id, label: r.label, createdAt: toDate(r.created_at), lastUsedAt: toDate(r.last_used_at) }))
     },
-    async revokeToken(userId, tokenId) {
+    async discardToken(userId, tokenId) {
       const [result] = await pool.query('UPDATE kb_user_tokens SET revoked_at=? WHERE id=? AND user_id=? AND revoked_at IS NULL', [now(), tokenId, userId])
-      if (!result.affectedRows) throw appError('TOKEN_NOT_FOUND', 404)
+      return result.affectedRows > 0
+    },
+    async revokeToken(userId, tokenId) {
+      if (!await store.discardToken(userId, tokenId)) throw appError('TOKEN_NOT_FOUND', 404)
       return { revoked: true }
     },
 
+    async consumedDevice(userId, code, state) {
+      const hash = state === undefined ? hashSecret(code) : clientLoginHash(code, state)
+      return Boolean(await one("SELECT id FROM kb_device_logins WHERE device_hash=? AND user_id=? AND status='consumed'", [hash, userId]))
+    },
+    async dropClientLogin(userId, code, state) {
+      await pool.query('DELETE FROM kb_device_logins WHERE device_hash=? AND user_id=?', [clientLoginHash(code, state), userId])
+    },
     async createDevice({ label, kind } = {}) {
       const type = deviceKind(kind), ttl = deviceTtl(type)
       const deviceCode = secret(DEVICE_PREFIX), at = now(), expires = new Date(at.getTime() + ttl)
@@ -574,12 +624,18 @@ export function createIdentityStore(pool, { personalSpaceSlots = PERSONAL_SPACE_
       const row = await one("SELECT user_code,label,kind,expires_at FROM kb_device_logins WHERE user_code=? AND kind<>'loopback' AND status='pending' AND expires_at>? ORDER BY created_at DESC LIMIT 1", [normalizeUserCode(code), now()])
       return row && { userCode: row.user_code, label: row.label, kind: deviceKind(row.kind), expiresAt: toDate(row.expires_at) }
     },
-    async approveDevice(code, userId) {
+    async approveDevice(code, userId, stillValid) {
       const row = await one("SELECT id,status,kind,expires_at FROM kb_device_logins WHERE user_code=? AND kind<>'loopback' ORDER BY created_at DESC LIMIT 1", [normalizeUserCode(code)])
       if (!row || toDate(row.expires_at) <= now()) throw appError('DEVICE_CODE_EXPIRED', 404)
       if (row.status !== 'pending') throw appError('DEVICE_CODE_USED', 409)
-      const [result] = await pool.query("UPDATE kb_device_logins SET status='approved', user_id=? WHERE id=? AND status='pending'", [userId, row.id])
+      const [result] = await pool.query("UPDATE kb_device_logins SET status=?, user_id=? WHERE id=? AND status='pending'", [stillValid ? 'checking' : 'approved', userId, row.id])
       if (!result.affectedRows) throw appError('DEVICE_CODE_USED', 409)
+      if (stillValid) {
+        // Pollers cannot consume the approval until its browser session has been rechecked.
+        await confirmIssued(stillValid, () => pool.query('DELETE FROM kb_device_logins WHERE id=?', [row.id]))
+        const [approved] = await pool.query("UPDATE kb_device_logins SET status='approved' WHERE id=? AND status='checking'", [row.id])
+        if (!approved.affectedRows) throw appError('SIGN_IN_NEEDED', 401)
+      }
       return { approved: true, kind: deviceKind(row.kind) }
     },
     async createClientLogin(userId, state) {
@@ -603,13 +659,16 @@ export function createIdentityStore(pool, { personalSpaceSlots = PERSONAL_SPACE_
       if (toDate(row.expires_at) <= now() && row.status !== 'consumed') return { status: 'expired' }
       if (row.last_poll_at && now() - toDate(row.last_poll_at) < (POLL_INTERVAL_S * 1000) - 500) return { status: 'slow_down' }
       await pool.query('UPDATE kb_device_logins SET last_poll_at=? WHERE id=?', [now(), row.id])
+      if (row.status === 'checking') return { status: 'pending' }
       if (row.status === 'pending' || row.status === 'consumed') return { status: row.status }
       // Only one poller can consume an approval, so a device code yields exactly one token.
       const [claim] = await pool.query("UPDATE kb_device_logins SET status='consumed' WHERE id=? AND status='approved'", [row.id])
       if (!claim.affectedRows) return { status: 'consumed' }
       // The desktop client is given a panel link by the route, never a personal token.
       if (deviceKind(row.kind) === 'client') return { status: 'approved', kind: 'client', user: await store.getUser(row.user_id) }
-      const issued = await store.createToken(row.user_id, row.label)
+      const userId = row.user_id
+      const issued = await store.createToken(userId, row.label)
+      await confirmIssued(() => store.consumedDevice(userId, deviceCode), () => store.discardToken(userId, issued.id))
       return { status: 'approved', token: issued.token, tokenId: issued.id, user: await store.getUser(row.user_id) }
     },
 

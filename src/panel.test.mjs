@@ -216,6 +216,76 @@ test('votes and messages retain the authentication source across the panel ticke
   expect(reply.message).not.toHaveProperty('fromAgent')
 })
 
+// Pause immediately before the credential write so it happens after both promotion sweeps.
+function pauseIssue(store, method) {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const write = store[method].bind(store), capture = {}
+  vi.spyOn(store, method).mockImplementationOnce(async (...args) => {
+    capture.args = args
+    entered.resolve()
+    await release.promise
+    capture.result = await write(...args)
+    return capture.result
+  })
+  return { entered: entered.promise, resume: release.resolve, capture }
+}
+
+async function promoteDuring(f, pause, pending) {
+  try {
+    await pause.entered
+    await f.accounts.promoteToAdmin('li', 'replacement', id => f.sessions.endAll(id))
+  } finally { pause.resume() }
+  expect(await pending).toMatchObject({ status: 401, data: { code: 'SIGN_IN_NEEDED' } })
+}
+
+for (const kind of ['browser token', 'device token', 'device approval', 'client code', 'browser ticket', 'device ticket', 'client ticket', 'panel session']) {
+  test(`promotion invalidates an in-flight ${kind}`, async t => {
+    const f = await openPanelFixture({ people: { lee: { id: 'li', name: 'Lee' } } })
+    t.onTestFinished(f.close)
+    await f.signedIn('lee')
+    const post = (path, body = {}) => f.auth('lee', 'POST', path, body)
+    const state = 'a'.repeat(32)
+    if (kind === 'device approval') {
+      const device = (await post('device')).data
+      const pause = pauseIssue(f.identity, 'approveDevice')
+      await promoteDuring(f, pause, post('device/approve', { userCode: device.userCode }))
+      expect((await post('device/token', { deviceCode: device.deviceCode })).data).not.toHaveProperty('token')
+      expect(await f.identity.describeDevice(device.userCode)).toBeNull()
+    } else if (kind === 'client code') {
+      const pause = pauseIssue(f.identity, 'createClientLogin')
+      await promoteDuring(f, pause, post('client-login', { state, port: 12345 }))
+      expect(await f.identity.redeemClientLogin(pause.capture.result.code, state)).toBeNull()
+    } else if (kind === 'browser token' || kind === 'device token') {
+      let issue = () => post('tokens')
+      if (kind === 'device token') {
+        const device = (await post('device')).data
+        await post('device/approve', { userCode: device.userCode })
+        issue = () => post('device/token', { deviceCode: device.deviceCode })
+      }
+      const pause = pauseIssue(f.identity, 'createToken')
+      await promoteDuring(f, pause, issue())
+      expect(await f.identity.findToken(pause.capture.result.token)).toBeNull()
+    } else {
+      let issue = () => post('panel-ticket')
+      if (kind === 'panel session') {
+        const ticket = (await post('panel-ticket')).data.url.split('#t=')[1]
+        issue = () => f.call(null, 'POST', '../session', { ticket })
+      } else if (kind === 'client ticket') {
+        const { code } = (await post('client-login', { state, port: 12345 })).data
+        issue = () => post('client-login/token', { code, state })
+      } else if (kind === 'device ticket') {
+        const device = (await post('device', { kind: 'client' })).data
+        await post('device/approve', { userCode: device.userCode })
+        issue = () => post('device/token', { deviceCode: device.deviceCode })
+      }
+      const pause = pauseIssue(f.panelStore, 'put')
+      await promoteDuring(f, pause, issue())
+      const [key, rowKind] = pause.capture.args
+      expect(await f.panelStore.find(key, rowKind)).toBeNull()
+    }
+  })
+}
+
 test('stopping duty records the credential source and only an agent stop notifies the owner', async t => {
   const notified = []
   const f = await openPanelFixture({ people: { lee: { id: 'li', name: 'Lee' } },

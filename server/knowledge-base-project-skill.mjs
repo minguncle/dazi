@@ -81,7 +81,7 @@ async function skillDocument(kind, locale, { skillName, name = '' }) {
     IDENTITY: t(locale, words.identity),
     CREDENTIAL: t(locale, words.credential),
   })
-  const front = ['---', `name: ${skillName}`, `description: ${t(locale, words.description)}`, ...(kind === 'generic' ? [`version: ${GENERIC_VERSION}`] : []), '---']
+  const front = ['---', `name: ${skillName}`, `description: ${t(locale, words.description)}`, `version: ${GENERIC_VERSION}`, '---']
   return front.join('\n') + '\n\n' + body
 }
 

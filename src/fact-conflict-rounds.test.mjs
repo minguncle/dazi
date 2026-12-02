@@ -93,6 +93,18 @@ describe('a conflict, from the write to the closing line', () => {
     expect((await w.timeline(owner)).messages.at(-1).body).toBe('【已定】私信现在用甲工具还是乙工具？\n负责人确认：原来的对。新的《私信接待工具现状》已标成已过期。')
   })
 
+  for (const [fromAgent, author] of [['codex', '负责人 的 AI'], [undefined, '负责人']]) it(`attributes a winning correction to ${author} in the record, group and entry`, async t => {
+    const w = await rounds(t), { id } = await w.dispute()
+    await w.push.idle()
+    const { conflict } = await w.facts.answer(as(owner), id, { pick: 'other', statement: '核对后的结论', fromAgent })
+    expect(conflict.resolution.by).toEqual({ id: owner.id, name: author })
+    expect(conflict.resolution.fromAgent).toBe(fromAgent)
+    expect((await w.store.get(id)).resolvedFromAgent).toBe(fromAgent ?? null)
+    expect(w.tags.get(conflict.resolution.resultUri)).toContain('来源人=' + author)
+    await w.push.idle()
+    expect((await w.timeline(writer)).messages.at(-1).body).toContain(author + '确认')
+  })
+
   it('records the authenticated author of conflict answers and still settles agreement', async t => {
     const w = world(), { id } = await w.dispute()
     const f = await openPanelFixture({ people: { writer, earlier }, conflicts: w.facts })

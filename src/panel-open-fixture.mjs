@@ -138,5 +138,5 @@ export async function openPanelFixture({ people, port = 0, before = null, object
     return token.data.token
   }
   const close = () => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.() })
-  return { app, server, origin, identity, org, accounts, sessions, kb, live, agents, groups, goals: goalService, duty: dutyService, messages, panel, parents, notices, auth, signedIn, call, webSignIn, installSkill, close }
+  return { app, server, origin, panelStore, identity, org, accounts, sessions, kb, live, agents, groups, goals: goalService, duty: dutyService, messages, panel, parents, notices, auth, signedIn, call, webSignIn, installSkill, close }
 }

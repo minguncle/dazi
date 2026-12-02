@@ -172,6 +172,56 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('keeps local accounts, 
   })
 }, 60_000)
 
+it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('promotion sweeps credentials issued at commit', async () => withDatabase(async pool => {
+  await migrateIdentity(pool)
+  await migrateAccounts(pool)
+  await migratePanel(pool)
+  const identity = createIdentityStore(pool), panel = createPanelStore(pool)
+  const user = await createAccountStore(pool).createAccount({ login: 'candidate', name: 'Candidate' })
+  let token, device, client
+  const state = 'x'.repeat(32)
+  const accounts = createAccountStore({
+    query: pool.query.bind(pool),
+    async getConnection() {
+      const db = await pool.getConnection()
+      return {
+        beginTransaction: () => db.beginTransaction(), query: db.query.bind(db),
+        rollback: () => db.rollback(), release: () => db.release(),
+        async commit() {
+          await db.commit()
+          token = await identity.createToken(user.id, 'agent')
+          device = await identity.createDevice({})
+          await identity.approveDevice(device.userCode, user.id)
+          client = await identity.createClientLogin(user.id, state)
+          await panel.put('ticket', 'pticket', user.id, 60_000)
+          await panel.put('session', 'psession', user.id, 60_000)
+        },
+      }
+    },
+  })
+  expect((await accounts.promoteToAdmin(user.id, 'replacement')).tokens).toBe(1)
+  expect(await identity.findToken(token.token)).toBeNull()
+  expect(await identity.redeemClientLogin(client.code, state)).toBeNull()
+  await expect(identity.pollDevice(device.deviceCode)).rejects.toMatchObject({ code: 'DEVICE_CODE_INVALID' })
+  expect(await panel.take('ticket')).toBeNull()
+  expect(await panel.find('session', 'psession')).toBeNull()
+}), 60_000)
+
+it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('a failed legacy link cleanup is retried on startup', async () => withDatabase(async pool => {
+  await migrateAccounts(pool)
+  const accounts = createAccountStore(pool)
+  await accounts.addCredential('legacy', { login: 'legacy' })
+  const old = await accounts.createPasswordLink('legacy')
+  await pool.query('ALTER TABLE kb_user_credentials DROP COLUMN email_source')
+  await expect(migrateAccounts({ query(sql, ...args) {
+    if (sql.startsWith('UPDATE kb_password_links')) throw new Error('cleanup interrupted')
+    return pool.query(sql, ...args)
+  } })).rejects.toThrow('cleanup interrupted')
+  expect(await accounts.describePasswordLink(old.token)).toMatchObject({ userId: 'legacy' })
+  await migrateAccounts(pool)
+  expect(await accounts.describePasswordLink(old.token)).toBeNull()
+}), 60_000)
+
 it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('only the first email-source migration invalidates legacy password links', async () => withDatabase(async pool => {
   await migrateAccounts(pool)
   const accounts = createAccountStore(pool)

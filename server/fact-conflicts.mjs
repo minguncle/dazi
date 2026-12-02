@@ -99,7 +99,7 @@ export function conflictPointsOf(output, candidates, { writerId, locale = 'zh-CN
   return points
 }
 
-function publicConflict(row, answers = [], projectName = '', mine = null) {
+function publicConflict(row, answers, projectName, mine, locale) {
   return {
     id: row.id, project: { id: row.projectId, name: projectName || row.projectId }, status: row.status, source: row.source,
     question: row.question, object: row.object,
@@ -109,7 +109,7 @@ function publicConflict(row, answers = [], projectName = '', mine = null) {
     existing: { uri: row.existingUri, title: row.existingTitle, author: { ...(row.existingAuthorId ? { id: row.existingAuthorId } : {}), name: row.existingAuthorName }, stored: row.existingStored, quote: row.existingQuote, time: row.existingTime, isClaim: Boolean(row.existingIsClaim) },
     answers: answers.map(a => ({ by: { id: a.userId, name: a.userName }, pick: a.pick, note: a.note,
       ...(a.statement ? { statement: a.statement } : {}), ...(a.fromAgent ? { fromAgent: a.fromAgent } : {}), at: a.updatedAt })),
-    ...(row.resolution ? { resolution: { pick: row.resolution, note: row.resolutionNote, by: { id: row.resolvedById, name: row.resolvedByName }, at: row.resolvedAt, ...(row.resultUri ? { resultUri: row.resultUri } : {}) } } : {}),
+    ...(row.resolution ? { resolution: { pick: row.resolution, note: row.resolutionNote, by: { id: row.resolvedById, name: resolutionAuthor(row, locale) }, ...(row.resolvedFromAgent ? { fromAgent: row.resolvedFromAgent } : {}), at: row.resolvedAt, ...(row.resultUri ? { resultUri: row.resultUri } : {}) } } : {}),
     mine, createdAt: row.createdAt,
   }
 }
@@ -143,9 +143,13 @@ function assertAnswer(row, input) {
   if (row.status !== 'open') throw appError('FACT_CONFLICT_CLOSED', 409)
 }
 /** A correction (other) keeps the corrected statement as its note: the entry written afterwards is made from it. */
+function resolutionAuthor(row, locale, name = row.resolvedByName) {
+  return row.resolvedFromAgent ? t(locale, 'facts.settled.agentAuthor', { name }) : name
+}
+
 function resolveRow(row, winner, at) {
   return { ...row, status: 'resolved', openKey: null, resolution: winner.pick, resolutionNote: winner.pick === 'other' ? winner.statement : winner.note,
-    resolvedById: winner.userId, resolvedByName: winner.userName, resolvedAt: at, updatedAt: at }
+    resolvedById: winner.userId, resolvedByName: winner.userName, resolvedFromAgent: winner.fromAgent || null, resolvedAt: at, updatedAt: at }
 }
 const copy = value => value == null ? value : structuredClone(value)
 // The same pair was noted while the check only recorded (a shadow row, which nobody is asked about) and is now found
@@ -161,7 +165,7 @@ const blankRow = (input, at) => {
   return {
     id: randomUUID(), status: 'open', source: 'write', newAuthorId: null, existingAuthorId: null,
     newTitle: '', newQuote: '', newTime: '', newAuthorName: '', existingTitle: '', existingQuote: '', existingTime: '', existingStored: '', existingAuthorName: '',
-    existingIsClaim: false, model: '', reason: '', resolution: null, resolutionNote: '', resolvedById: null, resolvedByName: null,
+    existingIsClaim: false, model: '', reason: '', resolution: null, resolutionNote: '', resolvedById: null, resolvedByName: null, resolvedFromAgent: null,
     resolvedAt: null, resultUri: null, effectsAt: null, effectsTries: 0, createdAt: at, updatedAt: at,
     newIsClaim: true, pushGroupId: null, pushMessageId: null, pushedAt: null, pushTries: 0, nudgedAt: null, escalatedAt: null, closedAt: null,
     ...input, pairHash: hash, openKey: hash,
@@ -262,10 +266,13 @@ export async function migrateFactConflicts(pool) {
     'note TEXT NULL, statement TEXT NULL, from_agent VARCHAR(32) NULL, created_at DATETIME(3) NOT NULL, updated_at DATETIME(3) NOT NULL,' +
     'PRIMARY KEY (conflict_id,user_id)) CHARACTER SET utf8mb4')
   // Added with the group round and the weekly sweep; a database from before them gets the columns here, empty.
-  for (const column of ['new_is_claim TINYINT NOT NULL DEFAULT 1', 'push_group_id CHAR(36) NULL', 'push_message_id CHAR(36) NULL', 'pushed_at DATETIME(3) NULL',
+  for (const column of ['resolved_from_agent VARCHAR(32) NULL', 'new_is_claim TINYINT NOT NULL DEFAULT 1', 'push_group_id CHAR(36) NULL', 'push_message_id CHAR(36) NULL', 'pushed_at DATETIME(3) NULL',
     'push_tries INT NOT NULL DEFAULT 0', 'nudged_at DATETIME(3) NULL', 'escalated_at DATETIME(3) NULL', 'closed_at DATETIME(3) NULL']) {
     await pool.query(`ALTER TABLE kb_fact_conflicts ADD COLUMN ${column}`).catch(error => { if (error?.code !== 'ER_DUP_FIELDNAME') throw error })
   }
+  // Resolved conflicts cannot receive another answer. Its winner is also the source for pre-upgrade resolutions.
+  await pool.query(`UPDATE kb_fact_conflicts c JOIN kb_fact_conflict_answers a ON a.conflict_id=c.id AND a.user_id=c.resolved_by_id
+    SET c.resolved_from_agent=a.from_agent WHERE c.status='resolved' AND c.resolved_from_agent IS NULL AND a.from_agent IS NOT NULL`)
   // What the push asks every minute goes by state first, whatever the project.
   await pool.query('ALTER TABLE kb_fact_conflicts ADD INDEX kb_fact_conflicts_push (status,pushed_at,closed_at)').catch(error => { if (error?.code !== 'ER_DUP_KEYNAME') throw error })
 }
@@ -276,7 +283,7 @@ const columns = {
   existingUri: 'existing_uri', existingTitle: 'existing_title', existingQuote: 'existing_quote', existingTime: 'existing_time', existingStored: 'existing_stored',
   existingAuthorId: 'existing_author_id', existingAuthorName: 'existing_author_name', existingIsClaim: 'existing_is_claim',
   pairHash: 'pair_hash', openKey: 'open_key', model: 'model', reason: 'reason', resolution: 'resolution', resolutionNote: 'resolution_note',
-  resolvedById: 'resolved_by_id', resolvedByName: 'resolved_by_name', resolvedAt: 'resolved_at', resultUri: 'result_uri',
+  resolvedById: 'resolved_by_id', resolvedByName: 'resolved_by_name', resolvedFromAgent: 'resolved_from_agent', resolvedAt: 'resolved_at', resultUri: 'result_uri',
   effectsAt: 'effects_at', effectsTries: 'effects_tries', createdAt: 'created_at', updatedAt: 'updated_at',
   newIsClaim: 'new_is_claim', pushGroupId: 'push_group_id', pushMessageId: 'push_message_id', pushedAt: 'pushed_at', pushTries: 'push_tries',
   nudgedAt: 'nudged_at', escalatedAt: 'escalated_at', closedAt: 'closed_at',
@@ -330,8 +337,8 @@ export function createFactConflictStore(pool, { now = () => new Date() } = {}) {
         const [given] = await db.query('SELECT * FROM kb_fact_conflict_answers WHERE conflict_id=?', [id])
         const winner = resolve(row, answerRows(given), { answeredBy: input.userId, isOwner: input.isOwner })
         const result = winner ? resolveRow(row, winner, at) : row
-        if (winner) await db.query("UPDATE kb_fact_conflicts SET status='resolved',open_key=NULL,resolution=?,resolution_note=?,resolved_by_id=?,resolved_by_name=?,resolved_at=?,updated_at=? WHERE id=?",
-          [result.resolution, result.resolutionNote, result.resolvedById, result.resolvedByName, at, at, id])
+        if (winner) await db.query("UPDATE kb_fact_conflicts SET status='resolved',open_key=NULL,resolution=?,resolution_note=?,resolved_by_id=?,resolved_by_name=?,resolved_from_agent=?,resolved_at=?,updated_at=? WHERE id=?",
+          [result.resolution, result.resolutionNote, result.resolvedById, result.resolvedByName, result.resolvedFromAgent, at, at, id])
         await db.commit(); return result
       } catch (error) { await db.rollback().catch(() => {}); throw error } finally { db.release() }
     },
@@ -501,7 +508,7 @@ export function createFactConflictService({
   const canSee = (row, principal) => Boolean(mineFor(row, principal)) && (row.status !== 'shadow' || principal.role === 'owner')
   const show = async (row, principal, name, { reachable = true } = {}) => {
     const mine = mineFor(row, principal), canAnswer = reachable && row.status === 'open' && Boolean(mine)
-    return { ...publicConflict(row, await db.getAnswers(row.id), name, mine), canAnswer,
+    return { ...publicConflict(row, await db.getAnswers(row.id), name, mine, readerLocale(principal)), canAnswer,
       // A correction is written into the project as a new entry, which someone who only reads the project may not do.
       picks: canAnswer ? ['new', 'existing', ...(principal.role === 'viewer' ? [] : ['other']), 'not_conflict'] : [],
       ...(row.pushGroupId ? { group: { id: row.pushGroupId, messageId: row.pushMessageId } } : {}) }
@@ -661,7 +668,7 @@ export function createFactConflictService({
           const saved = await service.import(scope, {
             title: clip(statement.replace(UNSAFE_IN_TITLE, ' ').trim(), 30) || t(locale, 'facts.correction.title'),
             content: t(locale, 'facts.correction.content', { statement, id: row.id, newUri: row.newUri, existingUri: row.existingUri }),
-            type: '决策', kind: '决策', author: clip(row.resolvedByName, 40), requestId: `conflict-${row.id}`, confirmConflicts: true,
+            type: '决策', kind: '决策', author: resolutionAuthor(row, locale, clip(row.resolvedByName, row.resolvedFromAgent ? 32 : 40)), requestId: `conflict-${row.id}`, confirmConflicts: true,
           }, undefined, { skipFactCheck: true })
           await db.markEffects(row.id, { resultUri: saved.uri, complete: false })
         }

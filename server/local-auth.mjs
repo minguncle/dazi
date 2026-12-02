@@ -112,7 +112,7 @@ export function registerLocalAuthRoutes(app, {
 
   const passwordCurrent = (userId, expected) => async () => {
     const current = await accounts.credentialOf(userId)
-    return current?.passwordHash === expected && !current.mustChange
+    return Boolean(current) && Number(current.passwordChangedAt) === Number(expected) && !current.mustChange
   }
   const reserve = (res, address, key) => {
     const attempt = limiter.reserve(address, key)
@@ -150,14 +150,14 @@ export function registerLocalAuthRoutes(app, {
       throw appError('LOGIN_FAILED', 401)
     }
     if (user.disabled) throw appError('ACCOUNT_DISABLED', 403)
-    let expected = credential.passwordHash
+    let expected = credential.passwordChangedAt
     if (credential.mustChange) {
       // Asked to choose a new password before anything else: no session until it is chosen.
       if (newPassword === undefined) throw appError('PASSWORD_CHANGE_REQUIRED', 403)
       const next = checkNewPassword(newPassword, { login: credential.login })
       if (next === password.normalize('NFC')) throw appError('PASSWORD_UNCHANGED')
-      expected = await hashPassword(next, passwordParams)
-      if (!await accounts.setPasswordIf(user.id, credential.passwordHash, expected)) throw appError('LOGIN_FAILED', 401)
+      expected = await accounts.setPasswordIf(user.id, credential, await hashPassword(next, passwordParams))
+      if (!expected) throw appError('LOGIN_FAILED', 401)
       await sessions.endAll(user.id)
       audit('vault.password.changed', { userId: user.id, by: 'self', at: 'login' })
     }
@@ -193,7 +193,7 @@ export function registerLocalAuthRoutes(app, {
       if (!right) throw appError('WRONG_PASSWORD', 403)
       const next = checkNewPassword(newPassword, { login: credential.login })
       if (next === currentPassword.normalize('NFC')) throw appError('PASSWORD_UNCHANGED')
-      if (!await accounts.setPasswordIf(user.id, credential.passwordHash, await hashPassword(next, passwordParams))) throw appError('WRONG_PASSWORD', 403)
+      if (!await accounts.setPasswordIf(user.id, credential, await hashPassword(next, passwordParams))) throw appError('WRONG_PASSWORD', 403)
     } finally {
       attempt.finish(right)
     }
@@ -221,11 +221,11 @@ export function registerLocalAuthRoutes(app, {
     if (!user || user.disabled) throw appError('PASSWORD_LINK_INVALID', 404)
     const value = checkNewPassword(password, { login: link.login })
     const hash = await hashPassword(value, passwordParams)
-    const used = await accounts.usePasswordLink(token, hash)
-    if (used !== user.id) throw appError('PASSWORD_LINK_INVALID', 404)
+    const used = await accounts.usePasswordLink(token, hash, { withChangeTime: true })
+    if (used?.userId !== user.id) throw appError('PASSWORD_LINK_INVALID', 404)
     await sessions.endAll(user.id)
     audit('vault.password.changed', { userId: user.id, by: 'link' })
-    await finish(req, res, user, { how: 'password-link', confirm: passwordCurrent(user.id, hash) })
+    await finish(req, res, user, { how: 'password-link', confirm: passwordCurrent(user.id, used.changedAt) })
     return { user: view(user, link) }
   }))
 
@@ -241,7 +241,7 @@ export function registerLocalAuthRoutes(app, {
     const hash = await hashPassword(value, passwordParams)
     const user = await accounts.createAccount({ login: loginName, email: mail, emailSource: mail ? 'signup' : null, name: displayName(name), passwordHash: hash })
     audit('vault.account.created', { userId: user.id, by: 'signup' })
-    await finish(req, res, user, { how: 'signup', confirm: passwordCurrent(user.id, hash) })
+    await finish(req, res, user, { how: 'signup', confirm: passwordCurrent(user.id, user.createdAt) })
     res.status(201)
     return { user: view(user, { login: loginName }) }
   }))

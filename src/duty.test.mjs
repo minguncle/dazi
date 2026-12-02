@@ -1162,7 +1162,12 @@ describe('值守：接口', () => {
     expect(listed.agents[peer.id]).toEqual({ name: '周新的 Agent', avatar: 'a1', bio: '', clients: [], onDuty: { agent: 'claude' } })
     expect(listed.agents[third.id]).toEqual({ name: '吴桐的 Agent', avatar: 'a1', bio: '', clients: [] })
     // Skill
-    const asSkill = { Authorization: 'Bearer test-me' }
+    const versionless = { Authorization: 'Bearer test-me' }
+    for (const action of ['request', 'start']) {
+      expect(await call('POST', skill + '/duty/' + action, { headers: versionless, body: { ...lead, requestId: 'legacy' } }))
+        .toMatchObject({ status: 409, data: { code: 'DUTY_SKILL_UPDATE_REQUIRED' } })
+    }
+    const asSkill = { ...versionless, 'X-Potluck-Skill': '1.37.0' }
     expect((await call('GET', `${skill}/capabilities`, { headers: asSkill })).data.duty).toEqual({ available: true })
     expect((await call('GET', `${skill}/capabilities`, { headers: { Authorization: 'Bearer test-third' } })).data.duty).toEqual({ available: false })
     const started = await call('POST', `${skill}/duty/start`, { headers: asSkill, body: { ...lead, requestId: 'r1' } })

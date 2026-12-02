@@ -1,7 +1,7 @@
 import express from 'express'
 import { isReservedName, notReserved } from './system-identity.mjs'
 import { PERSONAL_SPACE_CLIENT, isPersonalSpaceName, listIn, personalSpaceLabel, personalSpaceName } from './knowledge-base-project-store.mjs'
-import { ROLES, canRead, canWrite, normalizeUserCode } from './identity-store.mjs'
+import { ROLES, canRead, canWrite, confirmIssued, normalizeUserCode } from './identity-store.mjs'
 import { createMemoryOrgStore } from './org-store.mjs'
 import { createAccessPolicy, placementFields } from './access-policy.mjs'
 import { createPromotions } from './promotions.mjs'
@@ -78,6 +78,11 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
    * invite) is what they came to do; every such request also lets what is still owed to them go out (activity-notices.mjs).
    * Being signed in is the only way in here: no header from any other login service counts.
    */
+  // Re-read the cookie using a fresh request context; sessions.user caches its first lookup on the request.
+  const browserStillSignedIn = (req, userId) => async () => {
+    const current = await sessions.user({ method: req.method, headers: req.headers })
+    return current?.id === userId && !current.disabled
+  }
   const signedIn = async (req, entry) => {
     const user = await sessions.user(req)
     if (!user) throw appError('SIGN_IN_NEEDED', 401)
@@ -174,7 +179,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
     // Approving the desktop client is signing in to the panel, like the home page's own sign-in; the rest is the command line.
     const client = (await store.describeDevice(code))?.kind === 'client'
     const user = await signedIn(req, client ? 'home' : 'cli')
-    const approved = await store.approveDevice(code, user.id)
+    const approved = await store.approveDevice(code, user.id, browserStillSignedIn(req, user.id))
     // As with the web sign-in: the personal space is made here too, and the approval stands even if that fails.
     if (approved?.kind === 'client') await personalSpace(user, localeOf(req))?.catch(() => null)
     console.info(JSON.stringify({ event: 'vault.login.approved', userId: user.id, ...(approved?.kind === 'client' ? { kind: 'client' } : {}) }))
@@ -190,6 +195,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
       // The approval is used up either way: an account switched off in between gets no link, and no second try.
       if (!panelLink || !result.user || result.user.disabled) throw appError('ACCOUNT_DISABLED', 403)
       console.info(JSON.stringify({ event: 'panel.login.ticket', userId: result.user.id, via: 'client' }))
+      req.confirmPanelTicket = () => store.consumedDevice(result.user.id, deviceCode)
       return { status: 'approved', url: await panelLink(req, result.user.id), expiresIn: 120 }
     }
     if (!result.user.disabled) tokenIssued(req, result.user)
@@ -211,6 +217,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
     // As with the web sign-in: the personal space is made here too, and signing in goes on even if that fails.
     await personalSpace(user, localeOf(req))?.catch(() => null)
     const issued = await store.createClientLogin(user.id, state)
+    await confirmIssued(browserStillSignedIn(req, user.id), () => store.dropClientLogin(user.id, issued.code, state))
     console.info(JSON.stringify({ event: 'panel.login.client_code', userId: user.id }))
     return { code: issued.code, expiresIn: issued.expiresIn }
   }))
@@ -221,6 +228,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
     const user = typeof code === 'string' && typeof state === 'string' && CLIENT_STATE.test(state) ? await store.redeemClientLogin(code, state) : null
     if (!user || user.disabled) { res.status(410); return errorBody(req, appError('CLIENT_LOGIN_EXPIRED', 410)) }
     console.info(JSON.stringify({ event: 'panel.login.ticket', userId: user.id, via: 'client-loopback' }))
+    req.confirmPanelTicket = () => store.consumedDevice(user.id, code, state)
     return { url: await panelLink(req, user.id), expiresIn: 120 }
   }))
   // Who is signed in in this browser, with their tokens and projects (the management page asks this first).
@@ -236,6 +244,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
     // It is the same lookup as everywhere (found by ownership, made once); the panel opens even if this fails.
     await personalSpace(user, localeOf(req))?.catch(() => null)
     console.info(JSON.stringify({ event: 'panel.login.ticket', userId: user.id }))
+    req.confirmPanelTicket = browserStillSignedIn(req, user.id)
     return { url: await panelLink(req, user.id), expiresIn: 120 }
   }))
   app.post(`${auth}/tokens`, route(async (req, res) => {
@@ -243,6 +252,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
     const user = await signedIn(req)
     res.status(201)
     const issued = await store.createToken(user.id, String(label ?? '').trim() ? label : t(localeOf(req), 'auth.token.label'))
+    await confirmIssued(browserStillSignedIn(req, user.id), () => store.discardToken(user.id, issued.id))
     tokenIssued(req, user)
     return issued
   }))

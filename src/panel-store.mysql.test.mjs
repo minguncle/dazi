@@ -54,6 +54,26 @@ databaseTest('库里的面板会话：两种链接分得开', () => database(asy
   await check(createPanelStore(pool))
 }), 120000)
 
+databaseTest('a delayed upgrade preserves views issued after another instance added the column', () => database(async pool => {
+  await migratePanel(pool)
+  await pool.query('ALTER TABLE kb_panel_sessions DROP COLUMN source_token_id')
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+  const delayed = migratePanel({ async query(sql, ...args) {
+    if (sql.startsWith('DELETE FROM kb_panel_sessions')) {
+      entered.resolve()
+      await resume.promise
+    }
+    return pool.query(sql, ...args)
+  } })
+  try {
+    await entered.promise
+    await migratePanel(pool)
+    await createPanelStore(pool).put('fresh', 'view', 'li', 60_000)
+  } finally { resume.resolve() }
+  await delayed
+  expect(await createPanelStore(pool).find('fresh', 'view')).toBe('li')
+}), 120000)
+
 databaseTest('only personal sign-in credentials survive the source column upgrade', () => database(async pool => {
   await migratePanel(pool)
   await pool.query('ALTER TABLE kb_panel_sessions DROP COLUMN source_token_id')

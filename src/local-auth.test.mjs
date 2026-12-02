@@ -191,7 +191,7 @@ test('the command line makes an administrator, or makes one again with a new pas
   await identity.updateUser(first.user.id, { isAdmin: false, disabled: true })
   const again = await createOrResetAdmin({ identity, accounts, login: 'OPS@example.com', password: 'ops-password-2', endSessions: async id => ended.push(id), passwordParams: FAST_PASSWORD_PARAMS })
   expect(again).toMatchObject({ created: false, user: { id: first.user.id, isAdmin: true, disabled: false } })
-  expect(ended).toEqual([first.user.id])
+  expect(ended).toEqual([first.user.id, first.user.id])
   expect(await verifyPassword('ops-password-2', (await accounts.credentialOf(first.user.id)).passwordHash)).toBe(true)
   await expect(createOrResetAdmin({ identity, accounts, login: 'ops@example.com', password: 'short' })).rejects.toMatchObject({ statusCode: 400 })
   await expect(createOrResetAdmin({ identity, accounts, login: ' ', password: 'long-enough-1' })).rejects.toMatchObject({ statusCode: 400 })
@@ -359,6 +359,33 @@ for (const mustChange of [false, true]) {
     expect(await verifyPassword('promoted-password', (await w.accounts.credentialOf(user.id)).passwordHash)).toBe(true)
   })
 }
+
+test('a concurrent successful login may upgrade the hash while another login is issuing its cookie', async t => {
+  const w = await world(t), password = 'member-password'
+  const weak = await hashPassword(password, { ...FAST_PASSWORD_PARAMS, r: 4 })
+  const user = await w.make('member', password, { passwordHash: weak })
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers(), upgraded = Promise.withResolvers()
+  const put = w.sessionStore.put.bind(w.sessionStore), rehash = w.accounts.rehash.bind(w.accounts)
+  vi.spyOn(w.sessionStore, 'put').mockImplementationOnce(async (...args) => {
+    entered.resolve()
+    await resume.promise
+    return put(...args)
+  })
+  vi.spyOn(w.accounts, 'rehash').mockImplementation(async (...args) => {
+    await rehash(...args)
+    upgraded.resolve()
+  })
+  const pending = w.signIn('member', password)
+  try {
+    await entered.promise
+    expect((await w.signIn('member', password)).status).toBe(200)
+    await upgraded.promise
+    expect((await w.accounts.credentialOf(user.id)).passwordHash).not.toBe(weak)
+  } finally { resume.resolve() }
+  const result = await pending
+  expect(result.status).toBe(200)
+  expect((await w.call('GET', '/auth/session', { cookie: result.cookie })).data.user.id).toBe(user.id)
+})
 
 test('concurrent password changes share the account hash slots with sign-in', async t => {
   const w = await world(t)

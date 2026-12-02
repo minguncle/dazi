@@ -29,6 +29,14 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('fact conflicts i
   }, 120_000)
   afterAll(async () => { await pool?.end(); await admin?.query(`DROP DATABASE IF EXISTS \`${database}\``); await admin?.end() })
 
+  it('recovers a legacy resolution from its winning answer', async () => {
+    const made = await store.create(row('legacy-author'))
+    await store.answer(made.id, { userId: 'u1', userName: '甲', pick: 'existing', fromAgent: 'claude' })
+    await pool.query('ALTER TABLE kb_fact_conflicts DROP COLUMN resolved_from_agent')
+    await migrateFactConflicts(pool)
+    expect((await store.get(made.id)).resolvedFromAgent).toBe('claude')
+  }, 60_000)
+
   it('keeps one open conflict a pair when two writes record it at once, and reads every column back', async () => {
     const made = await Promise.all([store.create(row('pair')), store.create(row('pair'))])
     expect(new Set(made.map(item => item.id)).size).toBe(1)
@@ -69,7 +77,8 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('fact conflicts i
     expect(await store.get(first.id)).toMatchObject({ status: 'withdrawn', openKey: null })
     const second = await store.create(row('again'))
     expect(second.id).not.toBe(first.id)
-    await store.answer(second.id, { userId: 'u9', userName: '负责人', pick: 'new', isOwner: true })
+    await store.answer(second.id, { userId: 'u9', userName: '负责人', pick: 'new', isOwner: true, fromAgent: 'codex' })
+    expect((await store.get(second.id)).resolvedFromAgent).toBe('codex')
     const third = await store.create(row('again'))
     expect(new Set([first.id, second.id, third.id]).size).toBe(3)
     expect((await store.aboutEntry('again', first.newUri)).map(item => item.status).sort()).toEqual(['open', 'resolved', 'withdrawn'])

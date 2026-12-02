@@ -55,7 +55,8 @@ export function closeEvent(row) {
     other: () => words('facts.outcome.other', { statement: clip(row.resolutionNote, 200) }),
     not_conflict: () => row.resolutionNote ? words('facts.outcome.notConflictWhy', { note: clip(row.resolutionNote, 200) }) : words('facts.outcome.notConflict'),
   }[row.resolution]?.() ?? ''
-  return systemEvent('facts.event.settled', { question: row.question, by: row.resolvedByName || words('facts.settled.owner'), outcome })
+  const by = row.resolvedFromAgent ? words('facts.settled.agentAuthor', { name: row.resolvedByName }) : row.resolvedByName || words('facts.settled.owner')
+  return systemEvent('facts.event.settled', { question: row.question, by, outcome })
 }
 
 /**

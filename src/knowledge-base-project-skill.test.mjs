@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest'
+import { GENERIC_VERSION } from '../server/knowledge-base-project-skill.mjs'
 import JSZip from 'jszip'
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -99,8 +100,8 @@ describe('project Skill archive', () => {
     const skill = await zip.file(`${root}/SKILL.md`).async('string'), yaml = await zip.file(`${root}/agents/openai.yaml`).async('string')
     expect(result.fileName).toBe(expected.fileName)
     expect(result.fileName).toBe(t(locale, 'skill.project.fileName', { name: '演示项目' }))
-    expect(skill.startsWith(`---\nname: ${root}\ndescription: ${t(locale, 'skill.project.description')}\n---\n\n${expected.title}\n\n`)).toBe(true)
-    expect(skill).not.toMatch(/^version:/m)
+    expect(skill.startsWith(`---\nname: ${root}\ndescription: ${t(locale, 'skill.project.description')}\nversion: ${GENERIC_VERSION}\n---\n\n${expected.title}\n\n`)).toBe(true)
+    expect(skill.match(/^version:.*$/gm)).toEqual([`version: ${GENERIC_VERSION}`])
     expect(count(skill, t(locale, 'skill.project.credential'))).toBe(1)
     expect(skill).toContain(`- ${t(locale, 'skill.project.credential')}\n`)
     expect(skill).not.toContain(t(locale, 'skill.generic.credential'))

@@ -67,7 +67,7 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
   app.get(`${base}/libraries`,read((_req,s)=>access.publicScope(s)))
   // 统一上下文查询（context-api.mjs）：本项目目录 + 公司通用；taxonomy 不依赖 OV
   registerGroupRoutes(app,base+'/context',groups,async req=>(await scopeFor(req)).principal,'agent',goals)
-  if (duty) registerDutyRoutes(app, { base: base+'/context', principal: async req => (await scopeFor(req)).principal, duty, via: 'agent' })
+  if (duty) registerDutyRoutes(app, { base: base+'/context', principal: async req => (await scopeFor(req)).principal, duty, requireSkillVersion: true, via: 'agent' })
   registerDecisionRoutes(app,base+'/context',decisions,async req=>(await scopeFor(req)).principal,'agent',async req=>{const scope=await scopeFor(req);if(scope.principal?.kind==='user'&&scope.project?.client===PERSONAL_SPACE_CLIENT)return scope;throw appError('PERSONAL_SPACE_REQUIRED',409,null,{key:'files.personalSpaceRequired.files'})})
   if(context){
     // Someone who reads a parent project through a child project reads its documents and nothing else of it: the

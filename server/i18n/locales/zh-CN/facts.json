@@ -39,6 +39,7 @@
   "facts.side.quote": "——「{quote}」",
   "facts.side.unsigned": "未署名",
   "facts.how": "在面板里这条消息下直接选，或跟自己的 Agent 说「处理口径冲突 {id}」",
+  "facts.settled.agentAuthor": "{name} 的 AI",
   "facts.settled.owner": "负责人",
   "facts.outcome.new": "新的对。原来的{retired}。",
   "facts.outcome.existing": "原来的对。新的{retired}。",

@@ -20,6 +20,7 @@ import { placementFields } from './access-policy.mjs'
 import { personalSpaceLabel } from './knowledge-base-project-store.mjs'
 import { UPGRADE_TEXT, fileLimits, sendStoredFile, startLargeUpload } from './file-store.mjs'
 import { HTML_PREVIEW_CSP, MAX_HTML_PREVIEW, PREVIEW_REFUSALS, PreviewRefused, htmlPreviewIsolated, isHtmlName } from './html-preview.mjs'
+import { confirmIssued } from './identity-store.mjs'
 import { AVATARS } from './agent-profiles.mjs'
 import { registerAppPanelRoutes } from './apps.mjs'
 import { conflictAgent } from './fact-conflicts.mjs'
@@ -48,14 +49,18 @@ export async function migratePanel(pool) {
     secret_hash CHAR(64) NOT NULL PRIMARY KEY, kind VARCHAR(8) NOT NULL, user_id VARCHAR(128) NOT NULL,
     created_at DATETIME(3) NOT NULL, expires_at DATETIME(3) NOT NULL, used_at DATETIME(3) NULL,
     source_token_id CHAR(36) NULL, INDEX idx_kb_panel_sessions_expires (expires_at)) CHARACTER SET utf8mb4`)
+  const column = "SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kb_panel_sessions' AND COLUMN_NAME='source_token_id'"
+  const [columns] = await pool.query(column)
+  if (columns.length) return
+  // Keep the old schema until cleanup succeeds, so a failed startup can retry.
+  // Another instance may have upgraded the schema since the initial check.
+  await pool.query(`DELETE FROM kb_panel_sessions WHERE kind IN ('view','preview','ticket','session') AND NOT EXISTS (${column})`)
   try {
     await pool.query('ALTER TABLE kb_panel_sessions ADD COLUMN source_token_id CHAR(36) NULL')
   } catch (error) {
     if (error.code === 'ER_DUP_FIELDNAME') return
     throw error
   }
-  // Only the old schema had untraceable token-derived links. Personal sign-in rows prove their origin by kind.
-  await pool.query("DELETE FROM kb_panel_sessions WHERE kind IN ('view','preview','ticket','session')")
 }
 
 /**
@@ -311,6 +316,8 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
   const link = async (req, userId, ttlMs, { relative = false, proven = false, sourceTokenId = null } = {}) => {
     const ticket = secret()
     await store.put(hash(ticket), proven ? PROVEN_TICKET : 'ticket', userId, ttlMs, sourceTokenId)
+    const confirm = proven ? req.confirmPanelTicket : () => identity.tokenActive(userId, sourceTokenId)
+    if (confirm) await confirmIssued(confirm, () => store.drop(hash(ticket)))
     const short = panelAppUrl?.()
     return `${short || `${publicBase(req, { relative })}/kb-projects/${PANEL_KEY}/skill-api/app`}#t=${ticket}`
   }
@@ -359,6 +366,9 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     if (!user || user.disabled) throw appError('PANEL_LINK_USED', 401)
     const token = SESSION_PREFIX + secret()
     await store.put(hash(token), taken.proven ? PROVEN_SESSION : 'session', user.id, SESSION_TTL_MS, taken.sourceTokenId)
+    await confirmIssued(async () =>
+      await store.find(hash(ticket), taken.proven ? PROVEN_TICKET : 'ticket') === user.id && (taken.proven || await sourceActive(taken)),
+    () => store.drop(hash(token)))
     return { token, expiresIn: SESSION_TTL_MS / 1000, user: { name: user.name } }
   }))
   if (diagnostics) app.post(`${base}/api/report`, route(async req => {

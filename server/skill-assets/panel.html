@@ -7,10 +7,10 @@
 <title data-i18n="common.brand.name"></title>
 __TAB_ICONS__
 <!-- 面板的字在 server/i18n/locales/<语言>/panel-a.json、panel-b.json、panel-c.json（和 common.json）里：服务端按查看者的语言把两种语言的词典都放进来（docs/i18n.md） -->
-<script type="application/json" id="potluck-i18n">__I18N_DATA__</script>
+<script type="application/json" id="dazi-i18n">__I18N_DATA__</script>
 <style nonce="__NONCE__">
 /* Bespoke Craft System: Grok × Linear Editorial Minimalism (Zero Widget-Soup) */
-/* 主题色: each preset is a pair, the light-mode tone and the dark-mode tone (the same five as the Potluck mark).
+/* 主题色: each preset is a pair, the light-mode tone and the dark-mode tone (the same five as the Dazi mark).
    The theme blocks below pick one of the pair as --accent; buttons, links and what is in progress take it. */
 html,html[data-accent="blue"],.accent-pick [data-accent="blue"]{--accent-l:#2F6FF2;--accent-d:#5C9BFF}
 html[data-accent="teal"],.accent-pick [data-accent="teal"]{--accent-l:#0FA596;--accent-d:#2DD4BF}
@@ -1962,17 +1962,17 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   const { t, fmt } = I18N
   // The same keys as the page before this one: a tab already open keeps its 30-day session across the upgrade, and
   // the client someone prefers and the replies they have already seen are not forgotten.
-  const KEY = 'potluck-panel-session'
-  const PREF_AGENT_KEY = 'potluck-preferred-agent'
-  const PEER_OUTCOME_KEY = 'potluck-peer-outcome-v1'
+  const KEY = 'dazi-panel-session'
+  const PREF_AGENT_KEY = 'dazi-preferred-agent'
+  const PEER_OUTCOME_KEY = 'dazi-peer-outcome-v1'
   const THEME_KEY = 'zhiyuan.panel.themeMode'
-  // 主题色: one of the five presets of the Potluck mark, shown on <html data-accent>. Blue when nothing was chosen. Their
+  // 主题色: one of the five presets of the Dazi mark, shown on <html data-accent>. Blue when nothing was chosen. Their
   // names are said in the page's language where they are drawn (accentName).
   const ACCENT_KEY = 'zhiyuan.panel.accent'
   const ACCENTS = ['blue', 'teal', 'violet', 'olive', 'graphite']
   const isAccent = value => ACCENTS.includes(value)
   // The welcome card for someone who has not installed yet: once put away it stays away, in this browser, for this person.
-  const WELCOME_KEY = 'potluck.panel.welcomeDismissed'
+  const WELCOME_KEY = 'dazi.panel.welcomeDismissed'
   const AVATAR_VERSION = '__AVATARS__'
   const REACTION_VERSION = '__REACTIONS__'
   const OWN_AVATAR = /^u-[0-9a-f]{24}$/
@@ -2000,7 +2000,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   const base = /^\/app\/?$/.test(location.pathname) ? '/api/kb-projects/panel/skill-api' : location.pathname.replace(/\/app\/?$/, '')
   // Signing in happens on the home page: / on the own domain, the old /auth/login address under the long one.
   // What was typed into a card's inputs, carried over the one trip to the sign-in page a button of an app may ask for.
-  const CARD_FORMS_KEY = 'potluck-panel-card-forms'
+  const CARD_FORMS_KEY = 'dazi-panel-card-forms'
   // Only the one card, and only for the same person: whoever signs in next in this tab gets nothing of it.
   const restoreCardForm = userId => {
     try {
@@ -2211,8 +2211,8 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     try {
       response = await fetch(`${base}/api/${path}`, {
         method,
-        // A file kept in object storage is not sent through Potluck: asked this way, its signed address comes back instead.
-        headers: { ...auth(), 'X-Potluck-Lang': I18N.locale, ...(raw ? { 'X-Potluck-Link': '1' } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        // A file kept in object storage is not sent through Dazi: asked this way, its signed address comes back instead.
+        headers: { ...auth(), 'X-Dazi-Lang': I18N.locale, ...(raw ? { 'X-Dazi-Link': '1' } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
         credentials: 'same-origin',
         body: body ? JSON.stringify(body) : undefined,
         cache: 'no-store',
@@ -2231,8 +2231,8 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
         finished(response.status, data.error)
         throw Object.assign(new Error(data.error || t('panel.a.request.downloadFailed')), { status: response.status, code, transient: response.status >= 500 && code !== 'GROUP_UNAVAILABLE', unsaid: !data.error })
       }
-      if (response.headers.get('x-potluck-file-link') === '1') {
-        // Fetched from the bucket itself, with no credential of ours going along; the caller gets that answer as if from Potluck.
+      if (response.headers.get('x-dazi-file-link') === '1') {
+        // Fetched from the bucket itself, with no credential of ours going along; the caller gets that answer as if from Dazi.
         const link = await response.json().catch(() => ({}))
         let stored
         try { stored = await fetch(link.url, { cache: 'no-store', credentials: 'omit' }) } catch (netErr) {
@@ -2381,7 +2381,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   // ---- System notifications while the page is open: Windows and macOS, through the browser ----
   // The browser asks the person once; after that the choice is theirs to turn off and on from the menu, and it is
   // kept in this browser. Nothing is shown to someone already looking at the page.
-  const NOTIFY_KEY = 'potluck-notify-v1'
+  const NOTIFY_KEY = 'dazi-notify-v1'
   const notifyCan = () => 'Notification' in window
   const notifyOn = () => notifyCan() && Notification.permission === 'granted' && loadJson(NOTIFY_KEY, '') !== 'off'
   function syncNotifyMenu() {
@@ -2410,7 +2410,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     saveJson(NOTIFY_KEY, 'on')
     syncNotifyMenu()
     // One to show that it works, and where they will turn up.
-    sendSystemNote(t('panel.a.notify.helloTitle'), t('panel.a.notify.helloBody'), { tag: 'potluck-hello', always: true })
+    sendSystemNote(t('panel.a.notify.helloTitle'), t('panel.a.notify.helloBody'), { tag: 'dazi-hello', always: true })
     toast(t('panel.a.notify.on'))
   }
   function turnNotifyOff() {
@@ -2496,11 +2496,11 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     for (const [id, list] of bySender) {
       const last = list.reduce((a, b) => (+new Date(b.sentAt) > +new Date(a.sentAt) ? b : a))
       const title = list.length > 1 ? t('panel.a.notify.dmMany', { name: last.from, count: list.length }) : last.kind === 'task' && !last.pat ? t('panel.a.notify.dmTask', { name: last.from }) : last.from
-      systemNote(title, last.pat ? t('panel.a.notify.patYou') : plainSnippet(last.body, 120) || t('panel.a.notify.onlyAttachments'), { tag: `potluck-dm-${id}`, target: `person:${id}`, open: () => openDm(id) })
+      systemNote(title, last.pat ? t('panel.a.notify.patYou') : plainSnippet(last.body, 120) || t('panel.a.notify.onlyAttachments'), { tag: `dazi-dm-${id}`, target: `person:${id}`, open: () => openDm(id) })
     }
     for (const m of reports) {
       const who = m.toSelf ? t('panel.a.notify.yourAgent', { agent: AGENT_SHORT[m.toAgent] || 'Agent' }) : m.to
-      systemNote(t(m.outcome === 'done' ? 'panel.a.notify.reported' : 'panel.a.notify.declined', { who }), plainSnippet(m.outcomeNote, 120) || plainSnippet(m.body, 80), { tag: `potluck-out-${m.id}`, target: `person:${dmConvId(m)}`, open: () => openDm(dmConvId(m)) })
+      systemNote(t(m.outcome === 'done' ? 'panel.a.notify.reported' : 'panel.a.notify.declined', { who }), plainSnippet(m.outcomeNote, 120) || plainSnippet(m.body, 80), { tag: `dazi-out-${m.id}`, target: `person:${dmConvId(m)}`, open: () => openDm(dmConvId(m)) })
     }
     for (const g of groupsBefore ? state.groups : []) {
       if (g.duty) continue
@@ -2511,7 +2511,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       const more = (g.unread || 0) > (was.unread || 0) && !g.muted && !g.settled && !g.archived
       if (!asked && !called && !handed && !more) continue
       const title = asked ? t('panel.a.notify.groupAsk', { group: g.name }) : called ? t('panel.a.notify.groupMention', { group: g.name }) : handed ? t('panel.a.notify.groupTask', { group: g.name }) : g.name
-      systemNote(title, g.lastSnippet || t('panel.a.notify.groupNew'), { tag: `potluck-group-${g.id}`, target: `group:${g.id}`, open: () => { show('messages'); openGroup(g.id) } })
+      systemNote(title, g.lastSnippet || t('panel.a.notify.groupNew'), { tag: `dazi-group-${g.id}`, target: `group:${g.id}`, open: () => { show('messages'); openGroup(g.id) } })
     }
     if (said.length) askAttention(said.length > 1 ? t('panel.a.notify.andMore', { title: said[0].title, count: said.length }) : said[0].title, said.map(x => x.target).filter(Boolean))
   }
@@ -3102,7 +3102,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     const unique = [...new Set(seen)]
     return unique.length ? unique : ['claude', 'codex', 'antigravity']
   }
-  // Handing a message to one's own AI assistant needs Potluck installed on it. Without that, say so in plain words.
+  // Handing a message to one's own AI assistant needs Dazi installed on it. Without that, say so in plain words.
   // The same words wherever a message or a job would go to one's own AI assistant (the server says the same).
   function agentNotInstalled() {
     if (!state.onboarding) return false
@@ -3753,7 +3753,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       }
     }
     const baseContact = contactFor(userId || `name:${fallbackName}`)
-    // Whoever is not in the group now (someone who has left, Potluck itself) is not in the address book either: the name
+    // Whoever is not in the group now (someone who has left, Dazi itself) is not in the address book either: the name
     // the message carries for them is the one to show, never their id.
     if (fallbackName && (baseContact.unnamed || baseContact.realName === userId)) {
       return { ...baseContact, realName: fallbackName, shown: baseContact.agentTag || fallbackName }
@@ -5481,10 +5481,10 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     $('conversation-input')?.focus()
   }
 
-  // ---- Fact Conflicts & System Sender (Potluck) ----
-  const isSystemMsg = m => Boolean(m && (m.system === true || m.fromId === 'potluck'))
+  // ---- Fact Conflicts & System Sender (Dazi) ----
+  const isSystemMsg = m => Boolean(m && (m.system === true || m.fromId === 'dazi'))
 
-  function renderPotluckAvatar(px = 28) {
+  function renderDaziAvatar(px = 28) {
     const svg = svgNode('svg', { viewBox: '0 0 24 24', width: Math.round(px * 0.62), height: Math.round(px * 0.62), fill: 'none', stroke: 'currentColor', 'stroke-width': 1.75, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', class: 'ico' })
     svg.append(svgNode('circle', { cx: 12, cy: 12, r: 8.5 }))
     svg.append(svgNode('path', { d: 'M12 6.8l1.6 3.6 3.6 1.6-3.6 1.6L12 17.2l-1.6-3.6-3.6-1.6 3.6-1.6z' }))
@@ -6304,7 +6304,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     return ui
   }
   const flipIn = (set, key) => { if (set.has(key)) set.delete(key); else set.add(key) }
-  // The message that carries the decision itself: not a reminder about it, its result, or what Potluck said of it.
+  // The message that carries the decision itself: not a reminder about it, its result, or what Dazi said of it.
   const decisionMain = m => Boolean(state.decisionsOn && m?.decision?.id && !m.decision.result && !m.decision.nudge && !m.decision.event)
   const decisionPicks = (v, ui) => new Set(ui.picks ?? v.mine?.choices ?? [])
   const decisionView = res => (res?.decision?.id ? res.decision : res?.id ? res : null)
@@ -6718,7 +6718,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     const id = /[#&]d=([^&]*)/.exec(String(hash || ''))?.[1]?.toLowerCase() || ''
     return DECISION_ID.test(id) ? id : ''
   }
-  const DECISION_TO_OPEN = 'potluck-open-decision'
+  const DECISION_TO_OPEN = 'dazi-open-decision'
   function rememberDecisionToOpen(id) {
     try { sessionStorage.setItem(DECISION_TO_OPEN, String(id).toLowerCase()) } catch { /* storage off: this load only */ }
   }
@@ -6777,7 +6777,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
         renderDecisionCard(m.decision.id, { fallback: m.body })))
   }
 
-  // Under a reminder, a result or Potluck's word about a decision: one step to the decision itself.
+  // Under a reminder, a result or Dazi's word about a decision: one step to the decision itself.
   function renderDecisionLink(m, { groupId = '' } = {}) {
     const d = m?.decision
     if (!state.decisionsOn || !d?.id || decisionMain(m) || m.recalled) return null
@@ -6995,7 +6995,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       const outcome = m.outcomeNote ? t('panel.b.quote', { text: m.outcomeNote.replace(/\s+/g, ' ').slice(0, 60) }) : (m.outcome === 'done' ? t('panel.b.prompt.dm.done') : t('panel.b.prompt.dm.declined'))
       return cleanExtra ? t('panel.b.prompt.dm.peerWithNote', { id: m.id, name: m.to, outcome, note: cleanExtra }) : t('panel.b.prompt.dm.peer', { id: m.id, name: m.to, outcome })
     }
-    // The words the Skill itself tells people to say (“处理搭伙消息 <编号>”), so every client takes them the same way.
+    // The words the Skill itself tells people to say (“处理搭子消息 <编号>”), so every client takes them the same way.
     return cleanExtra ? t('panel.b.prompt.dm.handleWithNote', { id: m.id, note: cleanExtra }) : t('panel.b.prompt.dm.handle', { id: m.id })
   }
 
@@ -7012,7 +7012,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   // sits. Today that row is every face there is. Should the server's table grow past the row, a last button opens all
   // of it in the server's groups, each face with its Chinese name, and what this person used lately shows inside that
   // full view (最近使用), kept per person in this browser; nothing goes to the server.
-  const emojiUseKey = () => `potluck_emoji_recent:${state.me?.id || ''}`
+  const emojiUseKey = () => `dazi_emoji_recent:${state.me?.id || ''}`
   // The name everyone reads a face with, in the page's language now: the server sends every language's (labelsIn), so a
   // change of language names the faces anew without asking again; a server from before sends the one language it was
   // asked in (labels).
@@ -8072,8 +8072,8 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     await refreshGroupGoal(group.id, { force: true })
     try { await loadMessages(true) } catch { /* the next poll brings it */ }
   }
-  // 点「接受」弹出的小菜单：每个装了搭伙的 AI 助手一行，最后是不参加。
-  // 没装助手的也能从这里不参加；选助手入位时才提示先装搭伙。默认 ask 档，常用的那个助手多一行 act 档。
+  // 点「接受」弹出的小菜单：每个装了搭子的 AI 助手一行，最后是不参加。
+  // 没装助手的也能从这里不参加；选助手入位时才提示先装搭子。默认 ask 档，常用的那个助手多一行 act 档。
   function openGoalInviteMenu(group, goalView, anchor) {
     const goal = goalView?.goal
     if (!goal || !myInvitedSeat(goalView)) { toast(t('panel.b.goal.inviteGone'), 'warn'); return }
@@ -8303,7 +8303,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   }
 
   // 把派给 Agent 的活收成一行。一件活 = 一条派活消息，加上回复链挂在它下面的回报、退回、Agent 的过程话；
-  // 人说的话、席位找主人的话、搭伙的话不收，留在时间线上。返回每件活的一行，以及每条被收走的消息归哪件活。
+  // 人说的话、席位找主人的话、搭子的话不收，留在时间线上。返回每件活的一行，以及每条被收走的消息归哪件活。
   function foldGoalTasks(messages, { seats = [], nowMs = Date.now(), freshMs = 30 * 60 * 1000 } = {}) {
     const NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', dsh: 'DeepSeek', workbuddy: 'WorkBuddy' }
     const OPEN = new Set(['unread', 'read', 'working'])
@@ -8319,7 +8319,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     const layer = m => typeof parseMessageLayers === 'function' ? parseMessageLayers(m.body || '').humanBody : (m.body || '')
     const fullOf = m => ({ body: String(layer(m) || '').trim(), attachments: Array.isArray(m.attachments) ? m.attachments : [] })
     const agentTask = m => m.kind === 'task' && !m.recalled && (m.task?.people || []).length > 0 && m.task.people.every(p => p.agent)
-    const folds = m => !m.recalled && !m.system && m.fromId !== 'potluck' && !isCall(m) && (m.kind === 'report' || m.kind === 'task' || Boolean(m.fromAgent))
+    const folds = m => !m.recalled && !m.system && m.fromId !== 'dazi' && !isCall(m) && (m.kind === 'report' || m.kind === 'task' || Boolean(m.fromAgent))
     for (const m of list) {
       const root = m.replyToId && owner.get(m.replyToId)
       if (root && folds(m)) {
@@ -8791,9 +8791,9 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       const callPending = seatSide && pendingCallIds.has(m.id)
       // An app or a webhook bot someone added to the group: its name, its picture and a tag saying what it is.
       const machine = isSys ? '' : rememberSender(m)
-      // Potluck speaks for itself under the product's name, in the viewer's language.
+      // Dazi speaks for itself under the product's name, in the viewer's language.
       const sender = isSys
-        ? { id: 'potluck', realName: t('common.brand.name'), shown: t('common.brand.name'), agentTag: '', avatar: '' }
+        ? { id: 'dazi', realName: t('common.brand.name'), shown: t('common.brand.name'), agentTag: '', avatar: '' }
         : machine
           ? { id: m.fromId, realName: m.from, shown: m.from, agentTag: '', avatar: m.fromId }
         : seatSide
@@ -8973,7 +8973,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       const canRecallNow = Boolean(!isSys && canReplyInRoom && isCreator && !m.recalled)
 
       const avatarNode = isSys
-        ? el('span', { class: 'msg-avatar' }, renderPotluckAvatar(28))
+        ? el('span', { class: 'msg-avatar' }, renderDaziAvatar(28))
         : seatSide
           ? el('span', { class: 'msg-avatar is-seat' }, agentIcon(m.fromAgent) || el('span', { class: 'sys-avatar', text: SEAT_BADGE[m.fromAgent] || String(m.fromAgent).slice(0, 2).toUpperCase() }))
           : el('span', {
@@ -10269,7 +10269,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     `${t('common.install.prompt.home')}${homeUrl()}`,
   ].join('\n')
 
-  // 设置 → 帮助 → 怎么装搭伙: the three steps, for a first AI assistant or one more.
+  // 设置 → 帮助 → 怎么装搭子: the three steps, for a first AI assistant or one more.
   function renderOnboarding() {
     const connected = !state.onboarding
     const step = (number, title, body, content, current = false) => el('li', { class: `onboard-step${current ? ' is-current' : ' is-wait'}` },
@@ -10647,7 +10647,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   const CLIENT_LEVELS = () => [['strong', t('panel.c.client.level.strong')], ['normal', t('panel.c.client.level.normal')], ['silent', t('panel.c.client.level.silent')]]
   const CLIENT_AGENTS = [['claude', 'Claude'], ['codex', 'Codex'], ['antigravity', 'Antigravity']]
   const WAKE_INTERVALS = () => [[30, t('panel.c.client.seconds', { count: 30 })], [60, t('panel.c.client.minutes', { count: 1 })], [120, t('panel.c.client.minutes', { count: 2 })], [300, t('panel.c.client.minutes', { count: 5 })]]
-  // The Potluck marks a client from 0.5.19 on carries, for 图标: what the client calls each, what people call it, and a small
+  // The Dazi marks a client from 0.5.19 on carries, for 图标: what the client calls each, what people call it, and a small
   // picture to tell them apart by shape (one colouring each; the client draws the chosen one in the 主题色).
   const CLIENT_ICONS = [
     ['pill', 'panel.c.client.icon.pill', 'data:image/webp;base64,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'],
@@ -10821,7 +10821,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   // What the AI took is listed in 设置 › 值守, with the rules it keeps to. Someone the server has not opened this for
   // sees none of it: the first answer says so, and nothing is asked again.
   // The sentence that starts a duty, in the page's language: the Skill and its hooks take either one as the same
-  // (potluck.py DUTY_START_PHRASE). Commands and the rest of what an agent is told stay as they are.
+  // (dazi.py DUTY_START_PHRASE). Commands and the rest of what an agent is told stay as they are.
   const dutyPhrase = () => t('panel.c.duty.phrase')
   const DUTY_START_WAIT_MS = 210000
   // The tag of an item in the record, by its state: the words (a key) and the tone.
@@ -10838,7 +10838,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   // What is being written as an answer, by item: it stays through a redraw of the record, and through the one trip
   // to the sign-in page an answer may ask for.
   const dutyAnswers = new Map()
-  const DUTY_ANSWER_KEY = 'potluck-duty-answer'
+  const DUTY_ANSWER_KEY = 'dazi-duty-answer'
   // Only the one answer, and only for the same person: whoever signs in next in this tab gets nothing of it.
   function restoreDutyAnswer() {
     try {
@@ -10855,8 +10855,8 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     const picked = (await Promise.resolve().then(() => clientSettingsShell()?.read()).catch(() => null))?.values?.handoff_agent
     return typeof picked === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(picked) ? picked : 'claude'
   }
-  // Whether the AI would be held to Potluck's commands, as far as can be told before it starts: only Claude started by
-  // the Potluck client is. Once a duty runs, the server says (duty.gated).
+  // Whether the AI would be held to Dazi's commands, as far as can be told before it starts: only Claude started by
+  // the Dazi client is. Once a duty runs, the server says (duty.gated).
   const dutyAgentGated = agent => agent === 'claude' && inClient()
   // Said after what limits the AI, for one that is not to be put on duty if it can be helped.
   const DUTY_AGENT_ADVICE = { antigravity: 'panel.c.duty.advice.antigravity' }
@@ -10932,7 +10932,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       : st === 'starting' ? [t('panel.c.duty.pillStarting')] : [t('panel.c.duty.pillOff'), el('span', { class: 'duty-beta', text: t('panel.c.duty.beta') })]))
     if (!running) { $('duty-menu').hidden = true; line.replaceChildren(); return }
     if (!dutyHeld) $('duty-card').hidden = true
-    // No limit on the AI's commands (gated false: it was not started by the Potluck client, or the limit did not hold):
+    // No limit on the AI's commands (gated false: it was not started by the Dazi client, or the limit did not hold):
     // said right after who is on duty, before the counts. A server from before gated says nothing of it. Such a line
     // may take two rows: the second starts under the words, not under the dot.
     const open = state.duty.duty?.gated === false
@@ -11017,7 +11017,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
 
   // Asks for a duty, then has the desktop client start the AI in the background. Where nothing can start it (a
   // browser, a client from before this, a start the client could not make), the person may paste a sentence into their
-  // own AI instead, once they have read what that leaves open. An AI no limit of Potluck's would hold (anything but Claude
+  // own AI instead, once they have read what that leaves open. An AI no limit of Dazi's would hold (anything but Claude
   // started by the client) is not started before a card has said so, every time. `agent`: the one chosen; left out, the
   // one that was on duty and went quiet (重新开始), else the one chosen in the client.
   // The duty the panel has just asked for (POST duty/request): the client starts its session for that one alone, by its
@@ -11085,7 +11085,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     $('duty-card').hidden = false
   }
   // The client did not start the AI because the person's Claude settings let any command run (wide_allow, with the
-  // rule it found): the AI on duty would not be held to Potluck's commands. Not now, or start all the same.
+  // rule it found): the AI on duty would not be held to Dazi's commands. Not now, or start all the same.
   function showDutyWideCard(detail, agent) {
     dutyCardAgain = () => showDutyWideCard(detail, agent)
     const rule = [...String(detail ?? '').trim()].slice(0, 80).join('')
@@ -11131,7 +11131,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     holdDutyCard(t('panel.c.duty.open.title'), [why(), dutyOpenRisk()],
       el('button', { type: 'button', class: 'ghost', text: t('panel.c.duty.copyPhrase'), onclick: guard(() => copyDutyPhrase(agent)) }))
   }
-  // An AI no limit of Potluck's would hold (gated, above): before it is started, every time, the card says so. 「继续」 has
+  // An AI no limit of Dazi's would hold (gated, above): before it is started, every time, the card says so. 「继续」 has
   // the client start it where it can; where that does not come off, or there is no client (a browser), the sentence is
   // copied at once for the person to paste, with no second card.
   function showDutyOpenCard(agent) {
@@ -11207,7 +11207,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   }
   // The record asked for by a link (#duty, after a ticket as &duty): kept for this tab only and taken once, so it is
   // still opened after a sign-in has taken the page elsewhere and back. Someone 值守 is not open to stays where they are.
-  const DUTY_TO_OPEN = 'potluck-open-duty'
+  const DUTY_TO_OPEN = 'dazi-open-duty'
   const dutyInLink = hash => /(?:^#|&)duty(?:&|$)/.test(String(hash || ''))
   function rememberDutyToOpen() {
     try { sessionStorage.setItem(DUTY_TO_OPEN, '1') } catch { /* storage off: this load only */ }
@@ -11484,7 +11484,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       if (tab === 'account') {
         const clients = (state.myAgent?.clients || []).map(clientLabel)
         host.replaceChildren(
-          el('div', { class: 'settings-row' }, (() => { const node = avatar(state.myAgent?.avatar || 'lead', 44); node.classList.add('settings-account-avatar'); return node })(), el('span', { class: 'settings-row-main' }, el('strong', { text: state.me?.name || '' }), el('span', { text: [state.me?.enterprise, state.me?.login ? t('panel.c.account.login', { login: state.me.login }) : t('panel.c.account.potluck')].filter(Boolean).join(' · ') }))),
+          el('div', { class: 'settings-row' }, (() => { const node = avatar(state.myAgent?.avatar || 'lead', 44); node.classList.add('settings-account-avatar'); return node })(), el('span', { class: 'settings-row-main' }, el('strong', { text: state.me?.name || '' }), el('span', { text: [state.me?.enterprise, state.me?.login ? t('panel.c.account.login', { login: state.me.login }) : t('panel.c.account.dazi')].filter(Boolean).join(' · ') }))),
           settingsRow(t('panel.c.account.card'), t('panel.c.account.cardHint'), [el('button', { type: 'button', class: 'act-link', text: t('common.action.edit'), onclick: openAgentDialog })]),
           settingsRow(t('panel.c.account.assistants'), clients.length ? t('panel.c.account.assistantsList', { clients: fmt.list(clients) }) : t('panel.c.account.assistantsNone'), [el('button', { type: 'button', class: 'act-link', text: clients.length ? t('panel.c.account.installAnother') : t('panel.c.account.install'), onclick: openInstallGuide })]),
           ...(inClient() ? [] : [settingsRow(t('panel.c.account.password'), t('panel.c.account.passwordHint'), [el('button', { type: 'button', class: 'act-link', text: t('panel.c.account.passwordGo'), onclick: () => location.assign(signInUrl.replace(/\?panel=1$/, '?password=1')) })])]),
@@ -11936,9 +11936,9 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
           })
         : Promise.resolve()
       const large = state.fileLimits.largeUploads && file.size > (state.fileLimits.largeFrom || 20 * 1024 * 1024)
-      // A large file: Potluck is asked to start it, and its answer says how the bytes go up. 'direct': each part to the
-      // address given for it (object storage), with the method and headers given with it, three at a time; Potluck then
-      // only records where the file is, and signs again a part whose address ran out. 'relay': to Potluck itself, in
+      // A large file: Dazi is asked to start it, and its answer says how the bytes go up. 'direct': each part to the
+      // address given for it (object storage), with the method and headers given with it, three at a time; Dazi then
+      // only records where the file is, and signs again a part whose address ran out. 'relay': to Dazi itself, in
       // chunks from wherever it got to (its own disk).
       const uploadLarge = async () => {
         const controller = new AbortController()
@@ -12124,10 +12124,10 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   }
 
   // An older server, still running for a few minutes while instances are replaced, makes no personal space at the web
-  // sign-in and answers a file with "run potluck.py start": say what is really going on instead.
+  // sign-in and answers a file with "run dazi.py start": say what is really going on instead.
   function uploadErrorText(error) {
     const text = String(error || '')
-    if (/个人空间|potluck\.py start/.test(text)) return t('panel.a.upload.spaceNotReady')
+    if (/个人空间|dazi\.py start/.test(text)) return t('panel.a.upload.spaceNotReady')
     return text || t('panel.a.upload.uploadFailed')
   }
 
@@ -12834,7 +12834,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
             return toast(t('panel.a.composer.taskBlocked'), 'warn')
           }
           const viewerIds = new Set(members.filter(m => m.role === 'viewer').map(m => m.id))
-          assignees = pickedAssigneeIds.filter(id => id !== 'all' && id !== 'potluck' && id !== state.me?.id && !viewerIds.has(id))
+          assignees = pickedAssigneeIds.filter(id => id !== 'all' && id !== 'dazi' && id !== state.me?.id && !viewerIds.has(id))
           if (!assignees.length) {
             return toast(t('panel.a.composer.needAssignee'), 'warn')
           }
@@ -13159,7 +13159,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   // Words of the frame that the script draws rather than the marks (the sign-in screen's sentence with a command in it,
   // the attachment limits as the server last said them): now, and again whenever the page changes language.
   function drawShellWords() {
-    $('gate-reopen')?.replaceChildren(...sentenceNodes('panel.a.gate.reopen', { command: el('code', { text: 'potluck.py panel' }) }))
+    $('gate-reopen')?.replaceChildren(...sentenceNodes('panel.a.gate.reopen', { command: el('code', { text: 'dazi.py panel' }) }))
     document.querySelectorAll('[data-attach-limit]').forEach(node => { node.textContent = attachLimitText(node.dataset.shared === 'true', node.dataset.currentMessage === 'true') })
   }
   drawShellWords()
@@ -14349,7 +14349,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   })
 
   // ---- Full-Canvas Knowledge Studio & In-Place Entry Editor ----
-  const LAST_SPACE_KEY = 'potluck.panel.lastSpace'
+  const LAST_SPACE_KEY = 'dazi.panel.lastSpace'
   // The kinds an entry is filed under are stored as they are (kind=原料 in its tags, and folders of the same name):
   // only what is shown is in the page's language. A kind someone typed is shown as typed.
   const KB_QUICK_KINDS = ['规范', '决策', '案例', '实体', '状态', '原料', '偏好', '卡点']
@@ -14510,7 +14510,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   }
 
   // ---- The tree: spaces at the top, folders opened in place ----
-  const KB_OPEN_KEY = 'potluck.panel.kbOpen'
+  const KB_OPEN_KEY = 'dazi.panel.kbOpen'
   // A long folder comes a hundred at a time; the server itself hands over at most this many of one folder.
   const KB_PAGE = 100, KB_FLAT_PAGE = 200, KB_SERVER_CAP = 500
   // Typing looks through the spaces someone has open, a few at most: a person can be in dozens of spaces, and asking

@@ -22,7 +22,7 @@ export const SWEEP_LIMITS = Object.freeze({ entries: 30, open: 5, recheckMs: 28 
  * off in a local run.
  */
 export function factSweepMode({ env = process.env, runtime } = {}) {
-  const value = env.POTLUCK_FACT_SWEEP || { test: 'on', production: 'pilot' }[runtime] || 'off'
+  const value = env.DAZI_FACT_SWEEP || { test: 'on', production: 'pilot' }[runtime] || 'off'
   return ['off', 'pilot', 'on'].includes(value) ? value : 'off'
 }
 

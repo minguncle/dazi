@@ -1,6 +1,6 @@
 {
   "plugins.panel": "Plugins of {name}",
-  "plugins.hint": "Plugins only read data from the source system; nothing is imported into Potluck. Credentials are stored encrypted and never shown again.",
+  "plugins.hint": "Plugins only read data from the source system; nothing is imported into Dazi. Credentials are stored encrypted and never shown again.",
   "plugins.loading": "Loading plugins…",
   "plugins.empty": "No plugins to set up",
   "plugins.enabled": "On",

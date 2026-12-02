@@ -11,7 +11,7 @@
   "plugins.input.minLength.other": "{path} must be at least {count} characters long.",
   "plugins.input.maxLength.one": "{path} can be at most {count} character long.",
   "plugins.input.maxLength.other": "{path} can be at most {count} characters long.",
-  "plugins.input.projectParam": "Project parameters are filled in by Potluck and can't be given here.",
+  "plugins.input.projectParam": "Project parameters are filled in by Dazi and can't be given here.",
   "plugins.error.PLUGIN_BINDING_INVALID": "project.scopes must be a list of 1–100 scopes.",
   "plugins.binding.scopeName": "project.scopes[{index}].name must be a name of 1–40 characters.",
   "plugins.binding.scopeDuplicate": "Two scopes have the same name: {name}.",

@@ -6,7 +6,7 @@ describe('OV owned database boundary', () => {
     for (const key of Object.keys(valid).filter(key => key !== 'MYSQL_DATABASE')) { const env = {...valid}; delete env[key]; expect(() => ownedDatabaseConfig(env)).toThrow() }
   })
   it('defaults the database name and rejects invalid explicit parameters', () => {
-    expect(ownedDatabaseConfig({...valid, MYSQL_DATABASE: undefined}).database).toBe('potluck')
+    expect(ownedDatabaseConfig({...valid, MYSQL_DATABASE: undefined}).database).toBe('dazi')
     expect(() => ownedDatabaseConfig({...valid, MYSQL_DATABASE: ' '})).toThrow()
     for (const port of ['', '3308junk', '0', '65536']) expect(() => ownedDatabaseConfig({...valid, MYSQL_PORT:port})).toThrow()
   })

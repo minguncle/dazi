@@ -35,7 +35,7 @@ const roots = []
 afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }) })
 /** A little repository: `files` maps a path to its text (an object is written as JSON). */
 function repo(files) {
-  const root = mkdtempSync(join(tmpdir(), 'potluck-i18n-check-'))
+  const root = mkdtempSync(join(tmpdir(), 'dazi-i18n-check-'))
   roots.push(root)
   const base = {
     'server/skill-assets/home.html': '<html><body><script nonce="__NONCE__">\nvar I18N = __I18N_RUNTIME__; var t = I18N.t;\n</script></body></html>',
@@ -133,29 +133,29 @@ test('a set with a line in SCANS has the keys its code names checked too; withou
 })
 
 test('the Skill\'s Python names keys of its own set: a missing one is reported, a log file named like a key is not', () => {
-  const python = "from potluck_i18n import t\nprint(t('cli.ok'))\nprint(t('cli.nope', name=x))\nlog = home() / 'cli.log'\nold = 'cli.log.1'\nmore = 'hooks.log'\nprint(t('cli.dyn.' + kind))\n"
+  const python = "from dazi_i18n import t\nprint(t('cli.ok'))\nprint(t('cli.nope', name=x))\nlog = home() / 'cli.log'\nold = 'cli.log.1'\nmore = 'hooks.log'\nprint(t('cli.dyn.' + kind))\n"
   const root = repo({
-    'server/skill-assets/potluck_i18n.py': '# the module\n',
+    'server/skill-assets/dazi_i18n.py': '# the module\n',
     'server/skill-assets/locales/zh-CN.json': { 'cli.ok': '好', 'cli.dyn.a': '甲', 'hooks.x': '钩' },
     'server/skill-assets/locales/en.json': { 'cli.ok': 'OK', 'cli.dyn.a': 'A', 'hooks.x': 'Hook' },
-    'server/skill-assets/potluck.py': python,
+    'server/skill-assets/dazi.py': python,
   })
   const { problems, unused } = runCheck(root)
-  expect(problems).toEqual(['server/skill-assets/potluck.py: cli.nope is not in the dictionaries'])
+  expect(problems).toEqual(['server/skill-assets/dazi.py: cli.nope is not in the dictionaries'])
   // A key under a prefix the code builds on is reached through it; the rest nothing names is listed for information.
   expect(unused).toContain('hooks.x')
   for (const key of ['cli.ok', 'cli.dyn.a']) expect(unused).not.toContain(key)
   // Where the Skill has its words module, its dictionaries have to be there too.
-  const bare = repo({ 'server/skill-assets/potluck_i18n.py': '# the module\n', 'server/skill-assets/potluck.py': python })
+  const bare = repo({ 'server/skill-assets/dazi_i18n.py': '# the module\n', 'server/skill-assets/dazi.py': python })
   expect(runCheck(bare).problems).toContain('server/skill-assets/locales: not found')
 })
 
 test('the two Skill bodies: the same files, headings, placeholders and command lines in both languages', () => {
-  const zh = '# {{TITLE}}\n\n{{GENERIC_RULES}}说明 {{IDENTITY}}\n\n## 第一节\n\n```bash\n# 整行注释不算命令\npython scripts/potluck.py start          # 首次自检\npython scripts/potluck.py add 张三 --role 只读\n```\n\n### 小节\n\n- {{CREDENTIAL}}\n'
-  const en = '# {{TITLE}}\n\n{{GENERIC_RULES}}Words {{IDENTITY}}\n\n## Section one\n\n```bash\n# a whole-line comment is no command\npython scripts/potluck.py start   # first-time check\npython scripts/potluck.py add 张三 --role 只读\n```\n\n### A subsection\n\n- {{CREDENTIAL}}\n'
+  const zh = '# {{TITLE}}\n\n{{GENERIC_RULES}}说明 {{IDENTITY}}\n\n## 第一节\n\n```bash\n# 整行注释不算命令\npython scripts/dazi.py start          # 首次自检\npython scripts/dazi.py add 张三 --role 只读\n```\n\n### 小节\n\n- {{CREDENTIAL}}\n'
+  const en = '# {{TITLE}}\n\n{{GENERIC_RULES}}Words {{IDENTITY}}\n\n## Section one\n\n```bash\n# a whole-line comment is no command\npython scripts/dazi.py start   # first-time check\npython scripts/dazi.py add 张三 --role 只读\n```\n\n### A subsection\n\n- {{CREDENTIAL}}\n'
   expect(skillOutline(zh)).toEqual({
     headings: [{ level: 1, text: '{{TITLE}}' }, { level: 2, text: '第一节' }, { level: 3, text: '小节' }],
-    commands: ['python scripts/potluck.py start', 'python scripts/potluck.py add 张三 --role 只读'],
+    commands: ['python scripts/dazi.py start', 'python scripts/dazi.py add 张三 --role 只读'],
     placeholders: { TITLE: 1, GENERIC_RULES: 1, IDENTITY: 1, CREDENTIAL: 1 },
   })
   const bodies = files => { const root = repo(files); return [join(root, 'server/skill-assets/skill'), root] }
@@ -167,7 +167,7 @@ test('the two Skill bodies: the same files, headings, placeholders and command l
   const changed = checkSkillBodies(...bodies({ 'server/skill-assets/skill/zh-CN/project.md': zh, 'server/skill-assets/skill/en/project.md': en.replace('add 张三 --role 只读', 'add Dana --role viewer').replace('- {{CREDENTIAL}}', '- The credential.') }))
   expect(changed).toEqual([
     'server/skill-assets/skill/project.md: placeholders {CREDENTIAL×1, GENERIC_RULES×1, IDENTITY×1, TITLE×1} in zh-CN but {GENERIC_RULES×1, IDENTITY×1, TITLE×1} in en',
-    'server/skill-assets/skill/project.md: the code blocks\' command lines differ (2 in zh-CN, 2 in en): only in zh-CN: python scripts/potluck.py add 张三 --role 只读 | only in en: python scripts/potluck.py add Dana --role viewer',
+    'server/skill-assets/skill/project.md: the code blocks\' command lines differ (2 in zh-CN, 2 in en): only in zh-CN: python scripts/dazi.py add 张三 --role 只读 | only in en: python scripts/dazi.py add Dana --role viewer',
   ])
   // A body in one language only.
   expect(checkSkillBodies(...bodies({ 'server/skill-assets/skill/zh-CN/project.md': zh, 'server/skill-assets/skill/en/project.md': en, 'server/skill-assets/skill/zh-CN/generic.md': '## 只有中文\n' })))
@@ -198,7 +198,7 @@ test('a SCANS line is said to point nowhere only where its code is there to be c
 })
 
 test('in the English Skill an example written in Chinese may be an English one; the command, its options and the words they take stay', () => {
-  const py = 'python scripts/potluck.py'
+  const py = 'python scripts/dazi.py'
   for (const [zh, en] of [
     [`${py} send 赵六 "周五前交一版竞品分析" --task`, `${py} send Sam "A competitor analysis by Friday" --task`],
     [`${py} conflict <编号> --pick new`, `${py} conflict <id> --pick new`],
@@ -218,12 +218,12 @@ test('in the English Skill an example written in Chinese may be an English one; 
     [`${py} new-project 示例咖啡 --client 示例咖啡`, `${py} new-project Maple --client Maple`], // a bare word given to an option
   ]) expect(sameCommand(zh, en), en).toBe(false)
   // The bodies are compared that way: English examples pass, a changed option word does not.
-  const zh = '# {{TITLE}}\n\n{{GENERIC_RULES}}{{IDENTITY}}\n\n- {{CREDENTIAL}}\n\n```bash\npython scripts/potluck.py add 张三 --role 只读   # 加人\npython scripts/potluck.py send 赵六 "日报做完了"\n```\n'
+  const zh = '# {{TITLE}}\n\n{{GENERIC_RULES}}{{IDENTITY}}\n\n- {{CREDENTIAL}}\n\n```bash\npython scripts/dazi.py add 张三 --role 只读   # 加人\npython scripts/dazi.py send 赵六 "日报做完了"\n```\n'
   const en = zh.replace('add 张三 --role 只读   # 加人', 'add Dana --role 只读   # add someone').replace('send 赵六 "日报做完了"', 'send Sam "The daily report is done"')
   const root = repo({ 'server/skill-assets/skill/zh-CN/project.md': zh, 'server/skill-assets/skill/en/project.md': en })
   expect(checkSkillBodies(join(root, 'server/skill-assets/skill'), root)).toEqual([])
   const changed = repo({ 'server/skill-assets/skill/zh-CN/project.md': zh, 'server/skill-assets/skill/en/project.md': en.replace('--role 只读', '--role viewer') })
-  expect(checkSkillBodies(join(changed, 'server/skill-assets/skill'), changed)).toEqual(['server/skill-assets/skill/project.md: the code blocks\' command lines differ (2 in zh-CN, 2 in en): only in zh-CN: python scripts/potluck.py add 张三 --role 只读 | only in en: python scripts/potluck.py add Dana --role viewer'])
+  expect(checkSkillBodies(join(changed, 'server/skill-assets/skill'), changed)).toEqual(['server/skill-assets/skill/project.md: the code blocks\' command lines differ (2 in zh-CN, 2 in en): only in zh-CN: python scripts/dazi.py add 张三 --role 只读 | only in en: python scripts/dazi.py add Dana --role viewer'])
 })
 
 // ---- Chinese written into the code (scripts/i18n-allowlist.json) ----
@@ -236,8 +236,8 @@ test('the repository\'s Chinese in the code is all in the dictionaries or on the
   expect(Object.keys(literals.kinds).every(kind => Object.hasOwn(ALLOWLIST_KINDS, kind))).toBe(true)
   // What is read: both pages, the management page's code without its tests, the Skill's Python beside it.
   const read = literalFiles(REPO).map(file => relative(REPO, file).replaceAll('\\', '/'))
-  expect(read).toEqual(expect.arrayContaining(['server/skill-assets/panel.html', 'server/skill-assets/home.html', 'server/skill-assets/potluck.py',
-    'server/skill-assets/potluck_hooks.py', 'src/admin/components/LanguageSwitch.vue', 'src/admin/i18n/runtime.ts']))
+  expect(read).toEqual(expect.arrayContaining(['server/skill-assets/panel.html', 'server/skill-assets/home.html', 'server/skill-assets/dazi.py',
+    'server/skill-assets/dazi_hooks.py', 'src/admin/components/LanguageSwitch.vue', 'src/admin/i18n/runtime.ts']))
   expect(read.filter(file => /\.test\.ts$|test-setup\.ts$|[\\/]locales[\\/]/.test(file))).toEqual([])
   expect(literals.files).toBe(read.length)
 })
@@ -384,19 +384,19 @@ test('a new Chinese word in a page, the management page or the Skill\'s Python f
     'src/admin/DemoPage.vue': "<template>\n<h1>{{ t('demo.title') }}</h1>\n<p>新加的一句</p>\n</template>",
     'src/admin/DemoPage.test.ts': "expect(text).toContain('测试里的中文')",
     'src/admin/test-setup.ts': "export const sample = '测试数据'",
-    'server/skill-assets/potluck.py': "print('命令行里的一句')\n",
+    'server/skill-assets/dazi.py': "print('命令行里的一句')\n",
     'server/skill-assets/tests/helper.py': "x = '下一层的不读'\n",
   }
   const { problems, literals } = runCheck(repo(files))
   expect(problems).toEqual([
-    expect.stringMatching(/^server\/skill-assets\/potluck\.py:1: Chinese in the code, "命令行里的一句"/),
+    expect.stringMatching(/^server\/skill-assets\/dazi\.py:1: Chinese in the code, "命令行里的一句"/),
     expect.stringMatching(/^src\/admin\/DemoPage\.vue:3: Chinese in the code, "新加的一句"/),
   ])
   expect(literals).toMatchObject({ literals: 2, entries: 0, kinds: {} })
   // In the dictionaries instead, it passes; listed with its reason, so does what a program reads.
   const fixed = repo({ ...files,
     'src/admin/DemoPage.vue': "<template>\n<h1>{{ t('demo.title') }}</h1>\n<p>{{ t('demo.title') }}</p>\n</template>",
-    'scripts/i18n-allowlist.json': { 'server/skill-assets/potluck.py': [{ call: 'print', kind: 'log', why: 'A line of a log.' }] },
+    'scripts/i18n-allowlist.json': { 'server/skill-assets/dazi.py': [{ call: 'print', kind: 'log', why: 'A line of a log.' }] },
   })
   expect(runCheck(fixed)).toMatchObject({ problems: [], literals: { literals: 1, entries: 1, kinds: { log: 1 } } })
 })

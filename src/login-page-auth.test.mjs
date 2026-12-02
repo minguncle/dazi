@@ -33,7 +33,7 @@ async function page({ url = LOGIN_PATH, query = '', login = null, signedIn = fal
     const short = String(path).startsWith(base) ? String(path).slice(base.length) : null
     if (short === null) throw new Error(`request outside the sign-in API: ${path}`)
     if (routes[short]) return routes[short](body, server)
-    if (short === 'session') return server.signedIn ? json({ user: USER }) : json({ error: '请先登录搭伙', code: 'SIGN_IN_NEEDED' }, 401)
+    if (short === 'session') return server.signedIn ? json({ user: USER }) : json({ error: '请先登录搭子', code: 'SIGN_IN_NEEDED' }, 401)
     if (short === 'logout') { server.signedIn = false; return json({ ok: true }) }
     if (short === 'login') {
       if (body.password !== 'right-password') return json({ error: '登录名或密码不对', code: 'LOGIN_FAILED' }, 401)
@@ -74,8 +74,8 @@ for (const [query, confirmPath] of [['?code=ABCD-EFGH', 'device/approve'], ['?in
   for (const request of p.requests) {
     expect(request.credentials).toBe('same-origin')
     // Only the type of the body and the language the page is in (the server answers in it); never a credential.
-    expect(Object.keys(request.headers)).toEqual(['Content-Type', 'X-Potluck-Lang'])
-    expect(request.headers['X-Potluck-Lang']).toBe('zh-CN')
+    expect(Object.keys(request.headers)).toEqual(['Content-Type', 'X-Dazi-Lang'])
+    expect(request.headers['X-Dazi-Lang']).toBe('zh-CN')
   }
   expect(JSON.stringify(p.requests)).not.toMatch(/Authorization/i)
 })
@@ -99,7 +99,7 @@ test('the invitation card names the project and role; closing it leaves the plai
   expect(p.window.location.search).toBe('')
 })
 
-const intent = what => window => window.sessionStorage.setItem('potluck-login-intent', JSON.stringify({ what, at: Date.now() }))
+const intent = what => window => window.sessionStorage.setItem('dazi-login-intent', JSON.stringify({ what, at: Date.now() }))
 
 test('点过「加入」去单点登录、整页回来的（地址带 oidc=1）：接着加入，不用再点一次', async t => {
   const accepted = () => json({ projectName: 'fixture-project', role: 'member' })
@@ -108,7 +108,7 @@ test('点过「加入」去单点登录、整页回来的（地址带 oidc=1）�
   await flush()
   expect(p.paths().filter(path => path === 'invites/accept')).toHaveLength(1)
   expect(p.$('sheetCard').textContent).toContain('已加入「fixture-project」')
-  expect(p.window.sessionStorage.getItem('potluck-login-intent')).toBeNull()
+  expect(p.window.sessionStorage.getItem('dazi-login-intent')).toBeNull()
   // 没点过加入（只是带着标记回来），或点的是别的邀请：等人自己点，不替刚登录的人加入
   for (const prepare of [undefined, intent('invite:another-invite')]) {
     const other = await page({ query: '?invite=fixture-invite&oidc=1', signedIn: true, prepare, routes: { 'invites/accept': accepted } }); t.onTestFinished(other.close)
@@ -148,7 +148,7 @@ for (const [query, confirmPath, confirmBody] of [
 })
 
 test('opened for the panel and signed in, the page goes straight to the panel at its own address', async t => {
-  for (const [url, panel] of [['https://potluck.example/', '/app'], [LOGIN_PATH, '/api/ov-platform/kb-projects/panel/skill-api/app']]) {
+  for (const [url, panel] of [['https://dazi.example/', '/app'], [LOGIN_PATH, '/api/ov-platform/kb-projects/panel/skill-api/app']]) {
     const p = await page({ url, query: '?panel=1', signedIn: true }); t.onTestFinished(p.close)
     expect(p.paths()).toEqual(['session'])
     expect(p.navigations).toHaveLength(1)
@@ -159,7 +159,7 @@ test('opened for the panel and signed in, the page goes straight to the panel at
 
 test('opened for the panel and not signed in, the page asks for the login name and password; a wrong one says so and lets the person try again', async t => {
   const p = await page({ query: '?panel=1' }); t.onTestFinished(p.close)
-  expect(p.$('sheetCard').querySelector('h2').textContent).toBe('登录搭伙')
+  expect(p.$('sheetCard').querySelector('h2').textContent).toBe('登录搭子')
   expect(p.$('loginName').getAttribute('autocomplete')).toBe('username')
   expect(p.$('loginPassword').getAttribute('type')).toBe('password')
   expect(p.$('loginPassword').getAttribute('autocomplete')).toBe('current-password')
@@ -181,12 +181,12 @@ test('opened for the panel and not signed in, the page asks for the login name a
 })
 
 test('首页右上「登录」在本页盖一层登录卡，登录后直接进面板', async t => {
-  const p = await page({ url: 'https://potluck.example/' }); t.onTestFinished(p.close)
+  const p = await page({ url: 'https://dazi.example/' }); t.onTestFinished(p.close)
   expect(p.$('sheet').hidden).toBe(true)
   expect(p.requests).toEqual([])
   p.$('topLogin').click(); await flush()
   expect(p.$('sheet').hidden).toBe(false)
-  expect(p.$('sheetCard').querySelector('h2').textContent).toBe('登录搭伙')
+  expect(p.$('sheetCard').querySelector('h2').textContent).toBe('登录搭子')
   await p.signInWith('fixture', 'right-password')
   expect(p.$('sheetCard').querySelector('h2').textContent).toBe('已登录，正在进面板…')
   expect(p.navigations).toHaveLength(1)
@@ -209,7 +209,7 @@ test('with an OIDC provider the card has its button; it remembers what it was fo
   p.$('go').click(); await flush()
   expect(p.$('oidcGo').textContent).toBe('用公司账号登录')
   p.$('oidcGo').click(); await flush()
-  expect(JSON.parse(p.window.sessionStorage.getItem('potluck-login-intent'))).toMatchObject({ what: 'confirm:ABCD-EFGH' })
+  expect(JSON.parse(p.window.sessionStorage.getItem('dazi-login-intent'))).toMatchObject({ what: 'confirm:ABCD-EFGH' })
   expect(p.navigations).toHaveLength(1)
   // The provider's round trip comes back to this very card, marked as such.
   expect(p.script).toContain("location.assign(authBase + 'oidc/start?next=' + encodeURIComponent(backHere()))")
@@ -219,7 +219,7 @@ test('with an OIDC provider the card has its button; it remembers what it was fo
 })
 
 test('back from the provider with an error, the sign-in card says what went wrong in words', async t => {
-  for (const [code, words] of [['oidc_not_linked', '这个外部账号还没有开通搭伙，请联系管理员'], ['account_disabled', '你的搭伙账号已停用，请联系管理员'], ['oidc_state', '这次登录没接上，再登录一次就好'], ['whatever', '登录没有成功，请再试一次']]) {
+  for (const [code, words] of [['oidc_not_linked', '这个外部账号还没有开通搭子，请联系管理员'], ['account_disabled', '你的搭子账号已停用，请联系管理员'], ['oidc_state', '这次登录没接上，再登录一次就好'], ['whatever', '登录没有成功，请再试一次']]) {
     const p = await page({ query: `?login_error=${code}`, login: { oidc: { label: '用公司账号登录' } } }); t.onTestFinished(p.close)
     expect(p.$('loginForm')).not.toBeNull()
     expect(p.$('msg').textContent).toBe(words)
@@ -253,7 +253,7 @@ test('a one-time set-password link: the card names the login, sets the password 
 })
 
 test('changing one\'s own password asks for the current one, after signing in', async t => {
-  const p = await page({ url: 'https://potluck.example/', query: '?password=1', routes: { password: body => body.currentPassword === 'right-password' ? json({ changed: true }) : json({ error: '现在的密码不对', code: 'WRONG_PASSWORD' }, 403) } }); t.onTestFinished(p.close)
+  const p = await page({ url: 'https://dazi.example/', query: '?password=1', routes: { password: body => body.currentPassword === 'right-password' ? json({ changed: true }) : json({ error: '现在的密码不对', code: 'WRONG_PASSWORD' }, 403) } }); t.onTestFinished(p.close)
   expect(p.$('sheetCard').querySelector('h2').textContent).toBe('先登录，再改密码')
   await p.signInWith('fixture', 'right-password')
   expect(p.$('sheetCard').querySelector('h2').textContent).toBe('修改密码')
@@ -296,7 +296,7 @@ function handClock(window, { reducedMotion = false } = {}) {
 // Installing has one way: words to paste to one's own AI assistant. They carry the download address (no credential),
 // the page's own address and the Skill's first-run check. Nothing about a zip to unpack by hand, an internal tool or tokens.
 for (const [where, url, download, home] of [
-  ['own domain', 'https://potluck.example/', 'https://potluck.example/api/auth/skill?lang=zh-CN', 'https://potluck.example/'],
+  ['own domain', 'https://dazi.example/', 'https://dazi.example/api/auth/skill?lang=zh-CN', 'https://dazi.example/'],
   ['long address', LOGIN_PATH, 'https://workspace.test/api/ov-platform/auth/skill?lang=zh-CN', LOGIN_PATH],
 ]) test(`安装只有一条路：复制给 AI 助手的那段话带下载地址、首页地址和自检（${where}）`, async t => {
   const p = await page({ url }); t.onTestFinished(p.close)
@@ -315,33 +315,33 @@ for (const [where, url, download, home] of [
   expect(lines[1]).toContain('python.org')
   expect(lines[2]).toMatch(/^2\. /)
   expect(lines[2].endsWith(`：${download}`)).toBe(true)
-  expect(lines[2]).toContain('连不上搭伙')
-  expect(lines[3]).toMatch(/^3\. .*skills 目录.*potluck 目录/)
+  expect(lines[2]).toContain('连不上搭子')
+  expect(lines[3]).toMatch(/^3\. .*skills 目录.*dazi 目录/)
   // The check is the Skill's own first-run command, the one SKILL.md names; no other command is made up here.
-  expect(lines[4]).toMatch(/^4\. 运行 python scripts\/potluck\.py start。这是搭伙的首次自检/)
+  expect(lines[4]).toMatch(/^4\. 运行 python scripts\/dazi\.py start。这是搭子的首次自检/)
   expect(lines[4]).toContain('不要向我要密码')
   // The end is every check passing, automatic memory included, not just a report of what failed.
   expect(lines[5]).toMatch(/^5\. 跑完后逐项确认都通过：登录.*项目.*试查.*自动记忆/)
-  expect(lines[5]).toContain('python scripts/potluck.py hooks status')
+  expect(lines[5]).toContain('python scripts/dazi.py hooks status')
   // Not on yet (the check stopped early, say for someone with no project): `hooks ensure` turns it on for the
   // assistants on this machine only, leaves alone one the person turned off, and says "blocked" instead of failing
   // when the assistant may not write its settings. Only then does the person run an install, for this assistant alone.
-  expect(lines[5]).toContain('不是就运行 python scripts/potluck.py hooks ensure 再看一次')
+  expect(lines[5]).toContain('不是就运行 python scripts/dazi.py hooks ensure 再看一次')
   // Off because the person turned it off: asked first, left off on a no. Either way it is turned on by the person,
   // in their own terminal, for this assistant alone, and looked at again afterwards.
   expect(lines[5]).toContain('哪项没过，照它给的处理办法自己修，修完再核对，最多三轮')
   expect(lines[5]).toMatch(/回 off 是我以前自己关的，回 blocked 是写配置被拦了：这两种都只问我一句「要不要打开自动记忆」，我说否就算了，我说是你就运行/)
-  expect(lines[5]).toContain('python scripts/potluck.py hooks install --client claude')
+  expect(lines[5]).toContain('python scripts/dazi.py hooks install --client claude')
   expect(lines[5]).toContain('弹出授权时提醒我点允许，然后再看一次')
   // What is left unfixed is said in plain words, never as a pasted error.
   expect(lines[5]).toContain('只说哪一项没开、不影响什么，不要贴报错')
   expect(lines[5]).not.toMatch(/hooks install(?! --client)/)
-  expect(lines[6]).toBe(`搭伙首页：${home}`)
+  expect(lines[6]).toBe(`搭子首页：${home}`)
   // Only commands the Skill really has: start, and hooks with its status, ensure and install actions and the clients named.
-  expect([...prompt.matchAll(/python[^\s，。]* scripts\/potluck\.py (\w[\w-]*)( \w+)?/g)].map(m => m[1] + (m[2] || ''))).toEqual(['start', 'hooks status', 'hooks ensure', 'hooks install'])
+  expect([...prompt.matchAll(/python[^\s，。]* scripts\/dazi\.py (\w[\w-]*)( \w+)?/g)].map(m => m[1] + (m[2] || ''))).toEqual(['start', 'hooks status', 'hooks ensure', 'hooks install'])
   const skill = name => readFile(new URL(`../server/skill-assets/${name}`, import.meta.url), 'utf8')
-  expect(await skill('potluck.py')).toContain("sub.add_parser('start'")
-  const hooks = await skill('potluck_hooks.py')
+  expect(await skill('dazi.py')).toContain("sub.add_parser('start'")
+  const hooks = await skill('dazi_hooks.py')
   for (const action of ['status', 'ensure', 'install']) expect(hooks).toMatch(new RegExp(`hooks\\.add_argument\\('action', choices=\\[[^\\]]*'${action}'`))
   for (const client of ['claude', 'codex', 'antigravity']) expect(hooks).toMatch(new RegExp(`hooks\\.add_argument\\('--client', choices=\\[[^\\]]*'${client}'`))
   const copied = []
@@ -362,7 +362,7 @@ for (const [where, url, download, home] of [
 
 test('复制成功：按钮、那段话的边框和底下那行一起变，过一会儿按钮还原', async t => {
   let clock
-  const p = await page({ url: 'https://potluck.example/', prepare: window => { clock = handClock(window) } }); t.onTestFinished(p.close)
+  const p = await page({ url: 'https://dazi.example/', prepare: window => { clock = handClock(window) } }); t.onTestFinished(p.close)
   const button = p.$('copyPrompt'), label = p.$('copyPromptLabel'), card = p.$('installPrompt'), bar = p.$('nextStepBar')
   expect(label.textContent).toBe('复制安装指令')
   expect(bar.textContent).toContain('装好后点开助手发给你的链接')
@@ -389,7 +389,7 @@ test('复制成功：按钮、那段话的边框和底下那行一起变，过�
 
 test('减少动效时复制成功只换样式，不闪、不引人注意地动', async t => {
   let clock
-  const p = await page({ url: 'https://potluck.example/', prepare: window => { clock = handClock(window, { reducedMotion: true }) } }); t.onTestFinished(p.close)
+  const p = await page({ url: 'https://dazi.example/', prepare: window => { clock = handClock(window, { reducedMotion: true }) } }); t.onTestFinished(p.close)
   expect(p.document.documentElement.classList.contains('rm')).toBe(true)
   clock.advance(2000)
   expect(p.$('copyPrompt').classList.contains('is-hint')).toBe(false)
@@ -408,7 +408,7 @@ for (const [mode, options, query] of [
   ['地址强制减少动效', {}, '?motion=off'],
 ]) test(`四个功能点标签切换、没人碰时自己轮着换（${mode}）`, async t => {
   let clock
-  const p = await page({ url: 'https://potluck.example/', query, prepare: window => { clock = handClock(window, options) } }); t.onTestFinished(p.close)
+  const p = await page({ url: 'https://dazi.example/', query, prepare: window => { clock = handClock(window, options) } }); t.onTestFinished(p.close)
   const tabs = [0, 1, 2, 3].map(i => p.$('ftTab' + i)), panels = [...p.document.querySelectorAll('.ft-item')]
   const shown = () => panels.map(panel => panel.classList.contains('is-active'))
   expect(p.html.indexOf('id="install"')).toBeLessThan(p.html.indexOf('id="features"')) // installing comes first
@@ -469,7 +469,7 @@ for (const [mode, options, query] of [
 })
 
 test('原型里的演示条和假登录不在真页面上；定格入口没有可见的地方', async t => {
-  const p = await page({ url: 'https://potluck.example/' }); t.onTestFinished(p.close)
+  const p = await page({ url: 'https://dazi.example/' }); t.onTestFinished(p.close)
   expect(p.document.querySelector('.demo, #demoDock, #simPopup, .sim-popup')).toBeNull()
   expect(shown(p.document)).not.toMatch(/演示|模拟/)
   expect(p.html).not.toMatch(/nodemo|FOLLOW_SYSTEM_MOTION|data-st=/)
@@ -478,7 +478,7 @@ test('原型里的演示条和假登录不在真页面上；定格入口没有�
 })
 
 test('页面脚本里没有同名的函数顶在一起', async t => {
-  const p = await page({ url: 'https://potluck.example/' }); t.onTestFinished(p.close)
+  const p = await page({ url: 'https://dazi.example/' }); t.onTestFinished(p.close)
   const names = [...p.script.matchAll(/^  function (\w+)\(/gm)].map(m => m[1])
   expect(names.length).toBeGreaterThan(10)
   expect(names.filter((name, i) => names.indexOf(name) !== i)).toEqual([])
@@ -487,7 +487,7 @@ test('页面脚本里没有同名的函数顶在一起', async t => {
 
 // The words are for the assistant, so the card shows their opening lines only until asked; what is copied is always all of them.
 test('安装指令默认只露开头，点「展开全文」才全显示；复制出去的始终是全文', async t => {
-  const p = await page({ url: 'https://potluck.example/' }); t.onTestFinished(p.close)
+  const p = await page({ url: 'https://dazi.example/' }); t.onTestFinished(p.close)
   const fold = p.$('promptFold'), button = p.$('promptFoldBtn')
   expect(fold.classList.contains('is-folded')).toBe(true)
   expect(button.getAttribute('aria-expanded')).toBe('false')
@@ -507,7 +507,7 @@ test('安装指令默认只露开头，点「展开全文」才全显示；复�
 
 // The desktop client opens /client: the same page and the same sign-in, shown as one card with one button.
 test('客户端入口 /client 只有一张欢迎卡：一个按钮走同一套登录，首页其余部分不出现', async t => {
-  const p = await page({ url: 'https://potluck.example/client', client: true, signedIn: true }); t.onTestFinished(p.close)
+  const p = await page({ url: 'https://dazi.example/client', client: true, signedIn: true }); t.onTestFinished(p.close)
   expect(p.document.documentElement.getAttribute('data-client')).toBe('1')
   const gate = p.$('clientGate')
   expect(gate.hidden).toBe(false)
@@ -543,7 +543,7 @@ test('客户端入口 /client 只有一张欢迎卡：一个按钮走同一套�
 })
 
 test('平时的首页不带客户端入口：那张卡在页面里但不显示', async t => {
-  const p = await page({ url: 'https://potluck.example/' }); t.onTestFinished(p.close)
+  const p = await page({ url: 'https://dazi.example/' }); t.onTestFinished(p.close)
   expect(p.document.documentElement.hasAttribute('data-client')).toBe(false)
   expect(p.$('clientGate').hidden).toBe(true)
 })

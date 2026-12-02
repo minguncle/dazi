@@ -113,7 +113,7 @@ async function admin(t, c, extra = {}) {
   t.onTestFinished(() => listener.close())
   // The management page in Chinese, unless a test sends another language.
   const call = async (method, path, body, headers = {}) => {
-    const r = await fetch(`http://127.0.0.1:${listener.address().port}/api${path}`, { method, headers: { 'Content-Type': 'application/json', 'X-Potluck-Lang': 'zh-CN', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+    const r = await fetch(`http://127.0.0.1:${listener.address().port}/api${path}`, { method, headers: { 'Content-Type': 'application/json', 'X-Dazi-Lang': 'zh-CN', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     return { status: r.status, data: await r.json() }
   }
   return { call, createProject, attachDepartment, as }
@@ -198,7 +198,7 @@ test('only the person edits or forgets their own rules from the admin page; an a
     const published = await call('POST', path('m3'), body, as('zhao'))
     expect(published.status).toBe(409); expect(published.data.error).toContain('请在 Agent 里改或忘记')
   }
-  expect((await call('POST', path('m3'), { action: 'forget' }, { ...as('zhao'), 'X-Potluck-Lang': 'en' })).data).toEqual({ error: words('en', 'admin.error.ADMIN_MEMORY_PUBLISHED'), code: 'ADMIN_MEMORY_PUBLISHED' })
+  expect((await call('POST', path('m3'), { action: 'forget' }, { ...as('zhao'), 'X-Dazi-Lang': 'en' })).data).toEqual({ error: words('en', 'admin.error.ADMIN_MEMORY_PUBLISHED'), code: 'ADMIN_MEMORY_PUBLISHED' })
   expect((await call('POST', path('m4'), { action: 'forget' }, as('zhao'))).data).toEqual({ error: '这条已经忘记，不能再改', code: 'ADMIN_MEMORY_FORGOTTEN' })
   expect((await call('POST', path('m4'), { action: 'update', title: 'x', body: 'y' }, as('zhao'))).status).toBe(409)
   expect((await call('POST', path('m2'), { action: 'forget' }, as('zhao'))).status).toBe(409)
@@ -242,7 +242,7 @@ test('the admin pages: departments, members, spaces, grants and each person\'s e
   expect((await call('POST', '/identity/grants', { subjectType: 'department', subjectId: c.ai.id, resourceType: 'client', resourceId: '没有的客户', role: 'viewer' })).status).toBe(404)
   expect((await call('POST', '/identity/grants', { subjectType: 'group', subjectId: 'x', resourceType: 'project', resourceId: 'p1', role: 'viewer' })).status).toBe(400)
   // In English, with codes.
-  const english = { 'X-Potluck-Lang': 'en' }
+  const english = { 'X-Dazi-Lang': 'en' }
   expect((await call('POST', '/identity/grants', { subjectType: 'group', subjectId: 'x', resourceType: 'project', resourceId: 'p1', role: 'viewer' }, english)).data).toEqual({ error: 'A grant goes to a user or a department.', code: 'GRANT_SUBJECT_INVALID' })
   expect((await call('POST', '/identity/grants', { subjectType: 'department', subjectId: c.ai.id, resourceType: 'client', resourceId: '没有的客户', role: 'viewer' }, english)).data).toEqual({ error: "There's no project for this client.", code: 'GRANT_CLIENT_NOT_FOUND' })
   expect((await call('GET', '/identity/grants', undefined, english)).data.code).toBe('GRANT_QUERY_INVALID')

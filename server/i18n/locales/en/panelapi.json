@@ -1,7 +1,7 @@
 {
   "panelapi.error.PANEL_PROJECT_NOT_FOUND": "There's no such project, or you're not in it.",
-  "panelapi.error.PANEL_NO_ASSISTANT": "You haven't installed an AI assistant yet. To hand this to your own Agent, install Potluck first (Settings → Help → How to install Potluck), or hand it to a colleague.",
-  "panelapi.error.PANEL_NO_SPACE": "You don't have a space you can use yet. Run potluck.py start first.",
+  "panelapi.error.PANEL_NO_ASSISTANT": "You haven't installed an AI assistant yet. To hand this to your own Agent, install Dazi first (Settings → Help → How to install Dazi), or hand it to a colleague.",
+  "panelapi.error.PANEL_NO_SPACE": "You don't have a space you can use yet. Run dazi.py start first.",
   "panelapi.error.PANEL_ATTACHMENT_OUT_OF_REACH": "What you attached isn't in a project you can open.",
   "panelapi.error.PANEL_ATTACHMENT_NOT_FOUND": "This message has no such attachment.",
   "panelapi.readOnly.modify": "You're a read-only member of this project and can't make changes.",

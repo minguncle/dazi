@@ -1,8 +1,8 @@
 {
-  "shell.checking": "Checking your Potluck admin access…",
+  "shell.checking": "Checking your Dazi admin access…",
   "shell.signOut": "Sign out",
-  "shell.forbidden": "Only Potluck admins can use the admin page.",
-  "shell.unavailable": "Potluck isn't available right now. Please try again later.",
+  "shell.forbidden": "Only Dazi admins can use the admin page.",
+  "shell.unavailable": "Dazi isn't available right now. Please try again later.",
   "shell.switchAccount": "Sign in with another account",
   "shell.nav.workspace": "Workspace",
   "shell.nav.organization": "People and access",
@@ -15,6 +15,6 @@
   "shell.page.contexts": "Context cache",
   "shell.page.chat": "Test chat",
   "shell.page.settings": "Settings",
-  "shell.connection": "Potluck server",
+  "shell.connection": "Dazi server",
   "shell.refreshSettings": "Reload settings"
 }

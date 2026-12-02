@@ -12,8 +12,8 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const has = (value, key) => Object.hasOwn(value, key)
 const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string')
 const pluginIdPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
-/** The Potluck project's own fields a manifest may use as {{potluck.*}}. */
-const POTLUCK_FIELDS = ['projectId', 'projectName', 'client']
+/** The Dazi project's own fields a manifest may use as {{dazi.*}}. */
+const DAZI_FIELDS = ['projectId', 'projectName', 'client']
 const inputObject = (properties, required = []) => ({ type: 'object', additionalProperties: false, properties, required })
 const RESERVED_INPUTS = ['scope', 'fields'], FIELDS_MAX = 50
 /** Built-in adapters: `http` calls a JSON API; `ics` reads an iCalendar feed (server/plugin-ics.mjs). */
@@ -128,14 +128,14 @@ function validateManifest(manifest) {
     // A parameter a project may leave unset (e.g. an optional access token). One with a default is never unset.
     if (schema.optional !== undefined && (schema.optional !== true || has(schema, 'default'))) throw new Error(`无效的 optional：${key}`)
   }
-  // Project parameters and the Potluck project's own fields may reach request headers (e.g. a per-project key); nothing else.
+  // Project parameters and the Dazi project's own fields may reach request headers (e.g. a per-project key); nothing else.
   for (const value of Object.values(manifest.adapter.headers || {})) for (const [, kind, key] of String(value).matchAll(/\{\{(\w+)\.(\w+)\}\}/g))
-    if (!(kind === 'project' && has(manifest.projectParams, key)) && kind !== 'potluck') throw new Error('请求头只能引用项目参数或搭伙项目字段')
-  // {{potluck.*}} is filled from the Potluck project itself, so an upstream that knows the project needs no binding parameters.
-  for (const [, key] of JSON.stringify(manifest).matchAll(/\{\{potluck\.(\w+)\}\}/g)) if (!POTLUCK_FIELDS.includes(key)) throw new Error(`无效的搭伙项目字段 ${key}`)
+    if (!(kind === 'project' && has(manifest.projectParams, key)) && kind !== 'dazi') throw new Error('请求头只能引用项目参数或搭子项目字段')
+  // {{dazi.*}} is filled from the Dazi project itself, so an upstream that knows the project needs no binding parameters.
+  for (const [, key] of JSON.stringify(manifest).matchAll(/\{\{dazi\.(\w+)\}\}/g)) if (!DAZI_FIELDS.includes(key)) throw new Error(`无效的搭子项目字段 ${key}`)
   // On for every project without anyone binding it: only when no project needs values of its own.
   if (manifest.autoEnable !== undefined && (manifest.autoEnable !== true || Object.values(manifest.projectParams).some(schema => !has(schema, 'default') && schema.optional !== true))) throw new Error('无效的 autoEnable：只有项目参数全部有默认值的插件能自动启用')
-  // The parameter naming the upstream's own project (e.g. a spaceId): systems find the Potluck project by it.
+  // The parameter naming the upstream's own project (e.g. a spaceId): systems find the Dazi project by it.
   if (manifest.projectKey !== undefined && (typeof manifest.projectKey !== 'string' || !has(manifest.projectParams, manifest.projectKey)
     || manifest.projectParams[manifest.projectKey].secret || manifest.projectParams[manifest.projectKey].optional || !['string', 'integer'].includes(manifest.projectParams[manifest.projectKey].type))) throw new Error('无效的 projectKey')
   if (!Array.isArray(manifest.tools) || !manifest.tools.length) throw new Error('缺少 tools')
@@ -145,7 +145,7 @@ function validateManifest(manifest) {
     names.add(tool.name)
     if (!wordsOk(tool.description) || !object(tool.request) || tool.input?.type !== 'object') throw new Error('缺少工具 description/request/input')
     validateSchema(tool.input)
-    // On every call these two are Potluck's own: which bound scope to ask, and which fields of the answer to keep.
+    // On every call these two are Dazi's own: which bound scope to ask, and which fields of the answer to keep.
     if (RESERVED_INPUTS.some(key => has(tool.input.properties || {}, key))) throw new Error(`工具参数不能叫 ${RESERVED_INPUTS.join(' 或 ')}`)
     if (!object(tool.output) || typeof tool.output.rows !== 'string' || !strings(tool.output.fields)) throw new Error('无效的 output')
     if (tool.output.metadata !== undefined && (!strings(tool.output.metadata) || tool.output.metadata.some(key => !['page', 'size', 'total', 'hasMore', 'complete', 'sourceFetchedAt', 'sourceUpdatedAt'].includes(key)))) throw new Error('无效的 output.metadata')
@@ -358,25 +358,25 @@ function resolveEnv(value, env, missing) {
   return value
 }
 
-/** {{potluck.*}}: the Potluck project's own id, name and client; an empty one (a department space has no client) counts as missing. */
-const potluckFields = project => ({ projectId: project?.id || undefined, projectName: project?.name || undefined, client: project?.client || undefined })
+/** {{dazi.*}}: the Dazi project's own id, name and client; an empty one (a department space has no client) counts as missing. */
+const daziFields = project => ({ projectId: project?.id || undefined, projectName: project?.name || undefined, client: project?.client || undefined })
 /** What a project is told when it has no such field of its own, one sentence per field. */
-const POTLUCK_MISSING = { projectId: 'plugins.project.noId', projectName: 'plugins.project.noName', client: 'plugins.project.noClient' }
+const DAZI_MISSING = { projectId: 'plugins.project.noId', projectName: 'plugins.project.noName', client: 'plugins.project.noClient' }
 
-function template(value, project, input, encode = false, potluck = {}) {
+function template(value, project, input, encode = false, dazi = {}) {
   if (typeof value === 'string') {
-    const exact = value.match(/^\{\{(project|input|potluck)\.([\w]+)\}\}$/)
-    const source = kind => kind === 'project' ? project : kind === 'input' ? input : potluck
+    const exact = value.match(/^\{\{(project|input|dazi)\.([\w]+)\}\}$/)
+    const source = kind => kind === 'project' ? project : kind === 'input' ? input : dazi
     const lookup = (kind, key) => has(source(kind), key) ? source(kind)[key] : undefined
-    if (exact && !encode && exact[1] !== 'potluck') return lookup(exact[1], exact[2])
-    return value.replace(/\{\{(project|input|potluck)\.([\w]+)\}\}/g, (_match, kind, key) => {
+    if (exact && !encode && exact[1] !== 'dazi') return lookup(exact[1], exact[2])
+    return value.replace(/\{\{(project|input|dazi)\.([\w]+)\}\}/g, (_match, kind, key) => {
       const result = lookup(kind, key)
-      if (result === undefined) throw kind === 'potluck' ? appError('PLUGIN_PROJECT_FIELD_MISSING', 400, { field: key }, POTLUCK_MISSING[key] ? { key: POTLUCK_MISSING[key] } : undefined) : appError('PLUGIN_VALUE_MISSING', 400, { name: `${kind}.${key}` })
+      if (result === undefined) throw kind === 'dazi' ? appError('PLUGIN_PROJECT_FIELD_MISSING', 400, { field: key }, DAZI_MISSING[key] ? { key: DAZI_MISSING[key] } : undefined) : appError('PLUGIN_VALUE_MISSING', 400, { name: `${kind}.${key}` })
       return encode ? encodeURIComponent(String(result)) : String(result)
     })
   }
-  if (Array.isArray(value)) return value.map(item => template(item, project, input, false, potluck))
-  if (object(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, template(item, project, input, false, potluck)]))
+  if (Array.isArray(value)) return value.map(item => template(item, project, input, false, dazi))
+  if (object(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, template(item, project, input, false, dazi)]))
   return value
 }
 
@@ -384,29 +384,29 @@ function template(value, project, input, encode = false, potluck = {}) {
  * The manifest's request headers, filled from the binding. A header that names an optional parameter the project left
  * unset is not sent at all (no "Authorization: Bearer " with nothing after it).
  */
-function requestHeaders(manifest, project, potluck) {
+function requestHeaders(manifest, project, dazi) {
   const unset = value => [...String(value).matchAll(/\{\{project\.(\w+)\}\}/g)]
     .some(([, key]) => manifest.projectParams[key]?.optional === true && (project[key] === undefined || project[key] === ''))
   return Object.fromEntries(Object.entries(manifest.adapter.headers || {}).filter(([, value]) => !unset(value))
-    .map(([name, value]) => [name, String(template(value, project, {}, false, potluck))]))
+    .map(([name, value]) => [name, String(template(value, project, {}, false, dazi))]))
 }
 
 /** Reads the project's calendar feed and answers one `list_events` call (see server/plugin-ics.mjs). */
-async function icsAdapter({ manifest, tool, project, input, signal, potluck, env }) {
-  const address = template(manifest.adapter.url, project, {}, false, potluck)
-  const request = template(tool.request, project, input, false, potluck), window = calendarWindow(request)
-  const text = await fetchCalendar(address, { headers: requestHeaders(manifest, project, potluck), signal, env, maxBytes: manifest.adapter.maxBytes })
+async function icsAdapter({ manifest, tool, project, input, signal, dazi, env }) {
+  const address = template(manifest.adapter.url, project, {}, false, dazi)
+  const request = template(tool.request, project, input, false, dazi), window = calendarWindow(request)
+  const text = await fetchCalendar(address, { headers: requestHeaders(manifest, project, dazi), signal, env, maxBytes: manifest.adapter.maxBytes })
   return queryCalendar(text, request, window)
 }
 
-async function httpAdapter({ manifest, tool, project, input, signal, potluck }) {
+async function httpAdapter({ manifest, tool, project, input, signal, dazi }) {
   const base = new URL(manifest.adapter.baseUrl)
-  const path = template(tool.request.path, project, input, true, potluck)
+  const path = template(tool.request.path, project, input, true, dazi)
   const url = new URL(base.toString().replace(/\/$/, '') + path)
   if (url.origin !== base.origin || !['http:', 'https:'].includes(url.protocol)) throw new Error('无效的上游地址')
-  for (const [key, value] of Object.entries(template(tool.request.query || {}, project, input, false, potluck))) if (value !== undefined) url.searchParams.set(key, typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value))
-  const body = template(tool.request.body, project, input, false, potluck)
-  const response = await fetch(url, { method: tool.request.method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...requestHeaders(manifest, project, potluck) },
+  for (const [key, value] of Object.entries(template(tool.request.query || {}, project, input, false, dazi))) if (value !== undefined) url.searchParams.set(key, typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value))
+  const body = template(tool.request.body, project, input, false, dazi)
+  const response = await fetch(url, { method: tool.request.method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...requestHeaders(manifest, project, dazi) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal, redirect: 'error' })
   if (!response.ok) {
     // Keep the upstream's short reason (e.g. "content changed, reread") so the agent can react; never the raw body.
@@ -619,12 +619,12 @@ export function createVaultPluginRegistry({ manifestsDir = defaultDir, bindings 
         try {
           const adapter = adapters[manifest.adapter.kind] || builtinAdapters[manifest.adapter.kind]
           payload = await Promise.race([
-            Promise.resolve().then(() => adapter({ manifest, tool, input, project, scope, signal: controller.signal, potluck: potluckFields(scope.project), env })),
+            Promise.resolve().then(() => adapter({ manifest, tool, input, project, scope, signal: controller.signal, dazi: daziFields(scope.project), env })),
             new Promise((_resolve, reject) => { timer = setTimeout(() => { reject(appError('PLUGIN_TIMEOUT', 504)); controller.abort() }, manifest.limits.timeoutMs) }),
           ])
         } catch (error) {
           if (controller.signal.aborted) throw appError('PLUGIN_TIMEOUT', 504)
-          // Our own refusal before anything was sent (e.g. a department space has no client for {{potluck.client}}).
+          // Our own refusal before anything was sent (e.g. a department space has no client for {{dazi.client}}).
           if (error?.statusCode && error.upstreamStatus === undefined) throw error
           // The upstream's own short reason goes along as it said it, in whatever language it speaks.
           const status = error?.upstreamStatus, reason = error?.upstreamReason || ''

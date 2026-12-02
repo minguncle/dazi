@@ -101,7 +101,7 @@ async function setup(t, options = {}) {
     },
     createInvite: async (user, req, id, body) => {
       if (user.id !== 'zhao' || id !== 'p1') throw Object.assign(new Error('只有项目负责人能管理成员'), { statusCode: 403 })
-      return { id: 'invite-1', projectName: '北山酒店', role: body.role, token: 'zyi_once', url: 'https://potluck.example/auth/login?invite=zyi_once' }
+      return { id: 'invite-1', projectName: '北山酒店', role: body.role, token: 'zyi_once', url: 'https://dazi.example/auth/login?invite=zyi_once' }
     },
     revokeInvite: async (user, id, inviteId) => {
       if (user.id !== 'zhao' || id !== 'p1') throw Object.assign(new Error('只有项目负责人能管理成员'), { statusCode: 403 })
@@ -115,7 +115,7 @@ async function setup(t, options = {}) {
       return { id, revoked: true }
     },
   }
-  const panel = registerPanelRoutes(app, { agents, store, identity, identityRoutes, policy, context, messages, diagnostics, events, publicBase: () => 'https://potluck.example/api/ov-platform', scopeFor: async (project, principal) => ({ project, principal, config: {} }),
+  const panel = registerPanelRoutes(app, { agents, store, identity, identityRoutes, policy, context, messages, diagnostics, events, publicBase: () => 'https://dazi.example/api/ov-platform', scopeFor: async (project, principal) => ({ project, principal, config: {} }),
     locate: async uri => Object.values(projects).find(p => uri.startsWith(`viking://${p.id}/`)) ?? null, uploadDir: join(tmpdir(), `panel-test-${process.pid}`), log: () => {}, changesWaitMs: 800, changesStepMs: 40, ...options })
   const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve))
   t.onTestFinished(() => server.close())
@@ -167,12 +167,12 @@ async function setupRealIdentity(t) {
   await identity.setMember('personal-only-space', 'personal-only', 'owner', 'test')
   const policy = createAccessPolicy({ identity, org, projects: async () => projects })
   const identityRoutes = registerIdentityRoutes(app, {
-    store: identity, org, policy, projects: async () => projects, publicBase: () => 'https://potluck.example/api/ov-platform',
+    store: identity, org, policy, projects: async () => projects, publicBase: () => 'https://dazi.example/api/ov-platform',
   })
   const panel = registerPanelRoutes(app, {
     store: createMemoryPanelStore(), identity, identityRoutes, policy, context: {}, messages: {}, groups: null, goals: null,
     agents: createAgentProfiles({ store: createMemoryAgentProfileStore(), identity, org }),
-    publicBase: () => 'https://potluck.example/api/ov-platform', scopeFor: async (project, principal) => ({ project, principal }), log: () => {},
+    publicBase: () => 'https://dazi.example/api/ov-platform', scopeFor: async (project, principal) => ({ project, principal }), log: () => {},
   })
   const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve)); t.onTestFinished(() => server.close())
   const base = `http://127.0.0.1:${server.address().port}`
@@ -341,7 +341,7 @@ test('a personal token buys a link that works once, for two minutes, and opens a
   expect(issued.expiresIn).toBe(TICKET_TTL_MS / 1000)
   // The ticket rides in the fragment, which browsers never send to a server or write to its logs.
   // It lives in the Skill namespace, which the gateway passes through without a rule of its own.
-  expect(issued.url).toMatch(/^https:\/\/potluck\.example\/api\/ov-platform\/kb-projects\/panel\/skill-api\/app#t=[\w-]{40,}$/)
+  expect(issued.url).toMatch(/^https:\/\/dazi\.example\/api\/ov-platform\/kb-projects\/panel\/skill-api\/app#t=[\w-]{40,}$/)
   const ticket = issued.url.split('#t=')[1]
   const session = await call('POST', '/session', { body: { ticket } })
   expect(SESSION_TTL_MS).toBe(30 * 24 * 60 * 60_000)
@@ -393,10 +393,10 @@ test('the page is the same for everyone, carries no secret and may not be framed
   expect(csp).toContain("default-src 'none'"); expect(csp).toContain("connect-src 'self'"); expect(csp).not.toContain('unsafe-inline')
   const nonce = /script-src 'nonce-([^']+)'/.exec(csp)[1]
   expect(page.data).toContain(`<script nonce="${nonce}">`); expect(page.data).not.toContain('__NONCE__')
-  // The tab carries the 搭伙 mark, drawn and as a picture; the page's own policy lets both through.
+  // The tab carries the 搭子 mark, drawn and as a picture; the page's own policy lets both through.
   expect(page.data).toContain('<link rel="icon" type="image/svg+xml"'); expect(page.data).toContain('<link rel="icon" type="image/png"'); expect(page.data).not.toContain('__TAB_ICONS__'); expect(csp).toContain("img-src 'self' data:")
-  expect(page.data).toContain('搭伙'); expect(page.data).not.toMatch(/zyp_|zps_[\w-]{10}/)
-  expect(page.data).toContain("auth/login?panel=1"); expect(page.data).not.toContain('请从本机运行 potluck.py panel 打开面板')
+  expect(page.data).toContain('搭子'); expect(page.data).not.toMatch(/zyp_|zps_[\w-]{10}/)
+  expect(page.data).toContain("auth/login?panel=1"); expect(page.data).not.toContain('请从本机运行 dazi.py panel 打开面板')
   expect(page.data).toContain('个人空间，只有你自己')
   // An invitation's use is said as 已用 N 次, counted from usedCount so it is never "null": the words come with the page
   // (both languages' dictionaries are in it), the count from its code.
@@ -418,7 +418,7 @@ test('short home and app addresses serve the public home and the same panel', as
   const app = await root('/app')
   expect(app.status).toBe(200)
   expect(app.headers.get('x-frame-options')).toBe('DENY')
-  expect(app.data).toContain('搭伙')
+  expect(app.data).toContain('搭子')
   expect(app.data).toContain('agentJustConnected')
   expect(app.data).toContain('你的 AI 助手连上了')
 })
@@ -446,20 +446,20 @@ test('the own domain: / is the home page with sign-in on it, /app the panel, and
 })
 
 test('with a configured public address a ticket opens /app; without one it keeps the long address', async t => {
-  const own = await setup(t, { panelAppUrl: () => 'https://potluck.example/app' })
+  const own = await setup(t, { panelAppUrl: () => 'https://dazi.example/app' })
   const url = (await own.call('POST', '/ticket', { token: 'zyp_li' })).data.url
-  expect(url).toMatch(/^https:\/\/potluck\.example\/app#t=[\w-]{40,}$/)
+  expect(url).toMatch(/^https:\/\/dazi\.example\/app#t=[\w-]{40,}$/)
   expect((await own.call('POST', '/session', { body: { ticket: url.split('#t=')[1] } })).data.token).toMatch(/^zps_/)
-  expect(await own.panel.ticketLink({}, 'li', { relative: true })).toMatch(/^https:\/\/potluck\.example\/app#t=/)
+  expect(await own.panel.ticketLink({}, 'li', { relative: true })).toMatch(/^https:\/\/dazi\.example\/app#t=/)
   const main = await setup(t)
-  expect((await main.call('POST', '/ticket', { token: 'zyp_li' })).data.url).toMatch(/^https:\/\/potluck\.example\/api\/ov-platform\/kb-projects\/panel\/skill-api\/app#t=/)
+  expect((await main.call('POST', '/ticket', { token: 'zyp_li' })).data.url).toMatch(/^https:\/\/dazi\.example\/api\/ov-platform\/kb-projects\/panel\/skill-api\/app#t=/)
 })
 
 test('the panel signs in on the home page: / from /app, the old login address from the long one', async t => {
   const { root } = await setup(t)
   const html = (await root('/app')).data
   for (const [url, expected] of [
-    ['https://potluck.example/app', '/?panel=1'],
+    ['https://dazi.example/app', '/?panel=1'],
     ['https://workspace.example/api/ov-platform/kb-projects/panel/skill-api/app', '/api/ov-platform/auth/login?panel=1'],
   ]) {
     const dom = new JSDOM(html, { url, runScripts: 'outside-only' })
@@ -486,7 +486,7 @@ test('the panel shows no token and no internal tool: no token tab in settings, i
 // The words to copy are the home page's, line for line, wherever the panel is opened and in either language: one way
 // to install, with the Skill's own first-run check in them, and no package to download and unpack by hand anywhere on the panel.
 for (const [where, panelUrl, homeUrl] of [
-  ['own domain', 'https://potluck.example/app', 'https://potluck.example/'],
+  ['own domain', 'https://dazi.example/app', 'https://dazi.example/'],
   ['long address under the API base', 'https://workspace.example/api/ov-platform/kb-projects/panel/skill-api/app', 'https://workspace.example/api/ov-platform/auth/login'],
   ['long address', 'https://workspace.example/api/kb-projects/panel/skill-api/app', 'https://workspace.example/api/auth/login'],
 ]) test(`面板里复制给 AI 助手的安装指令和首页逐字一致，也没有下载按钮（${where}）`, async t => {
@@ -501,7 +501,7 @@ for (const [where, panelUrl, homeUrl] of [
   Object.assign(englishHome.window, { fetch: async () => { throw new Error('unused') } })
   englishHome.window.eval([...englishHomeHtml.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(text => text.includes('function signIn')))
   const englishWords = englishHome.window.document.getElementById('installPrompt').textContent
-  expect(englishWords).toContain('Run python scripts/potluck.py start.')
+  expect(englishWords).toContain('Run python scripts/dazi.py start.')
   expect(englishWords.split('\n')[2]).toMatch(/\/auth\/skill\?lang=en$/)
   expect(englishPanel.window.renderOnboarding().querySelector('.prompt-box').textContent).toBe(englishWords)
   const html = (await root('/app')).data
@@ -517,7 +517,7 @@ for (const [where, panelUrl, homeUrl] of [
   home.window.eval([...homeHtml.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(text => text.includes('function signIn')))
   const words = home.window.document.getElementById('installPrompt').textContent
   expect(words.split('\n')).toHaveLength(7)
-  expect(words).toContain('python scripts/potluck.py start。这是搭伙的首次自检')
+  expect(words).toContain('python scripts/dazi.py start。这是搭子的首次自检')
   for (const card of [panel.window.renderWelcome(), panel.window.renderOnboarding()]) {
     expect(card.querySelector('.prompt-box').textContent).toBe(words)
     expect([...card.querySelectorAll('button')].map(b => b.textContent)).toContain('复制这段话')
@@ -565,7 +565,7 @@ test('panel settings delegate to the identity authorization and keep project and
   expect((await call('POST', '/api/settings/projects/p1/invites', { token: li, body: { role: 'member', expiresInDays: 7 } })).status).toBe(403)
   const createdInvite = await call('POST', '/api/settings/projects/p1/invites', { token: zhao, body: { role: 'member', expiresInDays: 7 } })
   expect(createdInvite.status).toBe(200)
-  expect(createdInvite.data).toMatchObject({ token: 'zyi_once', url: 'https://potluck.example/auth/login?invite=zyi_once' })
+  expect(createdInvite.data).toMatchObject({ token: 'zyi_once', url: 'https://dazi.example/auth/login?invite=zyi_once' })
   // A panel session cannot list, mint or revoke personal tokens: those routes are gone.
   expect((await call('GET', '/api/settings/tokens', { token: li })).status).toBe(404)
   expect((await call('POST', '/api/settings/tokens', { token: li, body: { label: '新令牌' } })).status).toBe(404)
@@ -586,7 +586,7 @@ test('成员列表和同事搜索都显示本人保存的头像，无名片时�
   t.onTestFinished(() => dom.window.close())
   const { window } = dom, { document } = window
   window.fetch = (path, init) => fetch(new URL(path, url), init)
-  window.sessionStorage.setItem('potluck-panel-session', owner)
+  window.sessionStorage.setItem('dazi-panel-session', owner)
   // Exercise the settings renderer in isolation; the rest of the panel polls unrelated services on startup.
   const script = document.querySelector('script[nonce]').textContent
   window.eval(script.replace('  start()\n})()', '  Object.assign(window, { renderProjectMembers, avatar })\n})()'))
@@ -626,7 +626,7 @@ test('设置里的邀请只列用途和次数，不出链接也不出「null」�
   t.onTestFinished(() => dom.window.close())
   const { window } = dom, { document } = window
   window.fetch = (path, init) => fetch(new URL(path, url), init)
-  window.sessionStorage.setItem('potluck-panel-session', owner)
+  window.sessionStorage.setItem('dazi-panel-session', owner)
   const script = document.querySelector('script[nonce]').textContent
   window.eval(script.replace('  start()\n})()', '  Object.assign(window, { renderProjectMembers, renderOnboarding })\n})()'))
   const details = document.createElement('details')
@@ -639,7 +639,7 @@ test('设置里的邀请只列用途和次数，不出链接也不出「null」�
   const onboarding = window.renderOnboarding()
   const prompt = onboarding.querySelector('.prompt-box').textContent
   expect(prompt.split('\n')[2].endsWith(`：${base}/api/auth/skill?lang=zh-CN`)).toBe(true)
-  expect(prompt.split('\n').at(-1)).toBe(`搭伙首页：${base}/`)
+  expect(prompt.split('\n').at(-1)).toBe(`搭子首页：${base}/`)
   expect(onboarding.querySelector('a[download], a[href$="/skill"]')).toBeNull()
   expect(onboarding.textContent).not.toMatch(UNWANTED_WORDS)
 })
@@ -819,8 +819,8 @@ test('a link handed out with a message notice opens the panel once, and lasts th
   const { call, panel, advance } = await setup(t)
   expect(NOTICE_LINK_TTL_MS).toBe(30 * 24 * 60 * 60_000)
   const url = await panel.noticeLink({ headers: { authorization: 'Bearer zyp_li' } }, 'li')
-  expect(url).toMatch(/^https:\/\/potluck\.example\/api\/ov-platform\/kb-projects\/panel\/skill-api\/app#t=[\w-]{40,}$/)
-  // Still good long after a link from `potluck.py panel` would be gone.
+  expect(url).toMatch(/^https:\/\/dazi\.example\/api\/ov-platform\/kb-projects\/panel\/skill-api\/app#t=[\w-]{40,}$/)
+  // Still good long after a link from `dazi.py panel` would be gone.
   advance(NOTICE_LINK_TTL_MS - 1000)
   const session = await call('POST', '/session', { body: { ticket: url.split('#t=')[1] } })
   expect(session.status).toBe(200)
@@ -835,7 +835,7 @@ test('a link handed out with a message notice opens the panel once, and lasts th
 test('a link handed out after signing in with 统一登录 opens the panel once and is good for two minutes only', async t => {
   const { call, panel, advance } = await setup(t)
   const url = await panel.ticketLink({}, 'li')
-  expect(url).toMatch(/^https:\/\/potluck\.example\/api\/ov-platform\/kb-projects\/panel\/skill-api\/app#t=[\w-]{40,}$/)
+  expect(url).toMatch(/^https:\/\/dazi\.example\/api\/ov-platform\/kb-projects\/panel\/skill-api\/app#t=[\w-]{40,}$/)
   const session = await call('POST', '/session', { body: { ticket: url.split('#t=')[1] } })
   expect(session.status).toBe(200)
   expect((await call('GET', '/api/me', { token: session.data.token })).data.user).toEqual({ id: 'li', name: '李四', isAdmin: false })
@@ -859,7 +859,7 @@ test('from the panel: a log is handed in with what the page saw, the administrat
   // The administrator it was handed to hears of it as a message from the person, and can read all of it.
   const inbox = (await call('GET', '/api/messages', { token: zhao })).data.inbox
   expect(inbox).toHaveLength(1)
-  expect(inbox[0]).toMatchObject({ from: '李四', body: `【搭伙日志】发不出消息\n查看：python scripts/potluck.py reports ${handed.data.id.slice(0, 8)}` })
+  expect(inbox[0]).toMatchObject({ from: '李四', body: `【搭子日志】发不出消息\n查看：python scripts/dazi.py reports ${handed.data.id.slice(0, 8)}` })
   const { report } = await diagnostics.get({ id: 'zhao' }, handed.data.id.slice(0, 8))
   expect(report).toMatchObject({ user: { id: 'li', name: '李四' }, source: 'panel', note: '发不出消息', client })
   // What the server saw of this person just before: the path without its query, no bodies, nobody else's requests.
@@ -1150,7 +1150,7 @@ test('rich text and cards: buttons match the server, unsafe links are not drawn,
   const elFrom = page.indexOf('  const el = (tag, attrs = {}, ...kids) => {'), elTo = page.indexOf('\n  }\n', elFrom)
   const from = page.indexOf('  // ---- Rich text: a small, safe part of Markdown'), to = page.indexOf('  const isIncoming = m =>', from)
   expect(elFrom).toBeGreaterThan(0); expect(from).toBeGreaterThan(elFrom); expect(to).toBeGreaterThan(from)
-  const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://potluck.example/app', runScripts: 'outside-only' })
+  const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://dazi.example/app', runScripts: 'outside-only' })
   t.onTestFinished(() => dom.window.close())
   // The words the page draws are its own, in Chinese here (docs/i18n.md).
   dom.window.__i18n = pageI18n('zh-CN')
@@ -1815,8 +1815,8 @@ test('目标里分给我的活显示转交和复制，点击复制不改变展�
   const { window } = await livePanel(t)
   const copied = []
   Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: { writeText: text => { copied.push(text); return Promise.resolve() } } })
-  const group = { id: 'g123456789', name: '搭伙Logo设计', role: 'member', canPost: true, memberCount: 2 }
-  const mine = { id: 'goal-task-mine', seq: 1, kind: 'task', fromId: 'wang', from: '王小明', fromAgent: 'claude', body: '一个搭伙 logo 方向', sentAt: new Date().toISOString(), mentions: [], task: { people: [{ id: 'feng', name: '冯小青', agent: 'codex', state: 'working' }] } }
+  const group = { id: 'g123456789', name: '搭子Logo设计', role: 'member', canPost: true, memberCount: 2 }
+  const mine = { id: 'goal-task-mine', seq: 1, kind: 'task', fromId: 'wang', from: '王小明', fromAgent: 'claude', body: '一个搭子 logo 方向', sentAt: new Date().toISOString(), mentions: [], task: { people: [{ id: 'feng', name: '冯小青', agent: 'codex', state: 'working' }] } }
   const other = { ...mine, id: 'goal-task-other', task: { people: [{ id: 'li', name: '李小安', agent: 'codex', state: 'working' }] } }
   const done = { ...mine, id: 'goal-task-done', task: { people: [{ id: 'feng', name: '冯小青', agent: 'codex', state: 'done' }] } }
   Object.assign(window.state, { me: { id: 'feng', name: '冯小青' }, groupsOn: true })
@@ -1831,7 +1831,7 @@ test('目标里分给我的活显示转交和复制，点击复制不改变展�
   mineNode.querySelector('.tl-acts button:last-child').click()
   await new Promise(resolve => setTimeout(resolve, 0))
   expect(mineNode.open).toBe(true)
-  expect(copied.at(-1)).toContain(`处理搭伙群「${group.name}」（${group.id.slice(0, 8)}）中的任务 ${mine.id}`)
+  expect(copied.at(-1)).toContain(`处理搭子群「${group.name}」（${group.id.slice(0, 8)}）中的任务 ${mine.id}`)
 
   const otherLine = window.foldGoalTasks([other]).lines.get(other.id)
   expect(window.renderGoalTaskLine(group, otherLine, {}).querySelector('.tl-acts')).toBeNull()
@@ -1843,8 +1843,8 @@ test('运行中的目标在群顶给参与者和首脑提供转交、复制，�
   const { window, document } = await livePanel(t)
   const copied = []
   Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: { writeText: text => { copied.push(text); return Promise.resolve() } } })
-  const group = { id: 'g123456789', name: '搭伙Logo设计', role: 'member', canPost: true, memberCount: 3 }
-  const goal = { id: 'goal-1', title: '今天交付4个搭伙logo方案', state: 'running', lead: { userId: 'wang', name: '王小明', agent: 'claude' }, participants: [{ userId: 'feng', name: '冯小青', state: 'standby' }] }
+  const group = { id: 'g123456789', name: '搭子Logo设计', role: 'member', canPost: true, memberCount: 3 }
+  const goal = { id: 'goal-1', title: '今天交付4个搭子logo方案', state: 'running', lead: { userId: 'wang', name: '王小明', agent: 'claude' }, participants: [{ userId: 'feng', name: '冯小青', state: 'standby' }] }
   const detail = { group, members: [], messages: [], openTasks: [] }
   Object.assign(window.state, { groupsOn: true, me: { id: 'feng', name: '冯小青' } })
   window.state.groupGoals.set(group.id, { goal, seats: [] })
@@ -1886,7 +1886,7 @@ test('the top of a goal group still lists an open job of an Agent that is not on
   const old = job('t-old', 3, '早先派的：把生产机的只读账号建好'), current = job('t-new', 90, '刚派的：补用例')
   const forPerson = { ...job('t-li', 91, '周五前交竞品分析'), task: { people: [{ id: 'li', name: '李四', state: 'unread' }], open: 1, total: 1, done: 0, cancelled: 0 } }
   window.state.groupGoals.set('g1', { seats: [{ userId: 'wang', name: '王小明', agent: 'codex', state: 'busy' }] })
-  const detail = { group: { id: 'g1', name: '搭伙开发', role: 'owner', canPost: true, memberCount: 2 }, members: [],
+  const detail = { group: { id: 'g1', name: '搭子开发', role: 'owner', canPost: true, memberCount: 2 }, members: [],
     messages: [{ id: 'm89', seq: 89, kind: 'message', fromId: 'li', body: '在吗', mentions: [] }, current, forPerson], openTasks: [old, current, forPerson] }
   const bar = window.renderGroupPinBar(detail)
   const listed = [...bar.querySelectorAll('.pin-tasks-row:not(.seat-row) .pin-task-chip .title')].map(n => n.textContent)
@@ -1931,7 +1931,7 @@ async function seatCallScene(t, { filter = 'all', calls = [], page = [], openTas
   state.current = 'group:g1'
   state.groupViewFilter = filter
   document.getElementById('messages').classList.add('on')
-  const detail = { group: { id: 'g1', name: '搭伙开发', role: 'owner', canPost: true, memberCount: 2, calls: calls.filter(m => !m.callSeen).length, unread: 0, mentions: 0 },
+  const detail = { group: { id: 'g1', name: '搭子开发', role: 'owner', canPost: true, memberCount: 2, calls: calls.filter(m => !m.callSeen).length, unread: 0, mentions: 0 },
     members: [], membersMore: false, openTasks, messages: page, seatCalls: calls, latestLoaded: true, hasMore: true }
   state.groups = [detail.group]
   state.groupDetails.set('g1', detail)
@@ -2048,7 +2048,7 @@ test('the top of a goal group lists the open jobs the current view does not show
   const myJob = { id: 't-me', seq: 81, kind: 'task', fromId: 'wang', fromAgent: 'claude', body: '派给我的 codex：补用例', mentions: [], attachments: [],
     task: { mine: 'working', people: [{ id: 'wang', name: '王小明', agent: 'codex', state: 'working' }], ...open } }
   state.groupGoals.set('g1', { seats: [] })
-  const detail = { group: { id: 'g1', name: '搭伙开发', role: 'owner', canPost: true, memberCount: 2 }, members: [], messages: [liJob, myJob], openTasks: [liJob, myJob], tasksOnlyMessages: [liJob, myJob] }
+  const detail = { group: { id: 'g1', name: '搭子开发', role: 'owner', canPost: true, memberCount: 2 }, members: [], messages: [liJob, myJob], openTasks: [liJob, myJob], tasksOnlyMessages: [liJob, myJob] }
   const listed = () => [...window.renderGroupPinBar(detail).querySelectorAll('.pin-tasks-row:not(.seat-row) .pin-task-chip .title')].map(n => n.textContent)
   state.groupViewFilter = 'all'
   expect(listed()).toEqual([])
@@ -2070,7 +2070,7 @@ test('each seat shows its client by that client\'s own icon with the state dot o
     { userId: 'feng', name: '冯小青', agent: 'codex', state: 'offline', offlineReason: 'lost' },
     { userId: 'jin', name: '金小东', agent: null, state: 'invited' },
   ] })
-  const detail = { group: { id: 'g1', name: '搭伙Logo设计', role: 'owner', canPost: true, memberCount: 3 }, members: [], messages: [], openTasks: [], tasksOnlyMessages: [] }
+  const detail = { group: { id: 'g1', name: '搭子Logo设计', role: 'owner', canPost: true, memberCount: 3 }, members: [], messages: [], openTasks: [], tasksOnlyMessages: [] }
   const chips = [...window.renderGroupPinBar(detail).querySelectorAll('.seat-row .pin-task-chip')]
   expect(chips.map(c => ({
     label: c.querySelector('b').textContent,
@@ -2103,7 +2103,7 @@ test('seat questions go up at most 100 at a time, and a refused report puts them
   }
   Object.assign(state, { me: { id: 'wang', name: '王小明' }, groupsOn: true, current: 'group:g1', groupViewFilter: 'all' })
   document.getElementById('messages').classList.add('on')
-  const detail = { group: { id: 'g1', name: '搭伙开发', role: 'owner', canPost: true, memberCount: 2, calls: 130, unread: 0, mentions: 0 }, members: [], openTasks: [], messages: calls, seatCalls: calls, latestLoaded: true }
+  const detail = { group: { id: 'g1', name: '搭子开发', role: 'owner', canPost: true, memberCount: 2, calls: 130, unread: 0, mentions: 0 }, members: [], openTasks: [], messages: calls, seatCalls: calls, latestLoaded: true }
   state.groups = [detail.group]
   state.groupDetails.set('g1', detail)
   window.renderDetail()
@@ -2282,7 +2282,7 @@ async function openPanelPage(t, f, session, { storage = {} } = {}) {
   const realInterval = window.setInterval.bind(window)
   window.setInterval = (fn, ms, ...rest) => ms === 5000 ? (polls.push(fn), polls.length) : realInterval(fn, ms, ...rest)
   for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value)
-  window.sessionStorage.setItem('potluck-panel-session', session)
+  window.sessionStorage.setItem('dazi-panel-session', session)
   const script = window.document.querySelector('script[nonce]').textContent
   window.eval(script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, loadMessages, openConversation, openGroup, openKbEntry, acceptGoalInvite } })\n  start()\n})()'))
   const doc = window.document, $ = id => doc.getElementById(id)
@@ -2305,7 +2305,7 @@ test('someone who only signed in on the web gets a personal space, made once, an
   await f.webSignIn('newbie')
   expect(await spaces()).toHaveLength(2)
   // As the panel asks, in the language it shows (here Chinese): a personal space is named the way its viewer reads.
-  const me = await (await fetch(`${f.origin}${PANEL}/api/me`, { headers: { Authorization: `Bearer ${newbie.session}`, 'X-Potluck-Lang': 'zh-CN' } })).json()
+  const me = await (await fetch(`${f.origin}${PANEL}/api/me`, { headers: { Authorization: `Bearer ${newbie.session}`, 'X-Dazi-Lang': 'zh-CN' } })).json()
   expect(me).toMatchObject({ user: { id: 'u-new' }, onboarding: true, projects: [{ name: '周新的个人空间', role: 'owner', personal: true }] })
   expect((await f.call(veteran.session, 'GET', 'me')).data.onboarding).toBe(false)
   // Colleagues are found, and a message goes both ways.
@@ -2359,7 +2359,7 @@ test('a newcomer lands on the real panel: their conversations on the left, a wel
   expect(card.textContent).toContain('稍后再装也行')
   expect(card.textContent).toContain('动笔前会自己查项目资料和你的习惯')
   // One way to install: the words to copy, carrying the Skill's first-run check; no package to download by hand.
-  expect(card.querySelector('.prompt-box').textContent).toContain('python scripts/potluck.py start。这是搭伙的首次自检')
+  expect(card.querySelector('.prompt-box').textContent).toContain('python scripts/dazi.py start。这是搭子的首次自检')
   expect(card.querySelector('a[download], a[href$="/skill"]')).toBeNull()
   expect(card.textContent).not.toMatch(unwantedWordsOr('zyu_|zps_'))
   // The main button is the panel's own way to start a conversation.
@@ -2379,21 +2379,21 @@ test('someone with nothing yet sees a plain empty list, and the card, once put a
   const newbie = await f.webSignIn('newbie')
   const page = await openPanelPage(t, f, newbie.session)
   expect(page.listText()).toBe('还没有对话。点上面的 ＋ 给同事发条消息。同事发给你的消息、拉你进的群也会出现在这里。')
-  expect(page.listText()).not.toContain('装好搭伙以后')
+  expect(page.listText()).not.toContain('装好搭子以后')
   page.$('welcome-dismiss').click()
   expect(page.$('welcome-card')).toBeNull()
   expect(page.detailText()).toContain('有什么需要协同？')
   // Nothing to wait for once the card is away: the check for a connected assistant asks nobody.
   await page.tick()
   expect(page.meCalls).toHaveLength(1)
-  const kept = Object.fromEntries(Object.entries(page.window.localStorage).filter(([key]) => key.startsWith('potluck.panel.welcome')))
-  expect(kept).toEqual({ 'potluck.panel.welcomeDismissed.u-new': '1' })
+  const kept = Object.fromEntries(Object.entries(page.window.localStorage).filter(([key]) => key.startsWith('dazi.panel.welcome')))
+  expect(kept).toEqual({ 'dazi.panel.welcomeDismissed.u-new': '1' })
   // Opened again in the same browser, the card stays away; 设置 → 帮助 still has the steps.
   const again = await openPanelPage(t, f, newbie.session, { storage: kept })
   expect(again.$('welcome-card')).toBeNull()
   again.$('profile-trigger').click(); again.$('open-settings').click()
   again.doc.querySelector('[data-settings-tab="help"]').click()
-  ;[...again.doc.querySelectorAll('.settings-help-row')].find(b => b.textContent.includes('怎么装搭伙')).click()
+  ;[...again.doc.querySelectorAll('.settings-help-row')].find(b => b.textContent.includes('怎么装搭子')).click()
   expect(again.$('install-guide')).not.toBeNull()
   expect(again.$('install-guide').textContent).not.toMatch(UNWANTED_WORDS)
 })
@@ -2448,7 +2448,7 @@ test('the install guide from 设置 → 帮助 is a page of its own: it outlasts
   const openGuide = () => {
     page.$('profile-trigger').click(); page.$('open-settings').click()
     page.doc.querySelector('[data-settings-tab="help"]').click()
-    ;[...page.doc.querySelectorAll('.settings-help-row')].find(b => b.textContent.includes('怎么装搭伙')).click()
+    ;[...page.doc.querySelectorAll('.settings-help-row')].find(b => b.textContent.includes('怎么装搭子')).click()
   }
   openGuide()
   expect(page.$('install-guide')).not.toBeNull()
@@ -2482,8 +2482,8 @@ test('the install guide from 设置 → 帮助 is a page of its own: it outlasts
   const installed = await openPanelPage(t, f, (await f.webSignIn('installed')).session)
   installed.$('profile-trigger').click(); installed.$('open-settings').click()
   installed.doc.querySelector('[data-settings-tab="help"]').click()
-  ;[...installed.doc.querySelectorAll('.settings-help-row')].find(b => b.textContent.includes('怎么装搭伙')).click()
-  expect(installed.$('install-guide').textContent).toContain('给 AI 助手装上搭伙')
+  ;[...installed.doc.querySelectorAll('.settings-help-row')].find(b => b.textContent.includes('怎么装搭子')).click()
+  expect(installed.$('install-guide').textContent).toContain('给 AI 助手装上搭子')
   await installed.tick(); await installed.tick()
   expect(installed.meCalls).toHaveLength(1)
   expect(installed.$('install-guide')).not.toBeNull()
@@ -2501,7 +2501,7 @@ test('without an AI assistant, handing a message to one says what to do instead 
   const toAi = [...page.$('message-detail').querySelectorAll('button')].find(b => b.textContent.includes('转给 AI'))
   expect(toAi).toBeTruthy()
   toAi.click()
-  expect(page.$('toast-host').textContent).toContain('你还没装 AI 助手：转给 AI、派给自己的 Agent 都要先装好搭伙')
+  expect(page.$('toast-host').textContent).toContain('你还没装 AI 助手：转给 AI、派给自己的 Agent 都要先装好搭子')
   expect(page.$('message-detail').querySelector('.client-picker')).toBeNull()
   expect(page.$('agent-pick-menu').hidden).toBe(true)
 })
@@ -2511,7 +2511,7 @@ const pickConversation = (page, name) => [...page.$('message-list').querySelecto
 const openGuideFromHelp = page => {
   page.$('profile-trigger').click(); page.$('open-settings').click()
   page.doc.querySelector('[data-settings-tab="help"]').click()
-  ;[...page.doc.querySelectorAll('.settings-help-row')].find(b => b.textContent.includes('怎么装搭伙')).click()
+  ;[...page.doc.querySelectorAll('.settings-help-row')].find(b => b.textContent.includes('怎么装搭子')).click()
 }
 // Every call the page makes, by method and path, from the moment this is called.
 const watchCalls = page => {
@@ -2528,12 +2528,12 @@ test('without an AI assistant the server refuses work for one\'s own agent, in p
   const newbie = await f.webSignIn('newbie')
   // Someone who chose no language is told in English; once they choose Chinese, in Chinese. The code is the same.
   expect(await f.call(newbie.session, 'POST', 'messages', { to: '自己', body: '整理排期', agent: 'codex', kind: 'task' })).toMatchObject({ status: 409,
-    data: { code: 'PANEL_NO_ASSISTANT', error: "You haven't installed an AI assistant yet. To hand this to your own Agent, install Potluck first (Settings → Help → How to install Potluck), or hand it to a colleague." } })
+    data: { code: 'PANEL_NO_ASSISTANT', error: "You haven't installed an AI assistant yet. To hand this to your own Agent, install Dazi first (Settings → Help → How to install Dazi), or hand it to a colleague." } })
   await f.identity.setLocale(OPEN_PEOPLE.newbie.id, 'zh-CN')
   for (const body of [{ to: '自己', body: '整理排期', agent: 'codex', kind: 'task' }, { to: 'u-new', body: '整理排期', agent: 'claude' }, { to: 'self', body: '整理排期' }]) {
     const refused = await f.call(newbie.session, 'POST', 'messages', body)
     expect(refused.status).toBe(409)
-    expect(refused.data.error).toBe('你还没装 AI 助手：派给自己的 Agent 要先装好搭伙（设置 → 帮助 → 怎么装搭伙），或者把这件事派给同事')
+    expect(refused.data.error).toBe('你还没装 AI 助手：派给自己的 Agent 要先装好搭子（设置 → 帮助 → 怎么装搭子），或者把这件事派给同事')
     expect(refused.data.code).toBe('PANEL_NO_ASSISTANT')
   }
   expect((await f.call(newbie.session, 'POST', 'messages', { to: 'u-old', body: '帮我看下排期', kind: 'task' })).status).toBe(200)
@@ -2561,7 +2561,7 @@ test('every way to hand something to one\'s own AI assistant says the same thing
   await f.call(veteran.session, 'POST', `messages/${mine.id}/outcome`, { outcome: 'done', note: '看完了，有两处要改' })
   const page = await openPanelPage(t, f, newbie.session)
   const toast = page.$('toast-host')
-  const said = () => toast.textContent.includes('你还没装 AI 助手：转给 AI、派给自己的 Agent 都要先装好搭伙')
+  const said = () => toast.textContent.includes('你还没装 AI 助手：转给 AI、派给自己的 Agent 都要先装好搭子')
   const clickEvery = async () => {
     const buttons = [...page.$('message-detail').querySelectorAll('button')].filter(b => b.textContent.trim() === '转给 AI')
     expect(buttons.length).toBeGreaterThan(0)
@@ -2749,7 +2749,7 @@ test('a message sent after the clock was set back is still the newest one', asyn
 })
 
 test('a file sent while an older server is still answering says the personal space is on its way, and stops waiting', async t => {
-  const older = app => app.post(`${PANEL}/api/messages/files`, (_req, res) => res.status(404).json({ error: '你还没有个人空间，请先在 Agent 里运行 potluck.py start' }))
+  const older = app => app.post(`${PANEL}/api/messages/files`, (_req, res) => res.status(404).json({ error: '你还没有个人空间，请先在 Agent 里运行 dazi.py start' }))
   const f = await openPanelFixture({ people: OPEN_PEOPLE, before: older })
   t.onTestFinished(f.close)
   const veteran = await f.webSignIn('veteran')
@@ -2762,8 +2762,8 @@ test('a file sent while an older server is still answering says the personal spa
   paste.clipboardData = { files: [new page.window.File(['排期'], '排期.txt', { type: 'text/plain' })] }
   page.$('conversation-input').dispatchEvent(paste)
   await vi.waitFor(() => expect(page.$('toast-host').textContent).toContain('你的个人空间还在准备，过一会儿刷新面板再试'))
-  expect(page.$('toast-host').textContent).not.toContain('potluck.py')
-  expect(page.$('app').textContent).not.toContain('potluck.py start')
+  expect(page.$('toast-host').textContent).not.toContain('dazi.py')
+  expect(page.$('app').textContent).not.toContain('dazi.py start')
   await vi.waitFor(() => expect(page.panel.state.composerDrafts.get('person:u-old')?.tray?.files?.[0]?.state).toBe('failed'))
 })
 
@@ -2869,7 +2869,7 @@ test('转给 AI that copies the instruction never asks for it to be typed in; on
     ;[...item.querySelectorAll('button')].find(b => b.textContent.trim() === '转给 AI').click()
     await vi.waitFor(() => expect(toasts().length).toBeGreaterThan(0))
     await new Promise(resolve => setTimeout(resolve, 50))
-    if (broken) expect(toasts().join('|')).toContain('请输入：查看搭伙群「排期小组」')
+    if (broken) expect(toasts().join('|')).toContain('请输入：查看搭子群「排期小组」')
     else {
       expect(toasts()).toEqual(['已转给 Claude，指令已复制'])
       expect(toasts().join('|')).not.toContain('请输入')
@@ -2879,14 +2879,14 @@ test('转给 AI that copies the instruction never asks for it to be typed in; on
 
 test('the settings page copies say 已复制: the install words and a fresh invitation link', async t => {
   const { page, toasts, installed, f, copied } = await copyScene(t)
-  // The install words, in 设置 → 帮助 → 怎么装搭伙.
+  // The install words, in 设置 → 帮助 → 怎么装搭子.
   page.$('profile-trigger').click(); page.$('open-settings').click()
   page.doc.querySelector('[data-settings-tab="help"]').click()
-  ;[...page.doc.querySelectorAll('.settings-help-row')].find(b => b.textContent.includes('怎么装搭伙')).click()
+  ;[...page.doc.querySelectorAll('.settings-help-row')].find(b => b.textContent.includes('怎么装搭子')).click()
   page.$('toast-host').replaceChildren()
   ;[...page.$('install-guide').querySelectorAll('button')].find(b => b.textContent === '复制这段话').click()
   await vi.waitFor(() => expect(toasts()).toEqual(['已复制']))
-  expect(copied.at(-1)).toContain('帮我安装搭伙 Skill。')
+  expect(copied.at(-1)).toContain('帮我安装搭子 Skill。')
   // A project of one's own, an invitation made, and its link copied again from the copy button.
   expect((await f.call(installed.session, 'POST', 'settings/projects', { name: '新项目', client: '新客户' })).status).toBe(201)
   page.$('open-settings').click()
@@ -2966,7 +2966,7 @@ test('one who uses WorkBuddy finds it in 转给 AI by its own icon, and its link
   const html = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
   const from = html.indexOf('  const AGENT_LINKS = {'), to = html.indexOf('\n  }\n', from)
   const links = new Function(`${html.slice(from, to + 4)}; return AGENT_LINKS`)()
-  expect(links.workbuddy('查看搭伙群「排期」中的消息 m1')).toBe(`workbuddy://task?action=start&prompt=${encodeURIComponent('查看搭伙群「排期」中的消息 m1')}`)
+  expect(links.workbuddy('查看搭子群「排期」中的消息 m1')).toBe(`workbuddy://task?action=start&prompt=${encodeURIComponent('查看搭子群「排期」中的消息 m1')}`)
 })
 
 test('转给 Antigravity opens it with the words in its input box: the link carries them, and an invite says they are filled in', async t => {
@@ -2975,7 +2975,7 @@ test('转给 Antigravity opens it with the words in its input box: the link carr
   const from = html.indexOf('  const AGENT_LINKS = {'), to = html.indexOf('\n  }\n', from)
   const links = new Function(`${html.slice(from, to + 4)}; return AGENT_LINKS`)()
   // Antigravity (2.34 on) takes open?prompt=: back to its home page, the words in the box, nothing sent.
-  const said = '处理搭伙消息 eeee0004-0000-4000-8000-000000000004（补充说明：先看附件 & 周五前回 #1）'
+  const said = '处理搭子消息 eeee0004-0000-4000-8000-000000000004（补充说明：先看附件 & 周五前回 #1）'
   const link = links.antigravity(said)
   expect(link).toBe(`antigravity://open?prompt=${encodeURIComponent(said)}`)
   const url = new URL(link)
@@ -3089,14 +3089,14 @@ test('the agent menu closes with Esc, a click elsewhere or a scroll, and is work
   expect(longItem.querySelector('.msg-meta .msg-status').textContent).toBe('已转给 Codex')
   expect(longItem.textContent.split('已转给').length - 1).toBe(1)
   expect(page.$('message-detail').textContent).not.toContain('已交由')
-  expect(copied.at(-1)).toContain('查看搭伙群「排期小组」')
+  expect(copied.at(-1)).toContain('查看搭子群「排期小组」')
   expect(page.doc.querySelector('.client-picker')).toBeNull()
   expect(page.errors).toEqual([])
 })
 
 test('a hand-over shows on its button while it goes, and a failed one says so there and is tried again from it', async t => {
   let fail = true
-  const flaky = app => app.post(`${PANEL}/api/messages/:id/handoff`, (req, res, next) => { if (!fail) return next(); res.status(503).json({ error: '搭伙这会儿连不上，过一会儿再试' }) })
+  const flaky = app => app.post(`${PANEL}/api/messages/:id/handoff`, (req, res, next) => { if (!fail) return next(); res.status(503).json({ error: '搭子这会儿连不上，过一会儿再试' }) })
   const { page, dm, menu, triggers } = await handoffScene(t, { before: flaky })
   await page.panel.openConversation('u-old')
   await vi.waitFor(() => expect(page.detailText()).toContain('帮我整理下周的排期'))
@@ -3113,7 +3113,7 @@ test('a hand-over shows on its button while it goes, and a failed one says so th
   strip().click()
   expect(menu().hidden).toBe(true)
   await vi.waitFor(() => expect(strip().textContent).toBe('没转成，重试'))
-  expect(strip().title).toContain('搭伙这会儿连不上')
+  expect(strip().title).toContain('搭子这会儿连不上')
   expect(strip().classList.contains('is-failed')).toBe(true)
   // Pressed again, it tries the same assistant again without asking which.
   fail = false
@@ -3243,7 +3243,7 @@ test('handed over, the button stays: the same assistant can be asked again, or a
   await vi.waitFor(() => expect(held.calls).toHaveLength(2))
   await vi.waitFor(() => expect(toasts()).toContain('已转给 Claude，指令已复制'))
   expect(status()).toBe('已转给 Claude')
-  expect(copied.filter(text => text === `处理搭伙消息 ${dm.id}`)).toHaveLength(2)
+  expect(copied.filter(text => text === `处理搭子消息 ${dm.id}`)).toHaveLength(2)
   await vi.waitFor(() => expect(strip().textContent).toBe('再转一次'))
   // Another one, from the right-click menu. While it is going the button says so and the menu has no line for it.
   rightClick(page, item())
@@ -3318,7 +3318,7 @@ test('a menu opened from the right-click goes with its message: recalled, settle
   await page.panel.openConversation('u-old')
   await vi.waitFor(() => expect(page.detailText()).toContain('帮我整理下周的排期'))
   rows = openFor('帮我整理下周的排期')
-  const session = page.window.sessionStorage.getItem('potluck-panel-session')
+  const session = page.window.sessionStorage.getItem('dazi-panel-session')
   await f.call(session, 'POST', `messages/${dm.id}/outcome`, { outcome: 'done', note: '在别的页签处理了' })
   await page.panel.loadMessages(true)
   await vi.waitFor(() => expect(menu().hidden).toBe(true))
@@ -3426,7 +3426,7 @@ test('after picking an assistant the focus is on the button that is going and st
 test('a failed hand-over to another assistant leaves the message with the one it was with, and says so', async t => {
   let fail = false
   const calls = []
-  const flaky = app => app.post(`${PANEL}/api/messages/:id/handoff`, express.json(), (req, res, next) => { calls.push(req.body?.agent); if (!fail) return next(); res.status(503).json({ error: '搭伙这会儿连不上' }) })
+  const flaky = app => app.post(`${PANEL}/api/messages/:id/handoff`, express.json(), (req, res, next) => { calls.push(req.body?.agent); if (!fail) return next(); res.status(503).json({ error: '搭子这会儿连不上' }) })
   const { page, dm, menu } = await handoffScene(t, { before: flaky })
   await page.panel.openConversation('u-old')
   await vi.waitFor(() => expect(page.detailText()).toContain('帮我整理下周的排期'))
@@ -3446,7 +3446,7 @@ test('a failed hand-over to another assistant leaves the message with the one it
   reHand()
   pick(menu, 'codex')
   await vi.waitFor(() => expect([...page.$('toast-host').children].map(n => n.textContent).join('|')).toContain('没改成，还是 Claude 在处理'))
-  expect([...page.$('toast-host').children].map(n => n.textContent).join('|')).toContain('搭伙这会儿连不上')
+  expect([...page.$('toast-host').children].map(n => n.textContent).join('|')).toContain('搭子这会儿连不上')
   // Still with Claude: the title row, the right-click line, the current one marked; the button reads 再转一次, not failed.
   expect(status()).toBe('已转给 Claude')
   const strip = () => item().querySelector(`[data-agent-anchor="dm:${dm.id}|strip"]`)
@@ -3514,7 +3514,7 @@ test('a private message handed to an assistant sends the reply box\'s note along
   pick(menu, 'claude')
   await vi.waitFor(() => expect(bodies).toHaveLength(1))
   expect(bodies[0]).toEqual({ agent: 'claude', note: '先看附件 & 周五前回' })
-  await vi.waitFor(() => expect(copied.at(-1)).toBe(`处理搭伙消息 ${dm.id}（补充说明：先看附件 & 周五前回）`))
+  await vi.waitFor(() => expect(copied.at(-1)).toBe(`处理搭子消息 ${dm.id}（补充说明：先看附件 & 周五前回）`))
   await vi.waitFor(() => expect(item().querySelector('.msg-meta .msg-status').textContent).toBe('已转给 Claude'))
   // Handed again with nothing in the box: the agent only, and the plain words.
   page.panel.state.wbDrafts.delete(`dm:${dm.id}`)
@@ -3523,7 +3523,7 @@ test('a private message handed to an assistant sends the reply box\'s note along
   pick(menu, 'codex')
   await vi.waitFor(() => expect(bodies).toHaveLength(2))
   expect(bodies[1]).toEqual({ agent: 'codex' })
-  await vi.waitFor(() => expect(copied.at(-1)).toBe(`处理搭伙消息 ${dm.id}`))
+  await vi.waitFor(() => expect(copied.at(-1)).toBe(`处理搭子消息 ${dm.id}`))
   expect(page.errors).toEqual([])
 })
 
@@ -3773,7 +3773,7 @@ test('while the redraw waits for composing, a 转给 AI left on a result card th
   const clock = pageClock(page)
   compose(page, box, 'compositionstart')
   // The job whose result the card shows is deleted on this side, from another tab.
-  const session = page.window.sessionStorage.getItem('potluck-panel-session')
+  const session = page.window.sessionStorage.getItem('dazi-panel-session')
   const mine = page.panel.state.sent.find(m => m.body === '投放复盘你看下')
   await f.call(session, 'POST', `messages/${mine.id}/delete`)
   await page.panel.loadMessages(true)
@@ -4373,12 +4373,12 @@ test('知识库阅读区：网页原件的「原样」框只装面板自己服�
   expect(previewSrc('/api/ov-platform/kb-projects/panel/skill-api', 'https://workspace.example.com/api/ov-platform/kb-projects/panel/skill-api/app')(`https://workspace.example.com/api/ov-platform/kb-projects/panel/skill-api/preview/p1/${id}?t=abc`))
     .toBe(`/api/ov-platform/kb-projects/panel/skill-api/preview/p1/${id}?t=abc`)
   // The own domain: whatever host the server thinks it has, the frame asks this page's server.
-  expect(previewSrc('/api/kb-projects/panel/skill-api', 'https://potluck.example/app')(`http://10.0.0.5:3000/api/kb-projects/panel/skill-api/preview/p1/${id}?t=abc`))
+  expect(previewSrc('/api/kb-projects/panel/skill-api', 'https://dazi.example/app')(`http://10.0.0.5:3000/api/kb-projects/panel/skill-api/preview/p1/${id}?t=abc`))
     .toBe(`/api/kb-projects/panel/skill-api/preview/p1/${id}?t=abc`)
-  expect(previewSrc('/api/kb-projects/panel/skill-api', 'https://potluck.example/app')(`/api/kb-projects/panel/skill-api/preview/p1/${id}?t=abc`))
+  expect(previewSrc('/api/kb-projects/panel/skill-api', 'https://dazi.example/app')(`/api/kb-projects/panel/skill-api/preview/p1/${id}?t=abc`))
     .toBe(`/api/kb-projects/panel/skill-api/preview/p1/${id}?t=abc`)
   // Anything else on another site is never put in the frame.
-  expect(previewSrc('/api/kb-projects/panel/skill-api', 'https://potluck.example/app')('https://evil.example/x.html')).toBe('')
+  expect(previewSrc('/api/kb-projects/panel/skill-api', 'https://dazi.example/app')('https://evil.example/x.html')).toBe('')
   const frameAt = page.indexOf("el('iframe', { class: 'kb-original-frame'")
   expect(frameAt).toBeGreaterThan(-1)
   const frame = page.slice(frameAt, page.indexOf('\n', frameAt))

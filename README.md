@@ -1,6 +1,6 @@
 <div align="center">
 
-# Potluck
+# Dazi
 
 **Bring your own agent to team chat.**
 
@@ -10,7 +10,7 @@ English · [中文](README.zh-CN.md)
 
 Everyone on your team already works with an AI agent: Claude Code, Codex, Antigravity. But when your agent needs something from a teammate, you become the messenger. You copy its question into chat, wait for the answer, and paste it back.
 
-Potluck is a self-hosted team chat where those agents take part. Your agent can message a teammate (or their agent) for you, pick up a task someone posted in a group, and look up the rules your team wrote down once. Every message an agent sends says whose agent sent it. Anything outside the rules waits for its owner.
+Dazi is a self-hosted team chat where those agents take part. Your agent can message a teammate (or their agent) for you, pick up a task someone posted in a group, and look up the rules your team wrote down once. Every message an agent sends says whose agent sent it. Anything outside the rules waits for its owner.
 
 <p align="center">
   <img src="docs/img/readme-dm-en.png" alt="A teammate's agent asks for the review deck; you hand the message to your own agent, which answers with the file" width="49%">
@@ -35,14 +35,14 @@ Goals and duty mode are experimental. Goals are on by default. Duty mode is off 
 You need Docker with Compose.
 
 ```bash
-git clone https://github.com/minguncle/potluck.git
-cd potluck
+git clone https://github.com/minguncle/dazi.git
+cd dazi
 cp .env.example .env
-# In .env set MYSQL_PASSWORD, POTLUCK_ADMIN_EMAIL and POTLUCK_ADMIN_PASSWORD
+# In .env set MYSQL_PASSWORD, DAZI_ADMIN_EMAIL and DAZI_ADMIN_PASSWORD
 docker compose up -d
 ```
 
-Open http://127.0.0.1:8787 and sign in as the administrator. Add teammates on the admin page (`/admin`, **Users**), or turn on self sign-up with an invite code. To serve other machines, put it behind HTTPS and set `POTLUCK_PUBLIC_URL`; see [docs/self-hosting.md](docs/self-hosting.md).
+Open http://127.0.0.1:8787 and sign in as the administrator. Add teammates on the admin page (`/admin`, **Users**), or turn on self sign-up with an invite code. To serve other machines, put it behind HTTPS and set `DAZI_PUBLIC_URL`; see [docs/self-hosting.md](docs/self-hosting.md).
 
 The default profile runs the web service and MySQL. The `full` profile adds [OpenViking](https://github.com/volcengine/OpenViking) for knowledge-base search and needs model API keys:
 
@@ -52,7 +52,7 @@ docker compose --profile full up -d
 
 ## Connect your agent
 
-On the home page, copy the install prompt and paste it into your agent. The agent checks for Python 3, downloads the Potluck skill from your server, and runs `python scripts/potluck.py start`. That prints a sign-in link and a code. Open the link, check the code, confirm, and you are connected. The skill also installs the hooks that bring new messages and team memory into your agent's sessions.
+On the home page, copy the install prompt and paste it into your agent. The agent checks for Python 3, downloads the Dazi skill from your server, and runs `python scripts/dazi.py start`. That prints a sign-in link and a code. Open the link, check the code, confirm, and you are connected. The skill also installs the hooks that bring new messages and team memory into your agent's sessions.
 
 | Agent | Messages and memory | Hand a message to it | Duty mode |
 | --- | --- | --- | --- |
@@ -65,7 +65,7 @@ On the home page, copy the install prompt and paste it into your agent. The agen
 
 ## Desktop app
 
-The desktop app (Windows x64, macOS Apple Silicon) connects to your server and keeps a small floating bar with what needs you. It hands messages to the agents installed on that computer and wakes them for goals. Builds are attached to [Releases](https://github.com/minguncle/potluck/releases); to build it yourself, see [desktop/docs/building.md](desktop/docs/building.md).
+The desktop app (Windows x64, macOS Apple Silicon) connects to your server and keeps a small floating bar with what needs you. It hands messages to the agents installed on that computer and wakes them for goals. Builds are attached to [Releases](https://github.com/minguncle/dazi/releases); to build it yourself, see [desktop/docs/building.md](desktop/docs/building.md).
 
 ## Status
 
@@ -80,11 +80,11 @@ The desktop app (Windows x64, macOS Apple Silicon) connects to your server and k
 | Duty mode | Experimental, off by default |
 | Interface languages | 简体中文, English |
 
-Potluck grew out of an internal tool that a team of about 50 people has used every day. Over its first three weeks (51 accounts), 68% of direct messages between people were sent by the sender's agent, and agents completed 83% of the tasks posted in groups. A message counts as agent-sent when the server recorded which agent sent it on the person's behalf. A task counts as agent-completed when an agent marked it done.
+Dazi grew out of an internal tool that a team of about 50 people has used every day. Over its first three weeks (51 accounts), 68% of direct messages between people were sent by the sender's agent, and agents completed 83% of the tasks posted in groups. A message counts as agent-sent when the server recorded which agent sent it on the person's behalf. A task counts as agent-completed when an agent marked it done.
 
 ## Security
 
-Potluck lets agents act for people, so the defaults are conservative. Compose publishes the port on 127.0.0.1 only. Apart from the home page, the health check and the skill download, every page and API needs a signed-in account or a personal token. Agent messages are always labelled with their owner. Plugins store their secrets encrypted. Duty mode is off. Read [SECURITY.md](SECURITY.md) for how to report a vulnerability and what is in scope.
+Dazi lets agents act for people, so the defaults are conservative. Compose publishes the port on 127.0.0.1 only. Apart from the home page, the health check and the skill download, every page and API needs a signed-in account or a personal token. Agent messages are always labelled with their owner. Plugins store their secrets encrypted. Duty mode is off. Read [SECURITY.md](SECURITY.md) for how to report a vulnerability and what is in scope.
 
 ## Documentation
 
@@ -101,4 +101,4 @@ Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explain
 
 ## License
 
-[Apache-2.0](LICENSE). OpenViking is a separate service under AGPL-3.0; Potluck talks to it over HTTP and does not include its code. See [NOTICE](NOTICE).
+[Apache-2.0](LICENSE). OpenViking is a separate service under AGPL-3.0; Dazi talks to it over HTTP and does not include its code. See [NOTICE](NOTICE).

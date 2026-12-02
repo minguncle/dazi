@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""搭伙项目上下文 MCP 服务（stdio，JSON-RPC 2.0，只用标准库）。工具与 potluck.py 命令一一对应。
+"""搭子项目上下文 MCP 服务（stdio，JSON-RPC 2.0，只用标准库）。工具与 dazi.py 命令一一对应。
 
 在 Claude Code / Codex 里登记：
-  {"mcpServers": {"potluck-context": {"command": "python3", "args": ["<Skill 目录>/scripts/potluck_mcp.py"]}}}
+  {"mcpServers": {"dazi-context": {"command": "python3", "args": ["<Skill 目录>/scripts/dazi_mcp.py"]}}}
 """
 import json
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from potluck import ContextClient, ContextConflictError, decision_images, resolve_group_target  # noqa: E402
-from potluck_i18n import t  # noqa: E402
+from dazi import ContextClient, ContextConflictError, decision_images, resolve_group_target  # noqa: E402
+from dazi_i18n import t  # noqa: E402
 
 PROTOCOL = '2024-11-05'
 TOOLS = [
@@ -147,7 +147,7 @@ def call_tool(client, name, args, routes=None):
 def handle(message, client, discovered=(), routes=None):
     method, rid = message.get('method'), message.get('id')
     if method == 'initialize':
-        return {'protocolVersion': PROTOCOL, 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'potluck-context', 'version': '1.0.0'}}
+        return {'protocolVersion': PROTOCOL, 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'dazi-context', 'version': '1.0.0'}}
     if method == 'tools/list':
         return {'tools': TOOLS + list(discovered)}
     if method == 'tools/call':

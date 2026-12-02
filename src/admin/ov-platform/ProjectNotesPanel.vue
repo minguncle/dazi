@@ -6,7 +6,7 @@ import { messageOf, problemOf, say, type Problem } from '@/i18n/problem'
 import AssistantMarkdown from '../components/AssistantMarkdown.vue'
 import { api } from './api'
 
-/** What people and agents filed under the project's 沉淀/ (potluck.py import, work distilled from conversations). */
+/** What people and agents filed under the project's 沉淀/ (dazi.py import, work distilled from conversations). */
 type Share = { target: 'company' | 'department' | 'user'; departmentName: string | null; userName?: string | null }
 type Note = { uri: string; date: string; title: string; directory: string; kind?: string; updatedAt: string | null; shares?: Share[] }
 /** An entry another project shared with this department, or with the whole company when this is the company space. */

@@ -20,13 +20,13 @@ async function setup({ partBytes = 4, maxBytes = 64, now } = {}) {
   cleanups.push(fake.close)
   const store = createObjectStore(fake.config, { partBytes, maxBytes, now: time, mimeOf: fileMime })
   // What anyone could fetch with no signature at all: nothing, the bucket is private.
-  const anonymous = key => fetch(`${fake.endpoint}/potluck-files-test/${key}`)
+  const anonymous = key => fetch(`${fake.endpoint}/dazi-files-test/${key}`)
   return { fake, store, anonymous, advance: ms => { clock += ms } }
 }
 // What a client does with what start answers: each part sent the way its own entry says.
 const putParts = (parts, data, partBytes) =>
   Promise.all(parts.map(({ partNumber, url, method, headers }) => fetch(url, { method, headers, body: data.subarray((partNumber - 1) * partBytes, partNumber * partBytes) })))
-const keyOf = address => address.slice('s3://potluck-files-test/'.length)
+const keyOf = address => address.slice('s3://dazi-files-test/'.length)
 /**
  * A refusal as someone reading Chinese is told it (docs/i18n.md): what it carries (status, code), and its words, the
  * whole of them or, given a pattern, part of them.
@@ -43,14 +43,14 @@ const refusedNow = (fn, shape, words) => refused(Promise.resolve().then(fn), sha
 describe('settings', () => {
   it('reads its settings from S3_* and stays off unless the bucket and its keys are there', () => {
     expect(objectStoreConfigFromEnv({})).toEqual({ enabled: false })
-    const full = { S3_ENDPOINT: 'http://minio:9000', S3_PUBLIC_ENDPOINT: 'http://127.0.0.1:9000', S3_REGION: 'us-east-1', S3_BUCKET: 'potluck-files', S3_ACCESS_KEY_ID: 'id', S3_SECRET_ACCESS_KEY: 'secret', S3_FORCE_PATH_STYLE: 'true', S3_PREFIX: 'potluck/prod/' }
-    expect(objectStoreConfigFromEnv(full)).toEqual({ enabled: true, endpoint: 'http://minio:9000', publicEndpoint: 'http://127.0.0.1:9000', region: 'us-east-1', bucket: 'potluck-files', accessKeyId: 'id', secretAccessKey: 'secret', forcePathStyle: true, prefix: 'potluck/prod/' })
-    // AWS itself: no endpoint, the region's default; the prefix defaults to potluck/.
-    expect(objectStoreConfigFromEnv({ S3_BUCKET: 'potluck-files', S3_ACCESS_KEY_ID: 'id', S3_SECRET_ACCESS_KEY: 'secret' })).toMatchObject({ enabled: true, endpoint: '', region: 'us-east-1', forcePathStyle: false, prefix: 'potluck/' })
+    const full = { S3_ENDPOINT: 'http://minio:9000', S3_PUBLIC_ENDPOINT: 'http://127.0.0.1:9000', S3_REGION: 'us-east-1', S3_BUCKET: 'dazi-files', S3_ACCESS_KEY_ID: 'id', S3_SECRET_ACCESS_KEY: 'secret', S3_FORCE_PATH_STYLE: 'true', S3_PREFIX: 'dazi/prod/' }
+    expect(objectStoreConfigFromEnv(full)).toEqual({ enabled: true, endpoint: 'http://minio:9000', publicEndpoint: 'http://127.0.0.1:9000', region: 'us-east-1', bucket: 'dazi-files', accessKeyId: 'id', secretAccessKey: 'secret', forcePathStyle: true, prefix: 'dazi/prod/' })
+    // AWS itself: no endpoint, the region's default; the prefix defaults to dazi/.
+    expect(objectStoreConfigFromEnv({ S3_BUCKET: 'dazi-files', S3_ACCESS_KEY_ID: 'id', S3_SECRET_ACCESS_KEY: 'secret' })).toMatchObject({ enabled: true, endpoint: '', region: 'us-east-1', forcePathStyle: false, prefix: 'dazi/' })
     const partial = objectStoreConfigFromEnv({ ...full, S3_SECRET_ACCESS_KEY: ' ' })
     expect(partial).toEqual({ enabled: false, problem: '对象存储配置不完整，缺 S3_SECRET_ACCESS_KEY' })
-    expect(objectStoreConfigFromEnv({ ...full, S3_PREFIX: 'potluck/prod' }).problem).toContain('S3_PREFIX')
-    expect(objectStoreConfigFromEnv({ ...full, S3_PREFIX: 'potluck/../x/' }).problem).toContain('S3_PREFIX')
+    expect(objectStoreConfigFromEnv({ ...full, S3_PREFIX: 'dazi/prod' }).problem).toContain('S3_PREFIX')
+    expect(objectStoreConfigFromEnv({ ...full, S3_PREFIX: 'dazi/../x/' }).problem).toContain('S3_PREFIX')
     expect(objectStoreConfigFromEnv({ ...full, S3_PREFIX: `${'a'.repeat(70)}/` }).problem).toContain('S3_PREFIX')
     expect(objectStoreConfigFromEnv({ ...full, S3_BUCKET: 'Bad_Bucket' }).problem).toContain('S3_BUCKET')
     expect(objectStoreConfigFromEnv({ ...full, S3_ENDPOINT: 'ftp://objects.example.com' }).problem).toContain('S3_ENDPOINT')
@@ -77,12 +77,12 @@ describe('uploads straight from the client', () => {
     // Every part says how it goes up: the method, the address, the headers.
     expect(started.parts.map(p => [p.partNumber, p.method, p.headers])).toEqual([1, 2, 3].map(n => [n, 'PUT', { 'Content-Type': 'application/octet-stream' }]))
     // The object's name is chosen here: under the prefix and the project, 128 random bits, nothing of the file name or the person.
-    const [, key] = fake.requests[0].key.match(/^(potluck\/test\/projects\/personal\/[0-9a-f]{32})$/) ?? []
+    const [, key] = fake.requests[0].key.match(/^(dazi\/test\/projects\/personal\/[0-9a-f]{32})$/) ?? []
     expect(key).toBeTruthy()
     expect(key).not.toContain('方案')
     expect((await putParts(started.parts, data, 4)).map(r => r.status)).toEqual([200, 200, 200])
     const done = await store.finishUpload(started.ticket, owner, 'message')
-    expect(done).toMatchObject({ name: '方案.pdf', size: 10, address: `s3://potluck-files-test/${key}` })
+    expect(done).toMatchObject({ name: '方案.pdf', size: 10, address: `s3://dazi-files-test/${key}` })
     expect(done.id).toMatch(/^[0-9a-f]{32}$/)
     // Kept with its own type; nobody reads it without a signature.
     expect(fake.objects.get(key)).toMatchObject({ data, contentType: 'application/pdf' })
@@ -171,7 +171,7 @@ describe('uploads straight from the client', () => {
     expect(fake.uploads.size).toBe(1)
     expect(await store.abortUpload(started.ticket, { ...owner, ownerId: 'u2' })).toEqual({ aborted: true })
     expect(fake.uploads.size).toBe(1)
-    // Called off as an import's (搭伙 doing so itself), a file for a message is left alone.
+    // Called off as an import's (搭子 doing so itself), a file for a message is left alone.
     expect(await store.abortUpload(started.ticket, owner, 'import')).toEqual({ aborted: true })
     expect(fake.uploads.size).toBe(1)
     expect(await store.abortUpload(started.ticket, owner)).toEqual({ aborted: true })
@@ -284,11 +284,11 @@ describe('uploads straight from the client', () => {
     expect(new URL(started.parts[0].url).host).toBe(new URL(publicEndpoint).host)
     const done = await store.finishUpload(started.ticket, owner, 'message').catch(error => error)
     expect(done).toMatchObject({ code: 'UPLOAD_INCOMPLETE' })
-    expect(new URL(await store.downloadUrl(`s3://potluck-files-test/potluck/test/projects/personal/${'a'.repeat(32)}`)).host).toBe(new URL(publicEndpoint).host)
+    expect(new URL(await store.downloadUrl(`s3://dazi-files-test/dazi/test/projects/personal/${'a'.repeat(32)}`)).host).toBe(new URL(publicEndpoint).host)
   })
 })
 
-describe('what 搭伙 itself puts there and reads from there', () => {
+describe('what 搭子 itself puts there and reads from there', () => {
   it('sends a local file in parts, checks each part, and signs downloads with the file\'s name', async () => {
     const { fake, store, anonymous } = await setup({ partBytes: 4 })
     const dir = await mkdtemp(join(tmpdir(), 'zy-s3-')); cleanups.push(() => rm(dir, { recursive: true, force: true }))
@@ -297,7 +297,7 @@ describe('what 搭伙 itself puts there and reads from there', () => {
     fake.faults.part.push(500)
     const address = await store.uploadFile(path, { projectId: 'p1', size: data.length, name: '会议.mp4' })
     const key = keyOf(address)
-    expect(key).toMatch(/^potluck\/test\/projects\/p1\/[0-9a-f]{32}$/)
+    expect(key).toMatch(/^dazi\/test\/projects\/p1\/[0-9a-f]{32}$/)
     expect(fake.objects.get(key)).toMatchObject({ data, contentType: 'video/mp4' })
     // Five parts, one of them sent again after the bucket failed it; every one carries its Content-MD5.
     const puts = fake.requests.filter(r => r.method === 'PUT')
@@ -332,10 +332,10 @@ describe('what 搭伙 itself puts there and reads from there', () => {
   it('touches nothing outside its bucket and prefix', async () => {
     const { store } = await setup()
     const unknown = { statusCode: 503, code: 'STORAGE_UNKNOWN_BUCKET' }
-    await refused(store.downloadUrl('s3://another-bucket/potluck/test/projects/p1/x'), unknown, /文件所在的存储没有配置/)
-    await refused(store.downloadUrl('s3://potluck-files-test/elsewhere/x'), unknown, /文件所在的存储没有配置/)
+    await refused(store.downloadUrl('s3://another-bucket/dazi/test/projects/p1/x'), unknown, /文件所在的存储没有配置/)
+    await refused(store.downloadUrl('s3://dazi-files-test/elsewhere/x'), unknown, /文件所在的存储没有配置/)
     await refused(store.downloadUrl('files/ab/x'), unknown, /文件所在的存储没有配置/)
-    await refused(store.read('oss://potluck-files-test/potluck/test/x'), unknown, /文件所在的存储没有配置/)
+    await refused(store.read('oss://dazi-files-test/dazi/test/x'), unknown, /文件所在的存储没有配置/)
     // The credentials may not leave the prefix either: the bucket refuses, and the refusal says to look at the settings.
     const dir = await mkdtemp(join(tmpdir(), 'zy-s3-')); cleanups.push(() => rm(dir, { recursive: true, force: true }))
     await writeFile(join(dir, 'x'), 'x')

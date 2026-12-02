@@ -28,7 +28,7 @@ async function withDatabase(check) {
   const pools=[]
   try {
     await admin.query('CREATE DATABASE '+db+' CHARACTER SET utf8mb4')
-    // These people read Potluck in Chinese (their own choice): what the server says to them is in Chinese.
+    // These people read Dazi in Chinese (their own choice): what the server says to them is in Chinese.
     const who=id=>({id,name:id,kind:'user',locale:'zh-CN'}), people=['a','b','c'].map(who)
     for(let i=0;i<2;i++)pools.push(mysql.createPool({...opts,database:db,connectionLimit:4}))
     await migrateGroups(pools[0]); await migrateGroups(pools[1])
@@ -215,7 +215,7 @@ databaseTest('adds the light-touch columns to older tables and keeps 已阅, fac
     expect((await x.list(member)).groups[0].avatar).toBeUndefined()
   }),120000)
 
-databaseTest('lets 搭伙 open a project group and speak in it once, from two instances at the same moment', () =>
+databaseTest('lets 搭子 open a project group and speak in it once, from two instances at the same moment', () =>
   withDatabase(async (pools,people,who) => {
     const roles = new Map([['a','owner'],['b','member'],['c','viewer']]), project={id:'p',name:'项目'}
     const [x,y]=pools.map(pool=>createGroups({store:createGroupStore(pool),identity:{getUser:async id=>who(id)},
@@ -225,16 +225,16 @@ databaseTest('lets 搭伙 open a project group and speak in it once, from two in
     const [first,second]=await Promise.all([x.announce(project,said),y.announce(project,said)])
     expect(second).toMatchObject({groupId:first.groupId,messageId:first.messageId})
     expect([first.opened,second.opened].filter(Boolean)).toHaveLength(1)
-    expect((await x.list(people[0],{all:true})).groups).toMatchObject([{id:first.groupId,kind:'project',name:'项目',createdBy:{id:'potluck',name:'搭伙'}}])
+    expect((await x.list(people[0],{all:true})).groups).toMatchObject([{id:first.groupId,kind:'project',name:'项目',createdBy:{id:'dazi',name:'搭子'}}])
     const read=async(g,person)=>(await g.detail(person,first.groupId,{peek:'1'})).messages
-    expect(await read(y,people[1])).toMatchObject([{id:first.messageId,from:'搭伙',fromId:'potluck',system:true,conflict:{id:'1',event:'opened'},mentions:[{id:'b',name:'b'},{id:'c',name:'c'}]}])
+    expect(await read(y,people[1])).toMatchObject([{id:first.messageId,from:'搭子',fromId:'dazi',system:true,conflict:{id:'1',event:'opened'},mentions:[{id:'b',name:'b'},{id:'c',name:'c'}]}])
     // In no particular order: what matters is which of them still wait for the person.
     const reminded=async(g,person)=>(await g.inbox(person,{unread:true})).map(m=>m.conflict?.event).sort()
     expect(await reminded(x,people[1])).toEqual(['opened']); expect(await reminded(y,people[2])).toEqual(['opened']); expect(await reminded(x,people[0])).toEqual([])
-    // Nobody's unread count moves for what 搭伙 says: the one it names sees the mention, the owner sees nothing new.
+    // Nobody's unread count moves for what 搭子 says: the one it names sees the mention, the owner sees nothing new.
     const row=async(g,person)=>(await g.list(person,{all:true})).groups[0]
     expect(await row(x,people[0])).toMatchObject({unread:0,mentions:0}); expect(await row(y,people[1])).toMatchObject({unread:0,mentions:1})
-    // The owner opening the group by hand afterwards finds the one 搭伙 made.
+    // The owner opening the group by hand afterwards finds the one 搭子 made.
     expect((await y.create(people[0],{name:'另起一个',projectId:'p'})).group.id).toBe(first.groupId)
     // The closing line ends the reminders of what was said before, also for someone the other instance reminded.
     await y.announce(project,{body:'还没定',mentions:['b'],requestId:'conflict-nudge:1',replyToId:first.messageId,marks:{conflict:{id:'1',event:'nudge'}}})

@@ -5,11 +5,11 @@
  * it, in server/i18n/runtime.d.mts.
  */
 export {
-  POTLUCK_LOCALES,
-  POTLUCK_DEFAULT_LOCALE,
-  potluckLocale,
-  potluckNegotiate,
-  potluckPlural,
-  createPotluckI18n,
+  DAZI_LOCALES,
+  DAZI_DEFAULT_LOCALE,
+  daziLocale,
+  daziNegotiate,
+  daziPlural,
+  createDaziI18n,
 } from '../../../server/i18n/runtime.mjs'
-export type { DateInput, DateOptions, Messages, PotluckFormat, PotluckLocale, PotluckRuntime } from '../../../server/i18n/runtime.mjs'
+export type { DateInput, DateOptions, Messages, DaziFormat, DaziLocale, DaziRuntime } from '../../../server/i18n/runtime.mjs'

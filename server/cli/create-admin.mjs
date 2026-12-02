@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Makes an administrator of this Potluck, or resets one: for the first start without POTLUCK_ADMIN_EMAIL, and for an
+ * Makes an administrator of this Dazi, or resets one: for the first start without DAZI_ADMIN_EMAIL, and for an
  * instance whose administrators are switched off or have forgotten their password.
  *
  *   node server/cli/create-admin.mjs                                  asks for everything
@@ -8,9 +8,9 @@
  *   echo "$PASSWORD" | node server/cli/create-admin.mjs --login admin@example.com --password-stdin
  *
  * A login name that exists is made an administrator again (switched back on) with the new password, and signed out
- * everywhere. It reads the same MYSQL_* settings (or POTLUCK_CONFIG file) as the server. The password is never
+ * everywhere. It reads the same MYSQL_* settings (or DAZI_CONFIG file) as the server. The password is never
  * printed; --password on the command line works too but is visible to other users of the machine.
- * It speaks the language POTLUCK_LANG names (zh-CN or en), otherwise the system's (docs/i18n.md).
+ * It speaks the language DAZI_LANG names (zh-CN or en), otherwise the system's (docs/i18n.md).
  * In Docker: docker compose exec app node server/cli/create-admin.mjs --login admin@example.com
  */
 import { createInterface } from 'node:readline'

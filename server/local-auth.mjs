@@ -19,7 +19,7 @@ import { noteVisitLocale } from './system-events.mjs'
  *   POST password                 change one's own password (the current one is asked)
  *   POST password-link/describe   what a one-time set-password link is for
  *   POST password-link            set the password with such a link, and sign in
- *   POST signup                   make an account oneself, when POTLUCK_ALLOW_SIGNUP allows it
+ *   POST signup                   make an account oneself, when DAZI_ALLOW_SIGNUP allows it
  *   GET  oidc/start, oidc/callback  the OpenID Connect round trip
  * Under /api/identity (behind the management guard, administrators only):
  *   POST users                    a new person: login name, name, and an initial password or a set-password link
@@ -50,7 +50,7 @@ function countWindow({ limit, windowMs }, now = () => Date.now()) {
 /**
  * `identity` and `accounts` are the stores; `sessions` the browser sessions; `oidc` an OpenID Connect client or null.
  * `signedIn(user, { entry, created, locale })` runs after every sign-in that works (the personal space, the notice);
- * `displayName(name)` checks a person's name the way the rest of Potluck does.
+ * `displayName(name)` checks a person's name the way the rest of Dazi does.
  */
 export function registerLocalAuthRoutes(app, {
   identity, accounts, sessions, oidc = null, signup = { enabled: false, inviteCode: '' }, limiter = createLoginLimiter(),
@@ -318,8 +318,8 @@ export function registerLocalAuthRoutes(app, {
   }
 
   // ---- Administrators (behind the management guard) ----
-  const actorOf = req => req.potluckAdmin?.id ?? 'admin'
-  // The sign-in page at the address the rest of Potluck's links use (invitations, device logins); it opens the set-password card.
+  const actorOf = req => req.daziAdmin?.id ?? 'admin'
+  // The sign-in page at the address the rest of Dazi's links use (invitations, device logins); it opens the set-password card.
   const setupUrl = (req, token) => `${publicBase(req)}/auth/login?setup=${encodeURIComponent(token)}`
   app.post('/api/identity/users', route(async (req, res) => {
     const { login, name, email, password, link, isAdmin } = bodyFields(req.body, ['login', 'name', 'email', 'password', 'link', 'isAdmin'])
@@ -395,7 +395,7 @@ export async function createOrResetAdmin({ identity, accounts, login, password, 
 }
 
 /**
- * The first administrator, from POTLUCK_ADMIN_EMAIL and POTLUCK_ADMIN_PASSWORD: made only while no administrator
+ * The first administrator, from DAZI_ADMIN_EMAIL and DAZI_ADMIN_PASSWORD: made only while no administrator
  * exists at all (one switched off counts), so changing or removing the variables later changes nothing. The password
  * is never written to the log. A login name someone already has is left alone. Without a `name` the administrator is
  * called by the default language's word for one; what is logged is for the people running the server, in English.
@@ -403,18 +403,18 @@ export async function createOrResetAdmin({ identity, accounts, login, password, 
 export async function ensureFirstAdmin({ identity, accounts, email, password, name = t(DEFAULT_LOCALE, 'auth.firstAdmin.defaultName'), log = line => console.info(line), passwordParams = PASSWORD_PARAMS }) {
   const login = String(email ?? '').trim(), secret = String(password ?? '')
   if (!login && !secret) return { created: false, reason: 'not-configured' }
-  if (!login || !secret) { log(JSON.stringify({ event: 'potluck.first_admin.skipped', reason: 'POTLUCK_ADMIN_EMAIL and POTLUCK_ADMIN_PASSWORD must be set together' })); return { created: false, reason: 'incomplete' } }
+  if (!login || !secret) { log(JSON.stringify({ event: 'dazi.first_admin.skipped', reason: 'DAZI_ADMIN_EMAIL and DAZI_ADMIN_PASSWORD must be set together' })); return { created: false, reason: 'incomplete' } }
   if (await identity.hasAdmin()) return { created: false, reason: 'admin-exists' }
   let loginName
   try { loginName = checkLogin(login); checkNewPassword(secret, { login: loginName }) } catch (error) {
-    log(JSON.stringify({ event: 'potluck.first_admin.skipped', reason: error.message, code: error.code }))
+    log(JSON.stringify({ event: 'dazi.first_admin.skipped', reason: error.message, code: error.code }))
     return { created: false, reason: 'invalid' }
   }
   if (await accounts.findByLogin(loginName)) {
-    log(JSON.stringify({ event: 'potluck.first_admin.skipped', reason: 'someone already has this login name; use node server/cli/create-admin.mjs to make an administrator' }))
+    log(JSON.stringify({ event: 'dazi.first_admin.skipped', reason: 'someone already has this login name; use node server/cli/create-admin.mjs to make an administrator' }))
     return { created: false, reason: 'login-taken' }
   }
   const user = await accounts.createAccount({ login: loginName, email: looksLikeEmail(loginName) ? loginName : null, emailSource: looksLikeEmail(loginName) ? 'admin' : null, name, passwordHash: await hashPassword(secret, passwordParams), isAdmin: true })
-  log(JSON.stringify({ event: 'potluck.first_admin.created', userId: user.id, login: loginName }))
+  log(JSON.stringify({ event: 'dazi.first_admin.created', userId: user.id, login: loginName }))
   return { created: true, user }
 }

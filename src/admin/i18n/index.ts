@@ -13,12 +13,12 @@ import { computed } from 'vue'
 import { createI18n, type MessageFunction, type MessageResolver } from 'vue-i18n'
 import elementZhCn from 'element-plus/es/locale/lang/zh-cn'
 import elementEn from 'element-plus/es/locale/lang/en'
-import { createPotluckI18n, potluckLocale, potluckNegotiate, potluckPlural, POTLUCK_DEFAULT_LOCALE, POTLUCK_LOCALES, type Messages, type PotluckFormat, type PotluckLocale } from './runtime'
+import { createDaziI18n, daziLocale, daziNegotiate, daziPlural, DAZI_DEFAULT_LOCALE, DAZI_LOCALES, type Messages, type DaziFormat, type DaziLocale } from './runtime'
 
-export type Locale = PotluckLocale
+export type Locale = DaziLocale
 export type Params = Record<string, string | number | null | undefined>
-export const LOCALES = POTLUCK_LOCALES
-export const DEFAULT_LOCALE = POTLUCK_DEFAULT_LOCALE
+export const LOCALES = DAZI_LOCALES
+export const DEFAULT_LOCALE = DAZI_DEFAULT_LOCALE
 
 /** Every dictionary file, read once: a new file in locales/<locale>/ needs no registration. Nested objects read as dotted keys. */
 function loadMessages(): Messages {
@@ -32,7 +32,7 @@ function loadMessages(): Messages {
     }
   }
   for (const [file, dictionary] of Object.entries(files)) {
-    const locale = potluckLocale(file.split('/').at(-2))
+    const locale = daziLocale(file.split('/').at(-2))
     if (locale) flatten(dictionary, '', out[locale])
   }
   return out
@@ -64,9 +64,9 @@ const messageResolver: MessageResolver = (dictionary, path) => {
  * the browser's cookie and its languages: server/admin-page.mjs), else the browser's, else English.
  */
 function initialLocale(): Locale {
-  const fromPage = typeof document === 'undefined' ? null : potluckLocale(document.documentElement.getAttribute('lang'))
+  const fromPage = typeof document === 'undefined' ? null : daziLocale(document.documentElement.getAttribute('lang'))
   if (fromPage) return fromPage
-  const browser = typeof navigator === 'undefined' ? null : potluckNegotiate(navigator.languages?.length ? [...navigator.languages] : [navigator.language])
+  const browser = typeof navigator === 'undefined' ? null : daziNegotiate(navigator.languages?.length ? [...navigator.languages] : [navigator.language])
   return browser ?? DEFAULT_LOCALE
 }
 const initial = initialLocale()
@@ -83,7 +83,7 @@ export const i18n = createI18n({
 const composer = i18n.global
 
 /** The language shown now ('zh-CN' or 'en'); reactive. */
-export const locale = computed(() => (potluckLocale(composer.locale.value) ?? DEFAULT_LOCALE) as Locale)
+export const locale = computed(() => (daziLocale(composer.locale.value) ?? DEFAULT_LOCALE) as Locale)
 
 /**
  * The words of `key` in the language shown, with `{name}` placeholders filled from `params`. A number `params.count`
@@ -92,7 +92,7 @@ export const locale = computed(() => (potluckLocale(composer.locale.value) ?? DE
  */
 export function t(key: string, params?: Params): string {
   if (params && typeof params.count === 'number') {
-    const form = `${key}.${potluckPlural(locale.value, params.count)}`
+    const form = `${key}.${daziPlural(locale.value, params.count)}`
     if (composer.te(form)) return composer.t(form, params)
     if (composer.te(`${key}.other`)) return composer.t(`${key}.other`, params)
   }
@@ -100,15 +100,15 @@ export function t(key: string, params?: Params): string {
 }
 
 // The shared runtime does the formatting; it is kept in the page's language by setLocale.
-const runtime = createPotluckI18n({ locale: initial, messages }, { document: null })
+const runtime = createDaziI18n({ locale: initial, messages }, { document: null })
 /**
  * Dates, times, numbers, lists and sorting in the language shown (docs/i18n.md, "Formatting"). Each helper reads the
  * reactive language first, so a template that only formats is drawn again on a switch too.
  */
-export const fmt: PotluckFormat = Object.fromEntries(Object.entries(runtime.fmt).map(([name, helper]) => [name, (...args: unknown[]) => {
+export const fmt: DaziFormat = Object.fromEntries(Object.entries(runtime.fmt).map(([name, helper]) => [name, (...args: unknown[]) => {
   void locale.value
   return (helper as (...inner: unknown[]) => unknown)(...args)
-}])) as unknown as PotluckFormat
+}])) as unknown as DaziFormat
 
 /** Element Plus's own words (empty tables, pickers, dialogs) in the same language, for ElConfigProvider. */
 const ELEMENT_LOCALES = { 'zh-CN': elementZhCn, en: elementEn }
@@ -133,7 +133,7 @@ function syncDocument() {
  * business (language.ts); tests call this to fix the language they check.
  */
 export function setLocale(next: string): boolean {
-  const value = potluckLocale(next)
+  const value = daziLocale(next)
   if (!value) return false
   const changed = value !== locale.value
   composer.locale.value = value

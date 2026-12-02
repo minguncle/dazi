@@ -5,7 +5,7 @@
  * sign-in or agent visit of the same person, on whichever instance, tries it again. Nothing here ever holds up or
  * fails the sign-in or request it is about.
  *
- * Said in the alert channel's language (alerts.locale, POTLUCK_ALERT_LANG), with the words in health.json. What is kept
+ * Said in the alert channel's language (alerts.locale, DAZI_ALERT_LANG), with the words in health.json. What is kept
  * of an owed notice is what happened (an event, system-events.mjs) and its words then: tried again, it is said in the
  * channel's language of that moment; a row from before, with only its words, goes out as it was.
  */
@@ -35,7 +35,7 @@ const eventOf = (json, at) => {
   } catch { return null }
 }
 
-/** POTLUCK_ACTIVITY_NOTICE: on unless set to off (or false / 0 / no). Outage alerts do not depend on it. */
+/** DAZI_ACTIVITY_NOTICE: on unless set to off (or false / 0 / no). Outage alerts do not depend on it. */
 export function activityNoticesOn(value) {
   return !/^(?:off|false|0|no)$/i.test(String(value ?? '').trim())
 }

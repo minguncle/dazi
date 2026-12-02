@@ -17,7 +17,7 @@ const NS = 'xmlns="http://s3.amazonaws.com/doc/2006-03-01/"'
 const xmlError = (code, message) => `<?xml version="1.0" encoding="UTF-8"?><Error><Code>${code}</Code><Message>${xmlText(message)}</Message><RequestId>fake-${randomBytes(4).toString('hex')}</RequestId></Error>`
 const amzTime = value => Date.UTC(+value.slice(0, 4), +value.slice(4, 6) - 1, +value.slice(6, 8), +value.slice(9, 11), +value.slice(11, 13), +value.slice(13, 15))
 
-export async function startFakeS3({ bucket = 'potluck-files-test', region = 'us-east-1', prefix = 'potluck/test/', accessKeyId = 'AKIA-test-id', secretAccessKey = 'test-secret', origins = [], now = () => Date.now() } = {}) {
+export async function startFakeS3({ bucket = 'dazi-files-test', region = 'us-east-1', prefix = 'dazi/test/', accessKeyId = 'AKIA-test-id', secretAccessKey = 'test-secret', origins = [], now = () => Date.now() } = {}) {
   const objects = new Map(), uploads = new Map(), requests = []
   // What goes wrong next: part uploads ('reset', 500, 403, 'damaged': bytes changed on the way, so its Content-MD5 no
   // longer fits), downloads ('cut' halfway, 403), and a hook run on each part.

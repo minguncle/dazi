@@ -8,7 +8,7 @@
   "admin.cache.field.tag": "标签必填，且必须是长度不超过 {max} 的文本",
   "admin.cache.revisionMissing": "缺少缓存版本，请重新读取",
   "admin.cache.revisionOrMissing": "缓存不存在或缺少版本",
-  "admin.error.ADMIN_FILE_NOT_FOUND": "搭伙管理页没有这个文件",
+  "admin.error.ADMIN_FILE_NOT_FOUND": "搭子管理页没有这个文件",
   "admin.error.ADMIN_MEMORY_ACTION_INVALID": "action 只能是 update（修改）或 forget（忘记）",
   "admin.error.ADMIN_MEMORY_FORGOTTEN": "这条已经忘记，不能再改",
   "admin.error.ADMIN_MEMORY_INCOMPLETE": "修改需要同时给出标题和内容",
@@ -16,7 +16,7 @@
   "admin.error.ADMIN_MEMORY_NOT_OWN": "只有本人能改自己的工作记忆",
   "admin.error.ADMIN_MEMORY_PUBLISHED": "这条已经发到项目里，项目里还有一份，请在 Agent 里改或忘记，两边才会一起变",
   "admin.error.ADMIN_MEMORY_UNAVAILABLE": "工作记忆暂不可用",
-  "admin.error.ADMIN_PAGE_NOT_BUILT": "搭伙管理页未打包，请先运行 npm run build",
+  "admin.error.ADMIN_PAGE_NOT_BUILT": "搭子管理页未打包，请先运行 npm run build",
   "admin.error.ADMIN_USER_DISABLED_INVALID": "disabled 必须为布尔值",
   "admin.error.ADMIN_USER_EXISTS": "用户已存在",
   "admin.error.ADMIN_USER_ID_INVALID": "用户 ID无效",
@@ -44,8 +44,8 @@
   "admin.error.SYSTEM_PLUGIN_PARAMS_REQUIRED": "第一次启用要带 params",
   "admin.error.SYSTEM_QUERY_KEY_EMPTY": "key 不能为空",
   "admin.error.SYSTEM_QUERY_PLUGIN_KEY": "plugin 和 key 要一起传",
-  "admin.page.description": "搭伙管理页。",
-  "admin.page.title": "搭伙管理 · Potluck",
+  "admin.page.description": "搭子管理页。",
+  "admin.page.title": "搭子管理 · Dazi",
   "admin.systemKey.cannotWrite": "这个系统密钥不能写这个项目",
   "admin.systemKey.pluginConfigure": "这个系统密钥不能配置插件「{plugin}」"
 }

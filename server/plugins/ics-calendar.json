@@ -10,8 +10,8 @@
     "en": "Read-only events from the project's calendar subscription (an iCalendar / .ics feed, e.g. Google Calendar's secret address, Outlook's published calendar, or any webcal:// link). The feed address is stored encrypted like a password, since anyone holding it can read the calendar. Attendee and organizer e-mail addresses are never returned."
   },
   "owner": {
-    "zh-CN": "搭伙示例插件",
-    "en": "Potluck examples"
+    "zh-CN": "搭子示例插件",
+    "en": "Dazi examples"
   },
   "type": "data",
   "keywords": ["calendar", "schedule", "agenda", "日程", "日历", "会议安排", "排期"],

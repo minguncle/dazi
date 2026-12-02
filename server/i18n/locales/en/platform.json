@@ -10,9 +10,9 @@
   "platform.error.PLATFORM_FILE_NOT_FOUND": "The file doesn't exist.",
   "platform.error.PLATFORM_FILE_GONE": "The file no longer exists.",
   "platform.health.ovService": "OV service",
-  "platform.health.ovServiceImpact": "Nothing can be read from or written to Potluck.",
+  "platform.health.ovServiceImpact": "Nothing can be read from or written to Dazi.",
   "platform.health.ovSearch": "OV search",
-  "platform.health.ovSearchImpact": "Searches fail and Potluck answers 503.",
-  "platform.health.database": "Potluck database",
+  "platform.health.ovSearchImpact": "Searches fail and Dazi answers 503.",
+  "platform.health.database": "Dazi database",
   "platform.health.databaseImpact": "Projects, permissions and original files are unavailable."
 }

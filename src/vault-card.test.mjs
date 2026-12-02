@@ -1,5 +1,5 @@
 // @vitest-environment node
-// potluck.py 发卡片：send --card、group-send --card 读本地的卡片 JSON 文件，原样放进请求体的 card；正文和卡片不能同时给；
+// dazi.py 发卡片：send --card、group-send --card 读本地的卡片 JSON 文件，原样放进请求体的 card；正文和卡片不能同时给；
 // 文件读不了或不是 JSON 对象时说清楚，不发请求。服务端换成本机一个只记请求的假服务，不连任何真地址。
 import { execFile } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -54,10 +54,10 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-/** potluck.py as a person runs it from Claude Code: the token and address from the environment, nothing saved. */
+/** dazi.py as a person runs it from Claude Code: the token and address from the environment, nothing saved. */
 async function vault(...args) {
   try {
-    const { stdout, stderr } = await run(python, ['-B', join(assets, 'potluck.py'), ...args], { encoding: 'utf8', env: { ...process.env, ...quiet, PYTHONIOENCODING: 'utf-8', POTLUCK_HOME: dir, POTLUCK_TOKEN: 'zyp_test', POTLUCK_URL: `http://127.0.0.1:${server.address().port}/api`, CLAUDECODE: '1' } })
+    const { stdout, stderr } = await run(python, ['-B', join(assets, 'dazi.py'), ...args], { encoding: 'utf8', env: { ...process.env, ...quiet, PYTHONIOENCODING: 'utf-8', DAZI_HOME: dir, DAZI_TOKEN: 'zyp_test', DAZI_URL: `http://127.0.0.1:${server.address().port}/api`, CLAUDECODE: '1' } })
     return { code: 0, stdout: stdout.replace(/\r\n/g, '\n'), stderr: stderr.replace(/\r\n/g, '\n') }
   } catch (error) {
     return { code: error.code, stdout: String(error.stdout ?? '').replace(/\r\n/g, '\n'), stderr: String(error.stderr ?? '').replace(/\r\n/g, '\n') }

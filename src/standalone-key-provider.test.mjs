@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createPluginKeyProvider } from '../server/plugin-secrets.mjs'
 
 it('共享密钥文件存在时插件 provider 都读取原文件', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'potluck-keys-'))
+  const dir = await mkdtemp(join(tmpdir(), 'dazi-keys-'))
   try {
     const plugin = randomBytes(32)
     await writeFile(join(dir, 'plugin-secrets.key'), plugin, { mode: 0o600 })
@@ -20,11 +20,11 @@ it('共享密钥文件存在时插件 provider 都读取原文件', async () => 
 })
 
 it.skipIf(process.platform === 'win32')('只读密钥目录缺文件时报错且不生成新文件', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'potluck-keys-readonly-'))
+  const dir = await mkdtemp(join(tmpdir(), 'dazi-keys-readonly-'))
   const readonlyDir = process.platform === 'linux' ? '/proc' : dir
   try {
     if (readonlyDir === dir) await chmod(dir, 0o500)
-    const pluginPath = join(readonlyDir, 'potluck-plugin-secrets.key')
+    const pluginPath = join(readonlyDir, 'dazi-plugin-secrets.key')
     await expect(createPluginKeyProvider(pluginPath)()).rejects.toMatchObject({ statusCode: 503 })
     await expect(access(pluginPath)).rejects.toThrow()
   } finally {

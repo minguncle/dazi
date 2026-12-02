@@ -51,7 +51,7 @@ export function isFactClaim({ type, kind, tags } = {}) {
  * on for everyone at once).
  */
 export function factCheckMode({ env = process.env, runtime } = {}) {
-  const value = env.POTLUCK_FACT_CHECK || { test: 'on', production: 'on' }[runtime] || 'off'
+  const value = env.DAZI_FACT_CHECK || { test: 'on', production: 'on' }[runtime] || 'off'
   return ['off', 'record', 'on'].includes(value) ? value : 'off'
 }
 
@@ -59,7 +59,7 @@ export function factCheckMode({ env = process.env, runtime } = {}) {
  * Fact checks can use a dedicated model or share the deployment model.
  */
 export function factCheckModel({ env = process.env } = {}) {
-  return String(env.POTLUCK_FACT_CHECK_MODEL || '').trim() || String(env.MODEL_NAME || '').trim()
+  return String(env.DAZI_FACT_CHECK_MODEL || '').trim() || String(env.MODEL_NAME || '').trim()
 }
 
 export function pairHash(newUri, existingUri, object) {
@@ -406,7 +406,7 @@ export function createFactConflictService({
   const recentErrors = new Map()
   /**
    * A line in the log every time; an alert for the same trouble at most once in ten minutes. The alert goes to a channel,
-   * not to a person: it is said in the channel's language (alerts.locale, POTLUCK_ALERT_LANG). `title` is a key of
+   * not to a person: it is said in the channel's language (alerts.locale, DAZI_ALERT_LANG). `title` is a key of
    * facts.json (facts.alert.*), or words of the caller's own, used as they are; `error` is an error (one of ours is said
    * in that language), words(key, params) of ours, or text. The log keeps the English.
    */

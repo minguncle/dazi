@@ -9,8 +9,8 @@ import { appError } from './i18n/index.mjs'
 
 // Optional object storage for large originals: any S3-compatible service (AWS S3, MinIO, Cloudflare R2, the S3
 // endpoint of Alibaba Cloud OSS, ...). The person's browser or Skill sends the bytes there itself on presigned
-// addresses; Potluck only checks who may, signs, and keeps the object's address (docs/self-hosting.md「Storage」).
-// Without it, large files go through Potluck onto its own disk (file-store.mjs): the same steps, a different transport.
+// addresses; Dazi only checks who may, signs, and keeps the object's address (docs/self-hosting.md「Storage」).
+// Without it, large files go through Dazi onto its own disk (file-store.mjs): the same steps, a different transport.
 //
 // What a client is told when it starts an upload says how to send it (`transport: 'direct'` here, `'relay'` for the
 // disk): a method, an address and the headers for every part. Nothing in a client knows any provider's signing format.
@@ -25,7 +25,7 @@ const DOWNLOAD_URL_SECONDS = 30 * 60
 // An upload may be taken up again (another part, a retry of the end) for a day. Unfinished ones are taken off in the
 // bucket by its lifecycle rule (docs/self-hosting.md).
 const TICKET_MS = 24 * 60 * 60_000
-// How many uploads one person may have under way at once, the number the uploads through Potluck's own disk allow
+// How many uploads one person may have under way at once, the number the uploads through Dazi's own disk allow
 // (panel.mjs, the Skill's routes): each one can hold 500 MB in the bucket until it is finished, called off or cleared.
 export const ACTIVE_UPLOADS = 10
 const CONTENT_TYPE = 'application/octet-stream'
@@ -56,7 +56,7 @@ export function objectStoreConfigFromEnv(env = process.env) {
   const config = {
     endpoint: text('S3_ENDPOINT'), publicEndpoint: text('S3_PUBLIC_ENDPOINT'), region: text('S3_REGION') || 'us-east-1',
     bucket: text('S3_BUCKET'), accessKeyId: text('S3_ACCESS_KEY_ID'), secretAccessKey: text('S3_SECRET_ACCESS_KEY'),
-    forcePathStyle: truthy(env.S3_FORCE_PATH_STYLE), prefix: text('S3_PREFIX') || 'potluck/',
+    forcePathStyle: truthy(env.S3_FORCE_PATH_STYLE), prefix: text('S3_PREFIX') || 'dazi/',
   }
   const problem = configProblem(config)
   return problem ? { enabled: false, problem } : { enabled: true, ...config }
@@ -73,7 +73,7 @@ function endpointProblem(name, value) {
 function configProblem({ bucket, region, prefix, endpoint, publicEndpoint }) {
   if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) return 'S3_BUCKET 不是有效的 bucket 名'
   if (!/^[a-z0-9-]{2,40}$/.test(region)) return 'S3_REGION 应是 us-east-1 这样的地域 ID（R2 用 auto）'
-  if (prefix && (prefix.length > MAX_PREFIX || !/^[A-Za-z0-9][A-Za-z0-9_.-]*(\/[A-Za-z0-9_.-]+)*\/$/.test(prefix) || prefix.split('/').some(part => part === '.' || part === '..'))) return `S3_PREFIX 应是 potluck/ 这样以斜杠结尾、不超过 ${MAX_PREFIX} 个字符的前缀`
+  if (prefix && (prefix.length > MAX_PREFIX || !/^[A-Za-z0-9][A-Za-z0-9_.-]*(\/[A-Za-z0-9_.-]+)*\/$/.test(prefix) || prefix.split('/').some(part => part === '.' || part === '..'))) return `S3_PREFIX 应是 dazi/ 这样以斜杠结尾、不超过 ${MAX_PREFIX} 个字符的前缀`
   return endpointProblem('S3_ENDPOINT', endpoint) || endpointProblem('S3_PUBLIC_ENDPOINT', publicEndpoint)
 }
 
@@ -126,7 +126,7 @@ export function objectStoreOrigin({ endpoint, publicEndpoint, bucket, region, fo
 }
 
 /**
- * The bucket Potluck keeps large originals in, or null when none is configured. `uploads` keeps which uploads are under
+ * The bucket Dazi keeps large originals in, or null when none is configured. `uploads` keeps which uploads are under
  * way (createObjectUploadRecords where there is a database). `client`/`signer` are for the tests.
  */
 export function createObjectStore(config, { now = () => Date.now(), partBytes = PART_BYTES, maxBytes = 500 * 1024 * 1024, timeoutMs = 30_000, partTimeoutMs = 10 * 60_000, mimeOf = () => CONTENT_TYPE, uploads = createMemoryObjectUploadRecords({ now }), client = null, signer = null } = {}) {
@@ -142,8 +142,8 @@ export function createObjectStore(config, { now = () => Date.now(), partBytes = 
   // What browsers and the Skill are given may need another host than the one this server reaches (a MinIO beside it
   // in Compose, say): addresses are signed for that one.
   const presigner = signer ?? (config.publicEndpoint && config.publicEndpoint !== config.endpoint ? new S3Client({ ...base, endpoint: config.publicEndpoint }) : s3)
-  // Upload tickets are sealed with a key only Potluck has, derived from the bucket secret: every instance can open them.
-  const ticketKey = hmac(secretAccessKey, 'potluck/object-upload-ticket/v1')
+  // Upload tickets are sealed with a key only Dazi has, derived from the bucket secret: every instance can open them.
+  const ticketKey = hmac(secretAccessKey, 'dazi/object-upload-ticket/v1')
   const address = key => `s3://${bucket}/${key}`
   const keyOf = value => {
     const match = /^s3:\/\/([^/]+)\/(.+)$/.exec(String(value ?? ''))
@@ -293,7 +293,7 @@ export function createObjectStore(config, { now = () => Date.now(), partBytes = 
     if (found?.size !== value.s) throw appError('UPLOAD_SIZE', 422, null, { key: 'files.size.stored' })
     return done
   }
-  // purpose: only an upload started for that (Potluck calling off an import's upload itself never touches a message file's).
+  // purpose: only an upload started for that (Dazi calling off an import's upload itself never touches a message file's).
   async function abortUpload(ticket, owner, purpose) {
     let value
     try { value = unseal(ticket, owner, purpose) } catch { return { aborted: true } }
@@ -302,7 +302,7 @@ export function createObjectStore(config, { now = () => Date.now(), partBytes = 
     return { aborted: true }
   }
 
-  /** A local file put into the bucket by Potluck itself: an import that came through the server. */
+  /** A local file put into the bucket by Dazi itself: an import that came through the server. */
   async function uploadFile(path, { projectId, key = newKey(projectId), size, name = '' }) {
     const handle = await open(path, 'r')
     try {

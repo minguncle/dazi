@@ -143,7 +143,7 @@ it('serves the conflicts of a project and passes on the points of a write that i
 })
 
 it.each([
-  ['zh-CN', 'OV_TIMEOUT', true, 503, '搭伙存储暂时没响应，不是你这边输入的问题，不用改内容；过一两分钟再试。存入类的请求再试前先看一眼上次有没有存进去。'],
+  ['zh-CN', 'OV_TIMEOUT', true, 503, '搭子存储暂时没响应，不是你这边输入的问题，不用改内容；过一两分钟再试。存入类的请求再试前先看一眼上次有没有存进去。'],
   ['zh-CN', 'OV_NOT_FOUND', false, 400, '操作未完成，请核对输入或联系管理员'],
   ['en', 'OV_TIMEOUT', true, 503, t('en', 'skill.request.storageBusy')],
   ['en', 'OV_NOT_FOUND', false, 400, t('en', 'skill.request.failed')],
@@ -177,8 +177,8 @@ it('says a module\'s error in the language the command line asked for, with the 
     thrown = appError('REQUEST_FIELDS_UNSUPPORTED', 400)
     expect(await post({ 'Accept-Language': 'zh-CN' })).toEqual({ status: 400, body: { error: t('zh-CN', 'api.error.REQUEST_FIELDS_UNSUPPORTED'), code: 'REQUEST_FIELDS_UNSUPPORTED' } })
     expect(await post({ 'Accept-Language': 'en' })).toEqual({ status: 400, body: { error: t('en', 'api.error.REQUEST_FIELDS_UNSUPPORTED'), code: 'REQUEST_FIELDS_UNSUPPORTED' } })
-    // POTLUCK_LANG on the command line: X-Potluck-Lang comes first.
-    expect((await post({ 'Accept-Language': 'zh-CN', 'X-Potluck-Lang': 'en' })).body.error).toBe(t('en', 'api.error.REQUEST_FIELDS_UNSUPPORTED'))
+    // DAZI_LANG on the command line: X-Dazi-Lang comes first.
+    expect((await post({ 'Accept-Language': 'zh-CN', 'X-Dazi-Lang': 'en' })).body.error).toBe(t('en', 'api.error.REQUEST_FIELDS_UNSUPPORTED'))
     expect(t('zh-CN', 'api.error.REQUEST_FIELDS_UNSUPPORTED')).not.toBe(t('en', 'api.error.REQUEST_FIELDS_UNSUPPORTED'))
     // An error from before the framework keeps the words it was made with, in either language.
     thrown = Object.assign(new Error('冲突单不存在'), { statusCode: 404 })
@@ -240,8 +240,8 @@ it('says the routes\' own refusals with a code, in the language the command line
     ])
     // What needs a person's own sign-in, asked with a project's credential.
     principal = { kind: 'project', id: 'p' }
-    for (const [path, code, words] of [['/context/agent', 'AGENT_CARD_PERSONAL_NEEDED', 'Agent 名片需要用个人身份（potluck.py login）'], ['/context/directory', 'PROJECT_DIRECTORY_PERSONAL_NEEDED', '项目目录需要用个人身份（potluck.py login）'],
-      ['/context/project-parent', 'PROJECT_PARENT_PERSONAL_NEEDED', '项目上下级需要用个人身份（potluck.py login）'], ['/context/reports', 'DIAGNOSTIC_PERSONAL_NEEDED', '日志需要用个人身份（potluck.py login）']]) {
+    for (const [path, code, words] of [['/context/agent', 'AGENT_CARD_PERSONAL_NEEDED', 'Agent 名片需要用个人身份（dazi.py login）'], ['/context/directory', 'PROJECT_DIRECTORY_PERSONAL_NEEDED', '项目目录需要用个人身份（dazi.py login）'],
+      ['/context/project-parent', 'PROJECT_PARENT_PERSONAL_NEEDED', '项目上下级需要用个人身份（dazi.py login）'], ['/context/reports', 'DIAGNOSTIC_PERSONAL_NEEDED', '日志需要用个人身份（dazi.py login）']]) {
       const [zh, en] = await both('GET', path)
       expect([zh, en.code, en.status]).toEqual([{ status: 403, code, error: words }, code, 403])
       expect(en.error).not.toMatch(/\p{Script=Han}/u)

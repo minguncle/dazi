@@ -226,7 +226,7 @@
   // turns of island-logic.js are not asked here; what must hold for any act (idle, awake, undisturbed) still is.
   window.__islandAct = function (name) { isle.classList.remove('sleepy'); if (actBusy) actClear(); return playAct(name); };
   // A copy under test may be told to show them by itself, one after another and round again, to be looked at on a
-  // real screen (POTLUCK_SELFTEST_ACTS: 'all', or names with commas between). The real client's shell never says so.
+  // real screen (DAZI_SELFTEST_ACTS: 'all', or names with commas between). The real client's shell never says so.
   function showOff(list) {
     if (showing || !list) return;
     showing = true;

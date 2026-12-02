@@ -1,6 +1,6 @@
 /** Runtime guard; data migration and connection replacement are separate CI steps. */
 export function ownedDatabaseConfig(env = process.env) {
-  const database = env.MYSQL_DATABASE ?? 'potluck'
+  const database = env.MYSQL_DATABASE ?? 'dazi'
   if (!database.trim()) throw new Error('Explicit MYSQL_DATABASE is required')
   for (const key of ['MYSQL_HOST', 'MYSQL_PORT', 'MYSQL_USER', 'MYSQL_PASSWORD']) {
     if (typeof env[key] !== 'string' || !env[key].trim()) throw new Error(`Explicit ${key} is required`)

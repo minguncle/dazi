@@ -1,4 +1,4 @@
-# Building and releasing Potluck Desktop
+# Building and releasing Dazi Desktop
 
 ## Local build
 
@@ -26,9 +26,9 @@ If needed, use `rustup target add <target>`. The default output is `src-tauri/ta
 
 | Variable | Where it comes from | Purpose |
 | --- | --- | --- |
-| `POTLUCK_UPDATER_REPOSITORY` | Local environment, defaults to Actions' `GITHUB_REPOSITORY` | Exact GitHub `owner/repo` authorized to supply packages. Required for updater-enabled builds. The release workflow uses its own repository. |
-| `POTLUCK_UPDATER_ENDPOINT` | Optional environment or Actions repository variable | HTTPS metadata URL, default `https://github.com/<owner>/<repo>/releases/latest/download/latest.json`. Use a public endpoint with no embedded credentials. Package trust remains scoped to the repository. |
-| `POTLUCK_UPDATER_PUBKEY` | Environment or Actions repository **variable** | Paste the contents of the Tauri-generated `.pub` file. An empty value disables automatic checks, update controls and updater artifacts. |
+| `DAZI_UPDATER_REPOSITORY` | Local environment, defaults to Actions' `GITHUB_REPOSITORY` | Exact GitHub `owner/repo` authorized to supply packages. Required for updater-enabled builds. The release workflow uses its own repository. |
+| `DAZI_UPDATER_ENDPOINT` | Optional environment or Actions repository variable | HTTPS metadata URL, default `https://github.com/<owner>/<repo>/releases/latest/download/latest.json`. Use a public endpoint with no embedded credentials. Package trust remains scoped to the repository. |
+| `DAZI_UPDATER_PUBKEY` | Environment or Actions repository **variable** | Paste the contents of the Tauri-generated `.pub` file. An empty value disables automatic checks, update controls and updater artifacts. |
 | `TAURI_SIGNING_PRIVATE_KEY` | Release environment or Actions repository **secret** | Contents of the Tauri-generated private key. Passed to the standard Tauri CLI. |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Release environment or Actions repository **secret** | Password chosen when generating the key. |
 

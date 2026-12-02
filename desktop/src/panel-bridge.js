@@ -13,7 +13,7 @@
 // and the agent picked, so it can start the conversation on this computer.
 (() => {
   'use strict'
-  let labels = __POTLUCK_BRIDGE_LABELS__
+  let labels = __DAZI_BRIDGE_LABELS__
   const trustedOrigin = __CONFIGURED_ORIGIN__
   if (window.top !== window || !['https:', 'http:'].includes(location.protocol) || location.origin !== trustedOrigin) return
   const path = location.pathname.replace(/\/+$/, '')
@@ -233,7 +233,7 @@
     return ''
   }
 
-  window.addEventListener('potluck-bridge-labels', e => {
+  window.addEventListener('dazi-bridge-labels', e => {
     if (typeof e.detail?.message === 'string' && typeof e.detail?.login === 'string') labels = e.detail
   })
 
@@ -341,7 +341,7 @@
   }
 
   // 登录 on the welcome page: the confirmation page opens in the person's own browser (the shell checks that it
-  // is one of Potluck's own). And for 上报日志: what the client itself knows, to go with the page's report.
+  // is one of Dazi's own). And for 上报日志: what the client itself knows, to go with the page's report.
   // Discovery is lazy and bounded. A missing or newer manifest leaves ordinary panel login available.
   let discovery
   function authMethods() {

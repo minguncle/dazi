@@ -156,7 +156,7 @@ test('feeds are fetched over http(s) or webcal, size-capped, redirects followed,
   app.get('/loop.ics', (_req, res) => res.redirect(302, '/loop.ics'))
   app.get('/big.ics', (_req, res) => res.type('text/calendar').send('BEGIN:VCALENDAR\r\n' + 'X'.repeat(4096)))
   app.get('/missing.ics', (_req, res) => res.status(404).send('<html>no</html>'))
-  const base = await listen(t, app), allow = { env: { POTLUCK_ICS_ALLOW_PRIVATE: '1' } }
+  const base = await listen(t, app), allow = { env: { DAZI_ICS_ALLOW_PRIVATE: '1' } }
   expect(await fetchCalendar(`${base}/cal.ics`, allow)).toBe(body)
   expect(await fetchCalendar(`${base}/moved.ics`, allow)).toBe(body)
   const loop = await refusal(fetchCalendar(`${base}/loop.ics`, allow))
@@ -192,7 +192,7 @@ test('calendar redirects retain manifest headers only within the original origin
   original.get('/same', (_req, res) => res.redirect(second + '/other'))
   other.get('/other', (_req, res) => res.redirect(first + '/end'))
   original.get('/end', (_req, res) => res.send(feed))
-  const options = { env: { POTLUCK_ICS_ALLOW_PRIVATE: '1' }, headers: { 'X-Calendar-Key': 'test-key', Authorization: 'test-auth', Accept: 'text/plain' } }
+  const options = { env: { DAZI_ICS_ALLOW_PRIVATE: '1' }, headers: { 'X-Calendar-Key': 'test-key', Authorization: 'test-auth', Accept: 'text/plain' } }
   expect(await fetchCalendar(first + '/start', options)).toBe(feed)
   expect(requests.map(r => [r.path, r.key, r.authorization])).toEqual([
     ['/start','test-key','test-auth'], ['/same','test-key','test-auth'], ['/other',undefined,undefined], ['/end',undefined,undefined],
@@ -208,7 +208,7 @@ test('a calendar with manifest headers refuses an HTTPS downgrade before the nex
   // Serve the first HTTPS response via the local fixture, keeping the requested origin for redirect policy.
   const stub = vi.spyOn(https, 'get').mockImplementation((url, options, cb) => http.get(base + url.pathname, options, cb))
   try {
-    const url = base.replace('http:', 'https:') + '/start', env = { POTLUCK_ICS_ALLOW_PRIVATE: '1' }
+    const url = base.replace('http:', 'https:') + '/start', env = { DAZI_ICS_ALLOW_PRIVATE: '1' }
     await expect(fetchCalendar(url, { env, headers: { 'X-Calendar-Key': 'test-key' } })).rejects.toMatchObject({ code: 'PLUGIN_CALENDAR_INSECURE_REDIRECT' })
     expect(hits).toBe(0)
     expect(await fetchCalendar(url, { env })).toBe(ics())
@@ -218,7 +218,7 @@ test('a calendar with manifest headers refuses an HTTPS downgrade before the nex
 
 test('reads compressed calendars and bounds both wire and decoded bytes', async t => {
   const body = ics(event('UID:x', 'DTSTART:20261201T000000Z')), app = express()
-  const env = { POTLUCK_ICS_ALLOW_PRIVATE: '1' }, base = await listen(t, app)
+  const env = { DAZI_ICS_ALLOW_PRIVATE: '1' }, base = await listen(t, app)
   const feeds = new Map([['gzip',gzipSync(body)], ['x-gzip',gzipSync(body)], ['deflate',deflateSync(body)], ['br',brotliCompressSync(body)], ['identity',Buffer.from(body)]])
   feeds.set('oversized', gzipSync('a'.repeat(16384)))
   feeds.set('wire-limit', gzipSync('x'))

@@ -40,7 +40,7 @@ async function openPage(t_, f, { session, language = 'en-US' }) {
   window.fetch = (path, init) => fetch(new URL(path, url), init)
   const realInterval = window.setInterval.bind(window)
   window.setInterval = (fn, ms, ...rest) => ms === 5000 ? 0 : realInterval(fn, ms, ...rest)
-  window.sessionStorage.setItem('potluck-panel-session', session)
+  window.sessionStorage.setItem('dazi-panel-session', session)
   const script = window.document.querySelector('script[nonce]').textContent
   window.eval(script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, I18N, loadMessages, openConversation, show } })\n  start()\n})()'))
   const doc = window.document, $ = id => doc.getElementById(id)
@@ -71,7 +71,7 @@ test('the frame of the panel comes in English: menu, tabs, filters, dialogs and 
   const f = await world(t_)
   const html = await (await fetch(`${f.origin}${PANEL}/app`, { headers: { 'Accept-Language': 'en-US,en;q=0.8' } })).text()
   expect(html).toContain('<html lang="en"')
-  expect(html).toContain('<title data-i18n="common.brand.name">Potluck</title>')
+  expect(html).toContain('<title data-i18n="common.brand.name">Dazi</title>')
   // Everything before the script, its words and its attributes. The duty pill alone is drawn by its own code (in the
   // settings › duty part of the page) before it is ever shown.
   const frame = html.slice(html.indexOf('<body>'), html.indexOf('<script nonce=')).replace(/<button id="duty-pill"[^>]*>[^<]*<\/button>/, '')
@@ -216,7 +216,7 @@ test('on the real page, what each one\'s AI sent in a conversation says whose it
   const f = await world(t_)
   const lin = (await f.webSignIn('lin')).session, chen = (await f.webSignIn('chen')).session
   await f.identity.setLocale(PEOPLE.lin.id, 'en')
-  // What an AI sends goes through the Skill, which says which AI it is (potluck.py send); the rest is typed in the panel.
+  // What an AI sends goes through the Skill, which says which AI it is (dazi.py send); the rest is typed in the panel.
   const as = person => ({ principal: { kind: 'user', id: person.id, name: person.name, role: 'member' } })
   await f.messages.send(as(PEOPLE.chen), { to: PEOPLE.lin.id, body: '排期表我让 Codex 更新好了', fromAgent: 'codex' })
   await f.call(chen, 'POST', 'messages', { to: PEOPLE.lin.id, body: '这条是陈屿自己写的' })
@@ -272,7 +272,7 @@ test('the list of conversations in English: the first screen, a task waiting for
   // The list is drawn once the messages are in, a moment after the page shows itself.
   await vi.waitFor(() => expect(fresh.$('message-list').textContent).toBe(`${en('panel.a.list.emptyTitle')}${en('panel.a.list.emptyHint')}`))
   expect(fresh.$('message-list').textContent).toContain('No conversations yet.')
-  expect(fresh.doc.title).toBe('Potluck')
+  expect(fresh.doc.title).toBe('Dazi')
   await f.webSignIn('chen')
   await f.call(lin, 'POST', 'messages', { to: PEOPLE.chen.id, body: '把下周的排期发我', kind: 'task' })
   const page = await openPage(t_, f, { session: lin })
@@ -306,15 +306,15 @@ test('a change of language draws this part again: the lists, the buttons, the bo
   // The groups are on in this server: the third filter and the search say so.
   expect(words()).toEqual({
     filters: ['全部', '待看', '群与任务'], search: '搜索联系人、群或消息…', newTitle: '发起对话、派活成群或手动拉群', box: '发消息给 陈屿…',
-    strip: ['回复', '转给 AI', '完成', '不处理'], status: '需回报', gate: '跟你的 Agent 说“打开搭伙面板”，或在终端运行 potluck.py panel，会重新打开。', command: 'potluck.py panel',
-    drop: '随当前消息原件直传 · 最大 50.0 MB', title: '搭伙',
+    strip: ['回复', '转给 AI', '完成', '不处理'], status: '需回报', gate: '跟你的 Agent 说“打开搭子面板”，或在终端运行 dazi.py panel，会重新打开。', command: 'dazi.py panel',
+    drop: '随当前消息原件直传 · 最大 50.0 MB', title: '搭子',
   })
   page.panel.I18N.setLocale('en', { setting: 'en' })
   // The input box is made anew and says whom it writes to on the next frame, as when a conversation is opened.
   await vi.waitFor(() => expect(words()).toEqual({
     filters: ['All', 'Unread', 'Groups & tasks'], search: 'Search people, groups or messages…', newTitle: 'Start a conversation, a group task or a group', box: 'Message 陈屿…',
-    strip: ['Reply', 'Send to AI', 'Done', 'Decline'], status: 'Report needed', gate: 'To open it again, ask your agent to “open the Potluck panel”, or run potluck.py panel in a terminal.', command: 'potluck.py panel',
-    drop: 'Sent with this message as the original · up to 50.0 MB', title: 'Potluck',
+    strip: ['Reply', 'Send to AI', 'Done', 'Decline'], status: 'Report needed', gate: 'To open it again, ask your agent to “open the Dazi panel”, or run dazi.py panel in a terminal.', command: 'dazi.py panel',
+    drop: 'Sent with this message as the original · up to 50.0 MB', title: 'Dazi',
   }))
   page.panel.I18N.setLocale('zh-CN', { setting: 'zh-CN' })
   expect(words().filters).toEqual(['全部', '待看', '群与任务'])

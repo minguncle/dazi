@@ -65,7 +65,7 @@ pub fn instance(app: &AppHandle) -> Option<PathBuf> {
 }
 
 /// The instance folder under the client's data folder, absolute (a data folder given relative, as
-/// `POTLUCK_DESKTOP_DATA_DIR` may be, is taken against the client's own working folder): every agent is handed it as its
+/// `DAZI_DESKTOP_DATA_DIR` may be, is taken against the client's own working folder): every agent is handed it as its
 /// home, in a working folder of its own, and the folder the client checks is the one it hands on.
 fn instance_folder(data: &std::path::Path, url: &Url) -> Option<PathBuf> {
     std::path::absolute(data.join(instance_key(url))).ok()

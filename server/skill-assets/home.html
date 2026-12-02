@@ -7,7 +7,7 @@
 <title data-i18n="home.meta.title"></title>
 <meta name="description" content="" data-i18n-content="home.meta.description">
 __TAB_ICONS__
-<script type="application/json" id="potluck-i18n">__I18N_DATA__</script>
+<script type="application/json" id="dazi-i18n">__I18N_DATA__</script>
 <style nonce="__NONCE__">
 /* ==========================================================================
    Panel 3.0 Unified Design Tokens (Light & Dark)
@@ -1800,8 +1800,8 @@ html[lang="en"] .ft-flow li { white-space: normal; }
   syncLangSwitch();
 
   // ---- 安装：只有一条路，把这段话复制给自己的 AI 助手。里面带下载地址（不含任何凭据）和这一页的地址 ----
-  // 一步一行。自检用的是 Skill 自己的命令 potluck.py start（SKILL.md「第一次使用：首次自检」）：查登录、列项目、试查、开自动记忆；
-  // 收尾用 potluck.py hooks status 核对自动记忆（消息提醒走的是同一套钩子）。没有 Python 就让助手先装上。
+  // 一步一行。自检用的是 Skill 自己的命令 dazi.py start（SKILL.md「第一次使用：首次自检」）：查登录、列项目、试查、开自动记忆；
+  // 收尾用 dazi.py hooks status 核对自动记忆（消息提醒走的是同一套钩子）。没有 Python 就让助手先装上。
   // 每一项是一行；行里的 { url } 显示成等宽的青色地址。复制出去的文字和卡片上显示的一字不差。面板里有同样一段，两边要一起改。
   function promptLines() {
     return [
@@ -2032,7 +2032,7 @@ html[lang="en"] .ft-flow li { white-space: normal; }
   // 每个请求都说这一页是什么语言，服务器的报错就用这种语言说
   function api(path, opt) {
     opt = Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opt || {});
-    opt.headers = Object.assign({ 'Content-Type': 'application/json', 'X-Potluck-Lang': I18N.locale }, opt.headers || {});
+    opt.headers = Object.assign({ 'Content-Type': 'application/json', 'X-Dazi-Lang': I18N.locale }, opt.headers || {});
     return Promise.resolve().then(function () { return fetch(authBase + path, opt); })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) { var e = new Error(j.error || t('home.request.failed', { status: r.status })); e.status = r.status; e.code = j.code || ''; throw e; } return j; }); });
   }
@@ -2042,7 +2042,7 @@ html[lang="en"] .ft-flow li { white-space: normal; }
 
   // 单点登录要整页跳到身份提供方再回来。跳走前记下这次是为哪个按钮去的，回来（地址带 oidc=1）只接着做那一件
   // （十分钟内、用一次就清）。记的不是凭据，只是「确认哪个验证码」「加入哪个邀请」这类事。
-  var INTENT_KEY = 'potluck-login-intent';
+  var INTENT_KEY = 'dazi-login-intent';
   function rememberIntent(what) { try { sessionStorage.setItem(INTENT_KEY, JSON.stringify({ what: what, at: Date.now() })); } catch (e) {} }
   function forgetIntent() { try { sessionStorage.removeItem(INTENT_KEY); } catch (e) {} }
   function takeIntent() {
@@ -2143,7 +2143,7 @@ html[lang="en"] .ft-flow li { white-space: normal; }
       field('loginPassword', 'home.login.password', { name: 'password', type: 'password', autocomplete: 'current-password', maxlength: '1024', required: true }),
       h('button', { type: 'submit', class: 'btn-primary full', id: 'go', i18n: 'home.login.submit' }));
     var signupOn = cfg.signup && cfg.signup.enabled;
-    // 这台搭伙还没有管理员（部署的人还没建第一个）：说清楚怎么建，而不是让人去找一个不存在的管理员开账号
+    // 这台搭子还没有管理员（部署的人还没建第一个）：说清楚怎么建，而不是让人去找一个不存在的管理员开账号
     var noAccount = !signupOn && !cfg.firstAdmin;
     showCard([mark(), h('h2', { i18n: opts.title || 'home.login.title' }), opts.sub ? h('p', { class: 'sub', i18n: opts.sub }) : null, form,
       cfg.oidc ? h('p', { class: 'sheet-or', i18n: 'home.login.or' }) : null,
@@ -2272,7 +2272,7 @@ html[lang="en"] .ft-flow li { white-space: normal; }
     run.timer = setTimeout(function () {
       if (run.stopped) return;
       if (Date.now() >= run.deadline) return clientIdle('home.client.timedOut');
-      fetch(authBase + 'device/token', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Potluck-Lang': I18N.locale }, body: JSON.stringify({ deviceCode: run.deviceCode }), cache: 'no-store' })
+      fetch(authBase + 'device/token', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Dazi-Lang': I18N.locale }, body: JSON.stringify({ deviceCode: run.deviceCode }), cache: 'no-store' })
         .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { code: r.status, data: j || {} }; }); })
         .then(function (res) {
           if (run.stopped) return;
@@ -2512,7 +2512,7 @@ html[lang="en"] .ft-flow li { white-space: normal; }
   // 客户端重开不用再登录：面板在客户端里把会话也存进了 localStorage（客户端自己的应用数据），有就直接进面板，由面板去验。
   // 面板发现失效会先清掉再回这里，那时这里没有值，不会来回跳。普通浏览器里面板不写这一项。
   var keptSession = null;
-  if (isClient && !code && !invite) try { keptSession = localStorage.getItem('potluck-panel-session'); } catch (e) {}
+  if (isClient && !code && !invite) try { keptSession = localStorage.getItem('dazi-panel-session'); } catch (e) {}
   var clientPort = q.get('client_port'), clientState = q.get('client_state');
   // 从单点登录回来：这次是为哪个按钮去的。标记用过就从地址里拿掉。
   var intent = q.get('oidc') === '1' ? takeIntent() : null;

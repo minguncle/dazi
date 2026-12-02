@@ -18,8 +18,8 @@ async function fixture(t, options = {}) {
   const home = await mkdtemp(join(here, '.test-'));
   onTestFinished(() => rm(home, { recursive: true, force: true }));
   if (!options.missing) {
-    await mkdir(join(home, '.potluck'));
-    await writeFile(join(home, '.potluck', 'dsh-plugin.json'), JSON.stringify({ python: 'python-test', vault: 'vault-test.py' }));
+    await mkdir(join(home, '.dazi'));
+    await writeFile(join(home, '.dazi', 'dsh-plugin.json'), JSON.stringify({ python: 'python-test', vault: 'vault-test.py' }));
   }
   const handlers = new Map(), calls = [];
   const ctx = { on(event, fn, config) { handlers.set(event, fn); if (event === 'agent/pre-step') assert.deepEqual(config, { prepend: true }); } };
@@ -49,7 +49,7 @@ async function fixture(t, options = {}) {
   const event = (type, data) => handlers.get('session/event')(session, { type, data });
   const flush = () => handlers.get('session/flush')(session);
   const step = (decision, signal = { aborted: false }) => handlers.get('agent/pre-step')({ agent: { session }, signal }, async () => decision);
-  return { home, handlers, calls, session, event, flush, step, transcript: join(home, '.potluck', 'dsh', 'test-session.jsonl') };
+  return { home, handlers, calls, session, event, flush, step, transcript: join(home, '.dazi', 'dsh', 'test-session.jsonl') };
 }
 
 test('recall runs after next, uses only real input and appends a constructor-created message', async t => {
@@ -59,7 +59,7 @@ test('recall runs after next, uses only real input and appends a constructor-cre
   assert.equal(result.startsRequestSeries, true);
   assert.equal(decision.messages.length, 4);
   assert.deepEqual(result.messages.slice(0, 4), decision.messages);
-  assert.deepEqual(result.messages[4], { id: 'injected', role: 'user', content: [{ type: 'text', text: '测试记忆' }], source: { kind: 'plugin:potluck-memory', plugin: 'potluck-memory' } });
+  assert.deepEqual(result.messages[4], { id: 'injected', role: 'user', content: [{ type: 'text', text: '测试记忆' }], source: { kind: 'plugin:dazi-memory', plugin: 'dazi-memory' } });
   const call = f.calls[0];
   assert.equal(call.file, 'python-test');
   assert.deepEqual(call.args, ['vault-test.py', 'hook', 'recall', '--agent', 'dsh']);
@@ -107,7 +107,7 @@ test('upstream next errors still propagate, and aborting during recall prevents 
 test('capture appends real user/assistant text in order, ignores synthetic/tool messages and detaches', async t => {
   const f = await fixture(t);
   f.event('user/message', user('用户正文'));
-  for (const kind of ['plugin', 'plugin:potluck-memory', 'plugin:other', 'time-context', 'runtime-context', 'skill-catalog', 'user-approval', 'schedule', 'tool']) {
+  for (const kind of ['plugin', 'plugin:dazi-memory', 'plugin:other', 'time-context', 'runtime-context', 'skill-catalog', 'user-approval', 'schedule', 'tool']) {
     f.event('user/message', user('忽略', kind));
   }
   f.event('tool/result', { message: user('工具结果') });
@@ -146,7 +146,7 @@ test('capture spawn/pipe failures and transcript write failures never reject eve
   await f.flush();
   assert.equal(f.calls.length, 2);
   const unwritable = await fixture(t);
-  await writeFile(join(unwritable.home, '.potluck', 'dsh'), 'blocked');
+  await writeFile(join(unwritable.home, '.dazi', 'dsh'), 'blocked');
   await unwritable.event('user/message', user('问题'));
   await unwritable.flush();
   assert.equal(unwritable.calls.length, 0);
@@ -168,7 +168,7 @@ test('history decodes concatenated frames, split UTF-8/JSON lines and only real 
   const events = [
     { type: 'user/message', data: user('真实发言') },
     { type: 'user/message', data: user('忽略', 'time-context') },
-    { type: 'user/message', data: user('忽略', 'plugin:potluck-memory') },
+    { type: 'user/message', data: user('忽略', 'plugin:dazi-memory') },
     { type: 'user/message', data: user('忽略', 'tool') },
     { type: 'tool/result', data: { message: user('忽略') } },
     { type: 'assistant/message', data: { message: assistant('忽略') } },

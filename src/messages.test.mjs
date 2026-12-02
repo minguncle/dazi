@@ -323,7 +323,7 @@ test('one job goes to several people, each answers on their own, and it all come
   expect((await messages.tasks(li)).map(t => [t.id, t.done, t.total])).toEqual([[job.task, 1, 2]])
   expect(await messages.tasks(zhao)).toEqual([])
   // A result cannot be sent back from a place that is no project (the panel), and an ordinary message is no job.
-  expect(await refused(messages.report(wang, job.sent[1].id, { outcome: 'done', attach: ['viking://p1/沉淀/x'] }))).toMatchObject({ code: 'MESSAGE_REPORT_NEEDS_SKILL', message: expect.stringContaining('带结果回报要从搭伙 Skill 里发') })
+  expect(await refused(messages.report(wang, job.sent[1].id, { outcome: 'done', attach: ['viking://p1/沉淀/x'] }))).toMatchObject({ code: 'MESSAGE_REPORT_NEEDS_SKILL', message: expect.stringContaining('带结果回报要从搭子 Skill 里发') })
   expect((await messages.send(scope('li', '李四'), { to: '赵六', body: '单独一条' })).task).toBeUndefined()
 })
 
@@ -776,8 +776,8 @@ test('a notice the server sent one person reads in the language of whoever reads
   expect((await messages.inbox(zhaoEn, { announce: true }))[0]).toMatchObject({ id: 'notice', body: en })
   expect((await messages.waiting(zhaoZh)).messages).toEqual([expect.objectContaining({ id: 'notice', body: zh })])
   expect((await messages.waiting(zhaoEn)).messages).toEqual([expect.objectContaining({ id: 'notice', body: en })])
-  // 搭伙 as the sender goes by its name in the reader's language too.
-  for (const [reader, words, from] of [[zhaoZh, zh, '搭伙'], [zhaoEn, en, 'Potluck']]) {
+  // 搭子 as the sender goes by its name in the reader's language too.
+  for (const [reader, words, from] of [[zhaoZh, zh, '搭子'], [zhaoEn, en, 'Dazi']]) {
     expect((await messages.inbox(reader))[0]).toMatchObject({ id: 'notice', body: words, from, fromId: SYSTEM.id })
     expect((await messages.search(reader, {}))[0]).toMatchObject({ id: 'notice', body: words, from })
     expect((await messages.open(reader, 'notice')).body).toBe(words)

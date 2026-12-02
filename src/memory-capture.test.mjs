@@ -631,7 +631,7 @@ describe('weekly tidy of personal rules', () => {
     expect(llm.distill.mock.calls[0][0]).toBe(t('en', 'memory.prompt.tidy'))
     // An English title may be longer than a Chinese one: 60 characters.
     expect(renderEvent('en', notify.mock.calls[0][1])).toContain('(“Write only from the facts given, like a real colleague”)')
-    expect(notify.mock.calls[1][1]).toBe('Potluck found 1 set of your personal rules that say opposite things:\n- “回复先说结论” and “回复先铺垫背景再说结论”: 一条要先说结论，一条要先铺垫背景\nTell your Agent which to keep and how to change it; it will use memory update / memory forget.')
+    expect(notify.mock.calls[1][1]).toBe('Dazi found 1 set of your personal rules that say opposite things:\n- “回复先说结论” and “回复先铺垫背景再说结论”: 一条要先说结论，一条要先铺垫背景\nTell your Agent which to keep and how to change it; it will use memory update / memory forget.')
   })
 })
 
@@ -651,7 +651,7 @@ describe('the owner\'s language', () => {
     expect(llm.distill.mock.calls[1][0]).toBe(`${t('en', 'memory.prompt.distill')}\n\n${t('en', 'memory.prompt.history')}`)
   })
 
-  it('goes by what someone wrote when Potluck has not seen their language yet', async () => {
+  it('goes by what someone wrote when Dazi has not seen their language yet', async () => {
     const unknown = { ...scope, principal: { id: 'u1', name: '小明' } }
     const chinese = setup([])
     await chinese.service.capture(unknown, { text: '用户：以后写报告必须用三段式' })

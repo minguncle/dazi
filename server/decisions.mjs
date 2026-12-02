@@ -524,7 +524,7 @@ export function createDecisions({ store, messages = null, messageStore = null, g
   }
 
   /**
-   * A word from Potluck to the one who asked: everyone has voted, or its time is up. Said once, whatever retries. Nobody
+   * A word from Dazi to the one who asked: everyone has voted, or its time is up. Said once, whatever retries. Nobody
    * asks for it, so it is said in their own language (localeForUser); the event stays with it for whoever reads it.
    */
   async function tellOwner(row, kind, said) {
@@ -869,12 +869,12 @@ export function registerDecisionRoutes(app, base, decisions, principal, source =
     try {
       if (!decisions && method === 'get' && !path) return res.json({ available: false, canStart: false, waiting: [], mine: [] })
       if (!decisions) throw unavailable()
-      // The person, with the language this request is answered in (X-Potluck-Lang, else their own choice, else the browser's).
+      // The person, with the language this request is answered in (X-Dazi-Lang, else their own choice, else the browser's).
       const me = withRequestLocale(await principal(req), req)
       const body = plainObject(req.body) ? req.body : {}
       // The Skill names the agent it runs in on every call; that is the agent a vote is recorded by.
       const via = typeof source === 'function' ? source(req) : source
-      const input = via === 'agent' && method === 'post' && path !== '/:id/nudge' && !body.fromAgent && req.get('X-Potluck-Agent') ? { ...body, fromAgent: req.get('X-Potluck-Agent') } : body
+      const input = via === 'agent' && method === 'post' && path !== '/:id/nudge' && !body.fromAgent && req.get('X-Dazi-Agent') ? { ...body, fromAgent: req.get('X-Dazi-Agent') } : body
       res.json(await fn(me, req.params, input, req.query, req, via))
     } catch (error) {
       // Words in the request's language; the code as it always was (DECISION_ERROR for anything unexpected).

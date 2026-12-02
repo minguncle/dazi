@@ -1,6 +1,6 @@
 // readAsset embeds both catalogs for offline startup, including file:// previews.
-const messages = __POTLUCK_CATALOGS__
-const localeKey = 'potluck.uiLanguage'
+const messages = __DAZI_CATALOGS__
+const localeKey = 'dazi.uiLanguage'
 const saved = localStorage.getItem(localeKey)
 let language = ['en', 'zh-CN'].includes(saved) ? saved : (/^zh\b/i.test(navigator.language) ? 'zh-CN' : 'en')
 function t(id, args = {}) {

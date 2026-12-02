@@ -15,7 +15,7 @@ export async function readAsset(name) {
     for (const language of ['en', 'zh-CN']) {
       catalogs[language] = JSON.parse(await readFile(new URL('locales/' + language + '.json', source), 'utf8'))
     }
-    return (await readFile(file, 'utf8')).replace('__POTLUCK_CATALOGS__', () => JSON.stringify(catalogs))
+    return (await readFile(file, 'utf8')).replace('__DAZI_CATALOGS__', () => JSON.stringify(catalogs))
   }
   return readFile(file)
 }

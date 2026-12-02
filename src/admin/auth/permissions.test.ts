@@ -13,7 +13,7 @@ function server(respond: () => Response) {
 }
 afterEach(() => { clearPermissionContext(); vi.unstubAllGlobals() })
 
-test('a 搭伙 administrator gets every capability; the question goes to 搭伙 itself, with the browser session only', async () => {
+test('a 搭子 administrator gets every capability; the question goes to 搭子 itself, with the browser session only', async () => {
   const fetchMock = server(() => json(200, { user: { id: 'u1', name: '管理员', isAdmin: true } }))
   expect(hasCapability('workspace.vault.settings.update')).toBe(false)
   await loadPermissionContext()
@@ -44,7 +44,7 @@ test.each([
 })
 
 test('nobody signed in reads as signed out (the sign-in form shows); a failing service is not an administrator', async () => {
-  server(() => json(401, { error: '请先登录搭伙' }))
+  server(() => json(401, { error: '请先登录搭子' }))
   await loadPermissionContext()
   expect(permissionState.status).toBe('unauthenticated')
   expect(hasCapability('workspace.vault.settings.update')).toBe(false)
@@ -64,13 +64,13 @@ test('management requests carry the browser session, and a 401 on any of them se
   await sessionFetch('/api/ov-platform/config', { headers: { 'Content-Type': 'application/json' } })
   expect(fetchMock.mock.calls[0][1]).toMatchObject({ credentials: 'same-origin' })
   const failed = vi.fn()
-  window.addEventListener('potluck:authorization-failed', failed)
+  window.addEventListener('dazi:authorization-failed', failed)
   server(() => json(401, {}))
   expect((await sessionFetch('/api/ov-platform/config')).status).toBe(401)
   expect(failed).toHaveBeenCalledTimes(1)
   expect(permissionState.status).toBe('unauthenticated')
   expect(hasCapability('workspace.vault.settings.update')).toBe(false)
-  window.removeEventListener('potluck:authorization-failed', failed)
+  window.removeEventListener('dazi:authorization-failed', failed)
 })
 
 test('v-action shows a control to an administrator only', async () => {

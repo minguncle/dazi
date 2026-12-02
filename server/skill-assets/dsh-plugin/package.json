@@ -1,5 +1,5 @@
 {
-  "name": "@potluck/dsh-memory-plugin",
+  "name": "@dazi/dsh-memory-plugin",
   "version": "0.1.0",
   "type": "module",
   "main": "index.mjs",

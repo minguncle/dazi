@@ -1,8 +1,8 @@
 {
-  "common.brand.name": "搭伙",
-  "common.brand.alt": "Potluck",
-  "common.page.title": "搭伙管理 · Potluck",
-  "common.page.description": "搭伙管理页。",
+  "common.brand.name": "搭子",
+  "common.brand.alt": "Dazi",
+  "common.page.title": "搭子管理 · Dazi",
+  "common.page.description": "搭子管理页。",
   "common.lang.switch": "界面语言",
   "common.lang.zh-CN": "简体中文",
   "common.lang.en": "English",
@@ -36,5 +36,5 @@
   "common.request.failed": "请求失败",
   "common.request.httpStatus": "请求失败（HTTP {status}）",
   "common.request.download": "下载失败（HTTP {status}）",
-  "common.request.unreachable": "无法连接搭伙服务"
+  "common.request.unreachable": "无法连接搭子服务"
 }

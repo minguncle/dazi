@@ -1,37 +1,37 @@
 #!/usr/bin/env python3
-"""potluck.py：搭伙项目上下文命令行（只用标准库）。
+"""dazi.py：搭子项目上下文命令行（只用标准库）。
 
-登录（搭伙账号，一次即可）：
-  potluck.py login                     # 打开链接、确认验证码，令牌存到 ~/.potluck/credentials.json
-  potluck.py projects / potluck.py use 示例咖啡 / potluck.py whoami / potluck.py logout
+登录（搭子账号，一次即可）：
+  dazi.py login                     # 打开链接、确认验证码，令牌存到 ~/.dazi/credentials.json
+  dazi.py projects / dazi.py use 示例咖啡 / dazi.py whoami / dazi.py logout
 
 项目负责人管成员（管理员还能新建项目）：
-  potluck.py members / potluck.py add 张三 --role 只读 / potluck.py role 张三 成员 / potluck.py remove 张三
-  potluck.py invite --role 成员 --days 7 / potluck.py revoke-invite <ID> / potluck.py find-user 张
-  potluck.py new-project 示例咖啡双十一 --client 示例咖啡 --owner 李四
+  dazi.py members / dazi.py add 张三 --role 只读 / dazi.py role 张三 成员 / dazi.py remove 张三
+  dazi.py invite --role 成员 --days 7 / dazi.py revoke-invite <ID> / dazi.py find-user 张
+  dazi.py new-project 示例咖啡双十一 --client 示例咖啡 --owner 李四
 
 项目上下级：一个项目可以归到一个上级项目下（只有两层）。下级里能读的人可以只读上级，搜索自动带上级；上级搜不到下级：
-  potluck.py project-parent                              # 当前项目的归属；potluck.py projects 按层级列出
-  potluck.py project-parent 北山酒店信息流 --to 北山酒店   # 下级负责人发起：同时是上级负责人（或管理员）直接生效，否则等上级负责人同意
-  potluck.py project-parent 北山酒店信息流 --clear        # 解除：下级负责人、上级负责人、管理员都可以
-  potluck.py project-parent-requests / project-parent-approve <申请> / project-parent-reject <申请> --reason 原因 / project-parent-cancel <申请>
-  potluck.py search "入住政策" --no-parent               # 只搜本项目，不带上级
+  dazi.py project-parent                              # 当前项目的归属；dazi.py projects 按层级列出
+  dazi.py project-parent 北山酒店信息流 --to 北山酒店   # 下级负责人发起：同时是上级负责人（或管理员）直接生效，否则等上级负责人同意
+  dazi.py project-parent 北山酒店信息流 --clear        # 解除：下级负责人、上级负责人、管理员都可以
+  dazi.py project-parent-requests / project-parent-approve <申请> / project-parent-reject <申请> --reason 原因 / project-parent-cancel <申请>
+  dazi.py search "入住政策" --no-parent               # 只搜本项目，不带上级
 
 分享（晋升）：把本项目的一条内容分享给同事、部门或公司；给同事和部门立即生效，给公司要管理员确认，对方只读可见：
-  potluck.py share <uri> --to 部门 [--department AI解决方案部门] --note "为什么值得分享"
-  potluck.py promotions / potluck.py approve <ID> / potluck.py reject <ID> --note 原因   # 负责人、部门负责人处理申请
+  dazi.py share <uri> --to 部门 [--department AI解决方案部门] --note "为什么值得分享"
+  dazi.py promotions / dazi.py approve <ID> / dazi.py reject <ID> --note 原因   # 负责人、部门负责人处理申请
 
-凭证顺序：环境变量 POTLUCK_TOKEN → ~/.potluck/credentials.json（个人令牌）→ Skill 包里的 config.json（项目凭证，过渡期保留）。
-项目：--project 名称或 ID → 环境变量 POTLUCK_PROJECT → potluck.py use 设的默认项目 → 包里的项目 → 只有一个项目时自动选。
+凭证顺序：环境变量 DAZI_TOKEN → ~/.dazi/credentials.json（个人令牌）→ Skill 包里的 config.json（项目凭证，过渡期保留）。
+项目：--project 名称或 ID → 环境变量 DAZI_PROJECT → dazi.py use 设的默认项目 → 包里的项目 → 只有一个项目时自动选。
 
-  potluck.py search "冻干咖啡早餐场景的审稿口径" --tag type=规范 --tag 产品=条装
-  potluck.py browse [uri]
-  potluck.py read <uri> [--offset N --limit N]
-  potluck.py taxonomy
-  potluck.py resolve "DemoCoffee 标准版 早餐"
-  potluck.py import record.md --title "客户要求" --type 决策 --author "来源人"
-  potluck.py tools [插件]
-  potluck.py call <插件>.<工具> --arg key=value
+  dazi.py search "冻干咖啡早餐场景的审稿口径" --tag type=规范 --tag 产品=条装
+  dazi.py browse [uri]
+  dazi.py read <uri> [--offset N --limit N]
+  dazi.py taxonomy
+  dazi.py resolve "DemoCoffee 标准版 早餐"
+  dazi.py import record.md --title "客户要求" --type 决策 --author "来源人"
+  dazi.py tools [插件]
+  dazi.py call <插件>.<工具> --arg key=value
 
 范围：本项目目录 + 公司通用（范围=公司）；本项目归在上级项目下时再加上级项目（结果标“来自上级项目”）。默认排除"已过期""已迁移"。
 """
@@ -60,16 +60,16 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 # Chinese and English (docs/i18n.md): t() speaks this run's language, tl() a given one; the words are in locales/.
-# potluck_i18n sits next to this file, which is also loaded by its path alone (importlib), its folder not on sys.path.
+# dazi_i18n sits next to this file, which is also loaded by its path alone (importlib), its folder not on sys.path.
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import potluck_i18n
-from potluck_i18n import t, tl
+import dazi_i18n
+from dazi_i18n import t, tl
 
 
 def sentences(*parts):
     """Whole sentences one after another, the empty ones left out: run together in Chinese, a space between in English."""
-    return (' ' if potluck_i18n.locale() == 'en' else '').join(part for part in parts if part)
+    return (' ' if dazi_i18n.locale() == 'en' else '').join(part for part in parts if part)
 
 
 def word_list(items):
@@ -94,9 +94,9 @@ class ContextConflictError(RuntimeError):
         self.payload = payload
 
 
-class PotluckHTTPError(RuntimeError):
-    """Potluck answered, with an error status: the message is cli.client.requestFailed in this run's language (Potluck
-    request failed (HTTP n): …, 搭伙请求失败（HTTP n）：…), with the status
+class DaziHTTPError(RuntimeError):
+    """Dazi answered, with an error status: the message is cli.client.requestFailed in this run's language (Dazi
+    request failed (HTTP n): …, 搭子请求失败（HTTP n）：…), with the status
     kept, so a caller can tell an answer from no answer at all, and one answer from another. When the answer was JSON,
     its own code and error text are kept too (code, reason): a caller goes by those, not by reading the message."""
     def __init__(self, message, status, code=None, reason=None):
@@ -149,7 +149,7 @@ class MultipartStream:
 
 
 def credentials_path():
-    return Path(os.environ.get('POTLUCK_HOME') or (Path.home() / '.potluck')) / 'credentials.json'
+    return Path(os.environ.get('DAZI_HOME') or (Path.home() / '.dazi')) / 'credentials.json'
 
 
 def home():
@@ -218,10 +218,10 @@ def save_credentials(value):
 
 
 def remember_user(saved, user):
-    """Keeps the name saved at login in step with Potluck, so a rename shows up without logging in again."""
+    """Keeps the name saved at login in step with Dazi, so a rename shows up without logging in again."""
     name = (user or {}).get('name')
-    # With POTLUCK_TOKEN the saved login may be someone else's; leave it alone.
-    if not name or os.environ.get('POTLUCK_TOKEN') or not saved.get('token') or (saved.get('user') or {}).get('name') == name:
+    # With DAZI_TOKEN the saved login may be someone else's; leave it alone.
+    if not name or os.environ.get('DAZI_TOKEN') or not saved.get('token') or (saved.get('user') or {}).get('name') == name:
         return
     saved['user'] = {**(saved.get('user') or {}), 'name': name}
     try:
@@ -257,21 +257,21 @@ def clean_secret(value, label):
     return value
 
 
-# Every request to Potluck names the agent it is sent from (X-Potluck-Agent: claude / codex / dsh / antigravity / workbuddy), and only
+# Every request to Dazi names the agent it is sent from (X-Dazi-Agent: claude / codex / dsh / antigravity / workbuddy), and only
 # that, so the server can tell the agent is in use without any prompt. A hook sets it outright; unknown means no header.
 REQUEST_AGENT = ['']
-# And the Skill version it is (X-Potluck-Skill), so the server can count who still runs an old Skill or the old address.
+# And the Skill version it is (X-Dazi-Skill), so the server can count who still runs an old Skill or the old address.
 REQUEST_SKILL = [None]
 AGENT_DISPLAY_NAMES = {'claude': 'Claude', 'codex': 'Codex', 'dsh': 'DeepSeek Harness', 'antigravity': 'Antigravity', 'workbuddy': 'WorkBuddy'}
 
 
 def agent_headers(headers):
-    # Every request to Potluck also says which language this run speaks (X-Potluck-Lang when POTLUCK_LANG set it,
+    # Every request to Dazi also says which language this run speaks (X-Dazi-Lang when DAZI_LANG set it,
     # Accept-Language otherwise), so what the server says comes back in it (docs/i18n.md).
-    potluck_i18n.request_headers(headers)
+    dazi_i18n.request_headers(headers)
     agent = REQUEST_AGENT[0] or sending_agent()
     if agent:
-        headers['X-Potluck-Agent'] = agent
+        headers['X-Dazi-Agent'] = agent
     if REQUEST_SKILL[0] is None:
         try:
             found = re.search(r'^version:\s*(\S+)', (Path(__file__).resolve().parent.parent / 'SKILL.md').read_text(encoding='utf-8'), re.M)
@@ -280,7 +280,7 @@ def agent_headers(headers):
             found = ''
         REQUEST_SKILL[0] = found if re.fullmatch(r'[0-9A-Za-z.+-]{1,32}', found) else ''
     if REQUEST_SKILL[0]:
-        headers['X-Potluck-Skill'] = REQUEST_SKILL[0]
+        headers['X-Dazi-Skill'] = REQUEST_SKILL[0]
     return headers
 
 
@@ -313,12 +313,12 @@ def resolve_access(config_path=None, project=None, opener=None):
     opener = opener or build_opener(NoRedirect())
     package = load_package_config(config_path)
     saved = load_credentials()
-    env_token = os.environ.get('POTLUCK_TOKEN')
+    env_token = os.environ.get('DAZI_TOKEN')
     token = env_token or saved.get('token')
-    wanted = project or os.environ.get('POTLUCK_PROJECT')
+    wanted = project or os.environ.get('DAZI_PROJECT')
     if token:
-        # A saved token only ever goes to the address it was issued by; POTLUCK_URL pairs with POTLUCK_TOKEN.
-        platform = platform_url((os.environ.get('POTLUCK_URL') if env_token else None) or (None if env_token else saved.get('platformApiBaseUrl')) or package.get('platformApiBaseUrl'), t('cli.core.hint.relogin'))
+        # A saved token only ever goes to the address it was issued by; DAZI_URL pairs with DAZI_TOKEN.
+        platform = platform_url((os.environ.get('DAZI_URL') if env_token else None) or (None if env_token else saved.get('platformApiBaseUrl')) or package.get('platformApiBaseUrl'), t('cli.core.hint.relogin'))
         token = clean_secret(token, t('cli.core.label.personalToken'))
         wanted = wanted or saved.get('defaultProject') or package.get('projectId')
         status, me = http_json(opener, platform + '/auth/me', token=token, timeout=30)
@@ -326,7 +326,7 @@ def resolve_access(config_path=None, project=None, opener=None):
             raise RuntimeError(me.get('error') or t('cli.core.tokenInvalid', status=status))
         remember_user(saved, me.get('user'))
         # The person's language setting lives with the account: kept here too, and spoken from now on.
-        potluck_i18n.follow_account(me.get('locale'), keep=not env_token)
+        dazi_i18n.follow_account(me.get('locale'), keep=not env_token)
         projects = me.get('projects') or []
         if wanted:
             match = [p for p in projects if p.get('id') == wanted] or [p for p in projects if p.get('name') == wanted]
@@ -351,7 +351,7 @@ def resolve_access(config_path=None, project=None, opener=None):
 def sending_agent():
     # What the Doubao watcher and its tasks do is Doubao's, wherever this Skill happens to be installed: never a Codex
     # or Claude seat's, and never the person speaking for themselves.
-    if os.environ.get('POTLUCK_DOUBAO_TASK'):
+    if os.environ.get('DAZI_DOUBAO_TASK'):
         return 'doubao'
     clients = [('antigravity', ('ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_AGENT'), '/.gemini/'),
                ('codex', ('CODEX_THREAD_ID', 'CODEX_TOOL_CALL_ID'), '/.codex/'),
@@ -369,7 +369,7 @@ def agent_session():
             'dsh':('DSH_SESSION_ID',), 'workbuddy':('CODEBUDDY_SESSION_ID',),
             'claude':('CLAUDE_SESSION_ID','CLAUDE_CODE_SESSION_ID','CLAUDE_CONVERSATION_ID')}
     session = next((os.environ.get(key) for key in keys.get(agent, ()) if os.environ.get(key)), None)
-    session = session or os.environ.get('POTLUCK_SESSION_ID')
+    session = session or os.environ.get('DAZI_SESSION_ID')
     if not agent or not session:
         raise ValueError(t('cli.goal.noSession'))
     return agent, session
@@ -563,7 +563,7 @@ GOAL_NOT_FOUND_INTERVAL = 3
 GOAL_CODEX_RESUME_ATTEMPTS = 3
 GOAL_ENDING_HINT = t('cli.goal.agent.endingHint')
 # The same in each language: the hooks recognise one said before the language changed.
-GOAL_ENDING_HINTS = potluck_i18n.variants('cli.goal.agent.endingHint')
+GOAL_ENDING_HINTS = dazi_i18n.variants('cli.goal.agent.endingHint')
 GOAL_WAIT_MAX_SECONDS = 7200
 DUTY_WAIT_MAX_SECONDS = 86400
 GOAL_WAIT_MAX_SCAN_CONTINUATIONS = 100
@@ -577,12 +577,12 @@ def _goal_http_status(error):
 
 
 GOAL_WAKE_HEAD = t('cli.goal.agent.wakeHead')
-GOAL_WAKE_HEADS = potluck_i18n.variants('cli.goal.agent.wakeHead')
+GOAL_WAKE_HEADS = dazi_i18n.variants('cli.goal.agent.wakeHead')
 # 值守 starts with these words, which the desktop client sends in the language of its own interface (and names the
 # session it starts after them): a protocol with the client, not words to translate. Either language's counts.
-DUTY_START_PHRASES = {'zh-CN': '开始搭伙值守', 'en': 'Start Potluck duty'}
-DUTY_SESSION_NAMES = {'zh-CN': '搭伙值守', 'en': 'Potluck duty'}
-DUTY_START_PHRASE = DUTY_START_PHRASES[potluck_i18n.locale()]
+DUTY_START_PHRASES = {'zh-CN': '开始搭子值守', 'en': 'Start Dazi duty'}
+DUTY_SESSION_NAMES = {'zh-CN': '搭子值守', 'en': 'Dazi duty'}
+DUTY_START_PHRASE = DUTY_START_PHRASES[dazi_i18n.locale()]
 
 
 def goal_wake_message(group):
@@ -592,7 +592,7 @@ def goal_wake_message(group):
 def _codex_resume_env():
     env = os.environ.copy()
     for key in list(env):
-        if key.startswith(('CLAUDE', 'ANTHROPIC', 'CODEX_COMPANION')) or key == 'POTLUCK_SESSION_ID':
+        if key.startswith(('CLAUDE', 'ANTHROPIC', 'CODEX_COMPANION')) or key == 'DAZI_SESSION_ID':
             env.pop(key, None)
     return env
 
@@ -920,7 +920,7 @@ DUTY_SEAT_TAKEN = t('cli.duty.agent.seatTaken', phrase=DUTY_START_PHRASE)
 # person speaks again (the UserPromptSubmit hook takes the mark away): the agent cannot stop the duty and go on to
 # anything else in the same breath, and what it says in that last turn is not the owner's to keep. A mark nobody came
 # back to is forgotten after a week. The mark holds this command line on this machine only (in_duty_session, the
-# hooks): whatever else the session may do is its client's matter. A session the Potluck client started behind the gate
+# hooks): whatever else the session may do is its client's matter. A session the Dazi client started behind the gate
 # (the seat says gated: true) is told when its duty ends that it is over (DUTY_GATED_OVER), not to wait for anyone.
 DUTY_ENDED_SUFFIX = '.duty-ended'
 DUTY_ENDED_SECONDS = 7 * 24 * 3600
@@ -930,7 +930,7 @@ DUTY_EVENT_TYPES = ('duty', 'duty-answer', 'duty-cancel')
 DUTY_SETTLE = t('cli.core.listSeparator').join(('duty-reply', 'duty-escalate', 'duty-decline', 'duty-skip'))
 # The leader's key: given by duty/start, kept in the seat file and nowhere else, shown on the requests only the leader
 # may make (the four that settle an item, and the seat's wait). Never printed, never logged.
-DUTY_KEY_HEADER = 'X-Potluck-Duty-Key'
+DUTY_KEY_HEADER = 'X-Dazi-Duty-Key'
 DUTY_KEY_MISSING = t('cli.duty.keyMissing')
 # A duty seat may act on its items and inspect or wait on its own goal.
 DUTY_ALLOWED_COMMANDS = ('duty-start', 'duty-stop', 'duty', 'duty-reply', 'duty-escalate', 'duty-decline', 'duty-skip',
@@ -944,7 +944,7 @@ DUTY_REFUSAL = t('cli.duty.agent.refusal')
 # Every variable a client names its session by. A duty session is told by all of them, not only by the one this client
 # would go by: a variable put in front of a command does not make a duty session pass for another.
 DUTY_SESSION_VARIABLES = ('CLAUDE_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONVERSATION_ID', 'CODEX_THREAD_ID',
-                          'ANTIGRAVITY_CONVERSATION_ID', 'DSH_SESSION_ID', 'CODEBUDDY_SESSION_ID', 'POTLUCK_SESSION_ID')
+                          'ANTIGRAVITY_CONVERSATION_ID', 'DSH_SESSION_ID', 'CODEBUDDY_SESSION_ID', 'DAZI_SESSION_ID')
 # The person has spoken since this duty ended: the duty they came back from, so that a wait that only finds the seat
 # gone later on (duty-stop took it, and left its own mark) does not mark that duty once more (duty_ended_mark).
 DUTY_BACK_SUFFIX = '.duty-back'
@@ -966,9 +966,9 @@ DUTY_GATE_SECONDS = 300
 # is refused before it is read any further.
 DUTY_GATE_INPUT_MAX = 64 * 1024
 DUTY_GATE_COMMAND_MAX = 16000
-# Tools other than the two shells that a duty session may use: the Potluck Skill (only that one, named in the Skill tool's
+# Tools other than the two shells that a duty session may use: the Dazi Skill (only that one, named in the Skill tool's
 # input as skill, as Claude Code 2.1.332 hands it to PreToolUse), and ending the conversation. Any other tool is refused.
-DUTY_GATE_SKILL = 'potluck'
+DUTY_GATE_SKILL = 'dazi'
 DUTY_GATE_FREE_TOOLS = ('EndConversation',)
 # A bare word is made of these and nothing else: ASCII letters and digits with . _ , : / = + -, and beyond ASCII only
 # letters, marks, numbers, punctuation and symbols (unicodedata categories L, M, N, P, S): no control character (C0, C1,
@@ -981,9 +981,9 @@ DUTY_GATE_QUOTE_MARKS = frozenset(chr(code) for code in range(0x2018, 0x201f))
 # invisible and direction marks. Plain line breaks there go by each shell's rule (duty_gate_command).
 DUTY_GATE_QUOTED_BAD = re.compile('[\x80-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u206f\ufeff]')
 DUTY_UNGATED = t('cli.duty.agent.ungated')
-# A session the Potluck client started behind the gate is for the duty alone: once the duty is over, so is the session.
+# A session the Dazi client started behind the gate is for the duty alone: once the duty is over, so is the session.
 DUTY_GATED_OVER = t('cli.duty.agent.gatedOver')
-# The same for a client Potluck has no gate for yet: said once at duty-start, by name.
+# The same for a client Dazi has no gate for yet: said once at duty-start, by name.
 DUTY_UNGATED_CLIENT = t('cli.duty.agent.ungatedClient')
 # And at the head of what every goal-wait hands such a duty's leader, so that it stays in view the whole duty long.
 DUTY_UNGATED_WAIT = t('cli.duty.agent.ungatedWait')
@@ -993,7 +993,7 @@ DUTY_UNGATED_WAIT = t('cli.duty.agent.ungatedWait')
 DUTY_REWAKE_SECONDS = 10 * 60
 # How Claude and WorkBuddy wait on a duty seat: goal-wait in the background as a doorbell. It only looks (peek), as the
 # Codex watcher and the Antigravity hook do, and ends once there is something; the agent then takes it with goal-wait
-# --timeout 0 in the foreground and reads what that prints. A duty session the Potluck client started runs no command but
+# --timeout 0 in the foreground and reads what that prints. A duty session the Dazi client started runs no command but
 # the duty's, so it cannot read the output file a background command leaves (measured 12-01 on real Claude): whatever
 # a background wait handed over there would be lost to it (what it took, how each is to be handled, that it is over).
 DUTY_DOORBELL_AGENTS = ('claude', 'workbuddy')
@@ -1086,7 +1086,7 @@ def duty_gate():
     """hook duty-gate: reads the hook's input (JSON on stdin, at most DUTY_GATE_INPUT_MAX), says 0 (go on) or 2
     (refused, a line on stderr). The client hands it every tool call of a duty session. The input is first checked to be
     what Claude sends (tool_name a text, session_id not empty, tool_input an object), then each tool is judged: a shell
-    command by duty_gate_command, the Skill tool when it loads the Potluck Skill alone, EndConversation as it is. Anything
+    command by duty_gate_command, the Skill tool when it loads the Dazi Skill alone, EndConversation as it is. Anything
     else, and whatever goes wrong on the way, is a refusal."""
     try:
         raw = sys.stdin.buffer.read(DUTY_GATE_INPUT_MAX + 1)
@@ -1102,7 +1102,7 @@ def duty_gate():
             command = duty_gate_command(tool, given.get('command'))
             if command:
                 if command == 'duty-start':
-                    # Only Claude is started with the gate (the Potluck client starts no other so): the seat duty-start
+                    # Only Claude is started with the gate (the Dazi client starts no other so): the seat duty-start
                     # writes is claude-<session>. The mark is this start's alone: a random value with the time, put in
                     # place whole, and taken by one duty-start only (duty_gate_taken).
                     _write_json_unlocked(duty_gate_path('claude', session), {'at': time.time(), 'nonce': secrets.token_hex(16)}, private=True)
@@ -1173,7 +1173,7 @@ def duty_ended_mark(agent, session, duty_id=None, unless_back=False, gated=False
     unless_back: for a wait that only found the seat gone. Whoever took it (duty-stop) left its mark then; once the
     person has spoken since, that duty is over for them (duty_back), and marking it again would hold their own turn to
     the duty's commands. Looked at again after writing: the person may have come back while it was being written.
-    gated: the seat said the Potluck client started this session behind the gate, for the duty alone (duty_ended_note)."""
+    gated: the seat said the Dazi client started this session behind the gate, for the duty alone (duty_ended_note)."""
     if not agent or not session:
         return False
     if unless_back and duty_id and duty_back(agent, session) == duty_id:
@@ -1351,7 +1351,7 @@ def duty_ended_here(command):
         return None
     note = duty_ended_note(agent, session)
     if command == 'duty-start' and note != DUTY_GATED_OVER:
-        # A session of the person's own may start a duty again: 开始搭伙值守 is what they say for it, and the hooks do not
+        # A session of the person's own may start a duty again: 开始搭子值守 is what they say for it, and the hooks do not
         # take those words for their coming back (the client starts its sessions with them). duty-start takes the mark
         # away then. Only a session the client started for its duty alone stays over.
         return None
@@ -1389,7 +1389,7 @@ def duty_entry(command):
 
 def duty_ended_note(agent, session):
     """What a session whose duty has ended (duty_ended) is told when it asks for what is next with its seat gone: that
-    it is over, and for one the Potluck client started behind the gate, that the session is over with it. None otherwise.
+    it is over, and for one the Dazi client started behind the gate, that the session is over with it. None otherwise.
     Its own background goal-wait said so first, in an output a gated session cannot read."""
     if not duty_ended(agent, session):
         return None
@@ -1710,9 +1710,9 @@ def duty_usage_lines(vault, windows, background=True):
 DUTY_START_WAIT = 90
 # A duty-start that went on with a duty turned off meanwhile, or that was turned off while the start was on its way.
 DUTY_START_ENDED = t('cli.duty.agent.startEnded')
-# The duty the panel asked for (POST duty/request) when the Potluck client started this session for it: set by the client
+# The duty the panel asked for (POST duty/request) when the Dazi client started this session for it: set by the client
 # in the session's environment, never typed by anyone. A duty-start here starts that duty and no other.
-DUTY_ID_VARIABLE = 'POTLUCK_DUTY_ID'
+DUTY_ID_VARIABLE = 'DAZI_DUTY_ID'
 DUTY_ID_PATTERN = re.compile(r'[0-9A-Za-z][0-9A-Za-z-]{0,63}')
 
 
@@ -1722,7 +1722,7 @@ def duty_asked_for():
     return value if DUTY_ID_PATTERN.fullmatch(value) else None
 
 
-# 值守：a duty session the Potluck client started behind the gate (its seat says gated: true) runs on only in a process the
+# 值守：a duty session the Dazi client started behind the gate (its seat says gated: true) runs on only in a process the
 # client started or continued for that very duty: the client gives such a process the duty's number (DUTY_ID_VARIABLE)
 # when it starts the session and every time it continues it. A process without that number was not started so: an
 # older client that knows nothing of duty continued the session as an ordinary one (without the gate, with the
@@ -1732,14 +1732,14 @@ def duty_asked_for():
 # (gated: false) was never behind the gate, and is not this.
 DUTY_UNGUARDED = t('cli.duty.agent.unguarded')
 DUTY_UNGUARDED_SUMMARY = t('cli.duty.unguardedSummary')
-# …said instead when Potluck could not be told (no connection, the login gone): only this computer has stopped the duty, and
+# …said instead when Dazi could not be told (no connection, the login gone): only this computer has stopped the duty, and
 # the panel may still show it on until the person turns it off there.
 DUTY_UNGUARDED_LOCAL = t('cli.duty.agent.unguardedLocal')
 
 
 def duty_unguarded(command):
     """For a command of the duty's (DUTY_ALLOWED_COMMANDS, goal-wait among them): this session's seat, as (agent,
-    session, path, seat), when it is one the Potluck client started behind the gate (gated: true) for a duty and this
+    session, path, seat), when it is one the Dazi client started behind the gate (gated: true) for a duty and this
     process does not carry that duty's number (duty_asked_for); None otherwise. Only reads."""
     if command not in DUTY_ALLOWED_COMMANDS and command not in DUTY_FORMER_LOOKUPS:
         return None
@@ -1825,7 +1825,7 @@ def duty_start_locked(client, agent, session, path, entry=None):
     try:
         try:
             result = client.call('duty/start', 'POST', body)
-        except PotluckHTTPError as error:
+        except DaziHTTPError as error:
             # A service that does not know gated yet refuses the whole request before anything is done (onlyFields):
             # asked again without it, the duty starts as it did before. The duty's number is never left out: without
             # it a start meant for one duty could start another.
@@ -1834,7 +1834,7 @@ def duty_start_locked(client, agent, session, path, entry=None):
             if 'dutyId' in body or not unsupported:
                 raise
             result = client.call('duty/start', 'POST', {key: value for key, value in body.items() if key != 'gated'})
-    except PotluckHTTPError as error:
+    except DaziHTTPError as error:
         if error.status == 400 and error.code == DUTY_AGENT_UNSUPPORTED:
             raise ValueError(DUTY_AGENT_REFUSAL) from None
         if error.status == 409 and error.code == 'DUTY_ENDED' and body.get('dutyId'):
@@ -1981,7 +1981,7 @@ def duty_command(client, args):
         if isinstance(result, dict):
             later = ''
             if path and seat.get('duty') and seat.get('gated') is True:
-                # Started by the Potluck client for this duty alone: the session ends with it.
+                # Started by the Dazi client for this duty alone: the session ends with it.
                 result['next'] = DUTY_GATED_OVER
                 result['_dutyOutput'] = [line for line in (later, DUTY_GATED_OVER) if line]
             else:
@@ -2063,7 +2063,7 @@ def duty_command(client, args):
     try:
         return client.call('duty/items/' + quote(duty_item_id(args.item, seat), safe='') + '/' + DUTY_ITEM_ACTIONS[command], 'POST', body,
                            **({'extra_headers': key} if key else {}))
-    except PotluckHTTPError as error:
+    except DaziHTTPError as error:
         # Both are an answer, not a failure: the agent is to stop here, not to try again.
         if error.status == 409 and error.code == 'DUTY_ALREADY_HANDLED':
             return {'_dutyOnly': True, '_dutyOutput': [t('cli.duty.agent.alreadyHandledWhy', reason=error.reason) if error.reason else t('cli.duty.agent.alreadyHandled')]}
@@ -2257,7 +2257,7 @@ def goal_target(client, target):
 
 def codex_binary(session=None):
     candidates = []
-    configured = os.environ.get('POTLUCK_CODEX_BIN')
+    configured = os.environ.get('DAZI_CODEX_BIN')
     if configured:
         candidates.append(configured)
     candidates += [shutil.which(name) for name in ('codex', 'codex.cmd', 'codex.exe')]
@@ -2265,7 +2265,7 @@ def codex_binary(session=None):
         root = Path(os.environ.get('LOCALAPPDATA', '')) / 'OpenAI' / 'Codex' / 'bin'
         candidates += [str(path) for path in sorted(root.glob('*/codex.exe'), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)]
         candidates.append(str(root / 'codex.exe'))
-    session = session or os.environ.get('CODEX_THREAD_ID') or (os.environ.get('POTLUCK_SESSION_ID') if sending_agent() == 'codex' else None)
+    session = session or os.environ.get('CODEX_THREAD_ID') or (os.environ.get('DAZI_SESSION_ID') if sending_agent() == 'codex' else None)
     probe = ['exec', 'resume', '--help'] if session and codex_wake_mode(session) == 'resume' else ['queue', '--help']
     seen = set()
     for candidate in candidates:
@@ -3055,7 +3055,7 @@ class ContextClient:
         if upload is not None:
             # multipart: "meta" carries the JSON fields, "file" the raw bytes (no Base64, up to 500 MB).
             source = Path(upload)
-            boundary = 'potluck' + os.urandom(12).hex()
+            boundary = 'dazi' + os.urandom(12).hex()
             meta = json.dumps({**body, 'fileName': source.name}, ensure_ascii=False)
             head = (f'--{boundary}\r\nContent-Disposition: form-data; name="meta"\r\nContent-Type: application/json\r\n\r\n{meta}\r\n'
                     f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="upload{source.suffix.lower()}"\r\n'
@@ -3098,7 +3098,7 @@ class ContextClient:
                 answered = None
             answered = answered if isinstance(answered, dict) else {}
             # The words keep "HTTP <status>" in either language: callers look for it there (`'HTTP 404' in str(error)`).
-            raise PotluckHTTPError(t('cli.client.requestFailed', status=error.code, detail=detail), error.code,
+            raise DaziHTTPError(t('cli.client.requestFailed', status=error.code, detail=detail), error.code,
                                    answered.get('code'), answered.get('error')) from None
         except (URLError, TimeoutError, OSError) as error:
             raise RuntimeError(t('cli.client.unreachable', reason=getattr(error, 'reason', error))) from None
@@ -3131,8 +3131,8 @@ class ContextClient:
         }
 
     def upload_large(self, path, progress=None):
-        """Sends a large local file for a message the way Potluck says when it is started: straight to object storage
-        ('direct') or to Potluck itself in chunks ('relay'). The kept file comes back."""
+        """Sends a large local file for a message the way Dazi says when it is started: straight to object storage
+        ('direct') or to Dazi itself in chunks ('relay'). The kept file comes back."""
         source = Path(path)
         started = self.call('messages/files/uploads', 'POST', {'fileName': source.name, 'size': source.stat().st_size}, timeout=300)
         transport = started.get('transport') if isinstance(started, dict) else None
@@ -3143,8 +3143,8 @@ class ContextClient:
         raise RuntimeError(t('cli.upload.unknownTransport'))
 
     def upload_direct(self, path, purpose='message', progress=None, started=None):
-        """Sends a local file straight to object storage: Potluck signs one address per part and the bytes go there from here,
-        three parts at a time, never through Potluck. Each part goes with the method and headers Potluck gave for it. For a
+        """Sends a local file straight to object storage: Dazi signs one address per part and the bytes go there from here,
+        three parts at a time, never through Dazi. Each part goes with the method and headers Dazi gave for it. For a
         message the kept file comes back; for an import, what names it in import (the upload is finished there)."""
         source = Path(path)
         source_stat = source.stat()
@@ -3155,14 +3155,14 @@ class ContextClient:
             raise RuntimeError(t('cli.upload.unknownTransport'))
         ticket = started['ticket']
         part_bytes = int(started['partBytes'])
-        # The bucket checks each part against its MD5 where Potluck says it does, and refuses one that arrived damaged.
+        # The bucket checks each part against its MD5 where Dazi says it does, and refuses one that arrived damaged.
         with_md5 = started.get('partChecksum') == 'content-md5'
         sign_checksum = with_md5 and started.get('signPartChecksum')
         parts = {int(part['partNumber']): part for part in started['parts']}
         # Nothing of ours goes to the bucket: no credential, no agent name; the signed address is all it needs.
         bucket = build_opener()
         lock, sent = threading.Lock(), [0]
-        scale = float(os.environ.get('POTLUCK_RETRY_SCALE', '1'))
+        scale = float(os.environ.get('DAZI_RETRY_SCALE', '1'))
 
         def resign(numbers):
             for part in self.call('files/direct-uploads/parts', 'POST', {'ticket': ticket, 'parts': list(numbers)}, timeout=60)['parts']:
@@ -3276,7 +3276,7 @@ class ContextClient:
             raise ConnectionError(str(getattr(error, 'reason', error))) from None
 
     def keep_message_file_chunked(self, path, progress=None, started=None):
-        """Sends a large local file to Potluck itself in chunks, each from the offset it got to: where the server keeps no
+        """Sends a large local file to Dazi itself in chunks, each from the offset it got to: where the server keeps no
         object storage. Every address of the upload is under the uploadPath its start answered with."""
         source = Path(path)
         source_stat = source.stat()
@@ -3312,7 +3312,7 @@ class ContextClient:
                         failures += 1
                         if failures >= 5:
                             raise RuntimeError(t('cli.upload.partFailed', name=source.name)) from None
-                        time.sleep(RETRY_DELAYS[failures - 1] * float(os.environ.get('POTLUCK_RETRY_SCALE', '1')))
+                        time.sleep(RETRY_DELAYS[failures - 1] * float(os.environ.get('DAZI_RETRY_SCALE', '1')))
                         try:
                             state = self.call(upload_path)
                             offset = int(state.get('offset', offset))
@@ -3341,7 +3341,7 @@ class ContextClient:
                     complete_failures += 1
                     if complete_failures >= 5:
                         raise
-                    time.sleep(RETRY_DELAYS[complete_failures - 1] * float(os.environ.get('POTLUCK_RETRY_SCALE', '1')))
+                    time.sleep(RETRY_DELAYS[complete_failures - 1] * float(os.environ.get('DAZI_RETRY_SCALE', '1')))
                     try:
                         state = self.call(upload_path)
                         if state.get('done'):
@@ -3372,7 +3372,7 @@ class ContextClient:
                     complete_failures += 1
                     if complete_failures >= 5:
                         raise RuntimeError(str(result.get('error') or t('cli.upload.completeFailed')))
-                    time.sleep(RETRY_DELAYS[complete_failures - 1] * float(os.environ.get('POTLUCK_RETRY_SCALE', '1')))
+                    time.sleep(RETRY_DELAYS[complete_failures - 1] * float(os.environ.get('DAZI_RETRY_SCALE', '1')))
                     try:
                         state = self.call(upload_path)
                         if state.get('done'):
@@ -3387,7 +3387,7 @@ class ContextClient:
                     complete_failures += 1
                     if complete_failures >= 5:
                         raise error
-                    time.sleep(RETRY_DELAYS[complete_failures - 1] * float(os.environ.get('POTLUCK_RETRY_SCALE', '1')))
+                    time.sleep(RETRY_DELAYS[complete_failures - 1] * float(os.environ.get('DAZI_RETRY_SCALE', '1')))
                     try:
                         state = self.call(upload_path)
                     except Exception:
@@ -3491,7 +3491,7 @@ class ContextClient:
         answers 404 with no code) or with them switched off for this person raises DecisionUnavailable."""
         try:
             return self.call(path, method, body)
-        except PotluckHTTPError as error:
+        except DaziHTTPError as error:
             # What the answer said is kept on the error (its status, code and words): read from there, not from the
             # message, whose words follow the language.
             if (error.status == 503 and error.code == 'DECISION_UNAVAILABLE') or (error.status == 404 and not error.code):
@@ -3548,8 +3548,8 @@ class ContextClient:
         part = None
         total = None
         failures = 0
-        # A file kept in object storage comes from there: Potluck answers with an address signed for it alone (X-Potluck-Link),
-        # fetched with nothing of ours along. When that address runs out, Potluck is asked again; what came already stays.
+        # A file kept in object storage comes from there: Dazi answers with an address signed for it alone (X-Dazi-Link),
+        # fetched with nothing of ours along. When that address runs out, Dazi is asked again; what came already stays.
         link = None
         bucket = build_opener()
         # Only what this run wrote is taken up again. A .part found on the disk is from an earlier run: maybe of another
@@ -3558,13 +3558,13 @@ class ContextClient:
         written = False
         while True:
             existing = part.stat().st_size if written and part.exists() else 0
-            headers = {} if link else agent_headers({'Authorization': 'Bearer ' + self.credential, 'X-Potluck-Link': '1'})
+            headers = {} if link else agent_headers({'Authorization': 'Bearer ' + self.credential, 'X-Dazi-Link': '1'})
             if existing:
                 headers['Range'] = f'bytes={existing}-'
             request = Request(link['url'] if link else url, headers=headers)
             try:
                 with (bucket if link else self.opener).open(request, timeout=900) as response:
-                    if not link and response.headers.get('X-Potluck-File-Link') == '1':
+                    if not link and response.headers.get('X-Dazi-File-Link') == '1':
                         link = json.load(response)
                         if target is None:
                             name = Path(str(link.get('name') or file_id)).name or str(file_id)
@@ -3601,7 +3601,7 @@ class ContextClient:
             except HTTPError as error:
                 detail = error.read().decode('utf-8', errors='replace').replace(self.credential, '[REDACTED]')
                 if link and error.code == 403:
-                    # The signed address ran out (or the clock is off): ask Potluck for a fresh one, a few times at most.
+                    # The signed address ran out (or the clock is off): ask Dazi for a fresh one, a few times at most.
                     link = None
                     failures += 1
                     if failures >= 5:
@@ -3614,7 +3614,7 @@ class ContextClient:
                 failures += 1
                 if failures >= 5:
                     raise RuntimeError(t('cli.download.failed', reason=getattr(error, 'reason', error))) from None
-                time.sleep(RETRY_DELAYS[failures - 1] * float(os.environ.get('POTLUCK_RETRY_SCALE', '1')))
+                time.sleep(RETRY_DELAYS[failures - 1] * float(os.environ.get('DAZI_RETRY_SCALE', '1')))
         return {'id': file_id, 'path': str(target.resolve()), 'size': target.stat().st_size}
 
     def taxonomy(self):
@@ -3681,7 +3681,7 @@ class ContextClient:
         if request_id:
             body['requestId'] = request_id
         if file is not None:
-            body['file'] = file  # {'name', 'contentBase64'}; Potluck keeps the original and converts documents to text
+            body['file'] = file  # {'name', 'contentBase64'}; Dazi keeps the original and converts documents to text
         if content is not None:
             body['content'] = content
         if summary is not None:
@@ -3699,7 +3699,7 @@ class ContextClient:
             # did: a server with object storage passes it on there itself.
             try:
                 limits = self.message_file_limits()
-            except PotluckHTTPError as error:
+            except DaziHTTPError as error:
                 if error.status in (401, 403):
                     raise
                 limits = {}
@@ -3720,13 +3720,13 @@ class ContextClient:
                         print(t('cli.upload.progress', percent=step * 10, done=f'{done / 1048576:.0f}', total=f'{total / 1048576:.0f}', name=Path(upload).name), file=sys.stderr, flush=True)
                 ticket = self.upload_direct(upload, 'import', report)['upload']
                 body['file'] = {'upload': ticket, 'sha256': digest.hexdigest()}
-                # Once Potluck has answered, whatever it said (stored, answered from an earlier push, refused), this upload
-                # has had its turn and is called off, so its parts do not wait in the bucket; one Potluck has put together
+                # Once Dazi has answered, whatever it said (stored, answered from an earlier push, refused), this upload
+                # has had its turn and is called off, so its parts do not wait in the bucket; one Dazi has put together
                 # already stays as it is. With no answer (the connection lost, a timeout) it may still be in use there,
                 # and is left alone.
                 try:
                     result = self.call('import', 'POST', body, timeout=900)
-                except (PotluckHTTPError, ContextConflictError):
+                except (DaziHTTPError, ContextConflictError):
                     self.abort_upload(ticket)
                     raise
                 self.abort_upload(ticket)
@@ -3742,10 +3742,10 @@ class ContextClient:
 
 
 def login(url=None, label=None, open_browser=True, config_path=None, out=sys.stderr):
-    """Signing in to Potluck through a device code: works on remote machines too, since any device can approve."""
+    """Signing in to Dazi through a device code: works on remote machines too, since any device can approve."""
     opener = build_opener(NoRedirect())
     package = load_package_config(config_path)
-    platform = platform_url(url or os.environ.get('POTLUCK_URL') or load_credentials().get('platformApiBaseUrl') or package.get('platformApiBaseUrl'),
+    platform = platform_url(url or os.environ.get('DAZI_URL') or load_credentials().get('platformApiBaseUrl') or package.get('platformApiBaseUrl'),
                             t('cli.login.urlHint'))
     status, device = http_json(opener, platform + '/auth/device', 'POST', {'label': label or t('cli.login.defaultLabel')})
     if status != 201:
@@ -3785,60 +3785,60 @@ def login(url=None, label=None, open_browser=True, config_path=None, out=sys.std
 
 def personal_session():
     saved = load_credentials()
-    env_token = os.environ.get('POTLUCK_TOKEN')
+    env_token = os.environ.get('DAZI_TOKEN')
     token = env_token or saved.get('token')
     if not token:
         raise ValueError(t('cli.login.notSignedIn'))
-    platform = platform_url((os.environ.get('POTLUCK_URL') if env_token else None) or (None if env_token else saved.get('platformApiBaseUrl')) or load_package_config().get('platformApiBaseUrl'), t('cli.login.againHint'))
+    platform = platform_url((os.environ.get('DAZI_URL') if env_token else None) or (None if env_token else saved.get('platformApiBaseUrl')) or load_package_config().get('platformApiBaseUrl'), t('cli.login.againHint'))
     opener = build_opener(NoRedirect())
     status, me = http_json(opener, platform + '/auth/me', token=token, timeout=30)
     if status != 200:
         raise RuntimeError(me.get('error') or t('cli.login.tokenInvalid', status=status))
     remember_user(saved, me.get('user'))
-    potluck_i18n.follow_account(me.get('locale'), keep=not env_token)
+    dazi_i18n.follow_account(me.get('locale'), keep=not env_token)
     return opener, platform, token, me, saved
 
 
 def account_language(opener, platform, token, account):
     """At sign-in the account's language setting comes first. An account that has none (auto) is given the one chosen
-    on this machine (potluck.py lang), the way the home page keeps a browser's choice at sign-in; from then on the
+    on this machine (dazi.py lang), the way the home page keeps a browser's choice at sign-in; from then on the
     two are the same. An older server says nothing and changes nothing."""
-    local = potluck_i18n.setting()
+    local = dazi_i18n.setting()
     if account == 'auto' and local != 'auto':
         status, _ = http_json(opener, platform + '/auth/preferences', 'PUT', {'locale': local}, token=token, timeout=30)
         if status == 200:
-            return potluck_i18n.follow_account(local)
-    return potluck_i18n.follow_account(account)
+            return dazi_i18n.follow_account(local)
+    return dazi_i18n.follow_account(account)
 
 
 def lang_command(value=None):
-    """potluck.py lang [auto|zh-CN|en]: which language this command line speaks, and why; with a value, changes it.
+    """dazi.py lang [auto|zh-CN|en]: which language this command line speaks, and why; with a value, changes it.
     Signed in, the choice is the account's (the panel and the home page follow it too) and kept here as well;
-    without a login it is this machine's alone. POTLUCK_LANG, when set, still comes first."""
+    without a login it is this machine's alone. DAZI_LANG, when set, still comes first."""
     account = None
     if value is not None:
-        wanted = 'auto' if str(value).strip().lower() == 'auto' else potluck_i18n.normalize(value)
+        wanted = 'auto' if str(value).strip().lower() == 'auto' else dazi_i18n.normalize(value)
         if not wanted:
             raise ValueError(t('cli.lang.invalid', value=value))
         saved = load_credentials()
-        env_token = os.environ.get('POTLUCK_TOKEN')
+        env_token = os.environ.get('DAZI_TOKEN')
         token = env_token or saved.get('token')
         if token:
             try:
-                platform = platform_url((os.environ.get('POTLUCK_URL') if env_token else None) or (None if env_token else saved.get('platformApiBaseUrl')) or load_package_config().get('platformApiBaseUrl'))
+                platform = platform_url((os.environ.get('DAZI_URL') if env_token else None) or (None if env_token else saved.get('platformApiBaseUrl')) or load_package_config().get('platformApiBaseUrl'))
                 status, answer = http_json(build_opener(NoRedirect()), platform + '/auth/preferences', 'PUT', {'locale': wanted}, token=clean_secret(token, 'token'), timeout=30)
                 account = status == 200 and answer.get('locale') == wanted
             except (ValueError, RuntimeError):
                 account = False
-        potluck_i18n.save_setting(wanted)
-        potluck_i18n.use(potluck_i18n.resolve()[0])
-    locale, source = potluck_i18n.resolve()
-    result = {'setting': potluck_i18n.setting(), 'locale': locale, 'source': source, 'locales': list(potluck_i18n.LOCALES)}
+        dazi_i18n.save_setting(wanted)
+        dazi_i18n.use(dazi_i18n.resolve()[0])
+    locale, source = dazi_i18n.resolve()
+    result = {'setting': dazi_i18n.setting(), 'locale': locale, 'source': source, 'locales': list(dazi_i18n.LOCALES)}
     if account is not None:
         result['account'] = account
-    notes = [t('cli.lang.now', language=potluck_i18n.language_name(locale))]
+    notes = [t('cli.lang.now', language=dazi_i18n.language_name(locale))]
     if source == 'env':
-        notes.append(t('cli.lang.envFirst', value=os.environ.get('POTLUCK_LANG', '')))
+        notes.append(t('cli.lang.envFirst', value=os.environ.get('DAZI_LANG', '')))
     if account is False:
         notes.append(t('cli.lang.accountFailed'))
     elif account:
@@ -3861,7 +3861,7 @@ def parse_role(value):
 
 def personal_project(me, saved, wanted=None):
     projects = me.get('projects') or []
-    wanted = wanted or os.environ.get('POTLUCK_PROJECT') or saved.get('defaultProject')
+    wanted = wanted or os.environ.get('DAZI_PROJECT') or saved.get('defaultProject')
     if wanted:
         match = [p for p in projects if p.get('id') == wanted] or [p for p in projects if p.get('name') == wanted]
         if not match:
@@ -3876,7 +3876,7 @@ DEPT_ROLE_NAMES = {'head': t('cli.dept.role.head'), 'member': t('cli.dept.role.m
 
 
 def project_rows(projects, default_id=None):
-    """The lines of `potluck.py projects`: a project filed under a parent is listed, indented, below it. A parent that is only
+    """The lines of `dazi.py projects`: a project filed under a parent is listed, indented, below it. A parent that is only
     read through a child says so in place of a role; a child its owner is not in is listed by name alone."""
     by_id = {p.get('id'): p for p in projects}
     below = {}
@@ -3927,7 +3927,7 @@ def project_parent_command(args):
         return result
     if args.to and args.clear:
         raise ValueError(t('cli.parent.toOrClear'))
-    # Named, or else the project in use (--project, POTLUCK_PROJECT, potluck.py use).
+    # Named, or else the project in use (--project, DAZI_PROJECT, dazi.py use).
     target = args.target_project or personal_project(me, saved, args.project)['id']
     if args.clear:
         return client.clear_project_parent(target)
@@ -4590,7 +4590,7 @@ def start(url=None, label=None, open_browser=True, config_path=None):
     if company:
         say(t('cli.start.companyProject', company=company.get('name')))
     default = saved.get('defaultProject')
-    if not default and not os.environ.get('POTLUCK_TOKEN'):
+    if not default and not os.environ.get('DAZI_TOKEN'):
         # One work project: use it. No work project yet (newcomer): start in the personal space.
         pick = work[0] if len(work) == 1 else space if not work else None
         if pick:
@@ -4651,7 +4651,7 @@ def panel_shortcut(desktop=None):
         places = [Path(os.environ['OneDrive']) / 'Desktop' if os.environ.get('OneDrive') else None, Path.home() / 'Desktop', Path.home() / '桌面']
         desktop = next((place for place in places if place and place.is_dir()), Path.home())
     script = Path(__file__).resolve()
-    # The shortcut is named in this run's language ("搭伙面板", "Potluck panel"); '桌面' above is the folder's own name.
+    # The shortcut is named in this run's language ("搭子面板", "Dazi panel"); '桌面' above is the folder's own name.
     name = t('cli.shortcut.name')
     if os.name == 'nt':
         target = Path(desktop) / f'{name}.cmd'
@@ -4803,7 +4803,7 @@ def _sweep_error(error):
     """(status, the server's words) of a refusal; (None, the message) for anything else. Read from what the error
     keeps, not from its message, whose words follow the language."""
     text = str(error)
-    if not isinstance(error, PotluckHTTPError):
+    if not isinstance(error, DaziHTTPError):
         return None, text
     return error.status, str(error.reason or text)
 
@@ -4916,9 +4916,9 @@ def conflict_command(client, args):
 
 def _hook_status():
     try:
-        sys.modules.setdefault('potluck', sys.modules[__name__])
-        import potluck_hooks
-        return potluck_hooks.hooks_command(argparse.Namespace(action='status', client='all', dsh_profile='desktop'))
+        sys.modules.setdefault('dazi', sys.modules[__name__])
+        import dazi_hooks
+        return dazi_hooks.hooks_command(argparse.Namespace(action='status', client='all', dsh_profile='desktop'))
     except Exception:
         return {}
 
@@ -4926,9 +4926,9 @@ def _hook_status():
 def _skill_version():
     """The version this copy of the Skill says it is (its SKILL.md), the same one `update` compares."""
     try:
-        sys.modules.setdefault('potluck', sys.modules[__name__])
-        import potluck_hooks
-        return potluck_hooks.local_version() or 'unknown'
+        sys.modules.setdefault('dazi', sys.modules[__name__])
+        import dazi_hooks
+        return dazi_hooks.local_version() or 'unknown'
     except Exception:
         return 'unknown'
 
@@ -4956,7 +4956,7 @@ def _report_client(platform, me, saved):
 
 
 def report_command(args):
-    # potluck.py report "<what is wrong>" --to <name or id of the colleague it is for>
+    # dazi.py report "<what is wrong>" --to <name or id of the colleague it is for>
     to = str(getattr(args, 'to', None) or '').strip()
     if not to:
         raise ValueError(t('cli.report.needTo'))
@@ -5044,7 +5044,7 @@ def main(argv=None):
     global LAST_CLI_ERROR
     LAST_CLI_ERROR = None
     utf8_streams()
-    parser = argparse.ArgumentParser(prog='potluck.py', description=t('cli.help.description'))
+    parser = argparse.ArgumentParser(prog='dazi.py', description=t('cli.help.description'))
     parser.add_argument('--config', help=t('cli.help.config'))
     parser.add_argument('--project', help=t('cli.help.project'))
     sub = parser.add_subparsers(dest='command', required=True)
@@ -5394,7 +5394,7 @@ def main(argv=None):
                     match = [p for p in me.get('projects') or [] if args.name in (p.get('id'), p.get('name'))]
                     if not match:
                         raise ValueError(t('cli.main.noProject', name=args.name))
-                    if os.environ.get('POTLUCK_TOKEN') and not saved.get('token'):
+                    if os.environ.get('DAZI_TOKEN') and not saved.get('token'):
                         raise ValueError(t('cli.main.useEnvProject'))
                     save_credentials({**saved, 'defaultProject': match[0]['id']})
                     result = {'defaultProject': match[0]}
@@ -5530,7 +5530,7 @@ def main(argv=None):
                 content = sys.stdin.buffer.read().decode('utf-8') if args.file == '-' else Path(args.file).read_text(encoding='utf-8')
                 result = client.import_content(args.title, content, args.type, args.author, args.kind, args.tag, args.confirm_conflicts, request_id=args.request_id)
             else:
-                # PDF, Word, Excel, PPT, CSV…: sent as a file, converted to text by Potluck; the original is kept.
+                # PDF, Word, Excel, PPT, CSV…: sent as a file, converted to text by Dazi; the original is kept.
                 result = client.import_content(args.title, args.note, args.type, args.author, args.kind, args.tag, args.confirm_conflicts,
                                                request_id=args.request_id, upload=args.file)
         elif args.command == 'share':
@@ -5697,7 +5697,7 @@ def _run_logged(argv):
     code, error_text = 0, None
     try:
         if argv[:2] == ['hook', 'duty-gate']:
-            # 值守的关卡, before anything else is loaded or looked at: the other hooks live in potluck_hooks, and anything
+            # 值守的关卡, before anything else is loaded or looked at: the other hooks live in dazi_hooks, and anything
             # going wrong on the way there would end in an exit code Claude does not take for a refusal.
             code = duty_gate()
             return code
@@ -5708,10 +5708,10 @@ def _run_logged(argv):
             return code
         if argv and argv[0] in MEMORY_COMMANDS:
             # Before anything is printed: the memory commands and the hooks do not pass through main().
-            sys.modules['potluck'] = sys.modules['__main__']
-            import potluck_hooks
+            sys.modules['dazi'] = sys.modules['__main__']
+            import dazi_hooks
             try:
-                code = potluck_hooks.main(argv)
+                code = dazi_hooks.main(argv)
             except (ValueError, RuntimeError) as error:
                 print(error, file=sys.stderr)
                 code, error_text = 1, str(error)

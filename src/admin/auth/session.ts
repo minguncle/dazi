@@ -3,7 +3,7 @@
  * this page (login name and password, or the configured OIDC provider); the session is an HttpOnly cookie that goes
  * along with every same-origin request by itself, so nothing here holds a credential. The server puts what the
  * sign-in offers into the page (server/admin-page.mjs). Every request says which language the page shows
- * (X-Potluck-Lang), so the server answers, errors included, in the same language.
+ * (X-Dazi-Lang), so the server answers, errors included, in the same language.
  */
 import { locale, t, type Locale } from '@/i18n'
 
@@ -12,18 +12,18 @@ export interface LoginSettings {
   signup: { enabled: boolean; inviteCode: boolean }
 }
 declare global {
-  interface Window { __POTLUCK_LOGIN__?: LoginSettings | null }
+  interface Window { __DAZI_LOGIN__?: LoginSettings | null }
 }
 
 export const AUTH_BASE = '/api/auth'
-export const LANG_HEADER = 'X-Potluck-Lang'
-export const loginSettings = (): LoginSettings => window.__POTLUCK_LOGIN__ ?? { oidc: null, signup: { enabled: false, inviteCode: false } }
+export const LANG_HEADER = 'X-Dazi-Lang'
+export const loginSettings = (): LoginSettings => window.__DAZI_LOGIN__ ?? { oidc: null, signup: { enabled: false, inviteCode: false } }
 
 export class AuthError extends Error {
   constructor(message: string, readonly status: number, readonly code = '') { super(message) }
 }
 
-/** The request's headers with the page's language added (a caller's own X-Potluck-Lang stays). */
+/** The request's headers with the page's language added (a caller's own X-Dazi-Lang stays). */
 function withLanguage(headers?: HeadersInit) {
   const out = new Headers(headers)
   if (!out.has(LANG_HEADER)) out.set(LANG_HEADER, locale.value)
@@ -33,7 +33,7 @@ function withLanguage(headers?: HeadersInit) {
 /** A request with the browser session. A 401 on any of them means the session has ended: the page is told, once per answer. */
 export async function sessionFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const response = await fetch(input, { ...init, credentials: 'same-origin', headers: withLanguage(init?.headers) })
-  if (response.status === 401 && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('potluck:authorization-failed', { detail: 401 }))
+  if (response.status === 401 && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('dazi:authorization-failed', { detail: 401 }))
   return response
 }
 

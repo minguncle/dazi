@@ -1,4 +1,4 @@
-name: Potluck Server
+name: Dazi Server
 
 on:
   pull_request:
@@ -77,4 +77,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the image
-        run: docker build -f docker/Dockerfile -t potluck:ci .
+        run: docker build -f docker/Dockerfile -t dazi:ci .

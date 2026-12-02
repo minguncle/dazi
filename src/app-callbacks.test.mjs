@@ -1,6 +1,6 @@
 // @vitest-environment node
 // 应用第二批：回调按钮和输入框、回复转给应用、应用和机器人发图片、应用换卡片。
-// 应用那头是本机起的一个小服务，记下收到的请求、按用例回话；搭伙这头是内存存储的整套服务。不连任何真地址。
+// 应用那头是本机起的一个小服务，记下收到的请求、按用例回话；搭子这头是内存存储的整套服务。不连任何真地址。
 import express from 'express'
 import { createHmac } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -44,7 +44,7 @@ async function appServer(answer = () => ({ status: 200, body: {} })) {
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   closers.push(() => new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve) }))
-  return { seen, url: `http://127.0.0.1:${server.address().port}/potluck/callback` }
+  return { seen, url: `http://127.0.0.1:${server.address().port}/dazi/callback` }
 }
 
 async function setup({ answer, transport = createCallbackTransport({ allowInside: true }), callbackUrl = true } = {}) {
@@ -114,9 +114,9 @@ describe('回调按钮和输入框', () => {
     expect(call.body).toMatchObject({ type: 'card.action', appId: ctx.created.app.id, messageId: id, user: { id: 'u2', name: '李四' }, action: { text: '同意', value: { decision: 'approve' } }, form: { reason: '同意，注意交接', level: 'urgent' } })
     expect(call.body.eventId).toMatch(/^[0-9a-f-]{36}$/)
     // the signature is over the timestamp and the body exactly as sent, with the app's secret
-    const expected = createHmac('sha256', ctx.created.appSecret).update(`${call.headers['x-potluck-timestamp']}.${call.raw}`).digest('hex')
-    expect(call.headers['x-potluck-signature']).toBe(`sha256=${expected}`)
-    expect(call.headers['x-potluck-event']).toBe('card.action')
+    const expected = createHmac('sha256', ctx.created.appSecret).update(`${call.headers['x-dazi-timestamp']}.${call.raw}`).digest('hex')
+    expect(call.headers['x-dazi-signature']).toBe(`sha256=${expected}`)
+    expect(call.headers['x-dazi-event']).toBe('card.action')
     expect(call.raw).not.toContain(ctx.created.appSecret)
     // the owner sees how it went; someone else may not
     expect((await ctx.callbacks.list(ctx.created.app.id))[0]).toMatchObject({ type: 'card.action', status: 'ok', httpStatus: 200, user: { name: '李四' }, messageId: id })
@@ -248,7 +248,7 @@ describe('回复应用', () => {
     expect(ctx.later.length).toBe(2)
     // every try is the same event to the app, so it can drop the ones it has seen
     expect(new Set(ctx.remote.seen.map(call => call.body.eventId)).size).toBe(1)
-    expect(new Set(ctx.remote.seen.map(call => call.headers['x-potluck-event-id'])).size).toBe(1)
+    expect(new Set(ctx.remote.seen.map(call => call.headers['x-dazi-event-id'])).size).toBe(1)
     expect((await ctx.callbacks.list(ctx.created.app.id)).map(row => row.status)).toEqual(['ok', 'failed', 'failed'])
     // it shows among what the person sent, and is nobody's unread
     expect((await ctx.messages.search(person('u2'), { peer: ctx.senderId }))[0]).toMatchObject({ id: sent.id })

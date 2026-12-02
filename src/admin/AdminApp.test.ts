@@ -23,13 +23,13 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 describe('admin app access gate', () => {
   // These cases check the Chinese words.
   beforeEach(() => { setLocale('zh-CN') })
-  afterEach(() => { permissionState.status = 'idle'; vi.mocked(loadPermissionContext).mockClear(); vi.unstubAllGlobals(); window.__POTLUCK_LOGIN__ = undefined })
+  afterEach(() => { permissionState.status = 'idle'; vi.mocked(loadPermissionContext).mockClear(); vi.unstubAllGlobals(); window.__DAZI_LOGIN__ = undefined })
 
   it('shows the administrator-only message to a non-admin and never mounts the pages', async () => {
     permissionState.status = 'forbidden'
     const wrapper = mount(AdminApp)
     await nextTick()
-    expect(wrapper.text()).toContain('只有搭伙管理员能进管理页')
+    expect(wrapper.text()).toContain('只有搭子管理员能进管理页')
     expect(wrapper.find('[data-testid="admin-platform"]').exists()).toBe(false)
     expect(loadPermissionContext).toHaveBeenCalledTimes(1)
   })
@@ -38,7 +38,7 @@ describe('admin app access gate', () => {
     permissionState.status = status
     const wrapper = mount(AdminApp)
     expect(wrapper.find('[data-testid="admin-platform"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('只有搭伙管理员能进管理页')
+    expect(wrapper.text()).not.toContain('只有搭子管理员能进管理页')
   })
 
   it('mounts the pages inside the page shell once the person is an administrator', async () => {
@@ -54,7 +54,7 @@ describe('admin app access gate', () => {
   })
 
   it('signed out, it shows the sign-in form; a password sign-in asks again who this is, and nothing else is sent', async () => {
-    window.__POTLUCK_LOGIN__ = { oidc: { label: '用公司账号登录' }, signup: { enabled: false, inviteCode: false } }
+    window.__DAZI_LOGIN__ = { oidc: { label: '用公司账号登录' }, signup: { enabled: false, inviteCode: false } }
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => json(200, { user: { id: 'u1', name: '管理员', isAdmin: true } }))
     vi.stubGlobal('fetch', fetchMock)
     permissionState.status = 'unauthenticated'
@@ -99,10 +99,10 @@ describe('admin app access gate', () => {
 const CJK = /[\u3400-\u9fff\uff00-\uffef]/
 describe('the sign-in and the gate in English', () => {
   beforeEach(() => { setLocale('en') })
-  afterEach(() => { permissionState.status = 'idle'; vi.mocked(loadPermissionContext).mockClear(); vi.unstubAllGlobals(); window.__POTLUCK_LOGIN__ = undefined; window.history.replaceState(null, '', '/') })
+  afterEach(() => { permissionState.status = 'idle'; vi.mocked(loadPermissionContext).mockClear(); vi.unstubAllGlobals(); window.__DAZI_LOGIN__ = undefined; window.history.replaceState(null, '', '/') })
 
   it('the form, its own checks and what the server says are in English, and every request says so', async () => {
-    window.__POTLUCK_LOGIN__ = { oidc: { label: 'Sign in with Example SSO' }, signup: { enabled: false, inviteCode: false } }
+    window.__DAZI_LOGIN__ = { oidc: { label: 'Sign in with Example SSO' }, signup: { enabled: false, inviteCode: false } }
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => json(401, { error: 'The login name or password is incorrect.', code: 'LOGIN_FAILED' }))
     vi.stubGlobal('fetch', fetchMock)
     permissionState.status = 'unauthenticated'
@@ -121,7 +121,7 @@ describe('the sign-in and the gate in English', () => {
     await wrapper.find('input[name="password"]').setValue('not-the-password')
     await wrapper.find('form').trigger('submit')
     await flushPromises()
-    expect(new Headers(fetchMock.mock.calls[0]![1]?.headers).get('X-Potluck-Lang')).toBe('en')
+    expect(new Headers(fetchMock.mock.calls[0]![1]?.headers).get('X-Dazi-Lang')).toBe('en')
     expect(wrapper.get('[role="alert"]').text()).toBe('The login name or password is incorrect.')
     // (The switch names each language in that language, so 中 is there whatever the page's language.)
     expect(wrapper.get('form').text()).not.toMatch(CJK)
@@ -156,7 +156,7 @@ describe('the sign-in and the gate in English', () => {
     setLocale('zh-CN')
     await nextTick()
     expect(wrapper.get('[role="alert"]').text()).toBe('登录被取消了')
-    expect(wrapper.get('h1').text()).toBe('登录搭伙管理页')
+    expect(wrapper.get('h1').text()).toBe('登录搭子管理页')
   })
 
   it('refused and unavailable are said in English', async () => {

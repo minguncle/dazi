@@ -5,7 +5,7 @@ import { createAlerts, createHealthWatch, validAlertWebhook } from '../server/al
 import { words } from '../server/system-events.mjs'
 
 const hook = 'https://hooks.example/events/test'
-// The channel these tests read is set to Chinese (POTLUCK_ALERT_LANG=zh-CN): the words they check are the Chinese ones.
+// The channel these tests read is set to Chinese (DAZI_ALERT_LANG=zh-CN): the words they check are the Chinese ones.
 function harness(options = {}) {
   const sent = [], clock = { at: Date.UTC(2026, 10, 4, 7) }
   const fetchFn = async (_url, init) => { sent.push(JSON.parse(init.body).text); return new Response('{"code":0}') }
@@ -105,7 +105,7 @@ describe('health watch', () => {
   })
 })
 
-// Alerts go to a channel, not to a person: they are said in the deployment's POTLUCK_ALERT_LANG (English by default).
+// Alerts go to a channel, not to a person: they are said in the deployment's DAZI_ALERT_LANG (English by default).
 describe('the channel\'s language', () => {
   it('says alerts, reminders and the recovery in English unless the deployment chose Chinese, with Beijing time', async () => {
     const minute = 60_000
@@ -121,23 +121,23 @@ describe('the channel\'s language', () => {
     healthy = true
     await watch.tick()
     expect(sent).toHaveLength(3)
-    expect(sent[0]).toMatch(/^\[Potluck alert · production\] OV search is failing\nSince: Nov 4, 2026, 3:00:00\sPM GMT\+8 \(3 failures in a row\)\nError: POST <address> with <key> failed\nImpact: Searches fail\.$/)
-    expect(sent[1]).toMatch(/^\[Potluck alert · production\] OV search is still failing\n/)
-    expect(sent[2]).toMatch(/^\[Potluck recovered · production\] OV search is back\nTime: .+\nLasted: about 1 hour 3 minutes$/)
+    expect(sent[0]).toMatch(/^\[Dazi alert · production\] OV search is failing\nSince: Nov 4, 2026, 3:00:00\sPM GMT\+8 \(3 failures in a row\)\nError: POST <address> with <key> failed\nImpact: Searches fail\.$/)
+    expect(sent[1]).toMatch(/^\[Dazi alert · production\] OV search is still failing\n/)
+    expect(sent[2]).toMatch(/^\[Dazi recovered · production\] OV search is back\nTime: .+\nLasted: about 1 hour 3 minutes$/)
     // A one-off report: a title of the caller's own stays as it is; a dictionary key or words(...) is said in the channel's language.
     await alerts.report('k1', 'Import failed', 'see https://x.example')
     await alerts.report('k2', words('health.report.noNote'), 'x')
-    expect(sent[3]).toMatch(/^\[Potluck alert · production\] Import failed\nTime: .+\nDetails: see <address>$/)
-    expect(sent[4].split('\n')[0]).toBe('[Potluck alert · production] No note')
+    expect(sent[3]).toMatch(/^\[Dazi alert · production\] Import failed\nTime: .+\nDetails: see <address>$/)
+    expect(sent[4].split('\n')[0]).toBe('[Dazi alert · production] No note')
     // A check that never answers says so in the same language.
     const slow = harness({ locale: 'en' })
-    await createHealthWatch({ alerts: slow.alerts, checks: [{ name: 'Potluck database', run: () => new Promise(() => {}) }], timeoutMs: 1000, failAfter: 1 }).tick()
+    await createHealthWatch({ alerts: slow.alerts, checks: [{ name: 'Dazi database', run: () => new Promise(() => {}) }], timeoutMs: 1000, failAfter: 1 }).tick()
     expect(slow.sent[0]).toContain('Error: No response for more than 1 second.')
   })
 
-  it('the server hands the alerts POTLUCK_ALERT_LANG, and names its health checks in that language', async () => {
+  it('the server hands the alerts DAZI_ALERT_LANG, and names its health checks in that language', async () => {
     const source = await readFile(join(process.cwd(), 'server', 'application.mjs'), 'utf8')
-    expect(source).toMatch(/createAlerts\(\{[^)]*locale: process\.env\.POTLUCK_ALERT_LANG/)
+    expect(source).toMatch(/createAlerts\(\{[^)]*locale: process\.env\.DAZI_ALERT_LANG/)
     for (const key of ['platform.health.ovService', 'platform.health.ovSearch', 'platform.health.database']) expect(source).toContain(`said('${key}')`)
     expect(source).toContain('const said = key => t(alerts.locale, key)')
   })

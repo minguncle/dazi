@@ -1,5 +1,5 @@
 /**
- * Potluck's home page: install, sign in, approve a command-line login and accept an invitation, all on one page.
+ * Dazi's home page: install, sign in, approve a command-line login and accept an invitation, all on one page.
  * Served at `/` and at `/api/auth/login` (the long address under the API base: device-login and invitation links
  * point there, and the desktop client's browser sign-in takes an address ending in /auth/login). Signing in is a form on this page (login name and password,
  * and a button for the configured OIDC provider); the session it opens is an HttpOnly cookie the page never sees.

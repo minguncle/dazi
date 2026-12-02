@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { createProjectContext } from '../server/context-api.mjs'
 import { registerProjectSkillRoutes } from '../server/knowledge-base-project-skill-routes.mjs'
 import { createMemoryContextFileStore } from '../server/context-files.mjs'
-import { isolatedPotluckEnv } from './test/potluck-env.mjs'
+import { isolatedDaziEnv } from './test/dazi-env.mjs'
 import { PYTHON_CHILD_TIMEOUT_MS } from './test/python-timeouts.mjs'
 import { copySkillScripts } from './test/skill-scripts.mjs'
 import { errorMessage } from '../server/i18n/index.mjs'
@@ -181,7 +181,7 @@ async function platform(t, hits = []) {
   await mkdir(temporaryRoot, { recursive: true })
   dir = await mkdtemp(join(temporaryRoot, 'zy-import-'))
   await mkdir(join(dir, 'scripts'))
-  await copySkillScripts(join(dir, 'scripts'), ['potluck.py', 'potluck_mcp.py'])
+  await copySkillScripts(join(dir, 'scripts'), ['dazi.py', 'dazi_mcp.py'])
   const url = `http://127.0.0.1:${server.address().port}`
   await writeFile(join(dir, 'config.json'), JSON.stringify({ projectId: project.id, platformApiBaseUrl: `${url}/api`, credential: 'project-token' }))
   return { ...fake, dir, access, endpoint: `${url}/api/kb-projects/${project.id}/skill-api/context/import` }
@@ -219,12 +219,12 @@ test('route serializes conflicts through candidates and writes only after explic
 })
 
 // Multiple Python CLI invocations make the default test timeout sensitive to host load.
-test.skipIf(!python)('potluck.py imports UTF-8 files and stdin, reports conflicts with exit 2 and confirms them', async t => {
+test.skipIf(!python)('dazi.py imports UTF-8 files and stdin, reports conflicts with exit 2 and confirms them', async t => {
   const { dir, addMarkdown } = await platform(t, [conflict])
   const file = join(dir, '记录.md')
   await writeFile(file, valid.content, 'utf8')
-  const env = isolatedPotluckEnv(dir)
-  const run = (type, ...extra) => promisify(execFile)(python, [join(dir, 'scripts', 'potluck.py'), 'import', file, '--title', valid.title, '--type', type, '--author', valid.author, ...extra], { encoding: 'utf8', env })
+  const env = isolatedDaziEnv(dir)
+  const run = (type, ...extra) => promisify(execFile)(python, [join(dir, 'scripts', 'dazi.py'), 'import', file, '--title', valid.title, '--type', type, '--author', valid.author, ...extra], { encoding: 'utf8', env })
   const success = await run('案例', '--kind', '复盘', '--tag', '产品=DemoCoffee标准版')
   expect(JSON.parse(success.stdout)).toMatchObject({ status: 'ok', parent, tags: expect.arrayContaining(['kind=复盘', '产品=标准版']) })
   expect(success.stderr).toBe('')
@@ -236,7 +236,7 @@ test.skipIf(!python)('potluck.py imports UTF-8 files and stdin, reports conflict
     expect(error.stderr).toContain(conflict.abstract)
   }
   expect(JSON.parse((await run('决策', '--confirm-conflicts')).stdout).conflicts).toEqual([conflict])
-  const stdin = promisify(execFile)(python, [join(dir, 'scripts', 'potluck.py'), 'import', '-', '--title', valid.title, '--type', '案例', '--author', valid.author], { encoding: 'utf8', env })
+  const stdin = promisify(execFile)(python, [join(dir, 'scripts', 'dazi.py'), 'import', '-', '--title', valid.title, '--type', '案例', '--author', valid.author], { encoding: 'utf8', env })
   stdin.child.stdin.end('# 已有标题\n\n来自标准输入。', 'utf8')
   expect(JSON.parse((await stdin).stdout).status).toBe('ok')
   expect(addMarkdown.mock.calls.at(-1)[1].content).toBe('# 已有标题\n\n来自标准输入。')
@@ -245,10 +245,10 @@ test.skipIf(!python)('potluck.py imports UTF-8 files and stdin, reports conflict
 
 test.skipIf(!python)('the shared Python client uses 900 seconds for import and 120 for queries', async t => {
   const { dir } = await platform(t)
-  const env = isolatedPotluckEnv(dir)
+  const env = isolatedDaziEnv(dir)
   const script = `import io, json, sys
 sys.path.insert(0, sys.argv[1])
-from potluck import ContextClient
+from dazi import ContextClient
 client = ContextClient(sys.argv[2])
 timeouts = []
 class Opener:
@@ -266,7 +266,7 @@ print(json.dumps(timeouts))
 
 test.skipIf(!python)('MCP context_import exposes confirmation guidance and returns success or conflicts over stdio', async t => {
   const { dir, addMarkdown } = await platform(t, [conflict])
-  const child = spawn(python, [join(dir, 'scripts', 'potluck_mcp.py')], { stdio: ['pipe', 'pipe', 'inherit'], env: isolatedPotluckEnv(dir) })
+  const child = spawn(python, [join(dir, 'scripts', 'dazi_mcp.py')], { stdio: ['pipe', 'pipe', 'inherit'], env: isolatedDaziEnv(dir) })
   t.onTestFinished(() => child.kill())
   const replies = []
   let buffer = ''
@@ -275,7 +275,7 @@ test.skipIf(!python)('MCP context_import exposes confirmation guidance and retur
   const send = message => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
   const waitFor = async id => { for (let i = 0; i < 200 && !replies.find(r => r.id === id); i++) await new Promise(r => setTimeout(r, 50)); return replies.find(r => r.id === id) }
   send({ id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '0' } } })
-  expect((await waitFor(1)).result.serverInfo.name).toBe('potluck-context')
+  expect((await waitFor(1)).result.serverInfo.name).toBe('dazi-context')
   send({ method: 'notifications/initialized' })
   send({ id: 2, method: 'tools/list' })
   const tool = (await waitFor(2)).result.tools.find(item => item.name === 'context_import')
@@ -326,7 +326,7 @@ test('a web page is filed as its body under the entry\'s own title: headings, ta
   const { context, addMarkdown } = fileFixture()
   const result = await context.import({ ...scope, principal: { kind: 'user', id: 'u1', name: '严七', role: 'member' } }, { title: '项目知识稿', file: { name: '知识稿.html', contentBase64: b64(page) }, type: '原料', author: '严七' })
   const stored = addMarkdown.mock.calls[0][1].content
-  expect(stored.startsWith(`# 项目知识稿\n\n> 原文件：知识稿.html（1 KB，文件 ID \`${result.file.id}\`，可用 \`potluck.py download ${result.file.id}\` 取回）\n\n# 项目知识\n\n`)).toBe(true)
+  expect(stored.startsWith(`# 项目知识稿\n\n> 原文件：知识稿.html（1 KB，文件 ID \`${result.file.id}\`，可用 \`dazi.py download ${result.file.id}\` 取回）\n\n# 项目知识\n\n`)).toBe(true)
   // One title and one line about the original: the page's file name and "源文件" no longer come along a second time.
   expect(stored).not.toContain('# 知识稿.html')
   expect(stored).not.toContain('源文件：')
@@ -346,7 +346,7 @@ test('a document is stored as searchable text and its original kept for download
   expect(result).toMatchObject({ parent: `${root}/系统/示例分析`, sourceFile: '周报.docx', file: { name: '周报.docx', size: original.length, storage: 'db' } })
   expect(addRawFile).not.toHaveBeenCalled()
   const stored = addMarkdown.mock.calls[0][1]
-  expect(stored.content).toBe(`# 示例分析 评论舆情周报 2026-W43\n\n> 原文件：周报.docx（${Math.round(original.length / 1024) || 1} KB，文件 ID \`${result.file.id}\`，可用 \`potluck.py download ${result.file.id}\` 取回）\n\n结论：标准版早餐场景互动率上升 12%`)
+  expect(stored.content).toBe(`# 示例分析 评论舆情周报 2026-W43\n\n> 原文件：周报.docx（${Math.round(original.length / 1024) || 1} KB，文件 ID \`${result.file.id}\`，可用 \`dazi.py download ${result.file.id}\` 取回）\n\n结论：标准版早餐场景互动率上升 12%`)
   expect(stored.tags).toEqual(expect.arrayContaining(['kind=数据分析报告', '来源人=示例分析']))
   const back = await context.file(scope, result.file.id)
   expect(back).toMatchObject({ name: '周报.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: original.length })

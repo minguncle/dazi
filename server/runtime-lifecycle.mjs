@@ -14,7 +14,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 /** Disable leader-only schedulers while an independent instance is being validated. */
 export function shouldRunBackgroundTasks(env = process.env) {
-  return String(env.POTLUCK_BACKGROUND_ENABLED ?? 'true').trim().toLowerCase() !== 'false'
+  return String(env.DAZI_BACKGROUND_ENABLED ?? 'true').trim().toLowerCase() !== 'false'
 }
 
 export function startInstance(instance, backgroundEnabled) {
@@ -70,7 +70,7 @@ export function createInstanceRuntime({
         }
         catch (error) {
           drop()
-          log.error('Potluck instance lock reconnect failed; retrying:', error.message)
+          log.error('Dazi instance lock reconnect failed; retrying:', error.message)
           await sleep(retryMs)
         }
       }
@@ -104,12 +104,12 @@ export function createInstanceRuntime({
       try {
         if (await tryLeader()) return
         leader = false
-        log.error('Potluck lost the leader lock to another instance; shutting down')
+        log.error('Dazi lost the leader lock to another instance; shutting down')
         onLost()
         return
       } catch (error) {
         drop()
-        log.error('Potluck leader lock check failed; retrying:', error.message)
+        log.error('Dazi leader lock check failed; retrying:', error.message)
         await sleep(retryMs)
       }
     }
@@ -127,12 +127,12 @@ export function createInstanceRuntime({
           if (await tryLeader()) { leader = true; break }
         } catch (error) {
           drop()
-          log.error('Potluck leader lock unavailable; retrying:', error.message)
+          log.error('Dazi leader lock unavailable; retrying:', error.message)
         }
         await sleep(retryMs)
       }
       if (!leader) return false
-      log.info(`Potluck instance ${id} is the leader; starting background work`)
+      log.info(`Dazi instance ${id} is the leader; starting background work`)
       keepalive = setInterval(() => { void verify() }, keepaliveMs)
       keepalive.unref?.()
       while (tasks.length) await run(tasks.shift())
@@ -168,7 +168,7 @@ export function createInstanceRuntime({
   }
 
   async function run(task) {
-    try { await task() } catch (error) { log.error('Potluck background start failed:', error?.message ?? error) }
+    try { await task() } catch (error) { log.error('Dazi background start failed:', error?.message ?? error) }
   }
 }
 
@@ -221,7 +221,7 @@ export function createDrain({ timeoutMs = 280_000, log = console } = {}) {
   async function runPauseHooks() {
     if (pauseHooksRan) return
     pauseHooksRan = true
-    for (const hook of pauseHooks) { try { await hook() } catch (error) { log.error('Potluck pause hook failed:', error?.message ?? error) } }
+    for (const hook of pauseHooks) { try { await hook() } catch (error) { log.error('Dazi pause hook failed:', error?.message ?? error) } }
   }
 
   const settle = () => {
@@ -269,14 +269,14 @@ export function createDrain({ timeoutMs = 280_000, log = console } = {}) {
       paused = true
       for (const timer of timers) { clearInterval(timer); clearTimeout(timer) }
       timers.clear()
-      log.info(`Potluck pausing background work: ${running.size} run(s) in flight`)
+      log.info(`Dazi pausing background work: ${running.size} run(s) in flight`)
       const quiet = Promise.all([
         runPauseHooks(),
         new Promise(resolve => { runningWaiters.add(resolve); settle() }),
         ...extraWaits.map(fn => Promise.resolve().then(fn).catch(() => {})),
       ]).then(() => true)
       const outcome = await Promise.race([quiet, sleep(waitMs).then(() => false)])
-      if (!outcome) log.warn(`Potluck background runs still going after ${waitMs}ms: ${JSON.stringify(this.stats())}`)
+      if (!outcome) log.warn(`Dazi background runs still going after ${waitMs}ms: ${JSON.stringify(this.stats())}`)
       return outcome
     },
     onStop(fn) { hooks.push(fn) },
@@ -299,7 +299,7 @@ export function createDrain({ timeoutMs = 280_000, log = console } = {}) {
       draining = true
       for (const timer of timers) { clearInterval(timer); clearTimeout(timer) }
       timers.clear()
-      log.info(`Potluck draining: ${inFlight} request(s), ${running.size} background run(s) in flight`)
+      log.info(`Dazi draining: ${inFlight} request(s), ${running.size} background run(s) in flight`)
       server?.close(() => {})
       const sweep = setInterval(() => server?.closeIdleConnections?.(), 1_000)
       sweep.unref?.()
@@ -312,9 +312,9 @@ export function createDrain({ timeoutMs = 280_000, log = console } = {}) {
       const timeout = sleep(timeoutMs).then(() => 'timeout')
       const outcome = await Promise.race([idle, timeout])
       clearInterval(sweep)
-      if (outcome === 'timeout') log.warn(`Potluck drain timed out after ${timeoutMs}ms: ${JSON.stringify(this.stats())}`)
-      else log.info('Potluck drained')
-      for (const hook of hooks) { try { await hook() } catch (error) { log.error('Potluck stop hook failed:', error?.message ?? error) } }
+      if (outcome === 'timeout') log.warn(`Dazi drain timed out after ${timeoutMs}ms: ${JSON.stringify(this.stats())}`)
+      else log.info('Dazi drained')
+      for (const hook of hooks) { try { await hook() } catch (error) { log.error('Dazi stop hook failed:', error?.message ?? error) } }
       server?.closeAllConnections?.()
     },
   }

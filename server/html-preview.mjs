@@ -90,9 +90,9 @@ function cleanOptions() {
     onOpenTag: name => { if (name === 'svg') inSvg += 1 },
     onCloseTag: name => { if (name === 'svg' && inSvg > 0) inSvg -= 1 },
     // Inside <svg> a browser reads <style> as markup, not as text: whatever it holds would become tags. It goes whole.
-    exclusiveFilter: frame => frame.tag === 'style' && 'data-potluck-drop' in frame.attribs,
+    exclusiveFilter: frame => frame.tag === 'style' && 'data-dazi-drop' in frame.attribs,
     transformTags: {
-      style: (tagName, attribs) => ({ tagName, attribs: inSvg > 0 ? { 'data-potluck-drop': '' } : attribs }),
+      style: (tagName, attribs) => ({ tagName, attribs: inSvg > 0 ? { 'data-dazi-drop': '' } : attribs }),
       // A page kept as a file has no address of its own: a link elsewhere opens in a new tab (the frame never leaves
       // the page), an anchor stays in the page, and an address relative to nothing is dropped.
       a: (tagName, attribs) => {

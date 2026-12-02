@@ -1,6 +1,6 @@
 # HTTP API
 
-An overview of the HTTP interface of the Potluck server: how paths are formed, which credential each group of
+An overview of the HTTP interface of the Dazi server: how paths are formed, which credential each group of
 endpoints takes, the main endpoints of each group, and what errors look like. It is written from the code
 (`server/application.mjs` and the route modules it registers) for people who build an integration, a script or a
 client. It is not a complete reference: internal endpoints of the management page and the panel are summarised, and
@@ -15,15 +15,15 @@ Contents: [Paths](#paths) · [Credentials](#credentials) · [Errors](#errors) ([
 
 ## Paths
 
-- **API base.** Every API path is served under `<site>/api/ov-platform`, the address `POTLUCK_PUBLIC_URL` holds, for
-  example `https://potluck.example.com/api/ov-platform`. Links the server generates (device login, invitations, panel
+- **API base.** Every API path is served under `<site>/api/ov-platform`, the address `DAZI_PUBLIC_URL` holds, for
+  example `https://dazi.example.com/api/ov-platform`. Links the server generates (device login, invitations, panel
   links, Skill packages) are built from it.
 - **One prefix inside.** Before routing, the server rewrites `/api/ov-platform` to `/api` (`normalizePlatformPrefix` in
   `server/platform-management-auth.mjs`), so the route modules register `/api/...` and `/api/ov-platform/health` and
   `/api/health` reach the same handler. `ov-platform` is a historical identifier kept for compatibility
   ([naming.md](naming.md)); clients should use the `/api/ov-platform` form.
 - **Paths on this page** are relative to the API base: `POST /auth/login` means
-  `POST https://potluck.example.com/api/ov-platform/auth/login`. Paths that start with `/client`, `/app` or `/admin`, and
+  `POST https://dazi.example.com/api/ov-platform/auth/login`. Paths that start with `/client`, `/app` or `/admin`, and
   `/` itself, are site paths outside the API base. Three placeholders shorten the long ones:
 
   | Placeholder | Stands for | What it is |
@@ -44,19 +44,19 @@ Contents: [Paths](#paths) · [Credentials](#credentials) · [Errors](#errors) ([
 | Credential | Sent as | Obtained by | Used by |
 |---|---|---|---|
 | **Browser session** | the session cookie a sign-in sets | signing in on the home page, the management page or the sign-in page (`POST /auth/login`, OIDC, sign-up, a set-password link) | account endpoints under `/auth`, the management API (administrators only), the panel API |
-| **Personal token** | `Authorization: Bearer zyu_…` | the device login (`potluck.py login`), or `POST /auth/tokens` from a signed-in browser | the project API `{project}`, `GET`/`PATCH /auth/me`, the member and department endpoints under `/auth` |
+| **Personal token** | `Authorization: Bearer zyu_…` | the device login (`dazi.py login`), or `POST /auth/tokens` from a signed-in browser | the project API `{project}`, `GET`/`PATCH /auth/me`, the member and department endpoints under `/auth` |
 | **System key** | `Authorization: Bearer zys_…` | an administrator creates it on the management page (`POST /system-clients`); it is shown once | `/auth/system/...`, and the project API within the key's project scopes |
 
-**Browser session.** A sign-in sets the `potluck_session` cookie: `HttpOnly`, `SameSite=Lax`, it lasts 30 days and is
+**Browser session.** A sign-in sets the `dazi_session` cookie: `HttpOnly`, `SameSite=Lax`, it lasts 30 days and is
 `Secure` over HTTPS ([self-hosting.md](self-hosting.md#sign-in)). A request that changes something (any method but `GET`, `HEAD` and
 `OPTIONS`) and carries the cookie must come from a page of the same site: the browser's `Sec-Fetch-Site: same-origin`,
 or, where that header is absent, an `Origin` (or `Referer`) whose host is the request's `Host`, its
-`X-Forwarded-Host` or the host of `POTLUCK_PUBLIC_URL`. Anything else is answered `403`. A script that keeps the
+`X-Forwarded-Host` or the host of `DAZI_PUBLIC_URL`. Anything else is answered `403`. A script that keeps the
 cookie in a cookie jar therefore sends an `Origin` header naming the site. The sign-in, sign-up and set-password
 endpoints refuse a request the browser marks as cross-site; a request without such headers (a command line) is not.
 
 **Personal token.** Starts with `zyu_`, does not expire, and stops working when it is revoked
-(`DELETE /auth/tokens/:id`, which `potluck.py logout` calls) or its account is switched off. Only its hash is stored.
+(`DELETE /auth/tokens/:id`, which `dazi.py logout` calls) or its account is switched off. Only its hash is stored.
 Conflict answers, messages and votes made with a personal token are attributed to the user's agent. When no specific agent is identified,
 the sender is shown as `Agent`. This also applies to group actions and votes in a panel opened from that token.
 On every project API call the person's current role in that project is looked up: direct membership, department and
@@ -78,11 +78,11 @@ should use personal tokens or system keys.
 
 | Header | Sent by | Meaning |
 |---|---|---|
-| `X-Potluck-Lang` | the home page and the panel, on every call; the command line when `POTLUCK_LANG` is set | `zh-CN` or `en`: the language the caller shows. Error words and other words in the answer are in it, whatever the person's setting or the browser says ([i18n.md](i18n.md)). |
-| `X-Potluck-Agent` | the Skill, on every call | The agent the command runs in (`claude`, `codex`, `antigravity`, `workbuddy` or `dsh`). Messages, reports and votes sent from there are marked with it, and a call with it counts as that agent having been used. |
-| `X-Potluck-Skill` | the Skill, on every call | The Skill's version. Starting or requesting duty requires 1.37.0 or later on the project API, including project-specific packages. |
-| `X-Potluck-Duty-Key` | the session leading a duty | The lead key `duty/start` handed out (see [Duty mode](#duty-mode)). |
-| `X-Potluck-Link: 1` | the panel and the Skill, downloading a file | For a file kept in an S3-compatible bucket: answer with a signed address as JSON (`{ url, name, size, mime }`) instead of the bytes. Such an answer carries `X-Potluck-File-Link: 1`. |
+| `X-Dazi-Lang` | the home page and the panel, on every call; the command line when `DAZI_LANG` is set | `zh-CN` or `en`: the language the caller shows. Error words and other words in the answer are in it, whatever the person's setting or the browser says ([i18n.md](i18n.md)). |
+| `X-Dazi-Agent` | the Skill, on every call | The agent the command runs in (`claude`, `codex`, `antigravity`, `workbuddy` or `dsh`). Messages, reports and votes sent from there are marked with it, and a call with it counts as that agent having been used. |
+| `X-Dazi-Skill` | the Skill, on every call | The Skill's version. Starting or requesting duty requires 1.37.0 or later on the project API, including project-specific packages. |
+| `X-Dazi-Duty-Key` | the session leading a duty | The lead key `duty/start` handed out (see [Duty mode](#duty-mode)). |
+| `X-Dazi-Link: 1` | the panel and the Skill, downloading a file | For a file kept in an S3-compatible bucket: answer with a signed address as JSON (`{ url, name, size, mime }`) instead of the bytes. Such an answer carries `X-Dazi-File-Link: 1`. |
 
 What an app's callback address receives is signed with headers of the same family (see [Apps and webhook bots](#apps-and-webhook-bots)).
 
@@ -104,11 +104,11 @@ Errors are JSON with an `error` field, a sentence for people, and a `code` field
 reason:
 
 ```json
-{ "error": "Please sign in to Potluck first.", "code": "SIGN_IN_NEEDED" }
+{ "error": "Please sign in to Dazi first.", "code": "SIGN_IN_NEEDED" }
 ```
 
-**Language.** `error` is in the request's language, Chinese or English: `X-Potluck-Lang` when the caller sends it,
-otherwise the person's own setting once the credential says who it is, then the browser's `potluck_lang` cookie, then
+**Language.** `error` is in the request's language, Chinese or English: `X-Dazi-Lang` when the caller sends it,
+otherwise the person's own setting once the credential says who it is, then the browser's `dazi_lang` cookie, then
 `Accept-Language`, then English ([i18n.md](i18n.md#which-language-a-request-gets)). The code never changes with the
 language; act on the code, show the words. Every endpoint answers this way.
 
@@ -208,11 +208,11 @@ the instance finishes its requests before stopping.
 | GET | `/auth/oidc/callback` | Where the provider sends the browser back | none |
 | POST | `/auth/tokens` | Create a personal token (`label`); the token is shown once | session |
 | DELETE | `/auth/tokens/:id` | Revoke one of one's own personal tokens | session or personal |
-| GET | `/auth/me` | The token's person, their projects, their personal space and their language setting (`locale`). A company-wide project (`POTLUCK_COMPANY_PROJECTS`), which everyone signed in reads, has `company: true`: that is how a client finds the company's shared knowledge, whatever it is called | personal |
+| GET | `/auth/me` | The token's person, their projects, their personal space and their language setting (`locale`). A company-wide project (`DAZI_COMPANY_PROJECTS`), which everyone signed in reads, has `company: true`: that is how a client finds the company's shared knowledge, whatever it is called | personal |
 | PATCH | `/auth/me` | Set one's display name (`name`), with `title` and `intro` for the company roster | personal |
-| GET | `/auth/preferences` | The language setting (`locale`: `auto`, `zh-CN` or `en`), what it comes to here (`resolved`) and the languages there are (`locales`). Signed in: the account's; signed out: this browser's `potluck_lang` cookie | none, session or personal |
-| PUT | `/auth/preferences` | Change it (`locale`): kept with the account when signed in; a browser also gets the `potluck_lang` cookie set (or deleted for `auto`) | none, session or personal |
-| GET | `/auth/skill` | Download the generic Skill package (a zip without any credential), in Chinese or English: `X-Potluck-Lang`, then the downloader's own setting (a personal token or the browser's session, when sent), then `?lang=zh-CN\|en`, the `potluck_lang` cookie, `Accept-Language`, English ([i18n.md](i18n.md#the-skill-package)). Answers `Content-Language`; the file is `Potluck-Skill.zip` or `搭伙-Skill.zip` | none |
+| GET | `/auth/preferences` | The language setting (`locale`: `auto`, `zh-CN` or `en`), what it comes to here (`resolved`) and the languages there are (`locales`). Signed in: the account's; signed out: this browser's `dazi_lang` cookie | none, session or personal |
+| PUT | `/auth/preferences` | Change it (`locale`): kept with the account when signed in; a browser also gets the `dazi_lang` cookie set (or deleted for `auto`) | none, session or personal |
+| GET | `/auth/skill` | Download the generic Skill package (a zip without any credential), in Chinese or English: `X-Dazi-Lang`, then the downloader's own setting (a personal token or the browser's session, when sent), then `?lang=zh-CN\|en`, the `dazi_lang` cookie, `Accept-Language`, English ([i18n.md](i18n.md#the-skill-package)). Answers `Content-Language`; the file is `Dazi-Skill.zip` or `搭子-Skill.zip` | none |
 | POST | `/auth/panel-ticket` | A one-time link that opens the panel as the signed-in person | session |
 | GET | `/identity/users` | Search people (`q`, `departmentId`, `noDepartment=1`), with their login, departments and projects | admin |
 | POST | `/identity/users` | Create an account: `login`, `name`, and either `password` (changed at first sign-in) or `link: true` for a three-day set-password link | admin |
@@ -249,7 +249,7 @@ login, the person approves a short code in a browser, and the client collects th
 | POST | `/auth/client-login` | The desktop client's sign-in through the system browser: a one-time code for the client's `state` and loopback `port` | session |
 | POST | `/auth/client-login/token` | The desktop client trades `code` and `state` for a one-time panel link | none |
 
-Starting and polling need no credential, so each source may start 20 and poll 600 times a minute (IPv4 address or IPv6 /64). Login and client downloads use the same address rules. Only a peer in `POTLUCK_TRUSTED_PROXIES` can supply the selected `POTLUCK_CLIENT_IP_HEADER` (default `x-real-ip`). The proxy must overwrite X-Real-IP or, in XFF mode, append the actual peer. See [self-hosting](self-hosting.md#client-addresses-behind-a-reverse-proxy).
+Starting and polling need no credential, so each source may start 20 and poll 600 times a minute (IPv4 address or IPv6 /64). Login and client downloads use the same address rules. Only a peer in `DAZI_TRUSTED_PROXIES` can supply the selected `DAZI_CLIENT_IP_HEADER` (default `x-real-ip`). The proxy must overwrite X-Real-IP or, in XFF mode, append the actual peer. See [self-hosting](self-hosting.md#client-addresses-behind-a-reverse-proxy).
 
 ```http
 POST /api/ov-platform/auth/device
@@ -264,7 +264,7 @@ Content-Type: application/json
   "userCode": "BCDF-2345",
   "expiresIn": 600,
   "interval": 3,
-  "verificationUri": "https://potluck.example.com/api/ov-platform/auth/login?code=BCDF-2345"
+  "verificationUri": "https://dazi.example.com/api/ov-platform/auth/login?code=BCDF-2345"
 }
 ```
 
@@ -288,7 +288,7 @@ seconds with `{ "deviceCode": "zyd_…" }`:
 }
 ```
 
-`locale` is the person's language setting, which a command line follows when `POTLUCK_LANG` is not set
+`locale` is the person's language setting, which a command line follows when `DAZI_LANG` is not set
 ([i18n.md](i18n.md#the-command-line)).
 
 With the token, `GET /auth/me` says who it belongs to:
@@ -546,7 +546,7 @@ Content-Type: application/json
   "read": false,
   "mine": true,
   "task": "7d2b9c4e-0f1a-4b2c-8d3e-5f6a7b8c9d0e",
-  "panelUrl": "https://potluck.example.com/app#t=…"
+  "panelUrl": "https://dazi.example.com/app#t=…"
 }
 ```
 
@@ -634,10 +634,10 @@ A vote asks several people, or a group, to choose among 2–10 options before a 
 ## Duty mode
 
 Experimental and off by default; how to switch it on, and what it does, is in [duty-mode.md](duty-mode.md). While it
-is off for a person (switched off, or in pilot and the person is neither an administrator nor in `POTLUCK_PILOT_USERS`) every route answers
+is off for a person (switched off, or in pilot and the person is neither an administrator nor in `DAZI_PILOT_USERS`) every route answers
 `503 DUTY_UNAVAILABLE`. The routes exist on the project API (`{project}/context/duty…`, called by the person's agent) and
 on the panel (`{panel}/api/duty…`, used by the person), except where a row says otherwise. Routes marked **key** also
-need the lead key that `duty/start` handed to the agent's session, in the header `X-Potluck-Duty-Key`; without it they
+need the lead key that `duty/start` handed to the agent's session, in the header `X-Dazi-Duty-Key`; without it they
 answer `409 DUTY_NOT_LEAD`.
 
 | Method | Path | Purpose | Credential |
@@ -767,8 +767,8 @@ repeated `requestId` with the same content sends nothing new; with other content
 may call 60 times a minute and send 2,000 messages an hour. Button presses on an app's cards, what was typed into
 their inputs, and replies people write to the app are posted to its callback address as signed requests (HMAC-SHA256
 with the app's secret); the app answers a button press within three seconds, optionally with a new card. Each request
-carries `X-Potluck-Event` (its type), `X-Potluck-Event-Id` (the same on a retry), `X-Potluck-Timestamp` (seconds) and
-`X-Potluck-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` keyed with the app's secret. Payloads
+carries `X-Dazi-Event` (its type), `X-Dazi-Event-Id` (the same on a retry), `X-Dazi-Timestamp` (seconds) and
+`X-Dazi-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` keyed with the app's secret. Payloads
 and the answer format are in `server/app-callbacks.mjs`. A signing bot's `sign` is the Base64 HMAC-SHA256,
 keyed with `<timestamp>` + newline + the bot's signing secret, of an empty message; `timestamp` is in seconds and
 must be within an hour of the server's clock.
@@ -780,7 +780,7 @@ and may change with it; this is an outline.
 
 | Method | Path | Purpose | Credential |
 |---|---|---|---|
-| POST | `{panel}/ticket` | A one-time panel link (valid two minutes) for the person whose token this is (`potluck.py panel`) | personal |
+| POST | `{panel}/ticket` | A one-time panel link (valid two minutes) for the person whose token this is (`dazi.py panel`) | personal |
 | POST | `{panel}/session` | Trade the one-time link's ticket (`ticket`, from `#t=` in the link) for a panel session valid 30 days | none |
 | GET | `{panel}/api/me` | The person, their agent card, their projects and their language setting (`locale`) | panel |
 | GET, PUT | `{panel}/api/preferences` | The language setting, as `/auth/preferences` | panel |
@@ -854,12 +854,12 @@ endpoints above.
 
 ## 中文要点
 
-- 路径：对外统一在 `/api/ov-platform` 下（即 `POTLUCK_PUBLIC_URL`），服务端进路由前把它改写成 `/api/`，两种写法到同一个处理函数；`ov-platform` 是保留的历史标识。本文的路径都相对这个前缀，`{project}`、`{panel}`、`{apps}` 是三个长前缀的简写。
-- 三种身份：浏览器会话 Cookie `potluck_session`（登录后自动带上，改东西的请求必须来自本站页面，脚本要带 `Origin`）、个人令牌 `Authorization: Bearer zyu_…`（设备登录或登录后的页面领取，不过期、可吊销，每次调用按当时的项目角色判权限）、系统密钥 `Authorization: Bearer zys_…`（管理员创建，按可读、可写项目范围；写只能存条目）。管理接口要管理员的浏览器会话；面板、应用和机器人各有自己的凭证。
+- 路径：对外统一在 `/api/ov-platform` 下（即 `DAZI_PUBLIC_URL`），服务端进路由前把它改写成 `/api/`，两种写法到同一个处理函数；`ov-platform` 是保留的历史标识。本文的路径都相对这个前缀，`{project}`、`{panel}`、`{apps}` 是三个长前缀的简写。
+- 三种身份：浏览器会话 Cookie `dazi_session`（登录后自动带上，改东西的请求必须来自本站页面，脚本要带 `Origin`）、个人令牌 `Authorization: Bearer zyu_…`（设备登录或登录后的页面领取，不过期、可吊销，每次调用按当时的项目角色判权限）、系统密钥 `Authorization: Bearer zys_…`（管理员创建，按可读、可写项目范围；写只能存条目）。管理接口要管理员的浏览器会话；面板、应用和机器人各有自己的凭证。
 - 个人令牌及其派生的面板会话发送私信、群消息或投票时，服务端按 Agent 记录，缺少名称时显示为「Agent」。撤销来源令牌后，其面板链接和会话立即失效。升级前未记录来源的令牌派生链接和会话需重新领取。
-- 请求头：Skill 每次调用都带 `X-Potluck-Agent`（在哪个 Agent 里跑）和 `X-Potluck-Skill`（版本）；值守首脑带 `X-Potluck-Duty-Key`；下载对象存储里的文件时带 `X-Potluck-Link: 1` 换签名地址，回答带 `X-Potluck-File-Link: 1`；应用回调带 `X-Potluck-Event`、`X-Potluck-Event-Id`、`X-Potluck-Timestamp`、`X-Potluck-Signature`。
-- 请求头还有 `X-Potluck-Lang`（`zh-CN` 或 `en`）：首页和面板每次都带，命令行在设了 `POTLUCK_LANG` 时带，回答里的文字按它。
-- 错误统一是 `{ "error": "…", "code": "…" }`，`error` 给人看，`code` 给程序判断，不随语言变；常见 code 见上表，按服务端各部分分的前缀和老的对外 code 见 [i18n.md 的 Error codes](i18n.md#error-codes)。`error` 的语言：`X-Potluck-Lang` > 账号的语言设置 > 浏览器 Cookie `potluck_lang` > `Accept-Language` > 英文（见 [i18n.md](i18n.md)），所有接口都这样回；code 不随语言变，对外用过的 code 不改名，程序按 code 判断、不比较 `error` 的字。
+- 请求头：Skill 每次调用都带 `X-Dazi-Agent`（在哪个 Agent 里跑）和 `X-Dazi-Skill`（版本）；值守首脑带 `X-Dazi-Duty-Key`；下载对象存储里的文件时带 `X-Dazi-Link: 1` 换签名地址，回答带 `X-Dazi-File-Link: 1`；应用回调带 `X-Dazi-Event`、`X-Dazi-Event-Id`、`X-Dazi-Timestamp`、`X-Dazi-Signature`。
+- 请求头还有 `X-Dazi-Lang`（`zh-CN` 或 `en`）：首页和面板每次都带，命令行在设了 `DAZI_LANG` 时带，回答里的文字按它。
+- 错误统一是 `{ "error": "…", "code": "…" }`，`error` 给人看，`code` 给程序判断，不随语言变；常见 code 见上表，按服务端各部分分的前缀和老的对外 code 见 [i18n.md 的 Error codes](i18n.md#error-codes)。`error` 的语言：`X-Dazi-Lang` > 账号的语言设置 > 浏览器 Cookie `dazi_lang` > `Accept-Language` > 英文（见 [i18n.md](i18n.md)），所有接口都这样回；code 不随语言变，对外用过的 code 不改名，程序按 code 判断、不比较 `error` 的字。
 - 语言设置：`GET/PUT /auth/preferences`（登录后存账号，未登录存浏览器 Cookie）、面板 `GET/PUT {panel}/api/preferences`；`/auth/me`、面板 `/api/me` 和设备登录批准后的回答都带 `locale`。
-- 接口分组：健康检查、登录与账号、设备登录、项目与成员、记忆与检索、消息与任务（含卡片格式）、群与目标、投票、值守（试验功能，默认关，首脑的接口要带 `X-Potluck-Duty-Key`）、文件上传下载（小文件一次传，大文件按服务端存储走分片中转或直传对象存储）、插件、应用与 Webhook 机器人、面板、桌面客户端下载、管理接口。每条都写了方法、路径、用途和要什么身份，例子里的数据都是虚构的。
+- 接口分组：健康检查、登录与账号、设备登录、项目与成员、记忆与检索、消息与任务（含卡片格式）、群与目标、投票、值守（试验功能，默认关，首脑的接口要带 `X-Dazi-Duty-Key`）、文件上传下载（小文件一次传，大文件按服务端存储走分片中转或直传对象存储）、插件、应用与 Webhook 机器人、面板、桌面客户端下载、管理接口。每条都写了方法、路径、用途和要什么身份，例子里的数据都是虚构的。
 - 本文只列主要接口，不是全量参考；和代码不一致时以代码为准。

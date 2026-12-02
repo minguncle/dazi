@@ -79,7 +79,7 @@ describe('handing in a log', () => {
     const { report: kept } = await w.service.get(await w.person('boss'), id)
     const text = JSON.stringify(kept)
     for (const secret of [token, code, otherToken, otherCode, login]) expect(text).not.toContain(secret)
-    // What is not a credential is kept as it came, for an administrator to read with `potluck.py reports`.
+    // What is not a credential is kept as it came, for an administrator to read with `dazi.py reports`.
     expect(kept.client.desktop).toMatchObject({ version: '0.3.0', platform: 'windows', arch: 'x86_64', wake: [{ agent: 'claude', note: '[已隐藏]' }] })
     expect(kept.client.desktop.update).toEqual(['checked with [已隐藏]'])
     expect(redactDiagnostics('zyu_short')).toBe('zyu_short')
@@ -222,7 +222,7 @@ describe('telling the one it is for', () => {
     const handed = await w.service.submit(await w.person('li'), report({ to: 'boss2' }))
     expect(handed.to).toEqual({ id: 'boss2', name: '另一位管理员' })
     expect(w.sent).toEqual([{ from: { kind: 'user', id: 'li', name: '李四' }, to: 'boss2', kind: 'message',
-      body: `【搭伙日志】导入一直转圈\n查看：python scripts/potluck.py reports ${handed.id.slice(0, 8)}` }])
+      body: `【搭子日志】导入一直转圈\n查看：python scripts/dazi.py reports ${handed.id.slice(0, 8)}` }])
     // Who it was for is kept with the report; any administrator can still read it.
     expect((await w.service.get(await w.person('boss'), handed.id)).report.server.to).toEqual({ id: 'boss2', name: '另一位管理员' })
   })
@@ -254,9 +254,9 @@ describe('telling the one it is for', () => {
   })
 
   it.each([
-    ['没有这个人', 'DIAGNOSTIC_RECIPIENT_NOT_FOUND', '没找到「没有这个人」：对方要先登录过搭伙，或者换成对方的用户 ID'],
-    ['gone', 'DIAGNOSTIC_RECIPIENT_NOT_FOUND', '没找到「gone」：对方要先登录过搭伙，或者换成对方的用户 ID'],
-    ['停用的管理员', 'DIAGNOSTIC_RECIPIENT_NOT_FOUND', '没找到「停用的管理员」：对方要先登录过搭伙，或者换成对方的用户 ID'],
+    ['没有这个人', 'DIAGNOSTIC_RECIPIENT_NOT_FOUND', '没找到「没有这个人」：对方要先登录过搭子，或者换成对方的用户 ID'],
+    ['gone', 'DIAGNOSTIC_RECIPIENT_NOT_FOUND', '没找到「gone」：对方要先登录过搭子，或者换成对方的用户 ID'],
+    ['停用的管理员', 'DIAGNOSTIC_RECIPIENT_NOT_FOUND', '没找到「停用的管理员」：对方要先登录过搭子，或者换成对方的用户 ID'],
     [7, 'DIAGNOSTIC_INVALID', 'to 必须是接收人的 ID 或姓名'],
     ['x'.repeat(129), 'DIAGNOSTIC_INVALID', 'to 必须是接收人的 ID 或姓名'],
   ])('refuses to hand it to %j: someone who can be reached takes one, and nothing is kept', async (to, code, message) => {
@@ -279,7 +279,7 @@ describe('telling the one it is for', () => {
   it('says so when nothing was written', async () => {
     const w = await world()
     await w.service.submit(await w.person('boss'), report({ note: '   ', to: 'boss2' }))
-    expect(w.sent.map(m => [m.to, m.body.split('\n')[0]])).toEqual([['boss2', '【搭伙日志】没有写说明']])
+    expect(w.sent.map(m => [m.to, m.body.split('\n')[0]])).toEqual([['boss2', '【搭子日志】没有写说明']])
   })
 
   it('in English: what someone who reads English is refused and kept, and the message as each reader reads it', async () => {
@@ -288,13 +288,13 @@ describe('telling the one it is for', () => {
     const { id } = await w.service.submit(await w.person('li'), report({ note: '导入卡住 zyt_abcdefgh12345678', to: 'boss2' }))
     // What is cleared from it is marked in the sender's words; the body kept with the message is in the sender's language.
     expect((await w.service.get(await w.person('boss'), id)).report.note).toBe('导入卡住 [redacted]')
-    expect(w.sent[0].body).toBe(`[Potluck log] 导入卡住 [redacted]\nTo read it: python scripts/potluck.py reports ${id.slice(0, 8)}`)
+    expect(w.sent[0].body).toBe(`[Dazi log] 导入卡住 [redacted]\nTo read it: python scripts/dazi.py reports ${id.slice(0, 8)}`)
     // Its words go as an event: the recipient, who reads Chinese, reads them in Chinese.
-    expect(renderEvent('zh-CN', w.told[0])).toBe(`【搭伙日志】导入卡住 [redacted]\n查看：python scripts/potluck.py reports ${id.slice(0, 8)}`)
+    expect(renderEvent('zh-CN', w.told[0])).toBe(`【搭子日志】导入卡住 [redacted]\n查看：python scripts/dazi.py reports ${id.slice(0, 8)}`)
     await w.service.submit(await w.person('boss'), report({ note: '', to: 'zhao' }))
-    expect([renderEvent('en', w.told[1]).split('\n')[0], renderEvent('zh-CN', w.told[1]).split('\n')[0]]).toEqual(['[Potluck log] No note', '【搭伙日志】没有写说明'])
+    expect([renderEvent('en', w.told[1]).split('\n')[0], renderEvent('zh-CN', w.told[1]).split('\n')[0]]).toEqual(['[Dazi log] No note', '【搭子日志】没有写说明'])
     expect(await refusal(w.service.submit(await w.person('zhao'), report({ to: '没有这个人' })), 'en')).toEqual({ statusCode: 400, code: 'DIAGNOSTIC_RECIPIENT_NOT_FOUND',
-      message: 'Couldn\'t find “没有这个人”. They need to have signed in to Potluck at least once, or you can use their user ID instead.' })
+      message: 'Couldn\'t find “没有这个人”. They need to have signed in to Dazi at least once, or you can use their user ID instead.' })
     await w.identity.upsertUser({ id: 'boss3', name: '王小明' })
     expect(await refusal(w.service.submit(await w.person('zhao'), report({ to: '王小明' })), 'en')).toEqual({ statusCode: 400, code: 'DIAGNOSTIC_RECIPIENT_AMBIGUOUS',
       message: 'More than one person is called “王小明”. Please use a user ID instead: boss, boss3.' })

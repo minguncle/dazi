@@ -7,21 +7,21 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  POTLUCK_DEFAULT_LOCALE, POTLUCK_I18N_ATTRIBUTES, POTLUCK_LOCALES, POTLUCK_LOCALE_SETTINGS,
-  potluckLocale, potluckNegotiate, potluckTranslate,
+  DAZI_DEFAULT_LOCALE, DAZI_I18N_ATTRIBUTES, DAZI_LOCALES, DAZI_LOCALE_SETTINGS,
+  daziLocale, daziNegotiate, daziTranslate,
 } from './runtime.mjs'
 
-export const LOCALES = POTLUCK_LOCALES
-export const DEFAULT_LOCALE = POTLUCK_DEFAULT_LOCALE
+export const LOCALES = DAZI_LOCALES
+export const DEFAULT_LOCALE = DAZI_DEFAULT_LOCALE
 /** What a person may choose: follow the browser, or one of the languages. */
-export const LOCALE_SETTINGS = POTLUCK_LOCALE_SETTINGS
+export const LOCALE_SETTINGS = DAZI_LOCALE_SETTINGS
 /** This browser's own choice, for whoever is not signed in (and kept in step with the account's at sign-in). */
-export const LANG_COOKIE = 'potluck_lang'
-/** The language a caller shows: our pages send the one they are in, the command line the one POTLUCK_LANG names. */
-export const LANG_HEADER = 'X-Potluck-Lang'
+export const LANG_COOKIE = 'dazi_lang'
+/** The language a caller shows: our pages send the one they are in, the command line the one DAZI_LANG names. */
+export const LANG_HEADER = 'X-Dazi-Lang'
 export const LANG_COOKIE_MAX_AGE = 365 * 24 * 60 * 60
 export const ERROR_CODE = /^[A-Z][A-Z0-9_]*$/
-export { potluckLocale as normalizeLocale }
+export { daziLocale as normalizeLocale }
 
 // Paths from this file's own directory (a `new URL('./x', import.meta.url)` would be taken for a page asset by Vite).
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -70,7 +70,7 @@ const catalog = loadCatalog()
 export const messages = catalog.messages
 
 /** The text of `key` in `locale` (any spelling of a supported language; anything else is English), placeholders filled. */
-export const t = (locale, key, params) => potluckTranslate(catalog.messages, potluckLocale(locale) ?? DEFAULT_LOCALE, key, params)
+export const t = (locale, key, params) => daziTranslate(catalog.messages, daziLocale(locale) ?? DEFAULT_LOCALE, key, params)
 export const hasKey = key => Object.prototype.hasOwnProperty.call(catalog.messages[DEFAULT_LOCALE], key) || Object.prototype.hasOwnProperty.call(catalog.messages[DEFAULT_LOCALE], `${key}.other`)
 
 // ---- The language of a request ----
@@ -96,10 +96,10 @@ export function parseAcceptLanguage(header) {
     return { tag: tag.trim(), q: Number.isFinite(weight) ? weight : 0, index }
   }).filter(entry => entry.tag && entry.tag !== '*' && entry.q > 0).sort((a, b) => b.q - a.q || a.index - b.index).map(entry => entry.tag)
 }
-/** The first language of `Accept-Language` Potluck has (zh* is Chinese), or null when it has none of them. */
-export const negotiateLocale = header => potluckNegotiate(parseAcceptLanguage(header))
+/** The first language of `Accept-Language` Dazi has (zh* is Chinese), or null when it has none of them. */
+export const negotiateLocale = header => daziNegotiate(parseAcceptLanguage(header))
 
-/** This browser's own choice, from the `potluck_lang` cookie: 'zh-CN', 'en' or null. */
+/** This browser's own choice, from the `dazi_lang` cookie: 'zh-CN', 'en' or null. */
 export const cookieLocale = req => {
   const value = readCookie(headerOf(req, 'cookie'), LANG_COOKIE)
   return LOCALES.includes(value) ? value : null
@@ -108,11 +108,11 @@ export const cookieLocale = req => {
 export const browserLocale = req => negotiateLocale(headerOf(req, 'accept-language')) ?? DEFAULT_LOCALE
 
 /**
- * The language of a request, without knowing who sent it: `X-Potluck-Lang` (the caller says which language it shows),
- * then the `potluck_lang` cookie, then `Accept-Language`, then English. `source` says which one decided.
+ * The language of a request, without knowing who sent it: `X-Dazi-Lang` (the caller says which language it shows),
+ * then the `dazi_lang` cookie, then `Accept-Language`, then English. `source` says which one decided.
  */
 export function requestLocale(req) {
-  const header = potluckLocale(headerOf(req, LANG_HEADER))
+  const header = daziLocale(headerOf(req, LANG_HEADER))
   if (header) return { locale: header, source: 'header' }
   const cookie = cookieLocale(req)
   if (cookie) return { locale: cookie, source: 'cookie' }
@@ -149,7 +149,7 @@ export const localeForUser = user => userLocale(user) ?? seenLocale(user) ?? DEF
 
 /**
  * Once a request is known to be someone's: their own choice wins over the cookie and the browser, but not over
- * `X-Potluck-Lang`, which says what the caller shows right now. Answers the request's language.
+ * `X-Dazi-Lang`, which says what the caller shows right now. Answers the request's language.
  */
 export function adoptUserLocale(req, user) {
   localeOf(req)
@@ -162,12 +162,12 @@ export function adoptUserLocale(req, user) {
 }
 
 /**
- * The language of a command line run on this machine: POTLUCK_LANG (`zh-CN`, `en`; `auto` or anything else means
+ * The language of a command line run on this machine: DAZI_LANG (`zh-CN`, `en`; `auto` or anything else means
  * no choice), then the system's (LC_ALL, LC_MESSAGES, LANG, then what the runtime reports), then English. The Skill's
- * command line (potluck.py) puts the person's own setting between POTLUCK_LANG and the system's.
+ * command line (dazi.py) puts the person's own setting between DAZI_LANG and the system's.
  */
 export function cliLocale(env = process.env) {
-  return potluckLocale(env.POTLUCK_LANG) ?? potluckLocale(env.LC_ALL || env.LC_MESSAGES || env.LANG) ?? potluckLocale(Intl.DateTimeFormat().resolvedOptions().locale) ?? DEFAULT_LOCALE
+  return daziLocale(env.DAZI_LANG) ?? daziLocale(env.LC_ALL || env.LC_MESSAGES || env.LANG) ?? daziLocale(Intl.DateTimeFormat().resolvedOptions().locale) ?? DEFAULT_LOCALE
 }
 
 /** Gives every request its `req.locale` and `req.localeSource`. */
@@ -183,8 +183,8 @@ export function languageAnswer(req, setting, { cookie = null } = {}) {
 }
 
 const first = value => String(value ?? '').split(',')[0].trim().toLowerCase()
-const secureRequest = req => req?.secure === true || first(headerOf(req, 'x-forwarded-proto')) === 'https' || String(process.env.POTLUCK_PUBLIC_URL ?? '').trim().startsWith('https:')
-/** The `potluck_lang` cookie for a setting: a year for zh-CN or en; `auto` clears it. */
+const secureRequest = req => req?.secure === true || first(headerOf(req, 'x-forwarded-proto')) === 'https' || String(process.env.DAZI_PUBLIC_URL ?? '').trim().startsWith('https:')
+/** The `dazi_lang` cookie for a setting: a year for zh-CN or en; `auto` clears it. */
 export function langCookie(req, setting) {
   const value = LOCALES.includes(setting) ? setting : ''
   return [`${LANG_COOKIE}=${value}`, 'Path=/', `Max-Age=${value ? LANG_COOKIE_MAX_AGE : 0}`, 'HttpOnly', 'SameSite=Lax', ...(secureRequest(req) ? ['Secure'] : [])].join('; ')
@@ -259,7 +259,7 @@ export function renderMarks(html, locale) {
     let params
     const given = read('data-i18n-params')
     if (given) try { params = JSON.parse(given) } catch { params = undefined }
-    for (const name of POTLUCK_I18N_ATTRIBUTES) {
+    for (const name of DAZI_I18N_ATTRIBUTES) {
       const key = read(`data-i18n-${name}`)
       if (!key) continue
       const value = escapeHtml(t(locale, key, params)), existing = new RegExp(`(\\s${name}=")[^"]*(")`)
@@ -272,12 +272,12 @@ export function renderMarks(html, locale) {
 
 // The runtime as the pages get it: this module's own runtime.mjs, its `export`s dropped, run once in the page's script.
 const RUNTIME_SOURCE = readFileSync(join(HERE, 'runtime.mjs'), 'utf8').replace(/^export /gm, '')
-export const runtimeScript = () => `(() => {\n${RUNTIME_SOURCE}\nreturn createPotluckI18n(JSON.parse(document.getElementById('potluck-i18n').textContent))\n})()`
+export const runtimeScript = () => `(() => {\n${RUNTIME_SOURCE}\nreturn createDaziI18n(JSON.parse(document.getElementById('dazi-i18n').textContent))\n})()`
 
 /**
  * What a page template gets for one language, the same for every visitor (and kept): `<html lang>`, the marked
  * nodes filled, and the runtime in place of `__I18N_RUNTIME__`. The language's own data comes with `pageData`.
- * In a page: `<script type="application/json" id="potluck-i18n">__I18N_DATA__</script>` in the head (no nonce: it
+ * In a page: `<script type="application/json" id="dazi-i18n">__I18N_DATA__</script>` in the head (no nonce: it
  * is data, never run) and `const I18N = __I18N_RUNTIME__` at the top of the page's script.
  */
 export function localizeTemplate(html, locale) {
@@ -288,7 +288,7 @@ export function localizeTemplate(html, locale) {
 
 /** The data a page embeds in place of `__I18N_DATA__`: its language, the person's setting and both languages' strings. */
 export function pageData({ locale, setting = 'auto', namespaces }) {
-  return scriptJson({ locale: potluckLocale(locale) ?? DEFAULT_LOCALE, setting: LOCALE_SETTINGS.includes(setting) ? setting : 'auto', messages: pageMessages(namespaces) })
+  return scriptJson({ locale: daziLocale(locale) ?? DEFAULT_LOCALE, setting: LOCALE_SETTINGS.includes(setting) ? setting : 'auto', messages: pageMessages(namespaces) })
 }
 
 /** A template made ready per language once, with the data put in for each visitor. */
@@ -298,7 +298,7 @@ export function createPageLocalizer(template, namespaces) {
   return {
     /** The page for this language and setting; placeholders the page has of its own (__NONCE__ …) are left to the caller. */
     async render(locale, setting = 'auto') {
-      const lang = potluckLocale(locale) ?? DEFAULT_LOCALE
+      const lang = daziLocale(locale) ?? DEFAULT_LOCALE
       if (!ready.has(lang)) ready.set(lang, localizeTemplate(await template(), lang))
       const data = `{"locale":${JSON.stringify(lang)},"setting":${JSON.stringify(LOCALE_SETTINGS.includes(setting) ? setting : 'auto')},"messages":${messagesJson}}`
       return ready.get(lang).replace('__I18N_DATA__', () => data)

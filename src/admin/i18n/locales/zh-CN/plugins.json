@@ -1,6 +1,6 @@
 {
   "plugins.panel": "{name}的插件",
-  "plugins.hint": "插件只读查询原系统的数据，不导入搭伙。凭据加密保存，不会回显。",
+  "plugins.hint": "插件只读查询原系统的数据，不导入搭子。凭据加密保存，不会回显。",
   "plugins.loading": "正在读取插件…",
   "plugins.empty": "暂无可配置的插件",
   "plugins.enabled": "已启用",

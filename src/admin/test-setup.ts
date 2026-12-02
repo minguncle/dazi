@@ -23,7 +23,7 @@ export function monotonicClock(read: () => number): () => number {
   let latest = -Infinity
   return () => (latest = Math.max(latest, read()))
 }
-const steadied = Symbol.for('potluck.admin.test.steady-clock')
+const steadied = Symbol.for('dazi.admin.test.steady-clock')
 
 beforeAll(() => {
   if (!testPath().includes('/src/admin/')) return

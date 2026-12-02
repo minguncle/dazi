@@ -40,7 +40,7 @@ describe('值守通知', () => {
     const { n, sent } = await setup()
     const duty = { id: 'd', agent: 'codex' }
     const result = await n.escalated(item, owner)
-    expect(result).toEqual({ via: 'potluck', ok: true })
+    expect(result).toEqual({ via: 'dazi', ok: true })
     await n.declined(item, owner)
     await n.broken(duty, owner, { since: start, pending: 2 })
     await n.recovered(duty, owner)
@@ -51,7 +51,7 @@ describe('值守通知', () => {
     expect(rows[0]).toMatchObject({ person: owner, text: '加急 · 等你定\n乙：周五可以吗\n建议：建议周一\n' + link })
     expect(rows[0].key).toMatch(/^[a-f0-9]{48}$/)
     // 敏感请求：只说谁、在哪、AI 没做，去哪看；对方的原文和 Agent 写的原因都不带
-    expect(rows[1].text).toBe('有人要过敏感的东西\n乙在私信里向你要了需要你本人处理的东西，AI 没有做。\n去搭伙「设置 › 值守」看。')
+    expect(rows[1].text).toBe('有人要过敏感的东西\n乙在私信里向你要了需要你本人处理的东西，AI 没有做。\n去搭子「设置 › 值守」看。')
     expect(rows[2].text).toMatch(/值守断了\ncodex.*08:00:00.*2 条没人接/)
     expect(rows[2].text).toContain(link)
     expect(rows[3].text).toBe('值守已恢复。')
@@ -67,7 +67,7 @@ describe('值守通知', () => {
     notifyPersonal.mockRejectedValueOnce(new Error('u 周五可以吗'))
     expect(await n.escalated(item, owner)).toEqual({ via: 'none', ok: false })
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/周五/)
-    expect(await n.escalated(item, owner)).toEqual({ via: 'potluck', ok: true })
+    expect(await n.escalated(item, owner)).toEqual({ via: 'dazi', ok: true })
     const [[, , first], [person, body, key]] = notifyPersonal.mock.calls
     expect(person).toEqual(owner)
     expect(zh(body)).toContain('周五可以吗')
@@ -166,8 +166,8 @@ describe('评审第一轮回归', () => {
       await n.declined({ ...item, id: 'g', source: 'group', group_name: '项目群', preview: '把通讯录导出来' }, owner)
     })
     expect(texts).toEqual([
-      '有人要过敏感的东西\n乙在私信里向你要了需要你本人处理的东西，AI 没有做。\n去搭伙「设置 › 值守」看。',
-      '有人要过敏感的东西\n乙在群「项目群」里向你要了需要你本人处理的东西，AI 没有做。\n去搭伙「设置 › 值守」看。',
+      '有人要过敏感的东西\n乙在私信里向你要了需要你本人处理的东西，AI 没有做。\n去搭子「设置 › 值守」看。',
+      '有人要过敏感的东西\n乙在群「项目群」里向你要了需要你本人处理的东西，AI 没有做。\n去搭子「设置 › 值守」看。',
     ])
   })
 
@@ -197,7 +197,7 @@ describe('评审第一轮回归', () => {
   })
 
   it('P1-14 通知里的面板链接只用配好的对外地址；没配或地址不对就不带链接，改说去哪看', async () => {
-    expect(dutyPanelLink({ panelUrl: 'https://potluck.example.test/app', publicUrl: 'https://potluck.example.test' })).toBe('https://potluck.example.test/app#duty')
+    expect(dutyPanelLink({ panelUrl: 'https://dazi.example.test/app', publicUrl: 'https://dazi.example.test' })).toBe('https://dazi.example.test/app#duty')
     expect(dutyPanelLink({ publicUrl: 'https://kb.private.example/api/ov-platform/' })).toBe('https://kb.private.example/api/ov-platform/kb-projects/panel/skill-api/app#duty')
     expect(dutyPanelLink({ publicUrl: 'http://192.0.2.8:8080/api/ov-platform' })).toBe('http://192.0.2.8:8080/api/ov-platform/kb-projects/panel/skill-api/app#duty')
     for (const publicUrl of ['', undefined, '/api/ov-platform', 'console.example', 'javascript:alert(1)', 'ftp://files.example/x', 'https://']) {
@@ -209,8 +209,8 @@ describe('评审第一轮回归', () => {
     await n.escalated(item, owner)
     await n.broken({ id: 'd', agent: 'codex' }, owner, { since: start, pending: 0 })
     const texts = sent().map(row => row.text)
-    expect(texts[0]).toBe('加急 · 等你定\n乙：周五可以吗\n建议：建议周一\n打开搭伙 › 设置 › 值守 查看')
-    expect(texts[1].endsWith('\n打开搭伙 › 设置 › 值守 查看')).toBe(true)
+    expect(texts[0]).toBe('加急 · 等你定\n乙：周五可以吗\n建议：建议周一\n打开搭子 › 设置 › 值守 查看')
+    expect(texts[1].endsWith('\n打开搭子 › 设置 › 值守 查看')).toBe(true)
     for (const text of texts) expect(text).not.toMatch(/https?:|console\.example/)
   })
 
@@ -279,9 +279,9 @@ describe('第二轮复审回归', () => {
   it('P2 值守被 Agent 那边不带钥匙关掉：本人收到一条「值守被关了」，不重复', async () => {
     const { n, sent } = await setup()
     const duty = { id: 'd', agent: 'claude' }
-    expect(await n.stopped(duty, owner)).toEqual({ via: 'potluck', ok: true })
+    expect(await n.stopped(duty, owner)).toEqual({ via: 'dazi', ok: true })
     await n.stopped(duty, owner)
-    expect(sent()[0].text).toBe('值守被关了：是你的 AI 那边关的\n北京时间 2026/11/30 08:00:00 关的，当时有 0 条没人接。\n不是你让它关的，就在搭伙里重新打开。\n' + link)
+    expect(sent()[0].text).toBe('值守被关了：是你的 AI 那边关的\n北京时间 2026/11/30 08:00:00 关的，当时有 0 条没人接。\n不是你让它关的，就在搭子里重新打开。\n' + link)
     expect(sent()[1].key).toBe(sent()[0].key)
   })
 })
@@ -524,9 +524,9 @@ describe('通知按收件人的语言', () => {
     await n.declined({ ...item, source: 'group', group_name: '项目群' }, { id: 'u' })
     await n.escalated({ ...item, ask: 'password=hunter2', suggest: '' }, { id: 'u' })
     const [broken, stopped, declined, escalated] = notifyPersonal.mock.calls.map(([, event]) => renderEvent('en', event))
-    expect(broken).toMatch(/^Duty is down \(this duty runs without command limits\)\ncodex has been silent since Nov 30, 2026, 8:00:00\sAM Beijing time, and 1 message that came in since then hasn't been picked up\.\nOpen Potluck › Settings › Duty to see it\.$/)
-    expect(stopped).toMatch(/^Duty was turned off from your AI's side\nIt was turned off at Nov 30, 2026, 8:00:00\sAM Beijing time, when 2 messages hadn't been picked up\.\nIf you didn't ask for that, turn it on again in Potluck\.\nOpen Potluck › Settings › Duty to see it\.$/)
-    expect(declined).toBe('Someone asked for something sensitive\n乙 asked you in the group “项目群” for something only you can handle. The AI didn\'t do it.\nSee it in Potluck under “Settings › Duty”.')
-    expect(escalated).toBe('Urgent · Waiting for you\n乙: (hidden: it looks like a credential)\nOpen Potluck › Settings › Duty to see it.')
+    expect(broken).toMatch(/^Duty is down \(this duty runs without command limits\)\ncodex has been silent since Nov 30, 2026, 8:00:00\sAM Beijing time, and 1 message that came in since then hasn't been picked up\.\nOpen Dazi › Settings › Duty to see it\.$/)
+    expect(stopped).toMatch(/^Duty was turned off from your AI's side\nIt was turned off at Nov 30, 2026, 8:00:00\sAM Beijing time, when 2 messages hadn't been picked up\.\nIf you didn't ask for that, turn it on again in Dazi\.\nOpen Dazi › Settings › Duty to see it\.$/)
+    expect(declined).toBe('Someone asked for something sensitive\n乙 asked you in the group “项目群” for something only you can handle. The AI didn\'t do it.\nSee it in Dazi under “Settings › Duty”.')
+    expect(escalated).toBe('Urgent · Waiting for you\n乙: (hidden: it looks like a credential)\nOpen Dazi › Settings › Duty to see it.')
   })
 })

@@ -73,7 +73,7 @@ import { isEvent, personLanguage, renderEvent } from './system-events.mjs'
 const app = express()
 // Zero-downtime releases run the old and new container together for a while: background work runs only in
 // the instance holding the leader lock, and SIGTERM drains in-flight requests before the process exits.
-const drain = createDrain({ timeoutMs: Number(process.env.POTLUCK_DRAIN_TIMEOUT_MS) || 280_000 })
+const drain = createDrain({ timeoutMs: Number(process.env.DAZI_DRAIN_TIMEOUT_MS) || 280_000 })
 const instance = createInstanceRuntime({
   connect: connectDedicated, query: (...args) => pool.query(...args),
   onLost: () => process.kill(process.pid, 'SIGTERM'),
@@ -91,7 +91,7 @@ app.use(drain.middleware)
 // Every request's language, req.locale (docs/i18n.md): what the caller says it shows, the browser's own choice, Accept-Language.
 app.use(i18nMiddleware())
 app.use(normalizePlatformPrefix)
-// Management calls need a browser signed in as a Potluck administrator. The sessions are made further down; this only
+// Management calls need a browser signed in as a Dazi administrator. The sessions are made further down; this only
 // runs once a request arrives.
 app.use(createPlatformManagementAuth({ sessions: { user: req => webSessions.user(req) } }))
 const parseJson = express.json({ limit: '20mb' })
@@ -112,14 +112,14 @@ const deployment = Object.freeze({
 })
 const currentConfig = async () => deployment
 async function currentSkillSigningSecret() {
-  if (process.env.POTLUCK_SKILL_API_KEY) return process.env.POTLUCK_SKILL_API_KEY
+  if (process.env.DAZI_SKILL_API_KEY) return process.env.DAZI_SKILL_API_KEY
   return settingsRepository.getOrCreate(
     'skillServiceSigningSecret',
     () => randomBytes(32).toString('base64url'),
   )
 }
 function platformApiBaseUrl(req, { relative = false } = {}) {
-  const configuredUrl = String(process.env.POTLUCK_PUBLIC_URL ?? '').trim()
+  const configuredUrl = String(process.env.DAZI_PUBLIC_URL ?? '').trim()
   if (relative && !configuredUrl) return '/api/ov-platform'
   // Generated Skills carry credentials. Only use an operator-supplied origin or loopback, never one the request names.
   if (!configuredUrl) return `http://127.0.0.1:${resolveListenAddress().port}/api/ov-platform`
@@ -154,13 +154,13 @@ await migrateFactConflicts(pool)
 await migrateFactSweeps(pool)
 await migrateDiagnostics(pool)
 const runtimeEnvironment = process.env.NODE_ENV
-// Alerts and activity notices go to a channel, not to a person: they are said in the deployment's POTLUCK_ALERT_LANG.
-const alerts = createAlerts({ webhookUrl: process.env.POTLUCK_ALERT_WEBHOOK, environment: process.env.POTLUCK_ALERT_ENV || 'production', locale: process.env.POTLUCK_ALERT_LANG })
+// Alerts and activity notices go to a channel, not to a person: they are said in the deployment's DAZI_ALERT_LANG.
+const alerts = createAlerts({ webhookUrl: process.env.DAZI_ALERT_WEBHOOK, environment: process.env.DAZI_ALERT_ENV || 'production', locale: process.env.DAZI_ALERT_LANG })
 const memoryLlm = createMemoryLlm({
   baseUrl: process.env.MODEL_BASE_URL, apiKey: process.env.MODEL_API_KEY, model: process.env.MODEL_NAME,
 })
 // The fact check asks the same gateway for a judgment while someone waits. It has a model of its own
-// (POTLUCK_FACT_CHECK_MODEL) and a queue of its own: a burst of conversations being distilled no longer makes a
+// (DAZI_FACT_CHECK_MODEL) and a queue of its own: a burst of conversations being distilled no longer makes a
 // check wait its turn behind them.
 const factLlm = createMemoryLlm({ baseUrl: process.env.MODEL_BASE_URL, apiKey: process.env.MODEL_API_KEY, model: factCheckModel() })
 const identityStore = createIdentityStore(pool)
@@ -168,14 +168,14 @@ const accountStore = createAccountStore(pool)
 // One browser session for the home page, the panel and the management page: rows of the panel's session table.
 const panelStore = createPanelStore(pool)
 const webSessions = createWebSessions({ store: panelStore, identity: identityStore })
-// The first administrator, from POTLUCK_ADMIN_EMAIL / POTLUCK_ADMIN_PASSWORD, while there is none (under the start-up lock).
-await ensureFirstAdmin({ identity: identityStore, accounts: accountStore, email: process.env.POTLUCK_ADMIN_EMAIL, password: process.env.POTLUCK_ADMIN_PASSWORD })
-// People may make their own account only where POTLUCK_ALLOW_SIGNUP says so, with POTLUCK_SIGNUP_INVITE_CODE if set.
-const signupSettings = { enabled: /^(1|true|yes|on)$/i.test(String(process.env.POTLUCK_ALLOW_SIGNUP ?? '').trim()), inviteCode: String(process.env.POTLUCK_SIGNUP_INVITE_CODE ?? '').trim() }
+// The first administrator, from DAZI_ADMIN_EMAIL / DAZI_ADMIN_PASSWORD, while there is none (under the start-up lock).
+await ensureFirstAdmin({ identity: identityStore, accounts: accountStore, email: process.env.DAZI_ADMIN_EMAIL, password: process.env.DAZI_ADMIN_PASSWORD })
+// People may make their own account only where DAZI_ALLOW_SIGNUP says so, with DAZI_SIGNUP_INVITE_CODE if set.
+const signupSettings = { enabled: /^(1|true|yes|on)$/i.test(String(process.env.DAZI_ALLOW_SIGNUP ?? '').trim()), inviteCode: String(process.env.DAZI_SIGNUP_INVITE_CODE ?? '').trim() }
 // Optional sign-in through an OpenID Connect provider (OIDC_*). Its callback is under the configured public address.
 const oidcSettings = oidcConfigFromEnv()
 if (oidcSettings.problem) console.error(`oidc: ${oidcSettings.problem}`)
-if (oidcSettings.enabled && !String(process.env.POTLUCK_PUBLIC_URL ?? '').trim()) console.error('oidc: POTLUCK_PUBLIC_URL 没有配置，回调地址会是本机地址，外部浏览器登录会失败')
+if (oidcSettings.enabled && !String(process.env.DAZI_PUBLIC_URL ?? '').trim()) console.error('oidc: DAZI_PUBLIC_URL 没有配置，回调地址会是本机地址，外部浏览器登录会失败')
 let oidcSecret = null
 const oidc = oidcSettings.enabled ? createOidc({
   ...oidcSettings,
@@ -185,8 +185,8 @@ const oidc = oidcSettings.enabled ? createOidc({
 }) : null
 if (oidc) console.info(JSON.stringify({ event: 'oidc.on', issuer: oidcSettings.issuer, autoProvision: oidcSettings.autoProvision }))
 // What the sign-in forms offer, the same on the home page, the panel's way in and the management page.
-const loginOptions = { oidc: oidc ? { label: oidc.label } : null, signup: { enabled: signupSettings.enabled, inviteCode: Boolean(signupSettings.inviteCode) } }// Joins, sign-ins and agents coming on, in the same group as the alerts; POTLUCK_ACTIVITY_NOTICE=off keeps only the alerts.
-const activityNotices = createActivityNotices({ alerts, store: createActivityNoticeStore(pool), identity: identityStore, enabled: activityNoticesOn(process.env.POTLUCK_ACTIVITY_NOTICE) })
+const loginOptions = { oidc: oidc ? { label: oidc.label } : null, signup: { enabled: signupSettings.enabled, inviteCode: Boolean(signupSettings.inviteCode) } }// Joins, sign-ins and agents coming on, in the same group as the alerts; DAZI_ACTIVITY_NOTICE=off keeps only the alerts.
+const activityNotices = createActivityNotices({ alerts, store: createActivityNoticeStore(pool), identity: identityStore, enabled: activityNoticesOn(process.env.DAZI_ACTIVITY_NOTICE) })
 const orgStore = createOrgStore(pool)
 await migrateProjectOperations(pool)
 const kbProjectStore = createKnowledgeBaseProjectStore(pool)
@@ -242,7 +242,7 @@ registerKnowledgeBaseProjectRoutes(app, {
 })
 const liveProjects = async () => (await kbProjectStore.snapshot()).projects.filter(p => !p.deletedAt)
 // Everyone who signs in reads these, and each person's 花名册 entry is kept in the first one.
-const companyProjects = (process.env.POTLUCK_COMPANY_PROJECTS ?? 'Company').split(',').map(name => name.trim()).filter(Boolean)
+const companyProjects = (process.env.DAZI_COMPANY_PROJECTS ?? 'Company').split(',').map(name => name.trim()).filter(Boolean)
 const accessPolicy = createAccessPolicy({ identity: identityStore, org: orgStore, projects: liveProjects, companyWide: companyProjects })
 await migrateShareNotices(pool)
 const promotions = createPromotions({ org: orgStore, identity: identityStore, policy: accessPolicy, projects: liveProjects, viking: callOpenViking, getConfig: currentConfig, notices: createShareNotices(pool) })
@@ -263,10 +263,10 @@ const kbProjectAccess = createKnowledgeBaseProjectAccess({
   accessPolicy,
 })
 const contextFiles = createContextFileStore(pool)
-const parseMaxMb = process.env.POTLUCK_PARSE_MAX_MB?.trim() ? Number(process.env.POTLUCK_PARSE_MAX_MB) : 50
+const parseMaxMb = process.env.DAZI_PARSE_MAX_MB?.trim() ? Number(process.env.DAZI_PARSE_MAX_MB) : 50
 const parseMaxBytes = parseMaxMb === 0 ? 0 : (parseMaxMb > 0 ? parseMaxMb : 50) * 1024 * 1024
-const fileStore = createFileStore({ dir: process.env.POTLUCK_FILE_DIR, maxBytes: (Number(process.env.POTLUCK_MESSAGE_FILE_MAX_MB) || 500) * 1024 * 1024, reserveBytes: (Number(process.env.POTLUCK_FILE_RESERVE_MB) || 5120) * 1024 * 1024, mirrorDir: process.env.POTLUCK_FILE_MIRROR_DIR, mirrorSameDeviceOk: process.env.POTLUCK_FILE_MIRROR_SAME_DEVICE_OK === '1' })
-// Large files are kept on this server's disk (POTLUCK_FILE_DIR above) unless deployment settings name an S3-compatible
+const fileStore = createFileStore({ dir: process.env.DAZI_FILE_DIR, maxBytes: (Number(process.env.DAZI_MESSAGE_FILE_MAX_MB) || 500) * 1024 * 1024, reserveBytes: (Number(process.env.DAZI_FILE_RESERVE_MB) || 5120) * 1024 * 1024, mirrorDir: process.env.DAZI_FILE_MIRROR_DIR, mirrorSameDeviceOk: process.env.DAZI_FILE_MIRROR_SAME_DEVICE_OK === '1' })
+// Large files are kept on this server's disk (DAZI_FILE_DIR above) unless deployment settings name an S3-compatible
 // bucket (S3_*, docs/self-hosting.md「Storage」): then browsers and the Skill send them there and fetch them from there,
 // and this server only signs. Whatever is on the disk already stays readable from there.
 const objectStoreConfig = objectStoreConfigFromEnv()
@@ -274,19 +274,19 @@ if (objectStoreConfig.problem) console.error(`object-store: ${objectStoreConfig.
 // Which uploads are under way, per person (at most ACTIVE_UPLOADS each): kept in the database every instance shares,
 // and only where there is a bucket at all.
 if (objectStoreConfig.enabled) await migrateObjectUploads(pool)
-const objectStore = createObjectStore(objectStoreConfig, { maxBytes: (Number(process.env.POTLUCK_MESSAGE_FILE_MAX_MB) || 500) * 1024 * 1024, mimeOf: fileMime, uploads: createObjectUploadRecords(pool) })
+const objectStore = createObjectStore(objectStoreConfig, { maxBytes: (Number(process.env.DAZI_MESSAGE_FILE_MAX_MB) || 500) * 1024 * 1024, mimeOf: fileMime, uploads: createObjectUploadRecords(pool) })
 if (objectStore) console.info(JSON.stringify({ event: 'object-store.on', bucket: objectStore.bucket, prefix: objectStore.prefix, origin: objectStore.origin }))
 await migrateMessages(pool)
 // Group uploads and membership are shared by both HTTP instances.
-// Groups are on wherever POTLUCK_GROUPS_ENABLED says so ('true', 'false', 'pilot'). Unset, the configuration's default
+// Groups are on wherever DAZI_GROUPS_ENABLED says so ('true', 'false', 'pilot'). Unset, the configuration's default
 // (true, configuration.json) applies; set empty, they are on where NODE_ENV is production or test and off otherwise.
 //
-// Pilot mode admits active administrators and user IDs listed in POTLUCK_PILOT_USERS.
+// Pilot mode admits active administrators and user IDs listed in DAZI_PILOT_USERS.
 const groupsRuntime = runtimeEnvironment
-const groupsSetting = process.env.POTLUCK_GROUPS_ENABLED || { test: 'true', production: 'true' }[groupsRuntime] || 'false'
+const groupsSetting = process.env.DAZI_GROUPS_ENABLED || { test: 'true', production: 'true' }[groupsRuntime] || 'false'
 const groupsEnabled = groupsSetting === 'true' || groupsSetting === 'pilot'
 const groupPilots = new Map()
-const pilotUsers = pilotUserIds(process.env.POTLUCK_PILOT_USERS)
+const pilotUsers = pilotUserIds(process.env.DAZI_PILOT_USERS)
 async function groupPilot(person) {
   const hit = groupPilots.get(person.id)
   if (hit && hit.until > Date.now()) return hit.value
@@ -333,22 +333,22 @@ async function groupProjectRosters(projects) {
   }
   return rosters
 }
-// Goals follow POTLUCK_GOALS_ENABLED the way groups follow theirs: 'true' opens them to everyone, 'false' to no one,
+// Goals follow DAZI_GOALS_ENABLED the way groups follow theirs: 'true' opens them to everyone, 'false' to no one,
 // 'pilot' to the administrators and the configured pilot users only. Unset or empty, the same defaults as for groups
 // apply. Without groups there are no goals.
-const goalsSetting = groupsEnabled ? process.env.POTLUCK_GOALS_ENABLED || { test: 'true', production: 'true' }[groupsRuntime] || 'false' : 'false'
+const goalsSetting = groupsEnabled ? process.env.DAZI_GOALS_ENABLED || { test: 'true', production: 'true' }[groupsRuntime] || 'false' : 'false'
 const goalsEnabled = goalsSetting === 'true' || goalsSetting === 'pilot'
-// 值守 (duty.mjs dutySwitch), an experiment, follows POTLUCK_DUTY_ENABLED: 'on' opens it to everyone, 'pilot' to the same
+// 值守 (duty.mjs dutySwitch), an experiment, follows DAZI_DUTY_ENABLED: 'on' opens it to everyone, 'pilot' to the same
 // people as the pilots of groups, goals and votes (groupPilot: active administrators and the user IDs in
-// POTLUCK_PILOT_USERS), 'off' to no one; anything else is read as 'off' and said in the log. Left unset it is off. Off, the panel shows nothing of it and every duty call answers that it is not on. A duty is
+// DAZI_PILOT_USERS), 'off' to no one; anything else is read as 'off' and said in the log. Left unset it is off. Off, the panel shows nothing of it and every duty call answers that it is not on. A duty is
 // a goal: without goals, or for someone goals are not open to, there is no duty.
-const dutySetting = dutySwitch(process.env.POTLUCK_DUTY_ENABLED, { goals: goalsEnabled, log: line => console.warn(line) })
+const dutySetting = dutySwitch(process.env.DAZI_DUTY_ENABLED, { goals: goalsEnabled, log: line => console.warn(line) })
 const dutyEnabled = dutySetting !== 'off'
 const onDutyMessage = dutyEnabled ? (msg, c) => dutyService.items.capture(msg, c) : null
 const groupMessageStore = createMessageStore(pool, onDutyMessage)
 // 值守 is made after the groups and the goals it is built on, which both tell it things: set once it exists.
 let dutyService = null
-// What Potluck tells one person on their own. `body` is the words, or an event (system-events.mjs) that is put into words
+// What Dazi tells one person on their own. `body` is the words, or an event (system-events.mjs) that is put into words
 // for whoever reads it; the body kept with an event is its words in the recipient's language, for anything that reads
 // the body as it is.
 const notifyPersonal = async (person, body, requestId, options = {}) => {
@@ -393,7 +393,7 @@ const dutyNotifier = createDutyNotifier({
   store: dutyStore, identity: identityStore,
   notifyPersonal: async (owner, body, key) => notifyPersonal({ id: owner.id, name: owner.name || (await identityStore.getUser(owner.id))?.name || owner.id }, body, key),
   // Only to an address this deployment was given (dutyPanelLink); without one the notice says where to look.
-  panelLink: () => dutyPanelLink({ panelUrl: panelAppUrl(), publicUrl: process.env.POTLUCK_PUBLIC_URL }),
+  panelLink: () => dutyPanelLink({ panelUrl: panelAppUrl(), publicUrl: process.env.DAZI_PUBLIC_URL }),
   visible: (owner, item) => dutyService ? dutyService.items.stillVisible(owner.id, item.id) : false,
 })
 const duty = dutyService = createDuty({
@@ -408,7 +408,7 @@ const apps = createApps({
     if (!groups) throw appError('GROUP_UNAVAILABLE', 503)
     return groups.membership({ kind: 'user', id: user.id, name: user.name, role: 'member' }, groupId)
   },
-  publicBase: () => String(process.env.POTLUCK_PUBLIC_URL || '/api/ov-platform').replace(/\/$/, ''),
+  publicBase: () => String(process.env.DAZI_PUBLIC_URL || '/api/ov-platform').replace(/\/$/, ''),
 })
 if (goalsEnabled) scheduleBackground(() => drain.every(60_000, () => goals.tick()))
 if (dutyEnabled) scheduleBackground(() => drain.every(60_000, async () => { await duty.tick(); await dutyNotifier.tick() }))
@@ -426,10 +426,10 @@ const messages = createMessages({ groups, appEvents: appCallbacks,
     return projectContext.file({ config: await currentConfig(), project }, fileId)
   },
 })
-// Decisions follow POTLUCK_DECISIONS_ENABLED the way goals follow theirs: 'true' opens them to everyone, 'false' to no
+// Decisions follow DAZI_DECISIONS_ENABLED the way goals follow theirs: 'true' opens them to everyone, 'false' to no
 // one, 'pilot' lets only the administrators and the configured pilot users start one, while everyone they ask sees and answers
 // it. Unset or empty, the same defaults as for groups apply.
-const decisionsSetting = process.env.POTLUCK_DECISIONS_ENABLED || { test: 'true', production: 'true' }[groupsRuntime] || 'false'
+const decisionsSetting = process.env.DAZI_DECISIONS_ENABLED || { test: 'true', production: 'true' }[groupsRuntime] || 'false'
 const decisionsEnabled = decisionsSetting === 'true' || decisionsSetting === 'pilot'
 if (decisionsEnabled) await migrateDecisions(pool)
 const decisions = decisionsEnabled ? createDecisions({
@@ -439,7 +439,7 @@ const decisions = decisionsEnabled ? createDecisions({
 // Decisions whose time is up end within a minute, on the instance that does the background work.
 if (decisionsEnabled) scheduleBackground(() => drain.every(60_000, () => decisions.tick().catch(error => console.error('Decision sweep failed:', error.message))))
 // What is written into a project is checked against what the project already says (docs/design/fact-conflicts.zh-CN.md).
-// POTLUCK_FACT_CHECK: 'on' sends a contradicting write back to its writer, 'record' only keeps what it would have said
+// DAZI_FACT_CHECK: 'on' sends a contradicting write back to its writer, 'record' only keeps what it would have said
 // (for the project's owner to look at), 'off' does neither. Unset, the configuration's default (on) applies; set empty,
 // it is on where NODE_ENV is production or test and off otherwise (factCheckMode). Going from record to on takes the
 // variable and a restart, not a release. While it records,
@@ -471,7 +471,7 @@ const projectContext = createProjectContext({viking:callOpenViking,addMarkdown:a
 // background work, one file at a time, and only where app_settings.messageFileIndex says 'on' (unset: the test
 // environment only). Started a minute after the instance, then every 20 seconds.
 // Files sent in groups are filed only where groups are open to everyone. While they are open to a few people only
-// (POTLUCK_GROUPS_ENABLED=pilot) the rest cannot read a group's messages, and a share once given is not taken back,
+// (DAZI_GROUPS_ENABLED=pilot) the rest cannot read a group's messages, and a share once given is not taken back,
 // so nothing is read from the groups then; what was sent meanwhile is picked up once groups are open to everyone again.
 const groupMembersNow = createGroupMembers({ pool, projects: liveProjects, rosters: groupProjectRosters })
 const messageFileIndexer = createMessageFileIndexer({
@@ -509,8 +509,8 @@ if (fileStore.mirrorConfigured()) scheduleBackground(() => drain.every(10 * 60_0
     if (result.copied || result.failed || result.pending) console.info(JSON.stringify({ event: 'file-store.mirror', copied: result.copied, bytes: result.bytes, pending: result.pending, failed: result.failed }))
   } catch (error) { console.error('File store mirror sync failed:', error.message) }
 }))
-// Open conflicts are put to the project's group by Potluck, which names both authors there, reminds once, asks the owner
-// once and says how it ended (docs/design/fact-conflicts.zh-CN.md 7). POTLUCK_FACT_PUSH: 'on' for every project, 'pilot' for the demo
+// Open conflicts are put to the project's group by Dazi, which names both authors there, reminds once, asks the owner
+// once and says how it ended (docs/design/fact-conflicts.zh-CN.md 7). DAZI_FACT_PUSH: 'on' for every project, 'pilot' for the demo
 // projects only, 'off' for none. Without groups, or with the check off, there is nothing to tell and nowhere to tell it.
 // Whoever owns a project other than by being an administrator: the one asked to decide when the authors cannot.
 async function projectOwners(project, people) {
@@ -529,7 +529,7 @@ factPush = createFactConflictPush({
 })
 scheduleBackground(() => drain.every(60_000, () => factPush.tick()))
 // Once a week each project's own statements are read again against the rest of the project (docs/design/fact-conflicts.zh-CN.md 8).
-// POTLUCK_FACT_SWEEP: 'on' for every project, 'pilot' for the demo projects only, 'off' for none.
+// DAZI_FACT_SWEEP: 'on' for every project, 'pilot' for the demo projects only, 'off' for none.
 const factSweep = createFactSweep({
   conflicts: factConflicts, pool, mode: factSweepMode({ runtime: runtimeEnvironment }), projects: liveProjects, context: () => projectContext,
   scopeFor: async (id, principal) => ({ ...await kbProjectAccess.serverScope(id, principal), config: await currentConfig() }),
@@ -544,7 +544,7 @@ registerAdminPageRoutes(app, { distDir: resolve('dist'), login: loginOptions, us
 // The panel is at /app of the configured public address. Decided by the deployment, never by the request: behind a
 // proxy the Host a request carries need not be the address people use.
 const panelAppUrl = () => {
-  const configured = String(process.env.POTLUCK_PUBLIC_URL ?? '').trim()
+  const configured = String(process.env.DAZI_PUBLIC_URL ?? '').trim()
   if (!configured) return null
   try { return new URL('/app', configured).href } catch { return null }
 }
@@ -572,7 +572,7 @@ const identityRoutes = registerIdentityRoutes(app, {
   publicBase: platformApiBaseUrl,
   attachDepartment: (id, departmentId) => kbProjectStore.attachDepartment(id, departmentId),
   // The panel is registered below; resolve it only when the login route is called.
-  panelLink: (req, userId) => panel.ticketLink(req, userId, { relative: !String(process.env.POTLUCK_PUBLIC_URL ?? '').trim() }),
+  panelLink: (req, userId) => panel.ticketLink(req, userId, { relative: !String(process.env.DAZI_PUBLIC_URL ?? '').trim() }),
   buildGenericSkill: buildGenericSkillArchive,
   writeRoster: (user, profile) => writeRosterEntry({ user, profile, projectName: companyProjects[0], projects: liveProjects, access: kbProjectAccess, context: projectContext }),
   notices: activityNotices,
@@ -583,16 +583,16 @@ const identityRoutes = registerIdentityRoutes(app, {
 const kbProjectOperationStore = createProjectOperationStore(pool)
 registerProjectSkillDownloadRoutes(app,{access:kbProjectAccess,store:kbProjectStore,platformApiBaseUrl})
 scheduleBackground(()=>kbProjectOperationStore.recover())
-// Only an environment with POTLUCK_ALERT_WEBHOOK alerts. /health stays 200 while embedding is down, so search is probed for real.
+// Only an environment with DAZI_ALERT_WEBHOOK alerts. /health stays 200 while embedding is down, so search is probed for real.
 if (alerts.enabled) {
   const openviking = async (action, payload) => callOpenViking(await currentConfig(), action, payload, { timeoutMs: 25_000 })
-  // What each check is called, and what its failing means, are said in the alerts' language (POTLUCK_ALERT_LANG). The
+  // What each check is called, and what its failing means, are said in the alerts' language (DAZI_ALERT_LANG). The
   // search probe's query is only sent to OpenViking, never shown.
   const said = key => t(alerts.locale, key)
   const healthWatch = createHealthWatch({ alerts, checks: [
     ...(deployment.openvikingUrl && deployment.userApiKey ? [
     { name: said('platform.health.ovService'), impact: said('platform.health.ovServiceImpact'), run: () => openviking('ls', { uri: 'viking://resources', recursive: false, nodeLimit: 1 }) },
-    { name: said('platform.health.ovSearch'), impact: said('platform.health.ovSearchImpact'), everyTicks: 2, failAfter: 2, run: () => openviking('find', { query: '搭伙健康探测', limit: 1 }) },
+    { name: said('platform.health.ovSearch'), impact: said('platform.health.ovSearchImpact'), everyTicks: 2, failAfter: 2, run: () => openviking('find', { query: '搭子健康探测', limit: 1 }) },
     ] : []),
     { name: said('platform.health.database'), impact: said('platform.health.databaseImpact'), run: () => pool.query('SELECT 1') },
   ] })
@@ -602,7 +602,7 @@ const memory = createMemoryService({ pool, context: projectContext, alerts,
   // Company-wide knowledge is reached through a promotion, never written to directly.
   spaces: async () => (await liveProjects()).filter(project => !companyProjects.includes(project.name)),
   // Shares to a department or the company go out unreviewed for now (decided 11-08); set this to 1 to review them again.
-  reviewShares: process.env.POTLUCK_MEMORY_SHARE_REVIEW === '1',
+  reviewShares: process.env.DAZI_MEMORY_SHARE_REVIEW === '1',
   llm: memoryLlm,
   // Tidying writes the searchable copies as the space's own person, and tells them what came of it.
   spaceScope: async spaceId => {
@@ -636,7 +636,7 @@ scheduleBackground(() => { void drain.track(memory.backfillTiers().then(done => 
 }
 // Which project an entry lives in, by its address.
 const locateProject = async uri => (await liveProjects()).find(project => isProjectUriWithin(currentProjectUri(project, canonicalProjectUri(uri)), projectContextRoot(project))) ?? null
-// Potluck's panel: each person's own messages and files, opened from their machine with a one-time link (potluck.py panel).
+// Dazi's panel: each person's own messages and files, opened from their machine with a one-time link (dazi.py panel).
 await migratePanel(pool)
 await migrateApps(pool)
 await migrateAppCallbacks(pool)
@@ -651,7 +651,7 @@ await migrateAgentProfiles(pool)
 const agentProfiles = createAgentProfiles({ store: createAgentProfileStore(pool), identity: identityStore, org: orgStore, agents: MESSAGE_AGENTS,
   arrived: activityNotices.on ? (userId, agent, options) => activityNotices.connected(userId, agent, options) : null,
   visited: activityNotices.on ? userId => activityNotices.visited(userId) : null })
-// Filing a project under a parent project: asked, approved and ended from the Skill (potluck.py project-parent …) and
+// Filing a project under a parent project: asked, approved and ended from the Skill (dazi.py project-parent …) and
 // from the panel's settings page. The project directory is built further down; it is asked for per call.
 const projectParents = createProjectParents({
   store: kbProjectStore, identity: identityStore, policy: accessPolicy, projects: liveProjects, companyWide: companyProjects,
@@ -698,7 +698,7 @@ registerProjectSkillRoutes(app, {
 })
 const { host, port } = resolveListenAddress()
 httpServer = app.listen(port, host, () => {
-  console.log(`Potluck server is listening on ${host}:${port}`)
+  console.log(`Dazi server is listening on ${host}:${port}`)
   // Serve first. A standby instance keeps its own liveness lock without competing for the leader lock.
   void startInstance(instance, backgroundRequested)
 })

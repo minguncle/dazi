@@ -51,9 +51,9 @@ describe('when a project is due', () => {
     expect(sweepSlot('p1', new Date(slot.getTime() - 1))).toEqual(slot)
   })
 
-  it('reads POTLUCK_FACT_SWEEP, and without it sweeps everything on test and only the demo projects in production', () => {
+  it('reads DAZI_FACT_SWEEP, and without it sweeps everything on test and only the demo projects in production', () => {
     expect(factSweepMode({ env: {}, runtime: 'test' })).toBe('on'); expect(factSweepMode({ env: {}, runtime: 'production' })).toBe('pilot'); expect(factSweepMode({ env: {} })).toBe('off')
-    expect(factSweepMode({ env: { POTLUCK_FACT_SWEEP: 'on' }, runtime: 'production' })).toBe('on'); expect(factSweepMode({ env: { POTLUCK_FACT_SWEEP: '乱写' }, runtime: 'test' })).toBe('off')
+    expect(factSweepMode({ env: { DAZI_FACT_SWEEP: 'on' }, runtime: 'production' })).toBe('on'); expect(factSweepMode({ env: { DAZI_FACT_SWEEP: '乱写' }, runtime: 'test' })).toBe('off')
   })
 
   it('plans a project it sees for the first time instead of sweeping it, sweeps it on its Monday and then waits a week', async () => {

@@ -1,4 +1,4 @@
-name: Potluck Desktop
+name: Dazi Desktop
 
 on:
   pull_request:
@@ -68,16 +68,16 @@ jobs:
       - name: Build tagged release
         if: github.ref_type == 'tag'
         env:
-          POTLUCK_UPDATER_PUBKEY: ${{ vars.POTLUCK_UPDATER_PUBKEY }}
-          POTLUCK_UPDATER_ENDPOINT: ${{ vars.POTLUCK_UPDATER_ENDPOINT }}
+          DAZI_UPDATER_PUBKEY: ${{ vars.DAZI_UPDATER_PUBKEY }}
+          DAZI_UPDATER_ENDPOINT: ${{ vars.DAZI_UPDATER_ENDPOINT }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           mode=installer
-          if [[ -n "$POTLUCK_UPDATER_PUBKEY" && -n "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
+          if [[ -n "$DAZI_UPDATER_PUBKEY" && -n "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
             mode=signed
           else
-            unset POTLUCK_UPDATER_PUBKEY TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            unset DAZI_UPDATER_PUBKEY TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
           fi
           npm run tauri:build -- --target "$TARGET" --bundles "$BUNDLES"
           node scripts/desktop-release.mjs stage "$TARGET" "$mode"
@@ -118,5 +118,5 @@ jobs:
             echo 'Automatic updates are disabled for this release. Install subsequent releases manually.' >> "$RUNNER_TEMP/desktop-notes.md"
           fi
           gh release create "$GITHUB_REF_NAME" dist-release/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "Potluck ${GITHUB_REF_NAME#desktop-v}" --notes-file "$RUNNER_TEMP/desktop-notes.md"
+            --title "Dazi ${GITHUB_REF_NAME#desktop-v}" --notes-file "$RUNNER_TEMP/desktop-notes.md"
 

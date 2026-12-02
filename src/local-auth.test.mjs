@@ -24,7 +24,7 @@ async function world(t, { signup, limiter, publicUrl = '', trustedProxies, login
   app.use(createPlatformManagementAuth({ sessions }))
   app.use((req, res, next) => usesRouteOwnedSkillAuth(req.path) ? next() : express.json()(req, res, next))
   registerIdentityRoutes(app, {
-    store: identity, accounts, sessions, passwordParams: FAST_PASSWORD_PARAMS, signup, clientKey: trustedProxies === undefined ? undefined : clientAddress({ POTLUCK_TRUSTED_PROXIES: trustedProxies }), loginLimiter: limiter ?? createLoginLimiter(loginLimits),
+    store: identity, accounts, sessions, passwordParams: FAST_PASSWORD_PARAMS, signup, clientKey: trustedProxies === undefined ? undefined : clientAddress({ DAZI_TRUSTED_PROXIES: trustedProxies }), loginLimiter: limiter ?? createLoginLimiter(loginLimits),
     projects: async () => [], publicBase: (req, { relative } = {}) => relative ? '/api/ov-platform' : `http://${req.get('host')}/api/ov-platform`,
     notices: { signedIn: async (user, how) => { told.push([user.id, how]) } },
   })
@@ -35,7 +35,7 @@ async function world(t, { signup, limiter, publicUrl = '', trustedProxies, login
   const call = async (method, path, { body, cookie, headers = {} } = {}) => {
     const response = await fetch(`${origin}/api/ov-platform${path}`, { method, redirect: 'manual', headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin', 'Accept-Language': 'zh-CN', ...(cookie ? { Cookie: cookie } : {}), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     const setCookie = response.headers.getSetCookie()
-    return { status: response.status, data: await response.json().catch(() => null), setCookie, cookie: setCookie.map(line => line.split(';')[0]).find(line => /^potluck_session=zps_/.test(line)) ?? null, headers: response.headers }
+    return { status: response.status, data: await response.json().catch(() => null), setCookie, cookie: setCookie.map(line => line.split(';')[0]).find(line => /^dazi_session=zps_/.test(line)) ?? null, headers: response.headers }
   }
   const make = async (login, password, extra = {}) => accounts.createAccount({ login, name: extra.name ?? login, passwordHash: await hashPassword(password, FAST_PASSWORD_PARAMS), ...extra })
   const signIn = (login, password, extra = {}) => call('POST', '/auth/login', { body: { login, password, ...extra } })
@@ -50,7 +50,7 @@ test('signing in with a login name (or e-mail) and password opens the same kind 
   expect(signed.data).toEqual({ user: { id: user.id, name: '张三', isAdmin: false, needsName: false, login: 'zhang.san' } })
   // The panel's own kind of session: zps_, a month long, only its hash kept.
   const [line] = signed.setCookie
-  expect(line).toMatch(/^potluck_session=zps_[A-Za-z0-9_-]{43}; Path=\/; Max-Age=2592000; HttpOnly; SameSite=Lax$/)
+  expect(line).toMatch(/^dazi_session=zps_[A-Za-z0-9_-]{43}; Path=\/; Max-Age=2592000; HttpOnly; SameSite=Lax$/)
   expect(signed.data).not.toHaveProperty('token')
   expect((await w.call('GET', '/auth/session', { cookie: signed.cookie })).data).toMatchObject({ user: { id: user.id, name: '张三' }, account: { login: 'zhang.san', email: 'zhang@example.com', hasPassword: true, mustChangePassword: false } })
   // By e-mail too.
@@ -61,7 +61,7 @@ test('signing in with a login name (or e-mail) and password opens the same kind 
   // Signing out: the cookie is cleared and the session is gone on the server too.
   const out = await w.call('POST', '/auth/logout', { body: {}, cookie: signed.cookie })
   expect(out.status).toBe(200)
-  expect(out.setCookie[0]).toMatch(/^potluck_session=; Path=\/; Max-Age=0; HttpOnly; SameSite=Lax$/)
+  expect(out.setCookie[0]).toMatch(/^dazi_session=; Path=\/; Max-Age=0; HttpOnly; SameSite=Lax$/)
   expect((await w.call('GET', '/auth/session', { cookie: signed.cookie })).status).toBe(401)
 })
 
@@ -120,7 +120,7 @@ test('the cookie is Secure where the site is served over HTTPS', async t => {
   await plain.make('zhou.jiu', 'zhou-password')
   expect((await plain.signIn('zhou.jiu', 'zhou-password')).setCookie[0]).not.toContain('Secure')
   expect((await plain.call('POST', '/auth/login', { body: { login: 'zhou.jiu', password: 'zhou-password' }, headers: { 'X-Forwarded-Proto': 'https' } })).setCookie[0]).toMatch(/; Secure$/)
-  const configured = await world(t, { publicUrl: 'https://potluck.example/api/ov-platform' })
+  const configured = await world(t, { publicUrl: 'https://dazi.example/api/ov-platform' })
   await configured.make('zhou.jiu', 'zhou-password')
   expect((await configured.signIn('zhou.jiu', 'zhou-password')).setCookie[0]).toMatch(/; HttpOnly; SameSite=Lax; Secure$/)
 })
@@ -136,7 +136,7 @@ test('a password set by someone else is changed at the first sign-in, before any
   expect((await w.signIn('wu.shi', 'wrong-password', { newPassword: 'my-own-password' })).status).toBe(401)
   const changed = await w.signIn('wu.shi', 'given-password', { newPassword: 'my-own-password' })
   expect(changed.status).toBe(200)
-  expect(changed.cookie).toMatch(/^potluck_session=zps_/)
+  expect(changed.cookie).toMatch(/^dazi_session=zps_/)
   expect((await w.accounts.credentialOf(user.id)).mustChange).toBe(false)
   expect((await w.signIn('wu.shi', 'given-password')).status).toBe(401)
   expect((await w.signIn('wu.shi', 'my-own-password')).status).toBe(200)
@@ -176,7 +176,7 @@ test('the first administrator is made from the settings only while there is none
   expect(await ensureFirstAdmin({ ...settings, email: 'second@example.com' })).toEqual({ created: false, reason: 'admin-exists' })
   expect((await identity.listUsers()).filter(u => u.isAdmin)).toHaveLength(1)
   expect(lines.join('\n')).not.toContain('first-admin-password')
-  expect(lines.map(line => JSON.parse(line).event)).toEqual(['potluck.first_admin.skipped', 'potluck.first_admin.skipped', 'potluck.first_admin.created'])
+  expect(lines.map(line => JSON.parse(line).event)).toEqual(['dazi.first_admin.skipped', 'dazi.first_admin.skipped', 'dazi.first_admin.created'])
   // A login name somebody already has is never taken over by the settings.
   const other = createMemoryIdentityStore(), otherAccounts = createMemoryAccountStore({ identity: other })
   await otherAccounts.createAccount({ login: 'admin@example.com', name: '普通同事' })
@@ -222,13 +222,13 @@ test('administrators add people (an initial password or a set-password link), sw
   expect((await w.call('POST', '/auth/password-link', { body: { token, password: 'short' } })).status).toBe(400)
   const set = await w.call('POST', '/auth/password-link', { body: { token, password: 'hong-password' } })
   expect(set.status).toBe(200)
-  expect(set.cookie).toMatch(/^potluck_session=zps_/)
+  expect(set.cookie).toMatch(/^dazi_session=zps_/)
   expect((await w.call('POST', '/auth/password-link', { body: { token, password: 'other-password' } })).status).toBe(404)
   expect((await w.signIn('xiao.hong@example.com', 'hong-password')).status).toBe(200)
   // Refused: both or neither of password and link, a taken login name or e-mail, bad names, unknown fields.
   for (const body of [{ login: 'y1', name: '乙' }, { login: 'y1', name: '乙', password: 'initial-pass', link: true }, { login: 'xiao.ming', name: '重名', password: 'initial-pass' },
     { login: 'y2', name: '乙', email: 'xiao.hong@example.com', password: 'initial-pass' }, { login: 'a b', name: '乙', password: 'initial-pass' }, { login: 'y3', name: '12345', password: 'initial-pass' },
-    { login: 'y4', name: '搭伙', password: 'initial-pass' }, { login: 'y5', name: '乙', password: 'initial-pass', role: 'god' }]) {
+    { login: 'y4', name: '搭子', password: 'initial-pass' }, { login: 'y5', name: '乙', password: 'initial-pass', role: 'god' }]) {
     expect((await add(body)).status, JSON.stringify(body)).toBeGreaterThanOrEqual(400)
   }
   const hong = (await w.accounts.findByLogin('xiao.hong@example.com')).userId
@@ -279,7 +279,7 @@ test('making one\'s own account is off unless allowed, and then asks for the inv
   expect((await open.call('POST', '/auth/signup', { body: { ...body, inviteCode: 'team-2025' } })).status).toBe(403)
   const made = await open.call('POST', '/auth/signup', { body: { ...body, inviteCode: ' team-2026 ' } })
   expect(made.status).toBe(201)
-  expect(made.cookie).toMatch(/^potluck_session=zps_/)
+  expect(made.cookie).toMatch(/^dazi_session=zps_/)
   expect(made.data.user).toMatchObject({ name: '新人', isAdmin: false, login: 'new.one' })
   expect((await open.call('POST', '/auth/signup', { body: { ...body, inviteCode: 'team-2026' } })).status).toBe(409)
   expect((await open.call('POST', '/auth/signup', { body: { ...body, login: 'other', inviteCode: 'team-2026' }, headers: { 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(403)
@@ -413,8 +413,8 @@ test('concurrent password changes share the account hash slots with sign-in', as
 })
 
 test('a trusted proxy chain stops at the nearest untrusted address', () => {
-  const key = clientAddress({ POTLUCK_TRUSTED_PROXIES: '127.0.0.1,::1', POTLUCK_CLIENT_IP_HEADER: 'x-forwarded-for' })
+  const key = clientAddress({ DAZI_TRUSTED_PROXIES: '127.0.0.1,::1', DAZI_CLIENT_IP_HEADER: 'x-forwarded-for' })
   const req = { socket: { remoteAddress: '::ffff:127.0.0.1' }, get: h => h === 'x-forwarded-for' ? '198.51.100.9, 192.0.2.2, ::1' : '203.0.113.9' }
   expect(key(req)).toBe('192.0.2.2')
-  expect(clientAddress({ POTLUCK_TRUSTED_PROXIES: '' })(req)).toBe('127.0.0.1')
+  expect(clientAddress({ DAZI_TRUSTED_PROXIES: '' })(req)).toBe('127.0.0.1')
 })

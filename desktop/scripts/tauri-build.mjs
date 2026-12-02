@@ -4,21 +4,21 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const cli = fileURLToPath(new URL('../node_modules/@tauri-apps/cli/tauri.js', import.meta.url))
 const env = { ...process.env }
-const pubkey = (env.POTLUCK_UPDATER_PUBKEY || '').trim()
-const repository = env.POTLUCK_UPDATER_REPOSITORY || env.GITHUB_REPOSITORY || ''
+const pubkey = (env.DAZI_UPDATER_PUBKEY || '').trim()
+const repository = env.DAZI_UPDATER_REPOSITORY || env.GITHUB_REPOSITORY || ''
 if (pubkey) {
   const parts = repository.split('/')
   if (parts.length !== 2 || parts.some(p => !/^[\w.-]+$/.test(p) || p === '.' || p === '..')) {
-    throw new Error('Set POTLUCK_UPDATER_REPOSITORY to owner/repo for an updater-enabled build')
+    throw new Error('Set DAZI_UPDATER_REPOSITORY to owner/repo for an updater-enabled build')
   }
-  if (env.POTLUCK_UPDATER_ENDPOINT) {
-    const url = new URL(env.POTLUCK_UPDATER_ENDPOINT)
+  if (env.DAZI_UPDATER_ENDPOINT) {
+    const url = new URL(env.DAZI_UPDATER_ENDPOINT)
     if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash) {
       throw new Error('Updater metadata requires an HTTPS URL without credentials, custom port or fragment')
     }
   }
 }
-env.POTLUCK_UPDATER_REPOSITORY = repository
+env.DAZI_UPDATER_REPOSITORY = repository
 const signed = Boolean(pubkey && env.TAURI_SIGNING_PRIVATE_KEY?.trim())
 if (!signed) {
   delete env.TAURI_SIGNING_PRIVATE_KEY

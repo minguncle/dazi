@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { localizeTemplate, messages, pageData, pageMessages, t } from '../../server/i18n/index.mjs'
-import { createPotluckI18n } from '../../server/i18n/runtime.mjs'
+import { createDaziI18n } from '../../server/i18n/runtime.mjs'
 
 export { t, messages }
 
@@ -30,5 +30,5 @@ export function panelTemplate({ locale = 'zh-CN', setting = 'auto' } = {}) {
  * strings of `namespaces`. Hand `t` and `fmt` to the function the test builds.
  */
 export function pageI18n(locale = 'zh-CN', { namespaces = ['common', 'panel', 'home'], document = null } = {}) {
-  return createPotluckI18n({ locale, messages: pageMessages(namespaces) }, { document })
+  return createDaziI18n({ locale, messages: pageMessages(namespaces) }, { document })
 }

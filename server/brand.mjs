@@ -1,5 +1,5 @@
 /**
- * The Potluck mark: the desktop client's floating bar made into a tile — a dark pill with two eyes, and a pearl where
+ * The Dazi mark: the desktop client's floating bar made into a tile — a dark pill with two eyes, and a pearl where
  * the bar shows what is unread (alice's 「双面灵动岛」, chosen by vote, 2026-11-30). Here in 薄荷青, the colouring of
  * the client's installer. One drawing for every page that carries it, so the tab looks the same wherever someone lands.
  * home.html carries the same drawing twice (its top bar, its sign-in sheet): change them together.

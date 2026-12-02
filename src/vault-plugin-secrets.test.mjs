@@ -140,6 +140,6 @@ test('saving a credential plugin reads the previous binding and returns only a m
 })
 
 test('the plugin key can use a persistent file or the local default', () => {
-  expect(defaultPluginKeyFile({ POTLUCK_PLUGIN_KEY_FILE: '/keys/plugin.key' })).toBe('/keys/plugin.key')
+  expect(defaultPluginKeyFile({ DAZI_PLUGIN_KEY_FILE: '/keys/plugin.key' })).toBe('/keys/plugin.key')
   expect(defaultPluginKeyFile({})).toBe(resolve('.codex_tmp/plugin-secrets.key'))
 })

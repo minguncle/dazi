@@ -1,6 +1,6 @@
 /**
- * Potluck's panel: a page each person opens from their own machine to see their messages and their files, without signing in
- * to the admin pages. `potluck.py panel` trades the personal token for a one-time link; the page trades the link for a
+ * Dazi's panel: a page each person opens from their own machine to see their messages and their files, without signing in
+ * to the admin pages. `dazi.py panel` trades the personal token for a one-time link; the page trades the link for a
  * session that lasts a month and reaches only this person's own things.
  */
 import { registerGroupRoutes, emojiDesign, REACTION_ART } from './groups.mjs'
@@ -164,7 +164,7 @@ const reactionsVersion = async () => reactionVersion ??= createHash('sha256').up
  * `identity` finds tokens and users; `policy.accessible(user)` lists what a person can open; `scopeFor(project, principal)`
  * builds the scope the context layer works in; `context` and `messages` are the same services the Skill uses.
  */
-export function registerPanelRoutes(app, { store, identity, identityRoutes = null, parents = null, policy, scopeFor, context, messages, groups, goals, duty = null, decisions = null, agents, publicBase, locate, diagnostics, events, conflicts, login = null, webSessions = null, accountOf = null, panelAppUrl = null, fileStore = null, objectStore = null, fileMeta = null, uploadDir = join(tmpdir(), 'potluck-panel-uploads'), log = console.error, changesWaitMs = 25000, changesStepMs = 2000, apps = null, appCallbacks = null }) {
+export function registerPanelRoutes(app, { store, identity, identityRoutes = null, parents = null, policy, scopeFor, context, messages, groups, goals, duty = null, decisions = null, agents, publicBase, locate, diagnostics, events, conflicts, login = null, webSessions = null, accountOf = null, panelAppUrl = null, fileStore = null, objectStore = null, fileMeta = null, uploadDir = join(tmpdir(), 'dazi-panel-uploads'), log = console.error, changesWaitMs = 25000, changesStepMs = 2000, apps = null, appCallbacks = null }) {
   // The gateway lets a module's own Skill namespace through untouched and leaves its guarding to the module; the panel
   // lives there under a project id no project has, so adding it needs no change to the gateway. These routes must be
   // registered before the project Skill routes, whose guard would otherwise ask every request here for a credential.
@@ -392,7 +392,7 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     const body = req.body || {}
     if (typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['pick', 'note', 'statement'].includes(key))) throw appError('REQUEST_FIELDS_UNSUPPORTED')
     const me = principalOf(await viewer(req))
-    return conflicts.person.answer(me, req.params.id, via(req) === 'agent' ? { ...body, fromAgent: conflictAgent(req.get('X-Potluck-Agent')) } : body)
+    return conflicts.person.answer(me, req.params.id, via(req) === 'agent' ? { ...body, fromAgent: conflictAgent(req.get('X-Dazi-Agent')) } : body)
   }))
   // Signing out of the panel signs this browser out: the tab's own session and the sign-in cookie both end.
   app.post(`${base}/api/logout`, route(async (req, res) => {
@@ -442,7 +442,7 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     return { user: { id: user.id, name: user.name, isAdmin: Boolean(user.isAdmin), ...(login ? { login } : {}) }, ...(agent ? { agent, onboarding } : {}), projects: (await reachWithSpace(user)).map(r => ({ id: r.project.id, name: personalSpaceLabel(r.project, localeOf(req), user.name), role: r.role, personal: r.project.client === PERSONAL_CLIENT, ...placementFields(r) })), locale: userSetting(user) }
   }))
   // The language setting from the panel's settings (docs/i18n.md): kept with the account, and in this browser's
-  // potluck_lang cookie so the next page it opens is in that language from the start.
+  // dazi_lang cookie so the next page it opens is in that language from the start.
   app.get(`${base}/api/preferences`, route(async req => languageAnswer(req, userSetting(await viewer(req)), { cookie: cookieLocale(req) })))
   app.put(`${base}/api/preferences`, route(async (req, res) => {
     // Who it is first, so that a mistake is said in their own language.
@@ -560,7 +560,7 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     if (toOwnAgent(user, req.body)) await refuseWithoutAssistant(user)
     const { attach, files, scopeOf: from } = await carried(user, req.body)
     return messages.send(files.length ? await ownSpace(user) : { principal: me }, {
-      fromAgent: req.body?.fromAgent || req.get('X-Potluck-Agent'),
+      fromAgent: req.body?.fromAgent || req.get('X-Dazi-Agent'),
       to: req.body?.to, body: req.body?.body, card: req.body?.card, agent: req.body?.agent, kind: req.body?.kind, departments: req.body?.departments, shared:req.body?.shared, requestId:req.body?.requestId,
       ...(attach.length ? { attach } : {}), ...(files.length ? { files } : {}),
     }, { scopeOf: from, via: via(req) })
@@ -606,7 +606,7 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
   app.post(`${base}/api/messages/files/uploads/:uploadId/complete`, route(async req => { requireFileStore(); const user = await viewer(req), space = await ownSpace(user); const file = await fileStore.complete(req.params.uploadId, uploadOwner(user, space), info => context.keepStoredFile(space, info), { sha256: (req.body || {}).sha256 }); if (groups) await groups.remember(user.id, file.fileId); return file }))
   app.post(`${base}/api/messages/files/uploads/:uploadId/abort`, route(async req => { requireFileStore(); const user = await viewer(req), space = await ownSpace(user); return fileStore.abort(req.params.uploadId, uploadOwner(user, space)) }))
   // A large file going from the page straight to object storage: here only more signed addresses, and at the end the
-  // record of where the file is. The bytes never pass through Potluck. An upload through the disk begun before object
+  // record of where the file is. The bytes never pass through Dazi. An upload through the disk begun before object
   // storage was switched on still finishes on the routes above.
   const requireObjectStore = () => { if (!objectStore) throw appError('STORAGE_NOT_CONFIGURED', 503) }
   // The page only ever sends files for messages: a ticket for anything else gets no more parts here.
@@ -704,7 +704,7 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
   })
   // Opening an original in a browser tab: a tab cannot carry the panel's credential, so the page first gets a
   // short-lived address bound to this message and file. The file is shown sandboxed in an origin of its own, so a
-  // page someone sent can run its charts but never reach the panel, its session or Potluck's API.
+  // page someone sent can run its charts but never reach the panel, its session or Dazi's API.
   const viewKey = (token, id, fileId) => hash(`${token}|${id}|${fileId}`)
   app.post(`${base}/api/messages/:id/files/:fileId/view`, route(async req => {
     const user = await viewer(req), { id, fileId } = req.params

@@ -63,29 +63,29 @@ struct IslandRt {
     pending: Option<((i32, i32), bool)>,
 }
 static ISLAND: Mutex<IslandRt> = Mutex::new(IslandRt { hit: (0., 0., 0., 0.), over: false, idle: false, told_cursor: (i32::MIN, i32::MIN), up: false, last_pos: (i32::MIN, i32::MIN), moved_at: None, pending: None });
-/// `POTLUCK_SELFTEST=1`: a copy started only to be checked by a script. Its windows are kept off the screen, it
+/// `DAZI_SELFTEST=1`: a copy started only to be checked by a script. Its windows are kept off the screen, it
 /// never takes the focus, and it shows no system notification and asks for no attention (it writes a line to its
 /// log instead), so it does not get in the way of whoever is using the computer.
-/// `POTLUCK_SELFTEST_ISLAND=x,y` puts the floating bar's pill at that point instead (physical pixels); `x,y,up`
+/// `DAZI_SELFTEST_ISLAND=x,y` puts the floating bar's pill at that point instead (physical pixels); `x,y,up`
 /// also makes it grow upwards, as it does in the lower half of a screen.
 /// Such a copy counts as an application of its own (see `run`): starting the real client does not end it, and it
-/// is not ended as "a second start" of the real client. Two such copies with the same `POTLUCK_SELFTEST_INSTANCE`
+/// is not ended as "a second start" of the real client. Two such copies with the same `DAZI_SELFTEST_INSTANCE`
 /// (or both without) are one application to each other, which is how "only one running copy" is checked.
-fn selftest() -> bool { std::env::var("POTLUCK_SELFTEST").as_deref() == Ok("1") }
+fn selftest() -> bool { std::env::var("DAZI_SELFTEST").as_deref() == Ok("1") }
 const OFF_SCREEN: i32 = -30000;
 fn selftest_island() -> ((i32, i32), bool) {
-    std::env::var("POTLUCK_SELFTEST_ISLAND").ok().and_then(|text| {
+    std::env::var("DAZI_SELFTEST_ISLAND").ok().and_then(|text| {
         let mut parts = text.split(',').map(str::trim);
         let at = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
         Some((at, parts.next() == Some("up")))
     }).unwrap_or(((OFF_SCREEN, OFF_SCREEN), false))
 }
-/// `POTLUCK_SELFTEST_ACTS=all` (or names with commas between: `plane,paw`), in a copy under test only: the floating
+/// `DAZI_SELFTEST_ACTS=all` (or names with commas between: `plane,paw`), in a copy under test only: the floating
 /// bar shows its small idle acts one after another and round again, so that they can be looked at on a real
 /// screen without waiting for each to come by itself. The real client never says this to the page.
 fn selftest_acts() -> Option<String> {
     if !selftest() { return None }
-    std::env::var("POTLUCK_SELFTEST_ACTS").ok().filter(|text| !text.is_empty() && text.len() <= 400 && text.chars().all(|c| c.is_ascii_lowercase() || c == ','))
+    std::env::var("DAZI_SELFTEST_ACTS").ok().filter(|text| !text.is_empty() && text.len() <= 400 && text.chars().all(|c| c.is_ascii_lowercase() || c == ','))
 }
 /// What is known about updates, and the package that is ready (kept so that 重启更新 installs exactly that one).
 #[derive(Default)]
@@ -112,7 +112,7 @@ fn ready_view(app: &AppHandle) -> Option<update::View> {
 }
 /// One line in the client's own update log (in its data folder): what it did by itself, and what went wrong.
 fn update_log(app: &AppHandle, line: &str) {
-    eprintln!("[potluck-desktop] 更新：{line}");
+    eprintln!("[dazi-desktop] 更新：{line}");
     let Some(path) = server::instance(app).map(|dir| dir.join("update-log.txt")) else { return };
     if let Some(parent) = path.parent() { let _ = fs::create_dir_all(parent); }
     // Kept short: started afresh once it has grown past a few hundred lines' worth.
@@ -192,7 +192,7 @@ fn look_for_update(app: &AppHandle, manual: bool) {
     });
 }
 async fn download_update(offer: &tauri_plugin_updater::Update, mut progress: impl FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
-    let client = update_client(reqwest::Client::builder()).user_agent("Potluck-Desktop").build().map_err(|e| e.to_string())?;
+    let client = update_client(reqwest::Client::builder()).user_agent("Dazi-Desktop").build().map_err(|e| e.to_string())?;
     let mut response = client.get(offer.download_url.clone()).send().await.and_then(|r| r.error_for_status())
         .map_err(|e| update::error_chain(&e.without_url()))?;
     let total = response.content_length();
@@ -393,10 +393,10 @@ struct SettingsView {
     platform: &'static str,
 }
 
-/// Where the client keeps its settings and its wake log. `POTLUCK_DESKTOP_DATA_DIR` moves it, so a second copy
+/// Where the client keeps its settings and its wake log. `DAZI_DESKTOP_DATA_DIR` moves it, so a second copy
 /// started for a check does not touch the real one's files.
 fn data_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
-    match std::env::var("POTLUCK_DESKTOP_DATA_DIR") {
+    match std::env::var("DAZI_DESKTOP_DATA_DIR") {
         Ok(dir) if !dir.trim().is_empty() => Some(dir.into()),
         // The client's own folder, by its real name: a copy under test goes by another name (see `run`), and
         // without the variable above it reads the same files as before.
@@ -417,7 +417,7 @@ fn load_settings(app: &AppHandle) -> Settings {
     let Some(path) = settings_path(app) else { return Settings::default() };
     let (settings, migrated) = load_settings_file(&path);
     // Written back at once, so the mark is there the next time and a later choice is kept.
-    if migrated { if let Err(error) = write_settings_file(&path, &settings) { eprintln!("[potluck-desktop] 设置升级后没写回去：{error}"); } }
+    if migrated { if let Err(error) = write_settings_file(&path, &settings) { eprintln!("[dazi-desktop] 设置升级后没写回去：{error}"); } }
     settings
 }
 
@@ -610,7 +610,7 @@ fn refresh_app_icon(app: &AppHandle) {
     let dark_bar = false;
     #[cfg(not(target_os = "macos"))]
     let dark_bar = taskbar_is_dark();
-    if let (Some(tray), Ok(image)) = (app.tray_by_id("potluck-tray"), tauri::image::Image::from_bytes(appearance::tray_icon(icon, dark_bar))) {
+    if let (Some(tray), Ok(image)) = (app.tray_by_id("dazi-tray"), tauri::image::Image::from_bytes(appearance::tray_icon(icon, dark_bar))) {
         // A Mac's plain `set_icon` puts the picture up as it is: no longer a template, so black on a dark menu bar.
         let _ = tray.set_icon_with_as_template(Some(image), cfg!(target_os = "macos"));
     }
@@ -709,7 +709,7 @@ fn reveal_panel(app: &AppHandle) {
     if let Some(view) = app.get_webview("panel") { let _ = view.eval("window.__zhiyuanShell&&window.__zhiyuanShell.reveal&&window.__zhiyuanShell.reveal()"); }
 }
 
-/// The main view has finished loading something. A page of Potluck says itself that it is there (`panel_ready`, from
+/// The main view has finished loading something. A page of Dazi says itself that it is there (`panel_ready`, from
 /// the client's own script in it); a sign-in page on the way does not carry that script and counts as there. When
 /// neither is the case a moment later, what loaded is the browser engine's own error page.
 fn main_view_loaded(app: &AppHandle, url: &url::Url) {
@@ -724,7 +724,7 @@ fn main_view_loaded(app: &AppHandle, url: &url::Url) {
                 std::thread::sleep(boot::PAGE_SAYS_SO_WITHIN);
                 if PANEL_READY.load(Ordering::SeqCst) || LOAD_TRY.load(Ordering::SeqCst) != this_try { return }
                 LOAD_FAILED.store(true, Ordering::SeqCst);
-                eprintln!("[potluck-desktop] 线上页面没加载出来");
+                eprintln!("[dazi-desktop] 线上页面没加载出来");
                 if let Some(frame) = app.get_webview("chrome") { let _ = frame.eval("window.dispatchEvent(new Event('shell-load-failed'))"); }
             });
         }
@@ -853,7 +853,7 @@ fn handle_panel_navigation(app: &AppHandle, url: &url::Url) -> bool {
 fn close_sign_in_windows(app: &AppHandle) {
     for (label, window) in app.webview_windows() {
         if panel::is_sign_in_label(&label) {
-            eprintln!("[potluck-desktop] 主窗口已进面板，关掉还开着的登录小窗 {label}");
+            eprintln!("[dazi-desktop] 主窗口已进面板，关掉还开着的登录小窗 {label}");
             let _ = window.close();
         }
     }
@@ -868,7 +868,7 @@ fn close_window_with_its_page(window: &tauri::WebviewWindow) {
     let _ = window.with_webview(move |platform| {
         let Ok(core) = (unsafe { platform.controller().CoreWebView2() }) else { return };
         let handler = webview2_com::WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
-            eprintln!("[potluck-desktop] 登录页自己关了，登录小窗 {label} 跟着关");
+            eprintln!("[dazi-desktop] 登录页自己关了，登录小窗 {label} 跟着关");
             if let Some(window) = app.get_webview_window(&label) { let _ = window.close(); }
             Ok(())
         }));
@@ -880,11 +880,11 @@ fn close_window_with_its_page(window: &tauri::WebviewWindow) {
 fn close_window_with_its_page(_window: &tauri::WebviewWindow) {}
 
 /// A link that has nothing to do with the panel or with signing in: the system browser opens it.
-/// `POTLUCK_NO_EXTERNAL_OPEN=1` (for checking which hosts a flow touches) only writes the log line.
+/// `DAZI_NO_EXTERNAL_OPEN=1` (for checking which hosts a flow touches) only writes the log line.
 fn open_outside(url: &url::Url) {
     // Only the host goes to the log: the rest of an address can carry a one-time ticket.
-    eprintln!("[potluck-desktop] 交给系统浏览器打开：{}", url.host_str().unwrap_or("?"));
-    if std::env::var("POTLUCK_NO_EXTERNAL_OPEN").as_deref() != Ok("1") { let _ = open_external(url.as_str()); }
+    eprintln!("[dazi-desktop] 交给系统浏览器打开：{}", url.host_str().unwrap_or("?"));
+    if std::env::var("DAZI_NO_EXTERNAL_OPEN").as_deref() != Ok("1") { let _ = open_external(url.as_str()); }
 }
 
 /// Same-origin sign-in popups have a separate WebView label with no IPC permissions.
@@ -914,7 +914,7 @@ fn open_sign_in_window(app: &AppHandle, url: &url::Url, features: tauri::webview
             close_window_with_its_page(&window);
             NewWindowResponse::Create { window }
         }
-        Err(error) => { eprintln!("[potluck-desktop] 登录小窗没开成：{error}"); NewWindowResponse::Deny }
+        Err(error) => { eprintln!("[dazi-desktop] 登录小窗没开成：{error}"); NewWindowResponse::Deny }
     }
 }
 
@@ -926,7 +926,7 @@ fn bridge_labels() -> serde_json::Value {
     serde_json::json!({ "message": i18n::t("bridge.message"), "login": i18n::t("bridge.login") })
 }
 fn refresh_bridge_labels(view: &Webview) {
-    let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('potluck-bridge-labels', {{detail:{}}}))", bridge_labels()));
+    let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('dazi-bridge-labels', {{detail:{}}}))", bridge_labels()));
 }
 
 #[tauri::command]
@@ -954,7 +954,7 @@ fn set_ui_language(webview: Webview, app: AppHandle, language: String) -> Result
     for (label, window) in app.webview_windows() {
         if label.starts_with("signin-") { let _ = window.set_title(i18n::t("login")); }
     }
-    if let Some(tray) = app.tray_by_id("potluck-tray") { let _ = tray.set_tooltip(Some(i18n::t("brand"))); }
+    if let Some(tray) = app.tray_by_id("dazi-tray") { let _ = tray.set_tooltip(Some(i18n::t("brand"))); }
     if let Some(view) = app.get_webview("panel") { refresh_bridge_labels(&view); }
     for label in ["chrome", "island"] {
         if let Some(w) = app.get_webview(label) { let _ = w.eval(format!("applyLanguage('{}')", i18n::language())); }
@@ -1081,7 +1081,7 @@ fn toggle_island(webview: Webview, app: AppHandle) -> Result<String, String> {
     Ok(toggle_island_enabled(&app)?.into())
 }
 
-/// From the client's own script in a page of Potluck, once that page can be looked at: the start screen gives way.
+/// From the client's own script in a page of Dazi, once that page can be looked at: the start screen gives way.
 #[tauri::command]
 fn panel_ready(webview: Webview, app: AppHandle) -> Result<(), String> {
     ensure_panel(&webview)?;
@@ -1105,20 +1105,20 @@ fn splash_done(webview: Webview, app: AppHandle) -> Result<(), String> {
 }
 
 /// 登录 on the welcome page: the confirmation page is opened in the person's own browser, where they are signed
-/// in already, instead of asking them to scan again inside the client. Only a confirmation page of Potluck's own.
+/// in already, instead of asking them to scan again inside the client. Only a confirmation page of Dazi's own.
 #[tauri::command]
 fn panel_open_sign_in(webview: Webview, url: String) -> Result<(), String> {
     ensure_panel(&webview)?;
     let url = url::Url::parse(&url).map_err(|_| crate::i18n::t("link.invalid").to_string())?;
     if !panel::is_sign_in_confirm_url(panel_url(), &url) { return Err(crate::i18n::t("login.invalidConfirmation").into()) }
     // Only the host goes to the log: the address carries the confirmation code.
-    eprintln!("[potluck-desktop] 在系统浏览器里打开登录确认页：{}", url.host_str().unwrap_or("?"));
-    if selftest() || std::env::var("POTLUCK_NO_EXTERNAL_OPEN").as_deref() == Ok("1") { return Ok(()) }
+    eprintln!("[dazi-desktop] 在系统浏览器里打开登录确认页：{}", url.host_str().unwrap_or("?"));
+    if selftest() || std::env::var("DAZI_NO_EXTERNAL_OPEN").as_deref() == Ok("1") { return Ok(()) }
     open_external(url.as_str())
 }
 
 /// 登录 on the welcome page, the way a desktop app signs in through the browser: the client listens on a port of
-/// this computer only, opens Potluck's sign-in page in the person's own browser with that port and a secret made up for
+/// this computer only, opens Dazi's sign-in page in the person's own browser with that port and a secret made up for
 /// this one sign-in, and waits for the browser to come back to the port with a one-time code. The page then trades
 /// the code (with the secret) for its way into the panel. Nothing to compare, nothing to press in the browser when
 /// the person is signed in there already. Five minutes at most; a newer sign-in ends an older one still waiting.
@@ -1127,7 +1127,7 @@ async fn panel_sign_in_with_browser(webview: Webview, app: AppHandle, url: Strin
     ensure_panel(&webview)?;
     let page = url::Url::parse(&url).map_err(|_| crate::i18n::t("login.invalidUrl").to_string())?;
     if !panel::is_sign_in_page_url(panel_url(), &page) { return Err(crate::i18n::t("login.origin").into()) }
-    let quiet = selftest() || std::env::var("POTLUCK_NO_EXTERNAL_OPEN").as_deref() == Ok("1");
+    let quiet = selftest() || std::env::var("DAZI_NO_EXTERNAL_OPEN").as_deref() == Ok("1");
     let done = tauri::async_runtime::spawn_blocking(move || browser_sign_in(page, quiet)).await.map_err(|e| e.to_string())??;
     ensure_panel(&webview)?;
     show_and_focus_main(&app);
@@ -1146,7 +1146,7 @@ fn browser_sign_in(mut page: url::Url, quiet: bool) -> Result<serde_json::Value,
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     page.query_pairs_mut().append_pair("client_port", &port.to_string()).append_pair("client_state", &state);
     // Only the host goes to the log: the address carries the secret.
-    eprintln!("[potluck-desktop] 在系统浏览器里打开登录页：{}", page.host_str().unwrap_or("?"));
+    eprintln!("[dazi-desktop] 在系统浏览器里打开登录页：{}", page.host_str().unwrap_or("?"));
     if !quiet { open_external(page.as_str())?; }
     let started = Instant::now();
     let answer = |stream: &mut std::net::TcpStream, status: &str, body: &str| {
@@ -1282,7 +1282,7 @@ async fn clear_panel_data(panel: &Webview) -> Result<(), String> {
 }
 
 /// Forgets every sign-in on this computer: closes the sign-in windows, (with `leave_page`) takes the main view to
-/// `about:blank` so no page of Potluck is alive to write a session back, clears the WebView's data and waits for it,
+/// `about:blank` so no page of Dazi is alive to write a session back, clears the WebView's data and waits for it,
 /// empties what the floating bar shows, and (with `leave_page`) opens the welcome page again. On a failure the
 /// main view is taken back to the welcome page as well; nobody is left on a blank page.
 async fn forget_everything(app: &AppHandle, leave_page: bool) -> Result<(), String> {
@@ -1304,7 +1304,7 @@ async fn forget_everything(app: &AppHandle, leave_page: bool) -> Result<(), Stri
         let blank_loaded = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(3))).await;
         if let Ok(mut waiting) = BLANK_LOADED.lock() { *waiting = None; }
         if !matches!(blank_loaded, Ok(Ok(()))) && server::SWITCHING.load(Ordering::SeqCst) { return Err(crate::i18n::t("security.page").into()); }
-        if !matches!(blank_loaded, Ok(Ok(()))) { eprintln!("[potluck-desktop] about:blank 加载等待超时，继续清理"); }
+        if !matches!(blank_loaded, Ok(Ok(()))) { eprintln!("[dazi-desktop] about:blank 加载等待超时，继续清理"); }
     }
     if let Err(error) = clear_panel_data(&panel).await {
         if leave_page { let _ = panel.navigate(panel_url().clone()); }
@@ -1524,7 +1524,7 @@ fn island_open_settings(webview: Webview, app: AppHandle, at: Option<String>) ->
     Ok(())
 }
 
-/// Quit Potluck (退出搭伙) in the bar's menu.
+/// Quit Dazi (退出搭子) in the bar's menu.
 #[tauri::command]
 fn island_quit(webview: Webview, app: AppHandle) -> Result<(), String> {
     ensure_island(&webview)?;
@@ -1672,7 +1672,7 @@ fn panel_report_inbox(webview: Webview, app: AppHandle, settings: tauri::State<'
         alerts
     };
     if selftest() {
-        eprintln!("[potluck-desktop] selftest: {} notification(s), attention {:?}", alerts.toasts.len(), alerts.attention);
+        eprintln!("[dazi-desktop] selftest: {} notification(s), attention {:?}", alerts.toasts.len(), alerts.attention);
         if let Some(bar) = app.get_webview_window("island") { let _ = bar.eval("window.__islandRefresh&&window.__islandRefresh()"); }
         return Ok(());
     }
@@ -1962,14 +1962,14 @@ pub fn run() {
         if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
             if let Some(local) = std::env::var_os("LOCALAPPDATA") { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", std::path::PathBuf::from(local).join(&real)); }
         }
-        context.config_mut().identifier = boot::selftest_identifier(&real, std::env::var("POTLUCK_SELFTEST_INSTANCE").ok().as_deref());
+        context.config_mut().identifier = boot::selftest_identifier(&real, std::env::var("DAZI_SELFTEST_INSTANCE").ok().as_deref());
     }
     let builder = tauri::Builder::default();
     // One running copy, and this has to be the first plugin: started again, the client does not start a second
     // time (with a second floating bar); the copy already running shows its main window in front instead.
     #[cfg(not(target_os = "macos"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        eprintln!("[potluck-desktop] 又被启动了一次：不再开第二个，把已开着的主窗口显示到前面");
+        eprintln!("[dazi-desktop] 又被启动了一次：不再开第二个，把已开着的主窗口显示到前面");
         show_and_focus_main(app);
     }));
     let builder = match update::channel() {
@@ -1983,7 +1983,7 @@ pub fn run() {
         .manage(Updates::default())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app, _shortcut, event| {
-            if event.state() == ShortcutState::Pressed { let state = toggle_main_visibility(app); eprintln!("[potluck-desktop] global shortcut -> main {state}"); }
+            if event.state() == ShortcutState::Pressed { let state = toggle_main_visibility(app); eprintln!("[dazi-desktop] global shortcut -> main {state}"); }
         }).build())
         .setup(|app| {
             let handle = app.handle();
@@ -2008,7 +2008,7 @@ pub fn run() {
                 .zoom_hotkeys_enabled(false).on_navigation(move |url| handle_panel_navigation(&nav_app, url))
                 .on_new_window(move |url, features| open_sign_in_window(&popup_app, &url, features))
                 .initialization_script(include_str!("../../src/panel-bridge.js")
-                    .replace("__POTLUCK_BRIDGE_LABELS__", &bridge_labels().to_string())
+                    .replace("__DAZI_BRIDGE_LABELS__", &bridge_labels().to_string())
                     .replace("__UPDATES_ENABLED__", if update::channel().is_some() { "true" } else { "false" })
                     .replace("__CONFIGURED_ORIGIN__", &serde_json::to_string(&panel_url().origin().ascii_serialization())?))
                 // Behind the page while it has nothing of its own yet, and while it fades in: the frame's colour, not white.
@@ -2040,7 +2040,7 @@ pub fn run() {
             // under test is shown too (its pages have to run), where nobody sees it and without the focus.
             if selftest() { let _ = main.set_position(PhysicalPosition::new(OFF_SCREEN, OFF_SCREEN)); let _ = main.show(); }
             else { let _ = main.show(); let _ = main.set_focus(); }
-            if let Ok(shortcut) = loaded.shortcut.parse::<Shortcut>() { if let Err(err) = app.global_shortcut().register(shortcut) { eprintln!("[potluck-desktop] failed to register shortcut: {err}"); } }
+            if let Ok(shortcut) = loaded.shortcut.parse::<Shortcut>() { if let Err(err) = app.global_shortcut().register(shortcut) { eprintln!("[dazi-desktop] failed to register shortcut: {err}"); } }
             let notify_app = app.handle().clone();
             let _ = app.notification().on_action(move |_action| { show_main_at_unread(&notify_app, true); });
             if let Some(island) = app.get_webview_window("island") {
@@ -2057,7 +2057,7 @@ pub fn run() {
             let server_item = MenuItem::with_id(app, "server", i18n::t("server.switch"), true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&toggle_main_item, &settings_item, &server_item, &toggle_island_item, &wake_item, &sep, &quit_item])?;
             app.manage(menu.clone());
-            let mut tray = TrayIconBuilder::with_id("potluck-tray").menu(&menu).show_menu_on_left_click(false).tooltip(product_name)
+            let mut tray = TrayIconBuilder::with_id("dazi-tray").menu(&menu).show_menu_on_left_click(false).tooltip(product_name)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "toggle_wake" => { let paused = app.state::<Runtime>().pause(); let _ = wake_item.set_text(if paused {i18n::t("wake.resume")} else {i18n::t("wake.pause")}); }
                     "toggle_main" => show_and_focus_main(app),
@@ -2113,7 +2113,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![ui_language, set_ui_language, server::open_server_settings, server::current_server, server::switch_server, get_update_state, update_check_now, update_install, set_update_bar, panel_report_inbox, panel_report_theme, panel_report_accent, panel_handoff, panel_duty_start, get_island_state, island_hit, island_placed, island_open, island_handoff, island_ack, island_set_dnd, island_set_sound, island_open_settings, island_quit, get_wake_status, wake_check_now, get_settings, set_setting, open_settings, settings_ready, window_action, toggle_island, panel_ready, boot_state, splash_done, boot_retry, sign_out, panel_sign_out, panel_forget_sign_in, panel_open_sign_in, panel_sign_in_with_browser, panel_diagnostics, panel_client_settings, panel_set_client_setting, panel_update_check, panel_update_install, panel_wake_status, panel_wake_check_now, panel_settings_ready])
         .build(context)
-        .expect("error while running potluck desktop application")
+        .expect("error while running dazi desktop application")
         .run(|_app, _event| {
             // macOS: a click on the Dock icon brings the main window back (closing it only hides it).
             #[cfg(target_os = "macos")]
@@ -2130,7 +2130,7 @@ mod tests {
     fn registered_protocol_keys_are_visible() {
         assert!(windows_scheme_registered("https"));
         let suffix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        assert!(!windows_scheme_registered(&format!("potluck-unregistered-{}-{suffix}", std::process::id())));
+        assert!(!windows_scheme_registered(&format!("dazi-unregistered-{}-{suffix}", std::process::id())));
     }
     #[test]
     fn sign_out_commands_are_declared_for_the_right_views() {
@@ -2264,7 +2264,7 @@ mod tests {
     #[test]
     fn settings_round_trip() {
         let settings = Settings { theme: "dark".into(), close_action: "quit".into(), icon: "crystal".into(), ..Settings::default() };
-        let path = std::env::temp_dir().join(format!("potluck-shell-test-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("dazi-shell-test-{}.json", std::process::id()));
         write_settings_file(&path, &settings).unwrap();
         let decoded = read_settings_file(&path);
         assert_eq!(decoded.icon, appearance::DEFAULT_ICON);
@@ -2280,7 +2280,7 @@ mod tests {
         let fresh = Settings::default();
         assert!(fresh.wake_enabled);
         assert!(!fresh.wake_dry_run);
-        let path = std::env::temp_dir().join(format!("potluck-shell-wake-default-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("dazi-shell-wake-default-{}.json", std::process::id()));
         // No settings file, or one saved before the switch existed: on.
         assert_eq!(load_settings_file(&path).1, false);
         assert!(read_settings_file(&path).wake_enabled);
@@ -2295,7 +2295,7 @@ mod tests {
     }
     #[test]
     fn an_unmarked_settings_file_gets_wakes_switched_on_once() {
-        let path = std::env::temp_dir().join(format!("potluck-shell-revision-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("dazi-shell-revision-{}.json", std::process::id()));
         assert_eq!(Settings::default().settings_revision, SETTINGS_REVISION);
         // A file from an older client: "off" there was the old default written out. Everything else is kept.
         fs::write(&path, r#"{"wake_enabled":false,"wake_dry_run":true,"theme":"dark","wake_codex":false,"version":"0.4.0"}"#).unwrap();
@@ -2326,7 +2326,7 @@ mod tests {
     fn the_floating_bar_is_on_until_the_person_switches_it_off() {
         // A new installation (no settings file), and a file from before the switch was written out: on.
         assert!(Settings::default().island_enabled);
-        let path = std::env::temp_dir().join(format!("potluck-shell-island-default-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("dazi-shell-island-default-{}.json", std::process::id()));
         let _ = fs::remove_file(&path);
         assert!(read_settings_file(&path).island_enabled);
         fs::write(&path, r#"{"theme":"dark","version":"0.4.0"}"#).unwrap();
@@ -2346,7 +2346,7 @@ mod tests {
     #[test]
     fn handoff_agent_defaults_to_claude_and_survives_a_round_trip() {
         assert_eq!(Settings::default().handoff_agent, "claude");
-        let path = std::env::temp_dir().join(format!("potluck-shell-handoff-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("dazi-shell-handoff-{}.json", std::process::id()));
         fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
         assert_eq!(read_settings_file(&path).handoff_agent, "claude");
         write_settings_file(&path, &Settings { handoff_agent: "codex".into(), ..Settings::default() }).unwrap();
@@ -2359,7 +2359,7 @@ mod tests {
         let fresh = Settings::default();
         assert_eq!((fresh.notify_confirm.as_str(), fresh.notify_personal.as_str(), fresh.notify_other.as_str()), ("strong", "normal", "silent"));
         assert!(fresh.island_at.is_none() && fresh.dnd_until == 0 && fresh.notify_sound);
-        let path = std::env::temp_dir().join(format!("potluck-shell-notify-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("dazi-shell-notify-{}.json", std::process::id()));
         write_settings_file(&path, &Settings { notify_other: "strong".into(), island_at: Some((-1200, 40)), dnd_until: 99, notify_sound: false, ..Settings::default() }).unwrap();
         let decoded = read_settings_file(&path);
         let _ = fs::remove_file(path);
@@ -2367,14 +2367,14 @@ mod tests {
     }
     #[test]
     fn the_mac_launch_agent_names_the_program_and_runs_at_login() {
-        let plist = launch_agent_plist("org.example.desktop", "/Applications/搭伙.app/Contents/MacOS/potluck-desktop");
+        let plist = launch_agent_plist("org.example.desktop", "/Applications/搭子.app/Contents/MacOS/dazi-desktop");
         assert!(plist.starts_with("<?xml version=\"1.0\""));
         assert!(plist.contains("<key>Label</key><string>org.example.desktop</string>"));
-        assert!(plist.contains("<array><string>/Applications/搭伙.app/Contents/MacOS/potluck-desktop</string></array>"));
+        assert!(plist.contains("<array><string>/Applications/搭子.app/Contents/MacOS/dazi-desktop</string></array>"));
         assert!(plist.contains("<key>RunAtLoad</key><true/>"));
         // A path with characters that mean something in XML stays one string.
-        let odd = launch_agent_plist("org.example.desktop", "/Users/a&b/<x>/搭伙");
-        assert!(odd.contains("<string>/Users/a&amp;b/&lt;x&gt;/搭伙</string>") && !odd.contains("<x>"));
+        let odd = launch_agent_plist("org.example.desktop", "/Users/a&b/<x>/搭子");
+        assert!(odd.contains("<string>/Users/a&amp;b/&lt;x&gt;/搭子</string>") && !odd.contains("<x>"));
     }
     #[test]
     fn asking_for_the_system_theme_starts_no_program() {

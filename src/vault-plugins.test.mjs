@@ -11,7 +11,7 @@ import { bindingHasKey, createVaultPluginRegistry, validatePluginInput } from '.
 import { createProjectContext } from '../server/context-api.mjs'
 import { registerProjectSkillRoutes } from '../server/knowledge-base-project-skill-routes.mjs'
 import { listProjectPlugins, setProjectPlugin, migrateKnowledgeBaseProjects } from '../server/knowledge-base-project-store.mjs'
-import { isolatedPotluckEnv } from './test/potluck-env.mjs'
+import { isolatedDaziEnv } from './test/dazi-env.mjs'
 import { errorMessage } from '../server/i18n/index.mjs'
 import { PYTHON_CHILD_TIMEOUT_MS } from './test/python-timeouts.mjs'
 import { copySkillScripts } from './test/skill-scripts.mjs'
@@ -243,7 +243,7 @@ test('a caller may ask for only some fields of the answer: nested ones by path, 
   await expect(plugins.call(scope, 'example-notes', 'list_notes', { nope: 1, fields: 'id' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('nope') })
 })
 
-test('a tool may not name an argument scope or fields: on every call those are 搭伙\'s own', async t => {
+test('a tool may not name an argument scope or fields: on every call those are 搭子\'s own', async t => {
   for (const reserved of ['scope', 'fields']) {
     const manifest = structuredClone(note)
     manifest.tools[0].input.properties[reserved] = { type: 'string' }
@@ -286,7 +286,7 @@ async function platform(t, options = {}) {
   const post = (path, body) => fetch(`${base}/${path}`, { method: 'POST', headers, body: JSON.stringify(body) })
   const dir = await temp(t)
   await mkdir(join(dir, 'scripts'))
-  await copySkillScripts(join(dir, 'scripts'), ['potluck.py', 'potluck_mcp.py'])
+  await copySkillScripts(join(dir, 'scripts'), ['dazi.py', 'dazi_mcp.py'])
   await writeFile(join(dir, 'config.json'), JSON.stringify({ projectId: project.id, platformApiBaseUrl: `${url}/api`, credential: 'project-token' }))
   return { base, headers, post, dir, calls, imports, access, ctx }
 }
@@ -337,12 +337,12 @@ test('search suggests keyword and example matches, limits to three, and excludes
 })
 
 // Python child processes start several times in this integration test. The timeout covers startup under a busy CI worker.
-test.skipIf(!python)('potluck.py tools and calls use live capabilities and convert arguments using the schema', async t => {
+test.skipIf(!python)('dazi.py tools and calls use live capabilities and convert arguments using the schema', async t => {
   const manifest = structuredClone(note)
   Object.assign(manifest.tools[0].input.properties, { ratio: { type: 'number' }, active: { type: 'boolean' } })
   const { dir, calls } = await platform(t, { manifests: [manifest, board] })
-  const env = isolatedPotluckEnv(dir)
-  const run = async (...args) => (await promisify(execFile)(python, [join(dir, 'scripts/potluck.py'), ...args], { encoding: 'utf8', env })).stdout
+  const env = isolatedDaziEnv(dir)
+  const run = async (...args) => (await promisify(execFile)(python, [join(dir, 'scripts/dazi.py'), ...args], { encoding: 'utf8', env })).stdout
   expect(await run('tools')).toContain('example-notes\tlist_notes\t示例笔记\t可用')
   expect(JSON.parse(await run('tools', 'example-notes')).tools[0]).toMatchObject({ input: manifest.tools[0].input, examples: manifest.tools[0].examples })
   expect(JSON.parse(await run('call', 'example-notes.list_notes', '--arg', 'status=FAILED', '--arg', 'size=5', '--arg', 'ratio=2.5', '--arg', 'active=false')).rows[0].title).toBe('测试笔记')
@@ -356,7 +356,7 @@ test.skipIf(!python)('potluck.py tools and calls use live capabilities and conve
 }, PYTHON_CHILD_TIMEOUT_MS)
 
 async function mcp(t, dir) {
-  const child = spawn(python, [join(dir, 'scripts/potluck_mcp.py')], { stdio: ['pipe', 'pipe', 'pipe'], env: isolatedPotluckEnv(dir) })
+  const child = spawn(python, [join(dir, 'scripts/dazi_mcp.py')], { stdio: ['pipe', 'pipe', 'pipe'], env: isolatedDaziEnv(dir) })
   t.onTestFinished(() => child.kill())
   const replies = [], errors = []
   let buffer = '', seq = 0
@@ -381,7 +381,7 @@ async function mcp(t, dir) {
 test.skipIf(!python)('MCP discovers dynamic schemas and calls plugin tools through the unified route', async t => {
   // The tools' descriptions are in the language of the person whose token it is: here Chinese.
   const { dir, calls } = await platform(t, { scope: chinese }), request = await mcp(t, dir)
-  expect((await request('initialize', { protocolVersion: '2024-11-05' })).result.serverInfo.name).toBe('potluck-context')
+  expect((await request('initialize', { protocolVersion: '2024-11-05' })).result.serverInfo.name).toBe('dazi-context')
   const tools = (await request('tools/list')).result.tools
   expect(tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['context_search', 'context_import', 'vault_docs__search', 'example_notes__list_notes', 'example_notes__get_note', 'example_tasks__list_tasks']))
   // The tool's own arguments as its manifest gives them, and one more that every data tool has: which fields to keep.
@@ -408,18 +408,18 @@ test.skipIf(!python)('MCP capability failures fall back to fixed tools and leave
   expect(tools.at(-1).description).toMatch(/没有加载出来，原因：.+/)
   const notice = await request('tools/call', { name: 'context_plugins', arguments: {} })
   expect(notice.result.isError).toBeUndefined()
-  expect(JSON.parse(notice.result.content[0].text)).toMatchObject({ loaded: false, fix: expect.stringContaining('POTLUCK_PROJECT') })
+  expect(JSON.parse(notice.result.content[0].text)).toMatchObject({ loaded: false, fix: expect.stringContaining('DAZI_PROJECT') })
   expect((await request('tools/call', { name: 'context_search', arguments: { query: '规范' } })).result.isError).toBeUndefined()
 })
 
 test.skipIf(!python)('MCP started by someone in several projects with no default says so instead of showing no plugin tools', async t => {
   const dir = await temp(t), home = await temp(t)
   await mkdir(join(dir, 'scripts'))
-  await copySkillScripts(join(dir, 'scripts'), ['potluck.py', 'potluck_mcp.py'])
+  await copySkillScripts(join(dir, 'scripts'), ['dazi.py', 'dazi_mcp.py'])
   const app = express()
   app.get('/api/auth/me', (_req, res) => res.json({ user: { id: 'u1', name: '李四' }, projects: [{ id: 'p1', name: '北山酒店' }, { id: 'p2', name: '青山大学EMBA' }] }))
   const base = await listen(t, app)
-  const child = spawn(python, [join(dir, 'scripts/potluck_mcp.py')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, POTLUCK_HOME: home, POTLUCK_TOKEN: 'zyp_' + 'a'.repeat(40), POTLUCK_URL: `${base}/api`, POTLUCK_PROJECT: '' } })
+  const child = spawn(python, [join(dir, 'scripts/dazi_mcp.py')], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, DAZI_HOME: home, DAZI_TOKEN: 'zyp_' + 'a'.repeat(40), DAZI_URL: `${base}/api`, DAZI_PROJECT: '' } })
   t.onTestFinished(() => child.kill())
   let out = '', err = ''
   child.stdout.on('data', chunk => { out += chunk }); child.stderr.on('data', chunk => { err += chunk })
@@ -428,20 +428,20 @@ test.skipIf(!python)('MCP started by someone in several projects with no default
   const tools = JSON.parse(out.split('\n')[0]).result.tools
   expect(tools.map(tool => tool.name)).toContain('context_plugins')
   expect(tools.find(tool => tool.name === 'context_plugins').description).toContain('你在多个项目里')
-  expect(err).toContain('搭伙插件工具没有加载')
+  expect(err).toContain('搭子插件工具没有加载')
 })
 
-// {{potluck.*}}: the project itself (docs/plugins.md), with no binding parameter for it.
-test('{{potluck.projectId}}, {{potluck.projectName}} and {{potluck.client}} are filled from the project, in the path, the query and a header', async t => {
+// {{dazi.*}}: the project itself (docs/plugins.md), with no binding parameter for it.
+test('{{dazi.projectId}}, {{dazi.projectName}} and {{dazi.client}} are filled from the project, in the path, the query and a header', async t => {
   const seen = []
   const app = express()
   app.get('/projects/:id/items', (req, res) => { seen.push({ id: req.params.id, query: req.query, header: req.get('x-project') }); res.json({ items: [{ name: 'a', secret: 'x' }] }) })
   const url = await listen(t, app)
   const manifest = {
     id: 'project-echo', version: 1, name: '项目回声', description: '把项目自己的字段带给上游', owner: '测试', type: '数据', keywords: ['项目'],
-    adapter: { kind: 'http', baseUrl: '${PROJECT_ECHO_URL}', headers: { 'X-Project': '{{potluck.client}}' } },
+    adapter: { kind: 'http', baseUrl: '${PROJECT_ECHO_URL}', headers: { 'X-Project': '{{dazi.client}}' } },
     projectParams: {}, limits: { maxRows: 20, timeoutMs: 5000 }, sensitive: { dropFields: [] },
-    tools: [{ name: 'list_items', description: '列出这个项目的条目', request: { method: 'GET', path: '/projects/{{potluck.projectId}}/items', query: { name: '{{potluck.projectName}}' } },
+    tools: [{ name: 'list_items', description: '列出这个项目的条目', request: { method: 'GET', path: '/projects/{{dazi.projectId}}/items', query: { name: '{{dazi.projectName}}' } },
       input: { type: 'object', additionalProperties: false, properties: {} }, output: { rows: 'items', fields: ['name'] }, examples: [{ ask: '列一下这个项目的条目', input: {} }] }],
   }
   const plugins = await registry(t, { manifests: [manifest], bindings: [{ pluginId: 'project-echo', params: {}, enabled: true }], env: { PROJECT_ECHO_URL: url } })
@@ -452,7 +452,7 @@ test('{{potluck.projectId}}, {{potluck.projectName}} and {{potluck.client}} are 
   // A field the project does not have is a manifest that does not load.
   const error = vi.spyOn(console, 'error').mockImplementation(() => {})
   t.onTestFinished(() => error.mockRestore())
-  const broken = { ...manifest, id: 'project-echo-broken', tools: [{ ...manifest.tools[0], request: { ...manifest.tools[0].request, path: '/projects/{{potluck.secret}}/items' } }] }
+  const broken = { ...manifest, id: 'project-echo-broken', tools: [{ ...manifest.tools[0], request: { ...manifest.tools[0].request, path: '/projects/{{dazi.secret}}/items' } }] }
   const loaded = await registry(t, { manifests: [broken], bindings: [{ pluginId: 'project-echo-broken', params: {}, enabled: true }], env: { PROJECT_ECHO_URL: url } })
   expect(loaded.catalog().map(item => item.id)).not.toContain('project-echo-broken')
 })

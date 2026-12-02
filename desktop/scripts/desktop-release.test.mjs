@@ -53,7 +53,7 @@ for (const signed of [false, true]) {
     const manifest = path.join(p.out, 'latest.json')
     assert.equal(fs.existsSync(manifest), signed)
     if (!signed) {
-      assert.deepEqual(fs.readdirSync(p.out).sort(), ['Potluck_1.2.3_aarch64.dmg', 'Potluck_1.2.3_x64-setup.exe'])
+      assert.deepEqual(fs.readdirSync(p.out).sort(), ['Dazi_1.2.3_aarch64.dmg', 'Dazi_1.2.3_x64-setup.exe'])
       return
     }
     const { version, platforms, pub_date } = JSON.parse(fs.readFileSync(manifest))
@@ -61,7 +61,7 @@ for (const signed of [false, true]) {
     assert.ok(Number.isFinite(Date.parse(pub_date)))
     assert.deepEqual(Object.keys(platforms).sort(), ['darwin-aarch64', 'windows-x86_64'])
     for (const [platform, entry] of Object.entries(platforms)) {
-      const file = platform === 'darwin-aarch64' ? 'Potluck_1.2.3_aarch64.app.tar.gz' : 'Potluck_1.2.3_x64-setup.exe'
+      const file = platform === 'darwin-aarch64' ? 'Dazi_1.2.3_aarch64.app.tar.gz' : 'Dazi_1.2.3_x64-setup.exe'
       assert.equal(entry.url, 'https://github.com/example/desktop/releases/download/desktop-v1.2.3/' + file)
       assert.equal(entry.signature, platform + '-fixture')
     }
@@ -70,7 +70,7 @@ for (const signed of [false, true]) {
 
 test('reject partial signature sets and inconsistent versions', t => {
   const p = project(t)
-  for (const file of ['Potluck_1.2.3_x64-setup.exe', 'Potluck_1.2.3_x64-setup.exe.sig', 'Potluck_1.2.3_aarch64.dmg']) {
+  for (const file of ['Dazi_1.2.3_x64-setup.exe', 'Dazi_1.2.3_x64-setup.exe.sig', 'Dazi_1.2.3_aarch64.dmg']) {
     p.write('dist-release/' + file, 'fixture')
   }
   assert.match(p.run('manifest').stderr, /Incomplete or unexpected/)

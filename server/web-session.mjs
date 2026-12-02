@@ -12,7 +12,7 @@ import { appError } from './i18n/index.mjs'
  * Sec-Fetch-Site says so, or else Origin (or Referer) names this host. SameSite=Lax already keeps the cookie off
  * cross-site posts in current browsers; the check is for the rest.
  */
-export const SESSION_COOKIE = 'potluck_session', SESSION_PREFIX = 'zps_', PROVEN_SESSION = 'psession'
+export const SESSION_COOKIE = 'dazi_session', SESSION_PREFIX = 'zps_', PROVEN_SESSION = 'psession'
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60_000
 const hash = value => createHash('sha256').update(String(value)).digest('hex')
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -73,7 +73,7 @@ export function createMemorySessionStore({ now = () => Date.now() } = {}) {
  * `store` is the panel's session store (createPanelStore / createMemoryPanelStore); `identity` finds people.
  * `publicUrl()` is the configured public address, which also says whether the cookie must be Secure.
  */
-export function createWebSessions({ store, identity, publicUrl = () => process.env.POTLUCK_PUBLIC_URL || '', ttlMs = SESSION_TTL_MS } = {}) {
+export function createWebSessions({ store, identity, publicUrl = () => process.env.DAZI_PUBLIC_URL || '', ttlMs = SESSION_TTL_MS } = {}) {
   const secure = req => req.secure === true || first(header(req, 'x-forwarded-proto')) === 'https' || String(publicUrl() || '').startsWith('https:')
   const cookie = (req, value, maxAge) => [`${SESSION_COOKIE}=${value}`, 'Path=/', `Max-Age=${maxAge}`, 'HttpOnly', 'SameSite=Lax', ...(secure(req) ? ['Secure'] : [])].join('; ')
   const tokenOf = req => {

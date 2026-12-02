@@ -26,7 +26,7 @@ async function listen(t, app) {
 }
 
 /** A provider. `claims` is who signs in at the next authorization; `tamper` changes what the token endpoint does. */
-async function provider(t, { clientId = 'potluck', clientSecret = 'provider-secret' } = {}) {
+async function provider(t, { clientId = 'dazi', clientSecret = 'provider-secret' } = {}) {
   const keys = keyPair(), stranger = keyPair(), codes = new Map(), seen = []
   const app = express()
   app.use(express.urlencoded({ extended: false }))
@@ -64,14 +64,14 @@ async function provider(t, { clientId = 'potluck', clientSecret = 'provider-secr
   return idp
 }
 
-async function potluck(t, idp, { autoProvision = false, signup } = {}) {
+async function dazi(t, idp, { autoProvision = false, signup } = {}) {
   const identity = createMemoryIdentityStore(), accounts = createMemoryAccountStore({ identity })
   const sessionStore = createMemorySessionStore()
   const sessions = createWebSessions({ store: sessionStore, identity })
   const app = express()
   app.use((req, _res, next) => { req.url = req.url.replace(/^\/api\/ov-platform(?=\/|\?|$)/, '/api'); next() })
   let origin = ''
-  const oidc = createOidc({ issuer: idp.issuer, clientId: 'potluck', clientSecret: 'provider-secret', label: '用公司账号登录', autoProvision, insecure: true,
+  const oidc = createOidc({ issuer: idp.issuer, clientId: 'dazi', clientSecret: 'provider-secret', label: '用公司账号登录', autoProvision, insecure: true,
     redirectUri: () => `${origin}/api/ov-platform/auth/oidc/callback`, secret: async () => 'state-signing-secret' })
   registerIdentityRoutes(app, { store: identity, accounts, sessions, oidc, signup, passwordParams: FAST_PASSWORD_PARAMS, projects: async () => [], publicBase: (_req, { relative } = {}) => relative ? '/api/ov-platform' : `${origin}/api/ov-platform` })
   origin = await listen(t, app)
@@ -89,19 +89,19 @@ async function potluck(t, idp, { autoProvision = false, signup } = {}) {
   const roundTrip = async (claims, next) => {
     const started = await start(next)
     const back = await get(idp.authorize(started.location, claims), started.tryCookie)
-    return { started, back, session: cookieOf(back.setCookie, 'potluck_session') }
+    return { started, back, session: cookieOf(back.setCookie, 'dazi_session') }
   }
   return { identity, accounts, sessions, sessionStore, origin, get, start, roundTrip, cookieOf }
 }
 
 test('the authorization request carries state, nonce and an S256 PKCE challenge, all fresh each time, and remembers them in an HttpOnly cookie', async t => {
-  const idp = await provider(t), z = await potluck(t, idp)
+  const idp = await provider(t), z = await dazi(t, idp)
   const one = await z.start(), two = await z.start()
   expect(one.status).toBe(302)
   expect(one.location.startsWith(`${idp.issuer}/authorize?`)).toBe(true)
   const p = one.params
   expect(p.get('response_type')).toBe('code')
-  expect(p.get('client_id')).toBe('potluck')
+  expect(p.get('client_id')).toBe('dazi')
   expect(p.get('redirect_uri')).toBe(`${z.origin}/api/ov-platform/auth/oidc/callback`)
   expect(p.get('scope')).toBe('openid email profile')
   expect(p.get('code_challenge_method')).toBe('S256')
@@ -116,12 +116,12 @@ test('the authorization request carries state, nonce and an S256 PKCE challenge,
 })
 
 test('a provider-verified e-mail binds the existing local account; from then on the subject alone signs in', async t => {
-  const idp = await provider(t), z = await potluck(t, idp)
+  const idp = await provider(t), z = await dazi(t, idp)
   const user = await z.accounts.createAccount({ emailSource: 'admin', login: 'zhang', email: 'zhang@example.com', name: '张三（本地）' })
   const first = await z.roundTrip({ sub: 'sub-1', email: 'zhang@example.com', email_verified: true, name: '张三' })
   expect(first.back.status).toBe(303)
   expect(first.back.location).toBe('/admin/')
-  expect(first.session).toMatch(/^potluck_session=zps_/)
+  expect(first.session).toMatch(/^dazi_session=zps_/)
   expect(first.back.setCookie.find(line => line.startsWith('zy_oidc='))).toMatch(/^zy_oidc=; Path=\/; Max-Age=0/)
   expect(await z.accounts.findOidc(idp.issuer, 'sub-1')).toBe(user.id)
   expect((await z.sessions.user({ method: 'GET', headers: { cookie: first.session } })).id).toBe(user.id)
@@ -136,7 +136,7 @@ test('a provider-verified e-mail binds the existing local account; from then on 
 })
 
 test('without auto provisioning, nobody else gets in: an unknown subject, or an e-mail the provider has not verified', async t => {
-  const idp = await provider(t), z = await potluck(t, idp)
+  const idp = await provider(t), z = await dazi(t, idp)
   await z.accounts.createAccount({ emailSource: 'admin', login: 'li', email: 'li@example.com', name: '李四' })
   for (const claims of [{ sub: 'sub-x', email: 'nobody@example.com', email_verified: true }, { sub: 'sub-y', email: 'li@example.com', email_verified: false }, { sub: 'sub-z', email: 'li@example.com', email_verified: 'true' }, { sub: 'sub-w' }]) {
     const { back, session } = await z.roundTrip(claims)
@@ -149,10 +149,10 @@ test('without auto provisioning, nobody else gets in: an unknown subject, or an 
 })
 
 test('with auto provisioning, a first sign-in makes the account, named after the provider, and binds it', async t => {
-  const idp = await provider(t), z = await potluck(t, idp, { autoProvision: true })
+  const idp = await provider(t), z = await dazi(t, idp, { autoProvision: true })
   const { back, session } = await z.roundTrip({ sub: 'sub-new', email: 'Wang.Wu@Example.com', email_verified: true, name: '王五', preferred_username: 'wangwu' }, '/app')
   expect(back.location).toBe('/app')
-  expect(session).toMatch(/^potluck_session=zps_/)
+  expect(session).toMatch(/^dazi_session=zps_/)
   const userId = await z.accounts.findOidc(idp.issuer, 'sub-new')
   expect(await z.identity.getUser(userId)).toMatchObject({ name: '王五', nameSource: 'login', isAdmin: false })
   expect(await z.accounts.credentialOf(userId)).toMatchObject({ login: 'wang.wu@example.com', email: 'wang.wu@example.com', passwordHash: null })
@@ -167,7 +167,7 @@ test('with auto provisioning, a first sign-in makes the account, named after the
 })
 
 test('a callback cannot keep a session after its binding is removed during sign-in', async t => {
-  const idp = await provider(t), z = await potluck(t, idp)
+  const idp = await provider(t), z = await dazi(t, idp)
   const user = await z.accounts.createAccount({ login: 'member', name: 'Member' })
   await z.accounts.bindOidc(idp.issuer, 'sub-1', user.id)
   const entered = Promise.withResolvers(), release = Promise.withResolvers()
@@ -191,7 +191,7 @@ test('a callback cannot keep a session after its binding is removed during sign-
 })
 
 test('two first callbacks for the same subject sign in as one bound account', async t => {
-  const idp = await provider(t), z = await potluck(t, idp, { autoProvision: true })
+  const idp = await provider(t), z = await dazi(t, idp, { autoProvision: true })
   const both = Promise.withResolvers(), provision = z.accounts.createOidcAccount.bind(z.accounts)
   let arrivals = 0
   vi.spyOn(z.accounts, 'createOidcAccount').mockImplementation(async (...args) => {
@@ -212,7 +212,7 @@ test('two first callbacks for the same subject sign in as one bound account', as
 })
 
 test('state: a callback whose state is not this try\'s, or that comes without the try\'s cookie, or with one tampered with, signs nobody in', async t => {
-  const idp = await provider(t), z = await potluck(t, idp, { autoProvision: true })
+  const idp = await provider(t), z = await dazi(t, idp, { autoProvision: true })
   const started = await z.start()
   const back = idp.authorize(started.location)
   const forged = new URL(back); forged.searchParams.set('state', 'not-the-state-' + 'x'.repeat(30))
@@ -227,7 +227,7 @@ test('state: a callback whose state is not this try\'s, or that comes without th
 })
 
 test('nonce: an ID token carrying another nonce is refused', async t => {
-  const idp = await provider(t), z = await potluck(t, idp, { autoProvision: true })
+  const idp = await provider(t), z = await dazi(t, idp, { autoProvision: true })
   idp.tamper.nonce = 'some-other-nonce'
   const { back, session } = await z.roundTrip()
   expect(back.location).toBe('/api/ov-platform/auth/login?login_error=oidc_failed')
@@ -236,40 +236,40 @@ test('nonce: an ID token carrying another nonce is refused', async t => {
 })
 
 test('PKCE: a code made for another try\'s challenge is refused by the provider, so nobody is signed in', async t => {
-  const idp = await provider(t), z = await potluck(t, idp, { autoProvision: true })
+  const idp = await provider(t), z = await dazi(t, idp, { autoProvision: true })
   const mine = await z.start(), theirs = await z.start()
   // Their code, with my state put on it, comes back to my browser: the verifier I send does not fit their challenge.
   const back = idp.authorize(theirs.location)
   back.searchParams.set('state', mine.params.get('state'))
   const answer = await z.get(back, mine.tryCookie)
   expect(answer.location).toBe('/api/ov-platform/auth/login?login_error=oidc_failed')
-  expect(z.cookieOf(answer.setCookie, 'potluck_session')).toBeNull()
+  expect(z.cookieOf(answer.setCookie, 'dazi_session')).toBeNull()
   const sent = idp.seen.at(-1)
   expect(createHash('sha256').update(sent.verifier).digest('base64url')).not.toBe(sent.challenge)
   expect(await z.identity.listUsers()).toEqual([])
 })
 
 test('signature: an ID token signed with a key the provider does not publish is refused; so is one from another issuer', async t => {
-  const idp = await provider(t), z = await potluck(t, idp, { autoProvision: true })
+  const idp = await provider(t), z = await dazi(t, idp, { autoProvision: true })
   idp.tamper.wrongKey = true
   expect((await z.roundTrip()).back.location).toBe('/api/ov-platform/auth/login?login_error=oidc_failed')
   idp.tamper = { tokenIssuer: 'http://127.0.0.1:1/someone-else' }
   expect((await z.roundTrip()).back.location).toBe('/api/ov-platform/auth/login?login_error=oidc_failed')
   idp.tamper = {}
-  expect((await z.roundTrip()).session).toMatch(/^potluck_session=zps_/)
+  expect((await z.roundTrip()).session).toMatch(/^dazi_session=zps_/)
 })
 
 test('a provider whose discovery names another issuer is not used at all', async t => {
   const idp = await provider(t)
   idp.tamper.issuer = 'https://impostor.example'
-  const z = await potluck(t, idp)
+  const z = await dazi(t, idp)
   const started = await z.start()
   expect(started.status).toBe(303)
   expect(started.location).toBe('/api/ov-platform/auth/login?login_error=oidc_unavailable')
 })
 
 test('a person switched off is not signed in through the provider either', async t => {
-  const idp = await provider(t), z = await potluck(t, idp)
+  const idp = await provider(t), z = await dazi(t, idp)
   const user = await z.accounts.createAccount({ emailSource: 'admin', login: 'gone', email: 'zhang@example.com', name: '离职' })
   await z.identity.updateUser(user.id, { disabled: true })
   const { back, session } = await z.roundTrip()
@@ -279,7 +279,7 @@ test('a person switched off is not signed in through the provider either', async
 
 test('where to go afterwards is only ever a path on this site', async t => {
   for (const [given, kept] of [['/admin/#/users', '/admin/#/users'], ['/api/ov-platform/auth/login?code=ABCD-EFGH&oidc=1', '/api/ov-platform/auth/login?code=ABCD-EFGH&oidc=1'], ['//evil.example/x', '/'], ['https://evil.example/', '/'], ['/\\evil.example', '/'], ['', '/'], [undefined, '/'], ['/a\nb', '/']]) expect(safeNext(given)).toBe(kept)
-  const idp = await provider(t), z = await potluck(t, idp, { autoProvision: true })
+  const idp = await provider(t), z = await dazi(t, idp, { autoProvision: true })
   expect((await z.roundTrip(undefined, '//evil.example/')).back.location).toBe('/')
 })
 
@@ -294,13 +294,13 @@ test('the settings: on only with issuer, client id and secret together; openid a
 })
 
 test('the sign-in methods say OIDC is there, with its words and where it starts', async t => {
-  const idp = await provider(t), z = await potluck(t, idp)
+  const idp = await provider(t), z = await dazi(t, idp)
   const methods = await (await fetch(`${z.origin}/api/ov-platform/auth/methods`)).json()
   expect(methods.methods).toEqual([{ type: 'password' }, { type: 'oidc', label: '用公司账号登录', url: `${z.origin}/api/ov-platform/auth/oidc/start` }])
 })
 
 for (const autoProvision of [false, true]) test(`a verified provider address cannot claim an unverified local account (autoProvision=${autoProvision})`, async t => {
-  const idp = await provider(t), z = await potluck(t, idp, { autoProvision, signup: { enabled: true } })
+  const idp = await provider(t), z = await dazi(t, idp, { autoProvision, signup: { enabled: true } })
   const email = 'shared@example.com'
   const registered = await fetch(`${z.origin}/api/auth/signup`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },

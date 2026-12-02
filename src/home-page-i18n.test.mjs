@@ -10,14 +10,14 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), { stat
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)) }
 
 /** The page in JSDOM against a stand-in server that answers in whatever language the page says it shows. */
-async function page({ url = 'https://potluck.example/', query = '', locale = 'en', login = null, needsAdmin = false, signedIn = false, routes = {} } = {}) {
+async function page({ url = 'https://dazi.example/', query = '', locale = 'en', login = null, needsAdmin = false, signedIn = false, routes = {} } = {}) {
   const html = await renderHomePage({ nonce: 'n', locale, login, needsAdmin })
   const navigations = [], virtualConsole = new VirtualConsole()
   virtualConsole.on('jsdomError', error => { if (/navigation/i.test(error.message)) navigations.push(error.message) })
   const dom = new JSDOM(html, { url: url + query, runScripts: 'outside-only', virtualConsole })
   const requests = [], server = { signedIn }
   dom.window.fetch = vi.fn(async (path, init = {}) => {
-    const body = init.body ? JSON.parse(init.body) : null, short = String(path).replace('/api/auth/', ''), lang = init.headers?.['X-Potluck-Lang']
+    const body = init.body ? JSON.parse(init.body) : null, short = String(path).replace('/api/auth/', ''), lang = init.headers?.['X-Dazi-Lang']
     requests.push({ path: short, method: init.method ?? 'GET', body, lang })
     if (routes[short]) return routes[short](body, lang)
     if (short === 'session') return server.signedIn ? json({ user: { id: 'u1', name: 'Dana' } }) : json({ error: t(lang, 'auth.error.SIGN_IN_NEEDED'), code: 'SIGN_IN_NEEDED' }, 401)
@@ -51,7 +51,7 @@ test('sent in English, it is English from the first paint: language, title, word
   expect(p.$('themeToggle').getAttribute('aria-label')).toBe('Switch light or dark')
   expect(lang(p)).toBe('en')
   // The words a person reads: English, but for the product's Chinese name next to its English one.
-  expect([...new Set(shown(p.document).match(CJK) || [])].join('')).toBe('搭伙中')
+  expect([...new Set(shown(p.document).match(CJK) || [])].join('')).toBe('搭子中')
   // The features name what the open-source version has, and nothing it does not.
   expect([...p.document.querySelectorAll('.ft-tab b')].map(b => b.textContent)).toEqual(['Team memory', 'Messages & groups', 'Tasks', 'Goals & duty'])
   expect([...p.document.querySelectorAll('.ft-more-item h3')].map(h => h.textContent)).toEqual(['Hand it to your AI', 'Plugins', 'Desktop client'])
@@ -64,9 +64,9 @@ test('the English install words keep every command, and the package they fetch i
   const words = p.$('installPrompt').textContent, lines = words.split('\n')
   expect(lines).toHaveLength(7)
   expect(lines[0]).toBe(t('en', 'common.install.prompt.intro'))
-  expect(lines[2]).toBe(`${t('en', 'common.install.prompt.download')}https://potluck.example/api/auth/skill?lang=en`)
-  expect(lines[6]).toBe('Potluck home page: https://potluck.example/')
-  expect([...words.matchAll(/python[^\s，。]* scripts\/potluck\.py (\w[\w-]*)( \w+)?/g)].map(m => m[1] + (m[2] || ''))).toEqual(['start', 'hooks status', 'hooks ensure', 'hooks install'])
+  expect(lines[2]).toBe(`${t('en', 'common.install.prompt.download')}https://dazi.example/api/auth/skill?lang=en`)
+  expect(lines[6]).toBe('Dazi home page: https://dazi.example/')
+  expect([...words.matchAll(/python[^\s，。]* scripts\/dazi\.py (\w[\w-]*)( \w+)?/g)].map(m => m[1] + (m[2] || ''))).toEqual(['start', 'hooks status', 'hooks ensure', 'hooks install'])
   for (const command of ['winget install -e --id Python.Python.3.12', 'brew install python', 'hooks install --client claude']) expect(words).toContain(command)
   expect(words).not.toMatch(CJK)
   const copied = []
@@ -89,7 +89,7 @@ test('中 / EN changes the whole page in place, keeps its state, and saves the c
   expect(lang(p)).toBe('zh-CN')
   // What the script draws follows too, in the state it was in: unfolded stays unfolded.
   expect(p.$('promptFoldLabel').textContent).toBe('收起')
-  expect(p.$('installPrompt').textContent.split('\n')[2].endsWith('：https://potluck.example/api/auth/skill?lang=zh-CN')).toBe(true)
+  expect(p.$('installPrompt').textContent.split('\n')[2].endsWith('：https://dazi.example/api/auth/skill?lang=zh-CN')).toBe(true)
   expect(p.$('nextStepContent').textContent).toBe(t('zh-CN', 'home.install.next.idle'))
   expect(p.requests).toEqual([{ path: 'preferences', method: 'PUT', body: { locale: 'zh-CN' }, lang: 'zh-CN' }])
   // And back.
@@ -106,7 +106,7 @@ test('中 / EN changes the whole page in place, keeps its state, and saves the c
 test('the sign-in card in English: its own words, the server\'s answer as it comes, the default single sign-on button', async t_ => {
   const p = await page({ query: '?panel=1', login: { oidc: { label: '' }, signup: { enabled: false } } }); t_.onTestFinished(p.close)
   const card = p.$('sheetCard')
-  expect(card.querySelector('h2').textContent).toBe('Sign in to Potluck')
+  expect(card.querySelector('h2').textContent).toBe('Sign in to Dazi')
   expect(card.querySelector('label').textContent).toBe('Login name or email')
   expect(p.$('oidcGo').textContent).toBe('Sign in with single sign-on')
   expect(card.querySelector('.sheet-close').getAttribute('aria-label')).toBe('Close')
@@ -119,16 +119,16 @@ test('the sign-in card in English: its own words, the server\'s answer as it com
   expect(p.requests.find(r => r.path === 'login').lang).toBe('en')
   // An open card follows a switch as well: its words were drawn from their keys.
   p.$('langSwitch').querySelector('[data-lang="zh-CN"]').click(); await flush()
-  expect(card.querySelector('h2').textContent).toBe('登录搭伙')
+  expect(card.querySelector('h2').textContent).toBe('登录搭子')
   expect(p.$('oidcGo').textContent).toBe('用单点登录账号登录')
 })
 
 test('with no administrator yet, the card says how to make the first one instead of sending people to find one', async t_ => {
-  for (const [locale, title] of [['en', 'Sign in to Potluck'], ['zh-CN', '登录搭伙']]) {
+  for (const [locale, title] of [['en', 'Sign in to Dazi'], ['zh-CN', '登录搭子']]) {
     const p = await page({ query: '?panel=1', locale, needsAdmin: true }); t_.onTestFinished(p.close)
     expect(p.$('sheetCard').querySelector('h2').textContent).toBe(title)
     expect(p.$('firstAdmin').textContent).toBe(t(locale, 'home.login.firstAdmin'))
-    expect(p.$('firstAdmin').textContent).toContain('POTLUCK_ADMIN_EMAIL')
+    expect(p.$('firstAdmin').textContent).toContain('DAZI_ADMIN_EMAIL')
     expect(p.$('sheetCard').textContent).not.toContain(t(locale, 'home.login.noAccount'))
   }
   const usual = await page({ query: '?panel=1' }); t_.onTestFinished(usual.close)

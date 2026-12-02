@@ -97,7 +97,7 @@ export function edgePath(given = process.env.EDGE_PATH) {
  * is a DevTools command to the tab; `until(expression)` waits for an expression in the page to be true.
  */
 export async function startEdge({ locale, size = SIZE, edge = edgePath() } = {}) {
-  const profile = mkdtempSync(join(tmpdir(), 'potluck-shots-'))
+  const profile = mkdtempSync(join(tmpdir(), 'dazi-shots-'))
   const browser = spawn(edge, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, `--lang=${locale}`,
     `--accept-lang=${locale === 'en' ? 'en-US,en' : 'zh-CN,zh'}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu',
     '--hide-scrollbars', '--disable-extensions', '--disable-features=Translate,TranslateUI,msEdgeTranslate,msImmersiveReader', 'about:blank'], { stdio: 'ignore' })
@@ -264,7 +264,7 @@ export async function groupStory(locale) {
     }
     const task = await say('me', { kind: 'task', body: words.task, assignees: [story.people.peer.id] })
     // The assignee's Claude takes it (working, and a word under the task), then reports it done with the file, as
-    // potluck.py's group-report and group-reply do.
+    // dazi.py's group-report and group-reply do.
     await f.groups.mutate(peer, group.id, task.id, 'state', { state: 'working', note: words.claim, fromAgent: 'claude', requestId: 'readme-working' }, 'agent')
     await f.groups.send(peer, group.id, { body: words.claim, replyToId: task.id, fromAgent: 'claude', requestId: 'readme-claim' }, 'agent')
     await f.groups.remember(story.people.peer.id, file)

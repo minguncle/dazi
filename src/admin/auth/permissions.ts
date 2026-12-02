@@ -1,6 +1,6 @@
 /**
- * Who may use the Potluck management page: one question, put to the Potluck server itself, is the person signed in in this
- * browser a Potluck administrator. An administrator holds every capability, so the pages' `hasCapability` / `canAct`
+ * Who may use the Dazi management page: one question, put to the Dazi server itself, is the person signed in in this
+ * browser a Dazi administrator. An administrator holds every capability, so the pages' `hasCapability` / `canAct`
  * checks show what an administrator may do; anyone else never gets past AdminApp.vue. This only decides what the page
  * shows: every management request is checked again by the server (platform-management-auth.mjs).
  */
@@ -45,6 +45,6 @@ export function loadPermissionContext(): Promise<void> {
 
 // A management request answered 401 means the session has ended (signed out elsewhere, run out, password changed):
 // back to the sign-in form, whatever page was open.
-if (typeof window !== 'undefined') window.addEventListener('potluck:authorization-failed', () => {
+if (typeof window !== 'undefined') window.addEventListener('dazi:authorization-failed', () => {
   if (permissionState.status === 'ready') clearPermissionContext('unauthenticated')
 })

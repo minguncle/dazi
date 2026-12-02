@@ -43,7 +43,7 @@ const like = text => `%${String(text).replace(/[\\%_]/g, '\\$&')}%`
 const absent = error => error?.code === 'ER_NO_SUCH_TABLE'
 
 /**
- * The uris Potluck keeps of a project's content: import records (and the kind someone gave an entry afterwards, whose key
+ * The uris Dazi keeps of a project's content: import records (and the kind someone gave an entry afterwards, whose key
  * is derived from the uri), shares, originals stored in OpenViking and message attachments.
  */
 export function createStorageReferences(pool) {

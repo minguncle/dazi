@@ -21,11 +21,11 @@ export function usesRouteOwnedSkillAuth(path) {
 }
 
 /**
- * The management guard. Every management request has to come from a browser signed in to Potluck (the session cookie
+ * The management guard. Every management request has to come from a browser signed in to Dazi (the session cookie
  * a local or OIDC sign-in opened, web-session.mjs) as an administrator who is not switched off; a request that
  * changes something has to come from a page of this site as well. Looking the person up never creates or changes an
  * account, and nothing of the request is forwarded anywhere. The administrator is left on the request
- * (`req.potluckAdmin`) for the routes that record who did what.
+ * (`req.daziAdmin`) for the routes that record who did what.
  */
 export function createPlatformManagementAuth({ sessions } = {}) {
   return async (req, res, next) => {
@@ -50,7 +50,7 @@ export function createPlatformManagementAuth({ sessions } = {}) {
     if (!user) return res.status(401).json(errorBody(req, appError('SIGN_IN_NEEDED', 401)))
     if (user.disabled || user.isAdmin !== true) return res.status(403).json(errorBody(req, appError('ADMIN_ONLY', 403)))
     adoptUserLocale(req, user)
-    req.potluckAdmin = user
+    req.daziAdmin = user
     next()
   }
 }

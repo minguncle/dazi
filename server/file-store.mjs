@@ -353,7 +353,7 @@ export function createFileStore({ dir, maxBytes, chunkBytes = CHUNK_BYTES, reser
 }
 
 // Files over this size are large: they go up as a large-file upload (POST …/uploads), straight to object storage or
-// through Potluck onto its disk, whichever the answer to starting one says. Smaller ones go up in one piece and are kept in
+// through Dazi onto its disk, whichever the answer to starting one says. Smaller ones go up in one piece and are kept in
 // the database.
 export const LARGE_FROM = 20 * 1024 * 1024
 const SINGLE_MAX = 50 * 1024 * 1024
@@ -395,7 +395,7 @@ export async function startLargeUpload({ fileStore = null, objectStore = null, o
   return { transport: 'relay', ...started, sha256: true, uploadPath: `messages/files/uploads/${started.uploadId}` }
 }
 
-// A file in object storage is never sent from here. A client that asks for its address (X-Potluck-Link: 1, the panel
+// A file in object storage is never sent from here. A client that asks for its address (X-Dazi-Link: 1, the panel
 // and the current Skill) gets it as JSON. One that carries a credential of ours without asking (an older Skill, a
 // script of someone's own) is told to update and given no address: one that follows redirects would take that
 // credential along to the bucket (Python's urllib does). Only a request with no credential, a browser tab opening a
@@ -407,7 +407,7 @@ async function sendObjectLink(req, res, file, headers, upgrade) {
   for (const name of ['Content-Length', 'Content-Disposition', 'Content-Type', 'Content-Range', 'Accept-Ranges']) res.removeHeader(name)
   const url = () => file.object.url({ disposition: String(disposition) })
   res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
-  if (req?.get?.('X-Potluck-Link') === '1') return res.set('X-Potluck-File-Link', '1').json({ url: await url(), name: file.name, size: file.size, mime: file.mime })
+  if (req?.get?.('X-Dazi-Link') === '1') return res.set('X-Dazi-File-Link', '1').json({ url: await url(), name: file.name, size: file.size, mime: file.mime })
   const refusal = { error: t(localeOf(req), upgrade), code: 'CLIENT_UPGRADE_REQUIRED' }
   if (req?.get?.('Authorization')) return res.status(409).json(refusal)
   return res.status(302).set('Location', await url()).json(refusal)

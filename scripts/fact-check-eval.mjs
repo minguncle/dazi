@@ -2,7 +2,7 @@
 // Runs the fact-check prompt over a file of cases with the configured model, the way the server does on a write,
 // and prints how each case was judged. A prompt or model change is tried here before it reaches anyone's imports.
 //
-//   MODEL_BASE_URL=… MODEL_API_KEY=… MODEL_NAME=… [POTLUCK_FACT_CHECK_MODEL=…] node scripts/fact-check-eval.mjs [cases.json] [--json]
+//   MODEL_BASE_URL=… MODEL_API_KEY=… MODEL_NAME=… [DAZI_FACT_CHECK_MODEL=…] node scripts/fact-check-eval.mjs [cases.json] [--json]
 //
 // The file is { cases: [{ id, expect: 'conflict' | 'no_conflict', expectExistingNo?, new, candidates }] }; without one
 // the made-up cases in src/fixtures are used. Exit code 1 when any case is judged differently from what it expects.

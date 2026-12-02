@@ -65,7 +65,7 @@ test('sent to people, each gets a job of their own whose text an older client ca
   expect(decision).toMatchObject({ question: '周五团建去哪？', target: 'people', state: 'open', total: 2, voted: 0, isOwner: true, expected: false, results: true, canClose: true, canNudge: true })
   const [job] = (await messages.inbox(li)).filter(m => m.decision)
   expect(job).toMatchObject({ kind: 'task', from: '王小明', decision: { id: decision.id } })
-  expect(job.body.split('\n')).toEqual(['【决策】周五团建去哪？', '预算人均 300', '单选，选一个：', '1. 爬山（周六上午出发）', '2. 密室逃脱', '3. 聚餐', '截止：11-28 18:00（北京时间）', '请在搭伙面板里点选。'])
+  expect(job.body.split('\n')).toEqual(['【决策】周五团建去哪？', '预算人均 300', '单选，选一个：', '1. 爬山（周六上午出发）', '2. 密室逃脱', '3. 聚餐', '截止：11-28 18:00（北京时间）', '请在搭子面板里点选。'])
   expect((await messages.tasks(wang))[0]).toMatchObject({ total: 2, people: [{ name: '李四' }, { name: '赵六' }] })
   // Each sees their own job's number on the decision; the one who asked has none.
   expect((await decisions.get(li, decision.id)).messageId).toBe(job.id)
@@ -110,7 +110,7 @@ test('what is not a decision is refused, saying which part to fix', async () => 
     [{ question: '定一下', options: ['A', 'B'], to: '李四', extra: 1 }, '请求包含不支持的字段'],
   ]
   for (const [input, text] of cases) await rejects(decisions.start(wang, input, 'human'), 400, text)
-  await rejects(decisions.start(wang, { question: '定一下', options: ['A', 'B'], to: '周八' }, 'human'), 404, '没有找到叫「周八」的同事，对方要先登录过搭伙')
+  await rejects(decisions.start(wang, { question: '定一下', options: ['A', 'B'], to: '周八' }, 'human'), 404, '没有找到叫「周八」的同事，对方要先登录过搭子')
   await rejects(decisions.start(wang, { question: '定一下', options: ['A', 'B'], to: '停用' }, 'human'), 404)
   expect((await decisions.list(wang)).mine).toEqual([])
 })
@@ -162,7 +162,7 @@ test('nobody sees another\'s choice before making their own; afterwards everythi
   expect(await decisions.get(sun, decision.id)).toMatchObject({ expected: false, results: false, canVote: false, ballots: [] })
 })
 
-test('when the last one votes the one who asked hears it once, from 搭伙; a changed vote does not tell again', async () => {
+test('when the last one votes the one who asked hears it once, from 搭子; a changed vote does not tell again', async () => {
   const { decisions, messages } = setup()
   const { decision } = await decisions.start(wang, outing({ to: ['li', 'zhao'] }), 'human')
   await decisions.vote(li, decision.id, { choices: [1] }, 'human')
@@ -173,7 +173,7 @@ test('when the last one votes the one who asked hears it once, from 搭伙; a ch
   const told = await fromSystem()
   expect(told).toHaveLength(1)
   expect(told[0]).toMatchObject({ decision: { id: decision.id, event: 'all-voted' } })
-  expect(told[0].body).toBe(`决策「周五团建去哪？」大家都投完了：爬山 1 票、密室逃脱 0 票、聚餐 1 票。去搭伙面板看明细、写结论。（决策编号 ${decision.id.slice(0, 8)}）`)
+  expect(told[0].body).toBe(`决策「周五团建去哪？」大家都投完了：爬山 1 票、密室逃脱 0 票、聚餐 1 票。去搭子面板看明细、写结论。（决策编号 ${decision.id.slice(0, 8)}）`)
 })
 
 test('ended by the one who asked: the result goes to everyone asked, and the jobs of those who did not vote end', async () => {
@@ -261,7 +261,7 @@ test('a reminder goes only to those who have not voted, once in half an hour', a
   expect(nudged.map(p => p.name)).toEqual(['赵六', '钱七'])
   expect(after.nudgeAfter).toBe(new Date(START + 30 * 60_000).toISOString())
   const reminder = (await messages.inbox(zhao)).find(m => m.decision?.nudge)
-  expect(reminder).toMatchObject({ kind: 'message', decision: { id: decision.id, nudge: true }, body: '【决策提醒】「周五团建去哪？」还等你投票，请在搭伙面板里点选。' })
+  expect(reminder).toMatchObject({ kind: 'message', decision: { id: decision.id, nudge: true }, body: '【决策提醒】「周五团建去哪？」还等你投票，请在搭子面板里点选。' })
   expect((await messages.inbox(li)).filter(m => m.decision?.nudge)).toEqual([])
   pass(10 * 60_000)
   await rejects(decisions.nudge(wang, decision.id), 429, '刚催过，20 分钟后再催')
@@ -275,7 +275,7 @@ test('a reminder goes only to those who have not voted, once in half an hour', a
   await decisions.vote(zhao, put.id, { choices: [1] }, 'human')
   await decisions.nudge(wang, put.id)
   const line = (await groups.detail(li, group.id, {}, 'human')).messages.find(m => m.decision?.nudge)
-  expect(line).toMatchObject({ body: '【决策提醒】「周五团建去哪？」还等 李四 投票，请在搭伙面板里点选。', replyToId: put.group.messageId, mentions: [{ id: 'li', name: '李四' }] })
+  expect(line).toMatchObject({ body: '【决策提醒】「周五团建去哪？」还等 李四 投票，请在搭子面板里点选。', replyToId: put.group.messageId, mentions: [{ id: 'li', name: '李四' }] })
 })
 
 test('the one who asked may vote too, between people: counted once they vote, changed like anyone\'s, never reminded, never sent their own result', async () => {
@@ -318,7 +318,7 @@ test('in a group the one who asked may vote too: counted once they vote, not nam
   expect(seen.ballots.map(b => [b.name, b.state]).sort()).toEqual([['李四', 'voted'], ['王小明', 'voted'], ['赵六', 'pending']].sort())
   await decisions.nudge(wang, decision.id)
   const line = (await groups.detail(zhao, group.id, {}, 'human')).messages.find(m => m.decision?.nudge)
-  expect(line).toMatchObject({ body: '【决策提醒】「周五团建去哪？」还等 赵六 投票，请在搭伙面板里点选。', mentions: [{ id: 'zhao', name: '赵六' }] })
+  expect(line).toMatchObject({ body: '【决策提醒】「周五团建去哪？」还等 赵六 投票，请在搭子面板里点选。', mentions: [{ id: 'zhao', name: '赵六' }] })
   await decisions.close(wang, decision.id, {}, 'human')
   const said = (await groups.detail(zhao, group.id, {}, 'human')).messages.find(m => m.decision?.result)
   expect(said.body.split('\n').slice(1)).toEqual(['1. 爬山：0 票', '2. 密室逃脱：2 票（100%）', '3. 聚餐：0 票', '3 人里 2 人投了，没投：赵六'])
@@ -328,7 +328,7 @@ test('in a group the one who asked may vote too: counted once they vote, not nam
 test('a decision made before the one who asked could vote takes their vote: their line is added, the total grows by one, the votes already in stay', async () => {
   const { decisions, store, now } = setup()
   // As one kept from before: lines only for those asked, one of them voted already.
-  const made = (id, voters) => store.create({ id, fromId: 'wang', fromName: '王小明', fromAgent: null, question: '搭伙客户端新 Logo 选哪个？', detail: '',
+  const made = (id, voters) => store.create({ id, fromId: 'wang', fromName: '王小明', fromAgent: null, question: '搭子客户端新 Logo 选哪个？', detail: '',
     options: [{ label: 'C 灵动岛', note: '' }, { label: 'E 折角签', note: '' }, { label: 'F 掀盖匣', note: '' }], multi: false, target: 'people', taskId: null,
     groupId: null, groupName: null, groupMessageId: null, dueAt: null, requestId: null, createdAt: now() }, voters.map(([userId, userName]) => ({ userId, userName, messageId: null })))
   const id = 'b8f54826-0000-4000-8000-000000000001'
@@ -555,7 +555,7 @@ test('the lists: what waits for this person\'s vote and what they started; the s
 test('options with pictures, between people: each job carries them, the text marks them, and each person reads them through their own job', async () => {
   const { decisions, messages, upload, own } = setup()
   const c = upload(wang, 'C 灵动岛.png'), e = upload(wang, 'E 折角签.jpg', 4096)
-  const { decision } = await decisions.start(wang, { question: '搭伙客户端新 Logo 选哪个？', to: ['li', 'zhao'],
+  const { decision } = await decisions.start(wang, { question: '搭子客户端新 Logo 选哪个？', to: ['li', 'zhao'],
     options: [{ label: 'C 灵动岛', note: '双面胶囊', image: { fileId: c } }, { label: 'E 折角签', image: { fileId: e } }, '都不要'] }, 'human', { fileScope: own(wang) })
   expect(decision.options.map(o => o.image ?? null)).toEqual([{ fileId: c, fileName: 'C 灵动岛.png', fileSize: 2048 }, { fileId: e, fileName: 'E 折角签.jpg', fileSize: 4096 }, null])
   const [job] = (await messages.inbox(li)).filter(m => m.decision)
@@ -645,7 +645,7 @@ test('the routes the Skill and the panel share: the panel is the person, the Ski
   await once(server, 'listening')
   t.onTestFinished(() => server.close())
   const call = async (method, path, { user = 'wang', body, agent } = {}) => {
-    const r = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method, headers: { 'X-Test-User': user, ...(agent ? { 'X-Potluck-Agent': agent } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined })
+    const r = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method, headers: { 'X-Test-User': user, ...(agent ? { 'X-Dazi-Agent': agent } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined })
     return { status: r.status, data: await r.json(), cache: r.headers.get('cache-control') }
   }
   const made = await call('POST', '/panel/api/decisions', { body: outing({ to: ['李四', '赵六'] }) })
@@ -680,7 +680,7 @@ test('refuses in the language of whoever asks, with the code it always had', asy
   expect(error).toMatchObject({ statusCode: 400, code: 'DECISION_INVALID' })
   expect(errorMessage(error, 'en')).toBe("The question can't be empty.")
   expect(errorMessage(error, 'zh-CN')).toBe('问题不能为空')
-  // Over HTTP: what the request says it shows (X-Potluck-Lang) before the person's own choice; the code the same.
+  // Over HTTP: what the request says it shows (X-Dazi-Lang) before the person's own choice; the code the same.
   const app = express()
   app.use(express.json())
   app.use((req, _res, next) => { req.who = me(req.get('X-Test-User') || 'wang'); next() })
@@ -692,8 +692,8 @@ test('refuses in the language of whoever asks, with the code it always had', asy
     const r = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: body ? 'POST' : 'GET', headers: { ...headers, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined })
     return { status: r.status, data: await r.json() }
   }
-  expect(await call('/skill/context/decisions', { 'X-Potluck-Lang': 'en' }, { question: '', to: ['李四'], options: ['A', 'B'] })).toEqual({ status: 400, data: { error: "The question can't be empty.", code: 'DECISION_INVALID' } })
-  expect(await call('/skill/context/decisions/0123456789', { 'X-Potluck-Lang': 'en' })).toEqual({ status: 404, data: { error: "This decision doesn't exist, or you can't see it.", code: 'DECISION_NOT_FOUND' } })
+  expect(await call('/skill/context/decisions', { 'X-Dazi-Lang': 'en' }, { question: '', to: ['李四'], options: ['A', 'B'] })).toEqual({ status: 400, data: { error: "The question can't be empty.", code: 'DECISION_INVALID' } })
+  expect(await call('/skill/context/decisions/0123456789', { 'X-Dazi-Lang': 'en' })).toEqual({ status: 404, data: { error: "This decision doesn't exist, or you can't see it.", code: 'DECISION_NOT_FOUND' } })
   expect(await call('/skill/context/decisions/0123456789')).toEqual({ status: 404, data: { error: '没有这个决策，或你看不到它', code: 'DECISION_NOT_FOUND' } })
 })
 
@@ -704,13 +704,13 @@ test('keeps what a decision says as an event: everyone reads the same message in
   const { decision } = await decisions.start(inEnglish(wang), outing({ group: group.id, detail: '预算人均 300', dueAt: new Date(START + 2 * 86400_000 + 3600_000 * 7).toISOString() }), 'human')
   const said = async (who, which) => (await groups.detail(who, group.id, {}, 'human')).messages.filter(m => m.decision?.id === decision.id).find(which)
   const put = m => !m.decision.result && !m.decision.nudge
-  expect((await said(li, put)).body.split('\n')).toEqual(['【决策】周五团建去哪？', '预算人均 300', '单选，选一个：', '1. 爬山（周六上午出发）', '2. 密室逃脱', '3. 聚餐', '截止：11-28 18:00（北京时间）', '请在搭伙面板里点选。'])
-  expect((await said(inEnglish(wang), put)).body.split('\n')).toEqual(['[Decision] 周五团建去哪？', '预算人均 300', 'Pick one:', '1. 爬山 (周六上午出发)', '2. 密室逃脱', '3. 聚餐', 'Closes: 11-28 18:00 (Beijing time)', 'Pick in the Potluck panel.'])
+  expect((await said(li, put)).body.split('\n')).toEqual(['【决策】周五团建去哪？', '预算人均 300', '单选，选一个：', '1. 爬山（周六上午出发）', '2. 密室逃脱', '3. 聚餐', '截止：11-28 18:00（北京时间）', '请在搭子面板里点选。'])
+  expect((await said(inEnglish(wang), put)).body.split('\n')).toEqual(['[Decision] 周五团建去哪？', '预算人均 300', 'Pick one:', '1. 爬山 (周六上午出发)', '2. 密室逃脱', '3. 聚餐', 'Closes: 11-28 18:00 (Beijing time)', 'Pick in the Dazi panel.'])
   await decisions.vote(li, decision.id, { choices: [1] }, 'human')
   await decisions.nudge(inEnglish(wang), decision.id)
   const nudge = m => m.decision.nudge
-  expect((await said(li, nudge)).body).toBe('【决策提醒】「周五团建去哪？」还等 赵六 投票，请在搭伙面板里点选。')
-  expect((await said(inEnglish(zhao), nudge)).body).toBe('[Decision reminder] “周五团建去哪？” is still waiting for 赵六 to vote. Pick in the Potluck panel.')
+  expect((await said(li, nudge)).body).toBe('【决策提醒】「周五团建去哪？」还等 赵六 投票，请在搭子面板里点选。')
+  expect((await said(inEnglish(zhao), nudge)).body).toBe('[Decision reminder] “周五团建去哪？” is still waiting for 赵六 to vote. Pick in the Dazi panel.')
   await decisions.close(inEnglish(wang), decision.id, { conclusion: '去爬山' }, 'human')
   const result = m => m.decision.result
   expect((await said(zhao, result)).body.split('\n')).toEqual(['【决策结果】周五团建去哪？', '结论：去爬山', '1. 爬山：1 票（100%）', '2. 密室逃脱：0 票', '3. 聚餐：0 票', '2 人里 1 人投了，没投：赵六'])
@@ -727,7 +727,7 @@ test('tells the one who asked in their own language when nobody asks for it: its
   const told = (await messageStore.list(wang.id, {})).filter(m => m.fromId === SYSTEM.id)
   expect(told).toHaveLength(1)
   const short = decision.id.slice(0, 8)
-  expect(told[0].body).toBe(`The decision “周五团建去哪？” reached its closing time and ended by itself: 爬山 1 vote, 密室逃脱 0 votes, 聚餐 0 votes. Not voted: 赵六. To announce a conclusion, write a line in the Potluck panel, or run decision-close ${short} --conclusion "conclusion". (Decision ${short})`)
+  expect(told[0].body).toBe(`The decision “周五团建去哪？” reached its closing time and ended by itself: 爬山 1 vote, 密室逃脱 0 votes, 聚餐 0 votes. Not voted: 赵六. To announce a conclusion, write a line in the Dazi panel, or run decision-close ${short} --conclusion "conclusion". (Decision ${short})`)
   expect(told[0].marks).toMatchObject({ decision: { id: decision.id, event: 'due' }, event: { type: 'decisions.event.due' } })
-  expect(renderEvent('zh-CN', told[0].marks.event)).toBe(`决策「周五团建去哪？」到截止时间了，已自动结束：爬山 1 票、密室逃脱 0 票、聚餐 0 票。没投：赵六。要公布结论，到搭伙面板里写一句，或运行 decision-close ${short} --conclusion "结论"。（决策编号 ${short}）`)
+  expect(renderEvent('zh-CN', told[0].marks.event)).toBe(`决策「周五团建去哪？」到截止时间了，已自动结束：爬山 1 票、密室逃脱 0 票、聚餐 0 票。没投：赵六。要公布结论，到搭子面板里写一句，或运行 decision-close ${short} --conclusion "结论"。（决策编号 ${short}）`)
 })

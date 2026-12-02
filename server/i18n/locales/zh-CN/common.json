@@ -1,7 +1,7 @@
 {
-  "common.brand.name": "搭伙",
-  "common.brand.alt": "Potluck",
-  "common.brand.full": "搭伙 Potluck",
+  "common.brand.name": "搭子",
+  "common.brand.alt": "Dazi",
+  "common.brand.full": "搭子 Dazi",
   "common.lang.label": "语言",
   "common.lang.switch": "界面语言",
   "common.lang.auto": "跟随浏览器",
@@ -33,11 +33,11 @@
   "common.state.saved": "已保存",
   "common.state.failed": "操作未完成，请稍后重试",
   "common.state.offline": "网络连接中断，请检查网络后重试",
-  "common.install.prompt.intro": "帮我安装搭伙 Skill。我不懂技术，按下面的顺序做；遇到报错你自己查原因、自己修、自己重试，不要把报错发给我让我处理。只有两种事找我：要我在浏览器里登录确认，或者问我一句「是」还是「否」。",
+  "common.install.prompt.intro": "帮我安装搭子 Skill。我不懂技术，按下面的顺序做；遇到报错你自己查原因、自己修、自己重试，不要把报错发给我让我处理。只有两种事找我：要我在浏览器里登录确认，或者问我一句「是」还是「否」。",
   "common.install.prompt.python": "1. 先看这台电脑有没有 Python 3：运行 python --version（Mac 上用 python3 --version），要能看到 3 开头的版本号。没有就你来装：Windows 运行 winget install -e --id Python.Python.3.12，装完重开终端；Mac 运行 brew install python，没有 brew 就去 python.org 下载安装包装上。Mac 上后面的命令都把 python 换成 python3。",
-  "common.install.prompt.download": "2. 下载安装包（下载失败先自己重试、换个办法下；试了几次都不行就是这台电脑连不上搭伙，用一句话告诉我，不用贴报错）：",
-  "common.install.prompt.unzip": "3. 解压到你自己的 skills 目录，进到 potluck 目录。",
-  "common.install.prompt.start": "4. 运行 python scripts/potluck.py start。这是搭伙的首次自检：它先给出登录链接和验证码，原样发给我，我在浏览器里登录确认，不要向我要密码。",
-  "common.install.prompt.check": "5. 跑完后逐项确认都通过：登录上了、能看到项目、试查成功、自动记忆和消息提醒开着。哪项没过，照它给的处理办法自己修，修完再核对，最多三轮。最后一项这样看：运行 python scripts/potluck.py hooks status，你自己这个助手那一项的 installed 要是 true；不是就运行 python scripts/potluck.py hooks ensure 再看一次。它回 off 是我以前自己关的，回 blocked 是写配置被拦了：这两种都只问我一句「要不要打开自动记忆」，我说否就算了，我说是你就运行 python scripts/potluck.py hooks install --client claude（Codex 写 codex，Antigravity 写 antigravity，WorkBuddy 写 workbuddy），弹出授权时提醒我点允许，然后再看一次。全部做完，用两三句大白话告诉我装好了没有、现在能做什么；实在没修好的，只说哪一项没开、不影响什么，不要贴报错。",
-  "common.install.prompt.home": "搭伙首页："
+  "common.install.prompt.download": "2. 下载安装包（下载失败先自己重试、换个办法下；试了几次都不行就是这台电脑连不上搭子，用一句话告诉我，不用贴报错）：",
+  "common.install.prompt.unzip": "3. 解压到你自己的 skills 目录，进到 dazi 目录。",
+  "common.install.prompt.start": "4. 运行 python scripts/dazi.py start。这是搭子的首次自检：它先给出登录链接和验证码，原样发给我，我在浏览器里登录确认，不要向我要密码。",
+  "common.install.prompt.check": "5. 跑完后逐项确认都通过：登录上了、能看到项目、试查成功、自动记忆和消息提醒开着。哪项没过，照它给的处理办法自己修，修完再核对，最多三轮。最后一项这样看：运行 python scripts/dazi.py hooks status，你自己这个助手那一项的 installed 要是 true；不是就运行 python scripts/dazi.py hooks ensure 再看一次。它回 off 是我以前自己关的，回 blocked 是写配置被拦了：这两种都只问我一句「要不要打开自动记忆」，我说否就算了，我说是你就运行 python scripts/dazi.py hooks install --client claude（Codex 写 codex，Antigravity 写 antigravity，WorkBuddy 写 workbuddy），弹出授权时提醒我点允许，然后再看一次。全部做完，用两三句大白话告诉我装好了没有、现在能做什么；实在没修好的，只说哪一项没开、不影响什么，不要贴报错。",
+  "common.install.prompt.home": "搭子首页："
 }

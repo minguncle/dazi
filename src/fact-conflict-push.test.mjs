@@ -50,15 +50,15 @@ function world({ mode = 'on', space = project, withGroups = true, stepMs } = {})
 }
 
 describe('putting a conflict to the project group', () => {
-  it('opens the group when the project has none, says the conflict as 搭伙 and names both authors', async () => {
+  it('opens the group when the project has none, says the conflict as 搭子 and names both authors', async () => {
     const w = world(), row = await w.conflict()
     expect(await w.group(zhang)).toBeUndefined()
     await w.push.tick()
     const group = await w.group(zhang)
-    expect(group).toMatchObject({ name: '北山酒店', kind: 'project', createdBy: { id: 'potluck', name: '搭伙' } })
+    expect(group).toMatchObject({ name: '北山酒店', kind: 'project', createdBy: { id: 'dazi', name: '搭子' } })
     const [message, ...rest] = await w.said()
     expect(rest).toEqual([])
-    expect(message).toMatchObject({ from: '搭伙', fromId: 'potluck', system: true, kind: 'message', conflict: { id: row.id, event: 'opened' }, mentions: [{ id: zhang.id, name: '张三' }, { id: li.id, name: '李四' }] })
+    expect(message).toMatchObject({ from: '搭子', fromId: 'dazi', system: true, kind: 'message', conflict: { id: row.id, event: 'opened' }, mentions: [{ id: zhang.id, name: '张三' }, { id: li.id, name: '李四' }] })
     expect(message.body).toBe([
       '【口径对不上】北山私信现在用的是示例会话还是来鼓？',
       '新的：张三 11-19《北山私信已全部换成示例会话》——「北山私信已全部换成示例会话 AI 客服」',
@@ -66,9 +66,9 @@ describe('putting a conflict to the project group', () => {
       // The people named are a list, joined the reader's way (system-events.mjs list()).
       `请张三、李四确认哪个是现行说法：在面板里这条消息下直接选，或跟自己的 Agent 说「处理口径冲突 ${row.id.slice(0, 8)}」。定了以后，不对的那条口径会标成已过期。`,
     ].join('\n'))
-    // The same record, read by someone who reads English: what 搭伙 said is kept as an event and said in their words.
+    // The same record, read by someone who reads English: what 搭子 said is kept as an event and said in their words.
     const [english] = await w.said({ ...passer, locale: 'en' })
-    expect(english).toMatchObject({ id: message.id, from: 'Potluck', conflict: { id: row.id, event: 'opened' } })
+    expect(english).toMatchObject({ id: message.id, from: 'Dazi', conflict: { id: row.id, event: 'opened' } })
     expect(english.body).toBe([
       '[Conflicting statements] 北山私信现在用的是示例会话还是来鼓？',
       'New: 张三 11-19 “北山私信已全部换成示例会话” — “北山私信已全部换成示例会话 AI 客服”',
@@ -79,8 +79,8 @@ describe('putting a conflict to the project group', () => {
     expect(await w.reminded(zhang)).toEqual(['opened']); expect(await w.reminded(li)).toEqual(['opened'])
     for (const other of [wang, admin, reader, passer]) expect(await w.reminded(other)).toEqual([])
     expect(await w.store.get(row.id)).toMatchObject({ pushGroupId: group.id, pushMessageId: message.id, pushedAt: new Date(w.clock), status: 'open' })
-    // 搭伙 is nobody's colleague: it is not among the members.
-    expect((await w.groups.detail(zhang, group.id, { peek: '1' })).members.map(member => member.id)).not.toContain('potluck')
+    // 搭子 is nobody's colleague: it is not among the members.
+    expect((await w.groups.detail(zhang, group.id, { peek: '1' })).members.map(member => member.id)).not.toContain('dazi')
   })
 
   it('says it once, however often it looks, and in the group the project already has', async () => {
@@ -308,10 +308,10 @@ describe('closing', () => {
 })
 
 describe('the switch', () => {
-  it('reads POTLUCK_FACT_PUSH, and without it follows the environment', () => {
+  it('reads DAZI_FACT_PUSH, and without it follows the environment', () => {
     expect(factPushMode({ env: {}, runtime: 'test' })).toBe('on'); expect(factPushMode({ env: {}, runtime: 'production' })).toBe('on')
-    expect(factPushMode({ env: {} })).toBe('off'); expect(factPushMode({ env: { POTLUCK_FACT_PUSH: 'pilot' }, runtime: 'production' })).toBe('pilot')
-    expect(factPushMode({ env: { POTLUCK_FACT_PUSH: 'off' }, runtime: 'test' })).toBe('off'); expect(factPushMode({ env: { POTLUCK_FACT_PUSH: '随便' }, runtime: 'test' })).toBe('off')
+    expect(factPushMode({ env: {} })).toBe('off'); expect(factPushMode({ env: { DAZI_FACT_PUSH: 'pilot' }, runtime: 'production' })).toBe('pilot')
+    expect(factPushMode({ env: { DAZI_FACT_PUSH: 'off' }, runtime: 'test' })).toBe('off'); expect(factPushMode({ env: { DAZI_FACT_PUSH: '随便' }, runtime: 'test' })).toBe('off')
   })
 
   it('tells only the demo projects while it is on trial, and does not count the others as failures', async () => {

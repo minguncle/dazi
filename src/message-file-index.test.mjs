@@ -113,9 +113,9 @@ test('a document that is too big, comes out empty, or that the parser gives up o
 })
 
 test('filing that fails is tried again later, a little longer apart each time, and given up after the last try; sent again later, it starts over', async () => {
-  const importText = vi.fn(async () => { throw new Error('搭伙存储暂时没响应') })
+  const importText = vi.fn(async () => { throw new Error('搭子存储暂时没响应') })
   const { indexer, store, messages, clock } = setup({ files: { [id(9)]: { name: '周报.md' } }, messages: [sent(id(9), [li])], importText, maxTries: 3 })
-  expect(await indexer.tick()).toMatchObject({ state: 'pending', tries: 1, error: '搭伙存储暂时没响应' })
+  expect(await indexer.tick()).toMatchObject({ state: 'pending', tries: 1, error: '搭子存储暂时没响应' })
   // Not due yet: nothing is tried again within the next minute.
   clock.at += 60_000
   expect(await indexer.tick()).toBeNull()
@@ -162,10 +162,10 @@ test('an entry its owner removed, or that has another address by now, is filed a
   expect(again).toMatchObject({ state: 'done', uri: `${first.uri}_改名后`, shared: ['u-li', 'u-zhao'] })
   expect(share.mock.calls.map(call => [call[1], call[2].id])).toEqual([[first.uri, 'u-li'], [again.uri, 'u-li'], [again.uri, 'u-zhao']])
   // While the store cannot say whether the entry is there, nothing is filed or shared; it is tried again later.
-  exists.mockRejectedValueOnce(new Error('搭伙存储连不上'))
+  exists.mockRejectedValueOnce(new Error('搭子存储连不上'))
   clock.at += HOUR
   messages.push(sent(id(14), [{ id: 'u-chen', name: '陈小川' }], { at: new Date(clock.at - 60_000) }))
-  expect(await indexer.tick()).toMatchObject({ state: 'pending', tries: 1, error: '搭伙存储连不上' })
+  expect(await indexer.tick()).toMatchObject({ state: 'pending', tries: 1, error: '搭子存储连不上' })
   expect(importText).toHaveBeenCalledTimes(2)
 })
 
@@ -276,7 +276,7 @@ test('who has been shared with is written down after every person, and an instan
 test('someone added while a file was being dealt with is not left out when that round fails for good, and a new person reopens a failed file even in the same millisecond', async () => {
   let release
   const held = new Promise(resolve => { release = resolve })
-  const importText = vi.fn(async () => { await held; throw new Error('搭伙存储暂时没响应') })
+  const importText = vi.fn(async () => { await held; throw new Error('搭子存储暂时没响应') })
   const { indexer, store, clock } = setup({ files: { [id(19)]: { name: '清单.md' } }, messages: [sent(id(19), [li])], importText, maxTries: 1 })
   const first = indexer.tick()
   await vi.waitFor(() => expect(importText).toHaveBeenCalled())

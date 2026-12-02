@@ -12,7 +12,7 @@ import { PYTHON_CHILD_TIMEOUT_MS } from './test/python-timeouts.mjs'
 vi.setConfig({ testTimeout: PYTHON_CHILD_TIMEOUT_MS })
 
 const python = ['python3', 'python'].find(cmd => spawnSync(cmd, ['--version']).status === 0)
-const vault = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets', 'potluck.py')
+const vault = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets', 'dazi.py')
 const p1 = '11111111-2222-4333-8444-555555555555'
 const reportId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 
@@ -29,7 +29,7 @@ async function setup(handler = () => ({ status: 404, body: { error: 'not found' 
   const home = await mkdtemp(join(tmpdir(), 'vault-report-home-')), dir = await mkdtemp(join(tmpdir(), 'vault-report-work-')), config = join(dir, 'config.json')
   const base = `http://127.0.0.1:${server.address().port}`
   await writeFile(config, JSON.stringify({ platformApiBaseUrl: base, credential: 'test-token', projectId: p1 }))
-  const env = { ...process.env, POTLUCK_HOME: home, POTLUCK_TOKEN: 'test-token', POTLUCK_PROJECT: '', POTLUCK_URL: base }
+  const env = { ...process.env, DAZI_HOME: home, DAZI_TOKEN: 'test-token', DAZI_PROJECT: '', DAZI_URL: base }
   const run = args => new Promise(resolve => { const child = spawn(python, [vault, '--config', config, ...args], { cwd: dir, env }); let stdout = '', stderr = ''; child.stdout.on('data', b => { stdout += b }); child.stderr.on('data', b => { stderr += b }); child.on('close', code => resolve({ code, stdout, stderr })); child.stdin.end() })
   const cliLog = async () => (await readFile(join(home, 'cli.log'), 'utf8').catch(() => '')).split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line))
   return { run, requests, home, dir, cliLog, close: async () => { await new Promise(resolve => server.close(resolve)); await rm(home, { recursive: true, force: true }); await rm(dir, { recursive: true, force: true }) } }
@@ -89,14 +89,14 @@ test.skipIf(!python)('report hands in versions, the last commands and the hooks\
     for (const secret of ['zyt_abcdefgh12345678', 'leftover-ticket', 'CREDENTIAL-FILE-MARKER', 'not-the-token-in-use', 'test-token', '一条不该出现的条目标题']) expect(body).not.toContain(secret)
     // Without a name nothing is sent at all, and the command says what to add.
     const unnamed = await server.run(['report', '导入一直转圈'])
-    expect(unnamed.code).toBe(1); expect(unnamed.stderr).toContain('要指定发给谁：potluck.py report "遇到的问题" --to <接收人姓名或ID>'); expect(unnamed.stdout).toBe('')
+    expect(unnamed.code).toBe(1); expect(unnamed.stderr).toContain('要指定发给谁：dazi.py report "遇到的问题" --to <接收人姓名或ID>'); expect(unnamed.stdout).toBe('')
     expect(server.requests.filter(request => request.method === 'POST')).toHaveLength(1)
   } finally { await server.close() }
 })
 
 test.skipIf(!python)('report says in plain words when it was handed in a moment ago, or when the server cannot take it', async () => {
-  for (const [reply, said] of [[{ status: 429, body: { error: '刚提交过，一分钟后再试' } }, '刚提交过，一分钟后再试'], [{ status: 404, body: { error: 'not found' } }, '这个搭伙服务端还不支持提交日志'],
-    [{ status: 400, body: { error: '没找到「乙」：对方要先登录过搭伙，或者换成对方的用户 ID' } }, '没找到「乙」：对方要先登录过搭伙，或者换成对方的用户 ID']]) {
+  for (const [reply, said] of [[{ status: 429, body: { error: '刚提交过，一分钟后再试' } }, '刚提交过，一分钟后再试'], [{ status: 404, body: { error: 'not found' } }, '这个搭子服务端还不支持提交日志'],
+    [{ status: 400, body: { error: '没找到「乙」：对方要先登录过搭子，或者换成对方的用户 ID' } }, '没找到「乙」：对方要先登录过搭子，或者换成对方的用户 ID']]) {
     const server = await setup(() => reply)
     try { const result = await server.run(['report', '--to', '乙']); expect(result.code).toBe(1); expect(result.stderr).toContain(said); expect(result.stdout).toBe('') } finally { await server.close() }
   }

@@ -325,7 +325,7 @@ export function privateAddress(address) {
   return !family || inside.check(address, family === 4 ? 'ipv4' : 'ipv6')
 }
 
-const allowPrivate = env => ['1', 'true', 'yes'].includes(String(env?.POTLUCK_ICS_ALLOW_PRIVATE ?? '').toLowerCase())
+const allowPrivate = env => ['1', 'true', 'yes'].includes(String(env?.DAZI_ICS_ALLOW_PRIVATE ?? '').toLowerCase())
 
 const calendarDecoders = new Map([
   ['gzip', createGunzip], ['x-gzip', createGunzip], ['deflate', createInflate], ['br', createBrotliDecompress],

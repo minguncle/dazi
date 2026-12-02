@@ -20,7 +20,7 @@ const beijing = (at, locale) => new Date(at).toLocaleString(locale, { timeZone: 
 const SAID_MAX = 200
 const NAME_MAX = 40
 // Every notice of a duty whose leader runs without the duty's command gate (duty.mjs gated) says so after its title:
-// a client no Potluck client can hold yet, or one the person started themselves. Known from the duty's own row only.
+// a client no Dazi client can hold yet, or one the person started themselves. Known from the duty's own row only.
 const ungated = duty => duty != null && duty.gated !== undefined && duty.gated !== null && !Number(duty.gated)
 // A title as it is told (words, system-events.mjs): with that mark for such a duty.
 const titled = (title, duty) => !ungated(duty) ? title : words('duty.notice.ungated', { title })
@@ -103,7 +103,7 @@ export function createDutyNotifier({ store, notifyPersonal, panelLink, visible =
     try {
       const key = createHash('sha256').update(JSON.stringify([kind, row.id, episode])).digest('hex').slice(0, 48)
       await notifyPersonal(owner, event, key)
-      return { via: 'potluck', ok: true }
+      return { via: 'dazi', ok: true }
     } catch {
       // Never the error itself, nor the notice: either may carry what the notice says.
       log('[值守通知] 本次通知未送达')

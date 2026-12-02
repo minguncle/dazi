@@ -247,8 +247,8 @@ export function cardText(card, { maxLength = 4000, locale = DEFAULT_LOCALE } = {
   return prefix + suffix
 }
 
-// The plain text of a message as every part of Potluck makes it: the panel (panel.html chatPlain) and the hooks
-// (potluck_hooks.py plain_text) write [图片] and 【button】 the same way, and vault-hooks.test.mjs holds the hooks to
+// The plain text of a message as every part of Dazi makes it: the panel (panel.html chatPlain) and the hooks
+// (dazi_hooks.py plain_text) write [图片] and 【button】 the same way, and vault-hooks.test.mjs holds the hooks to
 // this. The three change language together, with the command line's batch (docs/i18n.md), not this one alone.
 export function markdownToPlain(text, max = Infinity) {
   if (typeof text !== 'string') return ''

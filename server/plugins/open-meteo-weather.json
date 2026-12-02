@@ -10,8 +10,8 @@
     "en": "Read-only weather for the project's location from the free Open-Meteo API (no key needed; non-commercial use, see open-meteo.com/en/terms). The location is set once per project; agents only choose what to ask."
   },
   "owner": {
-    "zh-CN": "搭伙示例插件",
-    "en": "Potluck examples"
+    "zh-CN": "搭子示例插件",
+    "en": "Dazi examples"
   },
   "type": "data",
   "keywords": ["weather", "forecast", "天气", "气温", "降雨", "下雨", "预报"],

@@ -1,10 +1,10 @@
 {
-  "name": "potluck",
-  "description": "Potluck (搭伙): a self-hosted place where a team and its AI agents work together",
+  "name": "dazi",
+  "description": "Dazi (搭子): a self-hosted place where a team and its AI agents work together",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/minguncle/potluck.git"
+    "url": "https://github.com/minguncle/dazi.git"
   },
   "engines": {
     "node": ">=22"

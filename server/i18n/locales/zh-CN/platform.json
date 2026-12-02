@@ -10,9 +10,9 @@
   "platform.error.PLATFORM_FILE_NOT_FOUND": "文件不存在",
   "platform.error.PLATFORM_FILE_GONE": "文件已不存在",
   "platform.health.ovService": "OV 服务",
-  "platform.health.ovServiceImpact": "搭伙读写全部不可用",
+  "platform.health.ovServiceImpact": "搭子读写全部不可用",
   "platform.health.ovSearch": "OV 检索",
-  "platform.health.ovSearchImpact": "查资料失败，搭伙返回 503",
-  "platform.health.database": "搭伙数据库",
+  "platform.health.ovSearchImpact": "查资料失败，搭子返回 503",
+  "platform.health.database": "搭子数据库",
   "platform.health.databaseImpact": "项目、权限和原文件不可用"
 }

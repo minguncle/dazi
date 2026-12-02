@@ -13,12 +13,12 @@
  * - A record from before, with only its body, is shown as it was: nothing tries to translate it.
  */
 import { DEFAULT_LOCALE, adoptUserLocale, hasKey, localeForUser, localeOf, messages, normalizeLocale, requestLocale, seenLocale, t, userLocale } from './i18n/index.mjs'
-import { createPotluckI18n } from './i18n/runtime.mjs'
+import { createDaziI18n } from './i18n/runtime.mjs'
 
 /**
  * Keeps the language this visit (a sign-in, the panel) came to, so that what is later sent to the person with no
  * request (a reminder, a notice) is in that language when they follow the browser: what the caller said it shows
- * (X-Potluck-Lang), else the browser's cookie or Accept-Language. A request that says nothing about language changes
+ * (X-Dazi-Lang), else the browser's cookie or Accept-Language. A request that says nothing about language changes
  * nothing. Written only when it changed; never waited for, never fails the visit.
  */
 export function noteVisitLocale(identity, user, req) {
@@ -34,7 +34,7 @@ export const systemEvent = (type, params = {}) => ({ type, params })
 export const words = (key, params) => (params ? { key, params } : { key })
 /**
  * A param that is a list, joined the reader's way: 'and' (the default, 甲、乙和丙 / A, B, and C), 'or', 'names' (a
- * row of names the way Potluck has always written one in Chinese, 甲、乙、丙, and A, B, and C in English), or 'join':
+ * row of names the way Dazi has always written one in Chinese, 甲、乙、丙, and A, B, and C in English), or 'join':
  * the items one after another as they are, for lines of a number not known before (each item's words bring their own
  * line break or separator).
  */
@@ -46,7 +46,7 @@ const formatters = new Map()
 /** `fmt` (runtime.mjs) for a language: dates, times, numbers and lists the way the pages write them. */
 export function formatFor(locale) {
   const lang = normalizeLocale(locale) ?? DEFAULT_LOCALE
-  if (!formatters.has(lang)) formatters.set(lang, createPotluckI18n({ locale: lang, messages }, { document: null }).fmt)
+  if (!formatters.has(lang)) formatters.set(lang, createDaziI18n({ locale: lang, messages }, { document: null }).fmt)
   return formatters.get(lang)
 }
 
@@ -100,7 +100,7 @@ export function personLanguage(user, now = null) {
 
 /**
  * A request's principal with the language to speak to it in for this request (`locale`): what the caller shows
- * (X-Potluck-Lang), else the person's own choice, else the browser's, else English. For the route wrappers, so that
+ * (X-Dazi-Lang), else the person's own choice, else the browser's, else English. For the route wrappers, so that
  * what they hand on renders system events, notices and instructions in the reader's language.
  */
 export function withRequestLocale(me, req) {

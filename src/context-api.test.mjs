@@ -12,7 +12,7 @@ import { COMPANY_ROOT, createProjectContext, projectContextRoot, resolveStandard
 import { registerProjectSkillRoutes } from '../server/knowledge-base-project-skill-routes.mjs'
 import { createMemoryContextImportStore } from '../server/context-imports.mjs'
 import { createMemoryContextFileStore } from '../server/context-files.mjs'
-import { isolatedPotluckEnv } from './test/potluck-env.mjs'
+import { isolatedDaziEnv } from './test/dazi-env.mjs'
 import { PYTHON_CHILD_TIMEOUT_MS } from './test/python-timeouts.mjs'
 import { copySkillScripts } from './test/skill-scripts.mjs'
 import { errorBody, errorMessage } from '../server/i18n/index.mjs'
@@ -142,7 +142,7 @@ test('free text maps to confirmed standard names and aliases', () => {
   expect(() => resolveStandardNames('')).toThrow()
 })
 
-// ---- 端到端：搭伙路由 + 打包的 potluck.py / potluck_mcp.py ----
+// ---- 端到端：搭子路由 + 打包的 dazi.py / dazi_mcp.py ----
 const python = ['python3', 'python'].find(cmd => spawnSync(cmd, ['--version']).status === 0)
 const assets = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets')
 
@@ -159,7 +159,7 @@ async function platform(t) {
   const dir = await mkdtemp(join(tmpdir(), 'zy-'))
   t.onTestFinished(async () => { server.close(); await rm(dir, { recursive: true, force: true }) })
   await mkdir(join(dir, 'scripts'))
-  await copySkillScripts(join(dir, 'scripts'), ['potluck.py', 'potluck_mcp.py'])
+  await copySkillScripts(join(dir, 'scripts'), ['dazi.py', 'dazi_mcp.py'])
   await writeFile(join(dir, 'config.json'), JSON.stringify({ schemaVersion: 1, projectId: project.id, platformApiBaseUrl: `http://127.0.0.1:${server.address().port}/api`, credential: 'project-token' }))
   return { dir, calls, url: `http://127.0.0.1:${server.address().port}` }
 }
@@ -173,10 +173,10 @@ test('routes need the project credential', async t => {
 })
 
 // Several CLI child processes are started here, so the limit covers machine-load-sensitive startup time.
-test.skipIf(!python)('potluck.py searches, browses, reads and resolves through 搭伙', async t => {
+test.skipIf(!python)('dazi.py searches, browses, reads and resolves through 搭子', async t => {
   const { dir, calls } = await platform(t)
-  const env = isolatedPotluckEnv(dir)
-  const run = async (...args) => JSON.parse((await promisify(execFile)(python, [join(dir, 'scripts', 'potluck.py'), ...args], { encoding: 'utf8', env })).stdout)
+  const env = isolatedDaziEnv(dir)
+  const run = async (...args) => JSON.parse((await promisify(execFile)(python, [join(dir, 'scripts', 'dazi.py'), ...args], { encoding: 'utf8', env })).stdout)
   const found = await run('search', '审核口径', '--tag', 'type=规范', '--limit', '5')
   expect(found.resources[0]).toMatchObject({ origin: '公司通用' })
   expect(calls.find(c => c.action === 'find').filter.conds[0]).toEqual({ op: 'must', field: 'search_tags', conds: ['type=规范'] })
@@ -187,9 +187,9 @@ test.skipIf(!python)('potluck.py searches, browses, reads and resolves through �
   await expect(run('search', 'x', '--tag', '坏标签')).rejects.toThrow()
 }, PYTHON_CHILD_TIMEOUT_MS)
 
-test.skipIf(!python)('potluck_mcp speaks MCP over stdio with the same tools', async t => {
+test.skipIf(!python)('dazi_mcp speaks MCP over stdio with the same tools', async t => {
   const { dir } = await platform(t)
-  const child = spawn(python, [join(dir, 'scripts', 'potluck_mcp.py')], { stdio: ['pipe', 'pipe', 'inherit'], env: isolatedPotluckEnv(dir) })
+  const child = spawn(python, [join(dir, 'scripts', 'dazi_mcp.py')], { stdio: ['pipe', 'pipe', 'inherit'], env: isolatedDaziEnv(dir) })
   t.onTestFinished(() => child.kill())
   const replies = []
   let buffer = ''
@@ -197,7 +197,7 @@ test.skipIf(!python)('potluck_mcp speaks MCP over stdio with the same tools', as
   const send = message => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
   const waitFor = async id => { for (let i = 0; i < 200 && !replies.find(r => r.id === id); i++) await new Promise(r => setTimeout(r, 50)); return replies.find(r => r.id === id) }
   send({ id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '0' } } })
-  expect((await waitFor(1)).result.serverInfo.name).toBe('potluck-context')
+  expect((await waitFor(1)).result.serverInfo.name).toBe('dazi-context')
   send({ method: 'notifications/initialized' })
   send({ id: 2, method: 'tools/list' })
   expect((await waitFor(2)).result.tools.map(tool => tool.name)).toEqual(['context_search', 'context_browse', 'context_read', 'context_taxonomy', 'context_resolve', 'context_import', 'vault_docs__search', 'vault_docs__browse', 'vault_docs__read', 'vault_docs__import'])
@@ -702,7 +702,7 @@ test('notes still being processed are visible but locked for editing', async () 
   const scope = { project, config: {}, principal: { kind: 'user', id: 'u1', name: '王小明', role: 'member', ...zh } }
   const saved = await context.import(scope, { title: '处理中', content: longText, type: '案例', author: '王小明', requestId: 'req-edit-4' }, undefined, { returnWhenStored: true })
   const note = await context.noteContent(scope, saved.uri)
-  expect(note).toMatchObject({ editable: false, editBlocked: '这条刚存进来，搭伙还在处理，稍后再改' })
+  expect(note).toMatchObject({ editable: false, editBlocked: '这条刚存进来，搭子还在处理，稍后再改' })
   await expect(context.updateNote(scope, saved.uri, { content: '改不了', rev: note.rev })).rejects.toMatchObject({ statusCode: 409, code: 'NOTE_LOCKED' })
 })
 
@@ -807,7 +807,7 @@ test('a save answers once the new text can be read, holds the next change while 
   expect(updated.editBlocked).toContain('还在处理')
   await expect(context.updateNote(scope, saved.uri, { content: '再改', rev: updated.rev })).rejects.toMatchObject({ statusCode: 409, code: 'NOTE_LOCKED' })
   // Nor is it deleted from under the store's work: the person is told to wait, and how long.
-  expect(await refusal(context.removeOwnNote(scope, saved.uri))).toMatchObject({ statusCode: 409, code: 'NOTE_LOCKED', message: '这条刚存进来，搭伙还在处理，过一两分钟再删' })
+  expect(await refusal(context.removeOwnNote(scope, saved.uri))).toMatchObject({ statusCode: 409, code: 'NOTE_LOCKED', message: '这条刚存进来，搭子还在处理，过一两分钟再删' })
   // The store is done: the entry is this person's to change again, and still theirs.
   finish({})
   await new Promise(resolve => setTimeout(resolve, 0))
@@ -992,7 +992,7 @@ test('someone who reads English is answered and filed for in English, with the s
   // The line about the original is written in the storing person's language; the folder and the tags are not.
   const saved = await context.import(reader, { title: 'Weekly sync', content: 'Notes', file: { name: 'sync.txt', contentBase64: 'YQ==' }, type: '案例', author: 'Dana', requestId: 'req-en-0001' })
   const body = [...store.parts.entries()].find(([uri]) => uri.startsWith(saved.uri) && uri.endsWith('part.md'))[1]
-  expect(body).toBe(`# Weekly sync\n\n> Original file: sync.txt (1 KB, file ID \`${saved.file.id}\`; get it back with \`potluck.py download ${saved.file.id}\`)\n\nNotes`)
+  expect(body).toBe(`# Weekly sync\n\n> Original file: sync.txt (1 KB, file ID \`${saved.file.id}\`; get it back with \`dazi.py download ${saved.file.id}\`)\n\nNotes`)
   expect(saved.uri.startsWith(`${root}/沉淀/`)).toBe(true)
   expect(saved.tags).toEqual(expect.arrayContaining(['来源人=Dana', '状态=有效']))
   // An answer given before the store is done says so in English.

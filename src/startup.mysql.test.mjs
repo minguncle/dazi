@@ -92,14 +92,14 @@ async function makeEnvironment(root, background, { publicUrl = null, admin = nul
     MYSQL_USER: process.env.MYSQL_USER || 'root',
     MYSQL_PASSWORD: process.env.MYSQL_PASSWORD || '',
     MYSQL_DATABASE: DATABASE,
-    POTLUCK_HOST: '127.0.0.1',
-    POTLUCK_PORT: String(port),
-    POTLUCK_PUBLIC_URL: publicUrl === null ? `http://127.0.0.1:${port}/api/ov-platform` : publicUrl,
-    ...(admin ? { POTLUCK_ADMIN_EMAIL: admin.login, POTLUCK_ADMIN_PASSWORD: admin.password } : {}),
-    POTLUCK_FILE_DIR: files,
-    POTLUCK_PLUGIN_KEY_FILE: join(keys, 'plugin-secrets.key'),
+    DAZI_HOST: '127.0.0.1',
+    DAZI_PORT: String(port),
+    DAZI_PUBLIC_URL: publicUrl === null ? `http://127.0.0.1:${port}/api/ov-platform` : publicUrl,
+    ...(admin ? { DAZI_ADMIN_EMAIL: admin.login, DAZI_ADMIN_PASSWORD: admin.password } : {}),
+    DAZI_FILE_DIR: files,
+    DAZI_PLUGIN_KEY_FILE: join(keys, 'plugin-secrets.key'),
   }
-  if (!background) env.POTLUCK_BACKGROUND_ENABLED = 'false'
+  if (!background) env.DAZI_BACKGROUND_ENABLED = 'false'
   return { env, port, work }
 }
 
@@ -189,7 +189,7 @@ async function stopServer(server) {
 }
 
 async function runScenario(background) {
-  const root = await mkdtemp(join(tmpdir(), 'potluck-startup-'))
+  const root = await mkdtemp(join(tmpdir(), 'dazi-startup-'))
   tempRoots.push(root)
   const server = spawnServer(await makeEnvironment(root, background))
   const health = await waitForHealth(server, background)
@@ -244,7 +244,7 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('后台启用时真实�
 
 it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('真实 application 组装：首个管理员只建一次、日志不带密码，密码登录后 panel-ticket 在未配置公开地址时返回相对路径', async ({ skip }) => {
   if (!await prepareDatabase(skip)) return
-  const root = await mkdtemp(join(tmpdir(), 'potluck-panel-ticket-'))
+  const root = await mkdtemp(join(tmpdir(), 'dazi-panel-ticket-'))
   tempRoots.push(root)
   const admin = { login: 'first-admin@example.test', password: `startup-${randomBytes(6).toString('hex')}` }
   const spec = await makeEnvironment(root, true, { publicUrl: '', admin })
@@ -255,7 +255,7 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('真实 application 组
     const login = await fetch(`http://127.0.0.1:${spec.port}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' }, body: JSON.stringify({ login: admin.login, password: admin.password }) })
     expect(login.status).toBe(200)
     expect((await login.json()).user).toMatchObject({ isAdmin: true })
-    const setCookie = login.headers.getSetCookie().find(line => line.startsWith('potluck_session='))
+    const setCookie = login.headers.getSetCookie().find(line => line.startsWith('dazi_session='))
     expect(setCookie).toMatch(/; Path=\/; Max-Age=2592000; HttpOnly; SameSite=Lax$/)
     const response = await fetch(`http://127.0.0.1:${spec.port}/api/auth/panel-ticket`, {
       method: 'POST',
@@ -276,7 +276,7 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('真实 application 组
     current = null
     // The password never reaches the log; the administrator is made on the first start only.
     expect(server.output.value).not.toContain(admin.password)
-    expect((server.output.value.match(/potluck\.first_admin\.created/g) ?? []).length).toBe(round === 1 ? 1 : 0)
+    expect((server.output.value.match(/dazi\.first_admin\.created/g) ?? []).length).toBe(round === 1 ? 1 : 0)
   }
   const [[{ count }]] = await admin_count(spec)
   expect(Number(count)).toBe(1)

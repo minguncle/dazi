@@ -21,7 +21,7 @@ def resolve(value):
 
 config = resolve(json.loads(Path("/etc/openviking/template.json").read_text()))
 os.umask(0o077)
-path = Path("/tmp/potluck-ov.conf")
+path = Path("/tmp/dazi-ov.conf")
 path.write_text(json.dumps(config))
 os.environ["OPENVIKING_CONFIG_FILE"] = str(path)
 os.execvp("openviking-entrypoint", ["openviking-entrypoint"])

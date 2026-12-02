@@ -23,7 +23,7 @@ const zhang = { id: 'zs', name: '张三', enterprise: '示例组织' }
 
 /** An alert channel whose webhook is a fake fetch, and a clock moved by hand. */
 // `net.down` throws like a timeout or a dropped connection; `net.refuse` is the bot answering with an error code.
-// The channel is set to Chinese (POTLUCK_ALERT_LANG=zh-CN) unless a test says otherwise: the words checked are the Chinese ones.
+// The channel is set to Chinese (DAZI_ALERT_LANG=zh-CN) unless a test says otherwise: the words checked are the Chinese ones.
 function setup({ webhook = WEBHOOK, enabled = true, fail = false, store = createMemoryActivityNoticeStore(), clock = { at: Date.parse('2026-11-23T07:20:00Z') }, users = [zhang], burst, burstMs, locale = 'zh-CN', environment = '生产' } = {}) {
   const sent = [], claims = [], logs = [], tried = [], net = { down: fail, refuse: false }
   const fetchFn = async (_url, init) => {
@@ -49,16 +49,16 @@ test('the switch is on unless set to off', () => {
 test('a new colleague is told once, with name, company, entry and time, and that sign-in is not told again as a login', async () => {
   const { notices, sent, advance } = setup()
   await notices.signedIn(zhang, { entry: 'home', created: true })
-  expect(sent).toEqual(['【搭伙·生产】新同事加入：张三（示例组织）· 从首页登录 · 11-23 15:20'])
+  expect(sent).toEqual(['【搭子·生产】新同事加入：张三（示例组织）· 从首页登录 · 11-23 15:20'])
   // The same sign-in seen again, and a login within half a day, add nothing.
   await notices.signedIn(zhang, { entry: 'home', created: true })
   advance(HOUR); await notices.signedIn(zhang, { entry: 'cli' })
   expect(sent).toHaveLength(1)
   advance(12 * HOUR); await notices.signedIn(zhang, { entry: 'cli' })
-  expect(sent.at(-1)).toBe('【搭伙·生产】张三 登录了（命令行） · 11-24 04:20')
+  expect(sent.at(-1)).toBe('【搭子·生产】张三 登录了（命令行） · 11-24 04:20')
   // No company: just the name.
   await notices.signedIn({ id: 'ls', name: '李四' }, { entry: 'invite', created: true })
-  expect(sent.at(-1)).toBe('【搭伙·生产】新同事加入：李四 · 从邀请链接登录 · 11-24 04:20')
+  expect(sent.at(-1)).toBe('【搭子·生产】新同事加入：李四 · 从邀请链接登录 · 11-24 04:20')
 })
 
 test('a login is told at most once in twelve hours per person; a call with no entry is never a login', async () => {
@@ -66,9 +66,9 @@ test('a login is told at most once in twelve hours per person; a call with no en
   await notices.signedIn(zhang, { entry: 'home' })
   advance(2 * HOUR); await notices.signedIn(zhang, { entry: 'home' })
   advance(9 * HOUR); await notices.signedIn(zhang, { entry: 'cli' })
-  expect(sent).toEqual(['【搭伙·生产】张三 登录了（首页） · 11-23 15:20'])
+  expect(sent).toEqual(['【搭子·生产】张三 登录了（首页） · 11-23 15:20'])
   advance(HOUR); await notices.signedIn(zhang, { entry: 'cli' })
-  expect(sent).toEqual(['【搭伙·生产】张三 登录了（首页） · 11-23 15:20', '【搭伙·生产】张三 登录了（命令行） · 11-24 03:20'])
+  expect(sent).toEqual(['【搭子·生产】张三 登录了（首页） · 11-23 15:20', '【搭子·生产】张三 登录了（命令行） · 11-24 03:20'])
   advance(13 * HOUR); await notices.signedIn(zhang, {}); await notices.signedIn(zhang, { entry: 'web' })
   expect(sent).toHaveLength(2)
 })
@@ -78,12 +78,12 @@ test('an agent coming on is told the first time and again only after a month; no
   await notices.connected('zs', 'codex')
   await notices.connected('zs', 'claude')
   advance(29 * DAY); await notices.connected('zs', 'codex', { again: true })
-  expect(sent).toEqual(['【搭伙·生产】张三 的 Codex 接上了 · 11-23 15:20', '【搭伙·生产】张三 的 Claude 接上了 · 11-23 15:20'])
+  expect(sent).toEqual(['【搭子·生产】张三 的 Codex 接上了 · 11-23 15:20', '【搭子·生产】张三 的 Claude 接上了 · 11-23 15:20'])
   advance(DAY); await notices.connected('zs', 'codex', { again: true })
-  expect(sent.at(-1)).toBe('【搭伙·生产】张三 的 Codex 隔了一个多月又接上了 · 12-23 15:20')
+  expect(sent.at(-1)).toBe('【搭子·生产】张三 的 Codex 隔了一个多月又接上了 · 12-23 15:20')
   // A token handed out without naming the agent; unknown kinds are the same.
   await notices.connected(zhang, ''); await notices.connected(zhang, 'gpt')
-  expect(sent.at(-1)).toBe('【搭伙·生产】张三 用命令行登录接上了搭伙 · 12-23 15:20')
+  expect(sent.at(-1)).toBe('【搭子·生产】张三 用命令行登录接上了搭子 · 12-23 15:20')
   expect(sent).toHaveLength(4)
   for (const text of sent) expect(text).not.toMatch(/https?:|zyu_|Bearer|\d+\.\d+\.\d+\.\d+/)
 })
@@ -126,9 +126,9 @@ test('two instances on one store tell each thing once', async () => {
   clock.at += 13 * HOUR
   await Promise.all([a.notices.signedIn(zhang, { entry: 'cli' }), b.notices.signedIn(zhang, { entry: 'cli' })])
   expect([...a.sent, ...b.sent].sort()).toEqual([
-    '【搭伙·生产】张三 的 Codex 接上了 · 11-23 15:20',
-    '【搭伙·生产】张三 登录了（命令行） · 11-24 04:20',
-    '【搭伙·生产】新同事加入：张三（示例组织）· 从首页登录 · 11-23 15:20',
+    '【搭子·生产】张三 的 Codex 接上了 · 11-23 15:20',
+    '【搭子·生产】张三 登录了（命令行） · 11-24 04:20',
+    '【搭子·生产】新同事加入：张三（示例组织）· 从首页登录 · 11-23 15:20',
   ].sort())
 })
 
@@ -146,7 +146,7 @@ test('a webhook that fails or a store that throws never rejects', async () => {
   expect(stuck.logs.some(line => line.includes('not saved'))).toBe(true)
 })
 
-// The channel's language is the deployment's (POTLUCK_ALERT_LANG), English unless it says otherwise.
+// The channel's language is the deployment's (DAZI_ALERT_LANG), English unless it says otherwise.
 test('in English: joinings, sign-ins and agents, with Beijing time; an owed one goes out in the language of the moment, one kept from before as it was', async () => {
   const { notices, sent, net, advance, store } = setup({ locale: 'en', environment: 'production', users: [zhang, { id: 'x', name: '' }] })
   await notices.signedIn(zhang, { entry: 'home', created: true })
@@ -155,11 +155,11 @@ test('in English: joinings, sign-ins and agents, with Beijing time; an owed one 
   await notices.connected(zhang, '')
   await notices.signedIn({ id: 'x', name: '' }, { entry: 'invite', created: true })
   expect(sent.map(text => text.replace(/ · [^·]+$/, ''))).toEqual([
-    '[Potluck · production] New colleague: 张三 (示例组织) · signed in from the home page',
-    '[Potluck · production] 张三 signed in from the command line',
-    "[Potluck · production] 张三's Codex connected",
-    '[Potluck · production] 张三 connected to Potluck by signing in on the command line',
-    '[Potluck · production] New colleague: A colleague · signed in from an invitation link',
+    '[Dazi · production] New colleague: 张三 (示例组织) · signed in from the home page',
+    '[Dazi · production] 张三 signed in from the command line',
+    "[Dazi · production] 张三's Codex connected",
+    '[Dazi · production] 张三 connected to Dazi by signing in on the command line',
+    '[Dazi · production] New colleague: A colleague · signed in from an invitation link',
   ])
   expect(sent[0]).toMatch(/ · Nov 23, 3:20\sPM GMT\+8$/)
   // Owed while the channel was down: kept as what happened, so it is said in the channel's language when it goes out.
@@ -167,17 +167,17 @@ test('in English: joinings, sign-ins and agents, with Beijing time; an owed one 
   await notices.connected('zs', 'claude')
   const [owed] = await store.owed('zs')
   expect(owed.event).toMatchObject({ type: 'health.event.agentConnected', params: { name: '张三', agent: 'Claude' } })
-  expect(owed.body).toBe("[Potluck · production] 张三's Claude connected")
+  expect(owed.body).toBe("[Dazi · production] 张三's Claude connected")
   net.down = false
   const later = setup({ locale: 'zh-CN', store, clock: { at: Date.parse('2026-11-24T08:30:00Z') } })
   await later.notices.visited('zs')
-  expect(later.sent).toEqual(['【搭伙·production】张三 的 Claude 接上了 · 11-24 04:20（补发）'])
+  expect(later.sent).toEqual(['【搭子·production】张三 的 Claude 接上了 · 11-24 04:20（补发）'])
   // A row from before, with only its words, goes out as it was.
   const old = createMemoryActivityNoticeStore()
-  await old.claim('legacy', { kind: 'agent', subject: 'zs', body: '【搭伙·生产】张三 的 Codex 接上了', at: new Date(Date.parse('2026-11-23T07:20:00Z')) })
+  await old.claim('legacy', { kind: 'agent', subject: 'zs', body: '【搭子·生产】张三 的 Codex 接上了', at: new Date(Date.parse('2026-11-23T07:20:00Z')) })
   const english = setup({ locale: 'en', store: old, clock: { at: Date.parse('2026-11-23T07:40:00Z') } })
   await english.notices.visited('zs')
-  expect(english.sent).toEqual([expect.stringMatching(/^【搭伙·生产】张三 的 Codex 接上了 · Nov 23, 3:20\sPM GMT\+8 \(sent late\)$/)])
+  expect(english.sent).toEqual([expect.stringMatching(/^【搭子·生产】张三 的 Codex 接上了 · Nov 23, 3:20\sPM GMT\+8 \(sent late\)$/)])
 })
 
 /** Agent cards with arrivals and visits going to the notices; several instances may share the stores. */
@@ -195,7 +195,7 @@ test('a failed login is let go: it holds no quiet time, is not owed, and the nex
   advance(30 * 60_000); await notices.visited('zs')
   expect(tried).toHaveLength(1)
   await expect(notices.signedIn(zhang, { entry: 'home' })).resolves.toBe('sent')
-  expect(sent).toEqual(['【搭伙·生产】张三 登录了（首页） · 11-23 15:50'])
+  expect(sent).toEqual(['【搭子·生产】张三 登录了（首页） · 11-23 15:50'])
 })
 
 test('an agent whose notice did not go out is owed in the store: another instance sends it at the next visit, once, saying when it happened', async () => {
@@ -208,7 +208,7 @@ test('an agent whose notice did not go out is owed in the store: another instanc
   const b = setup({ store: notes, clock }), c = setup({ store: notes, clock })
   clock.at += 11 * 60_000
   await Promise.all([agentsOn(store, b.notices, clock).seen('zs', 'codex'), agentsOn(store, c.notices, clock).seen('zs', 'codex')])
-  expect([...b.sent, ...c.sent]).toEqual(['【搭伙·生产】张三 的 Codex 接上了 · 11-23 15:20（补发）'])
+  expect([...b.sent, ...c.sent]).toEqual(['【搭子·生产】张三 的 Codex 接上了 · 11-23 15:20（补发）'])
   // Out now: later visits and sign-ins send nothing more.
   clock.at += 11 * 60_000
   await agentsOn(store, b.notices, clock).seen('zs', 'codex')
@@ -269,13 +269,13 @@ test('an agent is new when never seen for the person, or not for a month; daily 
   const { notices, sent, clock, advance } = setup()
   const agents = agentsOn(createMemoryAgentProfileStore(), notices, clock)
   await agents.seen('zs', 'Codex')
-  expect(sent).toEqual(['【搭伙·生产】张三 的 Codex 接上了 · 11-23 15:20'])
+  expect(sent).toEqual(['【搭子·生产】张三 的 Codex 接上了 · 11-23 15:20'])
   // Used every day for six weeks: still the one notice.
   for (let day = 0; day < 42; day++) { advance(DAY); await agents.seen('zs', 'codex') }
   expect(sent).toHaveLength(1)
   // Away for 31 days, then back.
   advance(31 * DAY); await agents.seen('zs', 'codex')
-  expect(sent.at(-1)).toMatch(/^【搭伙·生产】张三 的 Codex 隔了一个多月又接上了 · /)
+  expect(sent.at(-1)).toMatch(/^【搭子·生产】张三 的 Codex 隔了一个多月又接上了 · /)
   expect(sent).toHaveLength(2)
   // A new login writes at once, without waiting out the ten minutes, and is quiet when the agent was just seen.
   advance(60_000); await agents.seen('zs', 'codex', { fresh: true })
@@ -312,7 +312,7 @@ async function identityServer(t, options = {}) {
   const agents = agentsOn(createMemoryAgentProfileStore(), bed.notices, bed.clock)
   const people = { 'sh-zs': { id: 'zs', name: '张三', enterprise: '示例组织' }, 'sh-gone': { id: 'gone', name: '离职' } }
   // Recorded before any route answers: every request, with only what a check needs.
-  if (options.asked) app.use((req, _res, next) => { options.asked.push({ path: req.path, agent: req.headers['x-potluck-agent'] ?? null }); next() })
+  if (options.asked) app.use((req, _res, next) => { options.asked.push({ path: req.path, agent: req.headers['x-dazi-agent'] ?? null }); next() })
   app.use(express.json())
   const accounts = createMemoryAccountStore({ identity: store })
   registerIdentityRoutes(app, {
@@ -336,7 +336,7 @@ async function identityServer(t, options = {}) {
       await accounts.setPassword(person.id, await hashPassword(password, FAST_PASSWORD_PARAMS))
     }
     const response = await post('login', { login, password, ...(entry ? { entry } : {}) }, { 'Sec-Fetch-Site': 'same-origin' })
-    const cookie = response.headers.getSetCookie().map(line => line.split(';')[0]).find(line => line.startsWith('potluck_session='))
+    const cookie = response.headers.getSetCookie().map(line => line.split(';')[0]).find(line => line.startsWith('dazi_session='))
     if (cookie) cookies[word] = cookie
     return response
   }
@@ -350,19 +350,19 @@ test('signing in from the home page, approving a command-line login and taking t
   expect((await s.signIn('sh-zs')).status).toBe(200)
   expect((await s.post('panel-ticket', {}, s.as('sh-zs'))).status).toBe(200)
   await s.settle()
-  expect(s.sent).toEqual(['【搭伙·生产】新同事加入：张三（示例组织）· 从首页登录 · 11-23 15:20'])
+  expect(s.sent).toEqual(['【搭子·生产】新同事加入：张三（示例组织）· 从首页登录 · 11-23 15:20'])
   // Half a day later, a command-line login approved in the browser.
   s.advance(13 * HOUR)
-  const device = await (await s.post('device', { label: '测试机' }, { 'X-Potluck-Agent': 'codex' })).json()
+  const device = await (await s.post('device', { label: '测试机' }, { 'X-Dazi-Agent': 'codex' })).json()
   expect((await s.post('device/approve', { userCode: device.userCode }, s.as('sh-zs'))).status).toBe(200)
   await s.settle()
-  expect(s.sent.at(-1)).toBe('【搭伙·生产】张三 登录了（命令行） · 11-24 04:20')
+  expect(s.sent.at(-1)).toBe('【搭子·生产】张三 登录了（命令行） · 11-24 04:20')
   // The token goes to Codex: that is Codex coming on.
-  const token = await s.post('device/token', { deviceCode: device.deviceCode }, { 'X-Potluck-Agent': 'codex' })
+  const token = await s.post('device/token', { deviceCode: device.deviceCode }, { 'X-Dazi-Agent': 'codex' })
   expect((await token.json()).token).toMatch(/^zyu_/)
   await s.settle()
   expect(s.seen).toEqual([['zs', 'codex', { fresh: true }]])
-  expect(s.sent.at(-1)).toBe('【搭伙·生产】张三 的 Codex 接上了 · 11-24 04:20')
+  expect(s.sent.at(-1)).toBe('【搭子·生产】张三 的 Codex 接上了 · 11-24 04:20')
   expect(s.sent).toHaveLength(3)
 })
 
@@ -376,7 +376,7 @@ test('a token taken without naming the agent is told as the command line coming 
   }
   await s.settle()
   expect(s.seen).toEqual([])
-  expect(s.sent.filter(text => text.includes('接上了'))).toEqual(['【搭伙·生产】张三 用命令行登录接上了搭伙 · 11-23 15:20'])
+  expect(s.sent.filter(text => text.includes('接上了'))).toEqual(['【搭子·生产】张三 用命令行登录接上了搭子 · 11-23 15:20'])
 })
 
 test('every personal-token call naming its agent counts it as seen; without the header, nothing changes', async t => {
@@ -387,13 +387,13 @@ test('every personal-token call naming its agent counts it as seen; without the 
   const plain = await me({})
   expect(plain.status).toBe(200)
   expect(s.seen).toEqual([])
-  expect((await me({ 'X-Potluck-Agent': 'Claude' })).status).toBe(200)
+  expect((await me({ 'X-Dazi-Agent': 'Claude' })).status).toBe(200)
   expect(s.seen).toEqual([['zs', 'claude', null]])
   // A bad token is refused before anything is noted.
-  expect((await fetch(`${s.base}/me`, { headers: { Authorization: 'Bearer zyu_bad', 'X-Potluck-Agent': 'codex' } })).status).toBe(401)
+  expect((await fetch(`${s.base}/me`, { headers: { Authorization: 'Bearer zyu_bad', 'X-Dazi-Agent': 'codex' } })).status).toBe(401)
   expect(s.seen).toHaveLength(1)
   await s.settle()
-  expect(s.sent).toEqual(['【搭伙·生产】张三 的 Claude 接上了 · 11-23 15:20'])
+  expect(s.sent).toEqual(['【搭子·生产】张三 的 Claude 接上了 · 11-23 15:20'])
 })
 
 test('a webhook that fails, or a notice that throws, leaves the sign-in as it was; a disabled account is refused and not told', async t => {
@@ -425,19 +425,19 @@ test('a new colleague whose joining did not go out is told as joining at their n
   s.net.down = true
   expect((await s.signIn('sh-zs')).status).toBe(200)
   await s.settle()
-  expect(s.tried).toEqual(['【搭伙·生产】新同事加入：张三（示例组织）· 从首页登录 · 11-23 15:20'])
+  expect(s.tried).toEqual(['【搭子·生产】新同事加入：张三（示例组织）· 从首页登录 · 11-23 15:20'])
   // Half a day on, a command-line login: the account is no longer new, and the joining is what goes out.
   s.net.down = false
   s.advance(13 * HOUR)
   const device = await (await s.post('device', {})).json()
   expect((await s.post('device/approve', { userCode: device.userCode }, s.as('sh-zs'))).status).toBe(200)
   await s.settle()
-  expect(s.sent).toEqual(['【搭伙·生产】新同事加入：张三（示例组织）· 从首页登录 · 11-23 15:20（补发）'])
+  expect(s.sent).toEqual(['【搭子·生产】新同事加入：张三（示例组织）· 从首页登录 · 11-23 15:20（补发）'])
   // From then on, sign-ins are sign-ins.
   s.advance(13 * HOUR)
   await s.signIn('sh-zs')
   await s.settle()
-  expect(s.sent).toEqual(['【搭伙·生产】新同事加入：张三（示例组织）· 从首页登录 · 11-23 15:20（补发）', '【搭伙·生产】张三 登录了（首页） · 11-24 17:20'])
+  expect(s.sent).toEqual(['【搭子·生产】新同事加入：张三（示例组织）· 从首页登录 · 11-23 15:20（补发）', '【搭子·生产】张三 登录了（首页） · 11-24 17:20'])
 })
 
 test('someone who has been here all along is never told as a new colleague', async t => {
@@ -450,7 +450,7 @@ test('someone who has been here all along is never told as a new colleague', asy
   s.advance(DAY)
   await s.signIn('sh-zs')
   await s.settle()
-  expect(s.sent).toEqual(['【搭伙·生产】张三 登录了（首页） · 11-23 15:20', '【搭伙·生产】张三 登录了（首页） · 11-24 15:20'])
+  expect(s.sent).toEqual(['【搭子·生产】张三 登录了（首页） · 11-23 15:20', '【搭子·生产】张三 登录了（首页） · 11-24 15:20'])
 })
 
 /** The Skill API behind its authentication, with three kinds of caller. */
@@ -467,11 +467,11 @@ async function skillServer(t, agents) {
 test('any Skill call on a personal token naming its agent counts it as seen; systems, project credentials and no header do not', async t => {
   const agents = { seen: vi.fn(async () => {}) }
   const call = await skillServer(t, agents)
-  expect((await call('libraries', 'Bearer user', { 'X-Potluck-Agent': 'codex' })).status).toBe(200)
+  expect((await call('libraries', 'Bearer user', { 'X-Dazi-Agent': 'codex' })).status).toBe(200)
   expect(agents.seen.mock.calls).toEqual([['zs', 'codex']])
-  for (const auth of ['Bearer system', 'Bearer project']) expect((await call('libraries', auth, { 'X-Potluck-Agent': 'codex' })).status).toBe(200)
+  for (const auth of ['Bearer system', 'Bearer project']) expect((await call('libraries', auth, { 'X-Dazi-Agent': 'codex' })).status).toBe(200)
   expect((await call('libraries', 'Bearer user')).status).toBe(200)
-  expect((await call('libraries', 'Bearer nobody', { 'X-Potluck-Agent': 'codex' })).status).toBe(401)
+  expect((await call('libraries', 'Bearer nobody', { 'X-Dazi-Agent': 'codex' })).status).toBe(401)
   expect(agents.seen).toHaveBeenCalledTimes(1)
 })
 
@@ -486,12 +486,12 @@ test('an older Skill without the header is seen through the recall it already ma
 test('noting the agent never fails the call, whether it throws or rejects', async t => {
   for (const seen of [() => { throw new Error('boom') }, async () => { throw new Error('boom') }]) {
     const call = await skillServer(t, { seen })
-    expect((await call('libraries', 'Bearer user', { 'X-Potluck-Agent': 'codex' })).status).toBe(200)
+    expect((await call('libraries', 'Bearer user', { 'X-Dazi-Agent': 'codex' })).status).toBe(200)
   }
 })
 
 const python = ['python3', 'python'].find(cmd => spawnSync(cmd, ['--version']).status === 0)
-const vault = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets', 'potluck.py')
+const vault = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets', 'dazi.py')
 // Whatever runs these tests may itself be an agent; each run below says which agent it is, or none.
 const agentFree = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:CLAUDE|CODEX_|ANTIGRAVITY_|DSH_)/.test(key)))
 
@@ -499,9 +499,9 @@ test.skipIf(!python)('the Skill names its agent on every request and nothing mor
   const asked = []
   const s = await identityServer(t, { asked })
   const base = s.base.slice(0, -"/auth".length)
-  const home = await mkdtemp(join(tmpdir(), 'potluck-home-'))
+  const home = await mkdtemp(join(tmpdir(), 'dazi-home-'))
   t.onTestFinished(() => rm(home, { recursive: true, force: true }))
-  const env = { ...agentFree(), POTLUCK_HOME: home, POTLUCK_TOKEN: '', POTLUCK_PROJECT: '', POTLUCK_URL: '' }
+  const env = { ...agentFree(), DAZI_HOME: home, DAZI_TOKEN: '', DAZI_PROJECT: '', DAZI_URL: '' }
 
   const child = spawn(python, [vault, 'login', '--url', base, '--no-browser', '--label', '测试机'], { env: { ...env, CODEX_THREAD_ID: 'thread-1' } })
   let stderr = ''
@@ -519,7 +519,7 @@ test.skipIf(!python)('the Skill names its agent on every request and nothing mor
   expect(asked.filter(r => !['/api/auth/device/approve', '/api/auth/login'].includes(r.path) && r.agent !== 'codex')).toEqual([])
   expect(asked.map(r => r.path)).toEqual(expect.arrayContaining(['/api/auth/device', '/api/auth/device/token', '/api/auth/me']))
   await s.settle()
-  expect(s.sent).toEqual(['【搭伙·生产】新同事加入：张三（示例组织）· 从命令行登录 · 11-23 15:20', '【搭伙·生产】张三 的 Codex 接上了 · 11-23 15:20'])
+  expect(s.sent).toEqual(['【搭子·生产】新同事加入：张三（示例组织）· 从命令行登录 · 11-23 15:20', '【搭子·生产】张三 的 Codex 接上了 · 11-23 15:20'])
 
   // Not in any agent: the same commands carry no header at all.
   asked.length = 0

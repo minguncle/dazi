@@ -32,7 +32,7 @@ export function createBoundSkillToken(secret, { spaceId, targetUri }) {
 export function authorizeBoundSkill({ authorization, secret, spaceId, targetUri }) {
   const expected = createBoundSkillToken(secret, { spaceId, targetUri })
   if (!secureEqual(bearerToken(authorization), expected)) {
-    throw accessError(401, 'Skill 调用凭证无效或与当前知识库不匹配。知识库迁到新目录或重置凭证后，请在搭伙重新下载该知识库的 Skill。')
+    throw accessError(401, 'Skill 调用凭证无效或与当前知识库不匹配。知识库迁到新目录或重置凭证后，请在搭子重新下载该知识库的 Skill。')
   }
 }
 
@@ -54,6 +54,6 @@ export function resolvePlatformApiBaseUrl({ configuredUrl, referer, origin, forw
   }
   const resolvedHost = String(forwardedHost || host || '').split(',')[0].trim()
   const resolvedProtocol = String(forwardedProto || protocol || 'http').split(',')[0].trim()
-  if (!resolvedHost) throw new Error('无法确定 Skill 平台服务地址，请配置 POTLUCK_PUBLIC_URL')
+  if (!resolvedHost) throw new Error('无法确定 Skill 平台服务地址，请配置 DAZI_PUBLIC_URL')
   return normalizeApiBase(`${resolvedProtocol}://${resolvedHost}/api/ov-platform`)
 }

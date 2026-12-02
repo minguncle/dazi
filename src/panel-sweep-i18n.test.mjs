@@ -49,7 +49,7 @@ async function openPage(t_, f, { session, language = 'en' }) {
   window.fetch = (path, init) => fetch(new URL(path, url), init)
   const realInterval = window.setInterval.bind(window)
   window.setInterval = (fn, ms, ...rest) => ms === 5000 ? 0 : realInterval(fn, ms, ...rest)
-  window.sessionStorage.setItem('potluck-panel-session', session)
+  window.sessionStorage.setItem('dazi-panel-session', session)
   const script = window.document.querySelector('script[nonce]').textContent
   window.eval(script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, I18N, openGroup, openConversation, renderDetail } })\n  start()\n})()'))
   const doc = window.document, $ = id => doc.getElementById(id)
@@ -99,7 +99,7 @@ test('when the server says nothing, the page says it in its own language; what t
     expect(await failing(() => answer(409, { error: 'Said by the server', code: 'GROUP_TASK_SETTLED' }))).toEqual({ message: 'Said by the server', unsaid: false, code: 'GROUP_TASK_SETTLED' })
     expect(await failing(() => answer(500, {}), { raw: true })).toEqual({ message: say('panel.a.request.downloadFailed'), unsaid: true, code: '' })
     // A file kept in object storage: the bucket refuses an address that ran out, or cannot be reached.
-    const viaBucket = bucket => (path, init) => String(path).startsWith('https://bucket.example/') ? bucket() : answer(200, { url: 'https://bucket.example/f' }, { 'X-Potluck-File-Link': '1' })
+    const viaBucket = bucket => (path, init) => String(path).startsWith('https://bucket.example/') ? bucket() : answer(200, { url: 'https://bucket.example/f' }, { 'X-Dazi-File-Link': '1' })
     expect((await failing(viaBucket(() => new Response('', { status: 403 })), { raw: true })).message).toBe(say('panel.a.request.linkExpired'))
     expect((await failing(viaBucket(() => new Response('', { status: 503 })), { raw: true })).message).toBe(say('panel.a.request.storageUnavailable'))
     expect((await failing(viaBucket(() => { throw new TypeError('Failed to fetch') }), { raw: true })).message).toBe(say('panel.a.request.storageOffline'))
@@ -233,7 +233,7 @@ test('where the server\'s English words name a button of the panel, they are the
   ]) expect(en(said, params), `${said} names ${button}`).toContain(`“${en(button)}”`)
 })
 
-// ---- The real page, against the whole of Potluck in memory ----
+// ---- The real page, against the whole of Dazi in memory ----
 const PEOPLE = { mia: { id: 'u-mia', name: 'Mia Chen' }, lee: { id: 'u-lee', name: 'Lee Wong' }, wang: { id: 'u-wang', name: '王小明' } }
 
 test('in a group, "@Mia Chen" is one name on the page, and the input box finds Lee Wong after "@Lee W"', async t_ => {

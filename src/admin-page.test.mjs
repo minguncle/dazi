@@ -20,10 +20,10 @@ async function listen(app) {
   return `http://127.0.0.1:${server.address().port}`
 }
 async function builtDirectory() {
-  const directory = await mkdtemp(join(tmpdir(), 'potluck-admin-built-'))
+  const directory = await mkdtemp(join(tmpdir(), 'dazi-admin-built-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   await mkdir(join(directory, 'assets'))
-  await writeFile(join(directory, 'index.html'), '<!doctype html><html><head><title>搭伙管理</title></head><body><div id="app"></div><script type="module" src="/admin/assets/app.js"></script></body></html>')
+  await writeFile(join(directory, 'index.html'), '<!doctype html><html><head><title>搭子管理</title></head><body><div id="app"></div><script type="module" src="/admin/assets/app.js"></script></body></html>')
   await writeFile(join(directory, 'assets/app.js'), 'window.adminLoaded=true')
   return directory
 }
@@ -64,8 +64,8 @@ test('the server sends the built admin page with the sign-in settings and a cont
     // Every script the server adds carries the nonce; the settings are the home page's, and no credential is in the page.
     assert.equal(body.match(/<script nonce="/g).length, 1)
     assert.doesNotMatch(body, /<script nonce="[^"]*" src=/)
-    assert.ok(body.includes(`<script nonce="${nonce}">window.__POTLUCK_LOGIN__={"oidc":{"label":"用公司账号登录"},"signup":{"enabled":true,"inviteCode":true}}</script>`))
-    assert.ok(body.indexOf('__POTLUCK_LOGIN__') < body.indexOf('/admin/assets/app.js'))
+    assert.ok(body.includes(`<script nonce="${nonce}">window.__DAZI_LOGIN__={"oidc":{"label":"用公司账号登录"},"signup":{"enabled":true,"inviteCode":true}}</script>`))
+    assert.ok(body.indexOf('__DAZI_LOGIN__') < body.indexOf('/admin/assets/app.js'))
   }
   assert.equal(seen.size, 3)
   const asset = await fetch(`${url}/admin/assets/app.js`)
@@ -79,11 +79,11 @@ test('the server sends the built admin page with the sign-in settings and a cont
 })
 
 test('without a build the admin page answers 404 and says how to make one', async () => {
-  const empty = await mkdtemp(join(tmpdir(), 'potluck-admin-missing-'))
+  const empty = await mkdtemp(join(tmpdir(), 'dazi-admin-missing-'))
   onTestFinished(() => rm(empty, { recursive: true, force: true }))
   const response = await fetch(`${await serve({ distDir: empty, login })}/admin`, { headers: { 'Accept-Language': 'zh-CN' } })
   assert.equal(response.status, 404)
-  assert.match((await response.json()).error, /搭伙管理页未打包.*npm run build/)
+  assert.match((await response.json()).error, /搭子管理页未打包.*npm run build/)
   assert.equal(response.headers.get('content-security-policy'), null)
 })
 
@@ -92,13 +92,13 @@ test('sign-in settings cannot break out of the page', () => {
   assert.equal(page.match(/<script/g).length, 1)
   assert.ok(page.includes('"label":"\\u003c/script\\u003e\\u003cscript\\u003ealert(2)//$\\u0026$1"'))
   // Nothing configured: a password form, no OIDC button, no sign-up.
-  assert.equal(renderAdminPage('<head></head>', { nonce: 'n', login: null }), '<head><script nonce="n">window.__POTLUCK_LOGIN__={"oidc":null,"signup":{"enabled":false,"inviteCode":false}}</script></head>')
+  assert.equal(renderAdminPage('<head></head>', { nonce: 'n', login: null }), '<head><script nonce="n">window.__DAZI_LOGIN__={"oidc":null,"signup":{"enabled":false,"inviteCode":false}}</script></head>')
 })
 
 // The page's own shell (index.html at the repository root), with the marks the server fills for the first paint.
 const shell = () => readFile(join(dirname(fileURLToPath(import.meta.url)), '..', 'index.html'), 'utf8')
 async function builtShell() {
-  const directory = await mkdtemp(join(tmpdir(), 'potluck-admin-shell-'))
+  const directory = await mkdtemp(join(tmpdir(), 'dazi-admin-shell-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   await writeFile(join(directory, 'index.html'), await shell())
   return directory
@@ -115,8 +115,8 @@ test('the page comes in the reader\'s language: <html lang>, title and descripti
     [{}, 'en'],
     [{ 'Accept-Language': 'zh-CN,zh;q=0.9' }, 'zh-CN'],
     [{ 'Accept-Language': 'en-US,en;q=0.9' }, 'en'],
-    [{ 'Accept-Language': 'zh-CN', Cookie: 'potluck_lang=en' }, 'en'],
-    [{ 'Accept-Language': 'en', Cookie: 'potluck_lang=zh-CN' }, 'zh-CN'],
+    [{ 'Accept-Language': 'zh-CN', Cookie: 'dazi_lang=en' }, 'en'],
+    [{ 'Accept-Language': 'en', Cookie: 'dazi_lang=zh-CN' }, 'zh-CN'],
   ]
   for (const [headers, locale] of cases) {
     const response = await fetch(`${url}/admin`, { headers })
@@ -125,7 +125,7 @@ test('the page comes in the reader\'s language: <html lang>, title and descripti
     assert.deepEqual(firstPaint(body), { lang: locale, title: t(locale, 'admin.page.title'), description: t(locale, 'admin.page.description') }, JSON.stringify(headers))
     // Still one nonce'd script, the sign-in settings with the OIDC words as configured.
     assert.equal(body.match(/<script nonce="/g).length, 1)
-    assert.ok(body.includes('window.__POTLUCK_LOGIN__={"oidc":{"label":"用公司账号登录"}'))
+    assert.ok(body.includes('window.__DAZI_LOGIN__={"oidc":{"label":"用公司账号登录"}'))
   }
 })
 
@@ -137,10 +137,10 @@ test('a signed-in person\'s own choice wins over the cookie and the browser; sig
     return people[who] ?? null
   } })
   const cases = [
-    [{ 'X-Test-Person': 'zh', 'Accept-Language': 'en', Cookie: 'potluck_lang=en' }, 'zh-CN'],
-    [{ 'X-Test-Person': 'en', 'Accept-Language': 'zh-CN', Cookie: 'potluck_lang=zh-CN' }, 'en'],
+    [{ 'X-Test-Person': 'zh', 'Accept-Language': 'en', Cookie: 'dazi_lang=en' }, 'zh-CN'],
+    [{ 'X-Test-Person': 'en', 'Accept-Language': 'zh-CN', Cookie: 'dazi_lang=zh-CN' }, 'en'],
     [{ 'X-Test-Person': 'auto', 'Accept-Language': 'zh-CN' }, 'zh-CN'],
-    [{ 'X-Test-Person': 'auto', 'Accept-Language': 'en', Cookie: 'potluck_lang=zh-CN' }, 'zh-CN'],
+    [{ 'X-Test-Person': 'auto', 'Accept-Language': 'en', Cookie: 'dazi_lang=zh-CN' }, 'zh-CN'],
     [{ 'Accept-Language': 'zh-CN' }, 'zh-CN'],
     [{ 'X-Test-Person': 'broken', 'Accept-Language': 'zh-CN' }, 'zh-CN'],
     [{ 'X-Test-Person': 'broken' }, 'en'],
@@ -154,7 +154,7 @@ test('a signed-in person\'s own choice wins over the cookie and the browser; sig
 })
 
 test('the admin page\'s own errors are in the request\'s language, English when it asks for none, with stable codes', async () => {
-  const empty = await mkdtemp(join(tmpdir(), 'potluck-admin-missing-'))
+  const empty = await mkdtemp(join(tmpdir(), 'dazi-admin-missing-'))
   onTestFinished(() => rm(empty, { recursive: true, force: true }))
   const english = await fetch(`${await serve({ distDir: empty, login })}/admin`)
   assert.equal(english.status, 404)

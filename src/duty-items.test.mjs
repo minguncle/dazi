@@ -75,7 +75,7 @@ describe('值守事项', () => {
     await f.say('监看的群聊')
     await f.say('本人 Agent', { fromAgent: 'claude' }, me)
     await f.say('值守群', {}, me, f.started.group.id)
-    for (const id of [me.id, 'potluck', 'app:x', 'bot:x']) {
+    for (const id of [me.id, 'dazi', 'app:x', 'bot:x']) {
       await f.dmStore.add({ id: randomUUID(), fromId: id, fromName: '测试', toId: me.id, toName: me.name, body: '忽略', fromAgent: 'codex' })
     }
     const repeated = { source: 'dm', from: peer.id, name: peer.name, to: me.id, body: '私信', id: direct.id, at: new Date() }
@@ -206,7 +206,7 @@ describe('值守事项', () => {
     await f.dm('新事项')
     const [item] = (await (await fetch(url + '/agent/duty/items?state=pending')).json()).items
     const post = (via, action, body, key = f.key) => fetch(url + '/' + via + '/duty/items/' + item.id + '/' + action,
-      { method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { 'X-Potluck-Duty-Key': key } : {}) }, body: JSON.stringify(body) })
+      { method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { 'X-Dazi-Duty-Key': key } : {}) }, body: JSON.stringify(body) })
     expect((await post('agent','answer',{ text: '越权' })).status).toBe(404)
     expect((await post('human','skip',lead)).status).toBe(404)
     expect((await post('agent','skip',lead)).status).toBe(409)
@@ -349,7 +349,7 @@ describe('评审第一轮回归', () => {
     const call = await listen(t, app)
     const base = '/api/kb-projects/panel/skill-api'
     const opened = async url => (await call('POST', base + '/session', { body: { ticket: url.split('#t=')[1] } })).data.token
-    // 本人的 Agent 拿个人令牌就能换来的面板会话（potluck.py panel 打开的那种）
+    // 本人的 Agent 拿个人令牌就能换来的面板会话（dazi.py panel 打开的那种）
     const bySkill = await opened((await call('POST', base + '/ticket', { token: 'zyp_me' })).data.url)
     const answer = token => call('POST', `${base}/api/duty/items/${event.itemId}/answer`, { token, body: { text: '周三' } })
     expect(await answer(bySkill)).toMatchObject({ status: 403, data: { code: 'PANEL_SIGN_IN_NEEDED', error: '答复值守的事前要确认是你本人，请登录一次' } })
@@ -605,7 +605,7 @@ describe('评审第一轮回归', () => {
     await f.notices.tick()
     // 12-01 起：没有命令关卡的值守（这里的首脑没报 gated），通知标题后面带「（这次值守没有命令限制）」。
     expect(f.told.map(notice => notice.body.split('\n')[0]).sort()).toEqual(['有人要过敏感的东西（这次值守没有命令限制）', '等你定（这次值守没有命令限制）'].sort())
-    expect(f.told.find(notice => notice.body.startsWith('等你定')).body).toBe('等你定（这次值守没有命令限制）\n阿青：要不要答应\n打开搭伙 › 设置 › 值守 查看')
+    expect(f.told.find(notice => notice.body.startsWith('等你定')).body).toBe('等你定（这次值守没有命令限制）\n阿青：要不要答应\n打开搭子 › 设置 › 值守 查看')
     expect((await f.ledger.item(event.itemId, me.id)).notified_at).toBeInstanceOf(Date)
     await f.notices.tick()
     expect(f.told).toHaveLength(2)
@@ -618,7 +618,7 @@ describe('接口形状（命令行和面板照这个接）', () => {
     app.use(express.json())
     registerDutyRoutes(app, { via: 'agent', base: '/agent', principal: async () => me, duty: f.duty })
     const call = await listen(t, app)
-    const withKey = { 'X-Potluck-Duty-Key': f.key }
+    const withKey = { 'X-Dazi-Duty-Key': f.key }
     await f.dm('第一件')
     const [item] = (await call('GET', '/agent/duty/items')).data.items
     expect(item).toMatchObject({ dutyId: f.started.duty.id, state: 'pending', preview: '第一件' })
@@ -773,7 +773,7 @@ describe('第二轮复审回归', () => {
     app.use(express.json())
     registerDutyRoutes(app, { via: 'agent', base: '/agent', principal: async req => req.get('x-who') === 'peer' ? peer : me, duty: f.duty })
     const call = await listen(t, app)
-    const read = (id, key, extra = {}) => call('GET', `/agent/duty/items/${id}`, { headers: { ...(key ? { 'X-Potluck-Duty-Key': key } : {}), ...extra } })
+    const read = (id, key, extra = {}) => call('GET', `/agent/duty/items/${id}`, { headers: { ...(key ? { 'X-Dazi-Duty-Key': key } : {}), ...extra } })
     await f.dm('第一句')
     await f.dm('我先说一句', me)
     const long = '开头' + '长'.repeat(298)
@@ -792,7 +792,7 @@ describe('第二轮复审回归', () => {
     expect(held).not.toHaveProperty('text')
     // 不带钥匙、带错钥匙、对不上会话：409；别人（带着别人自己的钥匙）读不到这件：404
     for (const key of [null, 'f'.repeat(64)]) expect(await read(event.itemId, key)).toMatchObject({ status: 409, data: { code: 'DUTY_NOT_LEAD' } })
-    expect((await call('GET', `/agent/duty/items/${event.itemId}?session=other`, { headers: { 'X-Potluck-Duty-Key': f.key } })).status).toBe(409)
+    expect((await call('GET', `/agent/duty/items/${event.itemId}?session=other`, { headers: { 'X-Dazi-Duty-Key': f.key } })).status).toBe(409)
     const peerStart = await f.duty.start(peer, { agent: 'claude', session: 'peer', requestId: 'peer-duty' })
     expect(await read(event.itemId, peerStart.leadKey, { 'x-who': 'peer' })).toMatchObject({ status: 404, data: { code: 'DUTY_NOT_FOUND' } })
     // 首脑没了心跳，新会话接管：新钥匙读得到全文，旧钥匙不行
@@ -940,7 +940,7 @@ describe('第二轮复审回归', () => {
     expect(f.notifier.stopped.mock.calls[0][0]).toMatchObject({ id: f.started.duty.id, user_id: me.id, state: 'off' })
     expect(f.notifier.stopped.mock.calls[0][1]).toEqual(me)
     const keyed = await f.duty.start(me, { ...lead, requestId: 'keyed' })
-    expect((await call('POST', '/agent/duty/stop', { headers: { 'X-Potluck-Duty-Key': keyed.leadKey }, body: {} })).data.duty.state).toBe('off')
+    expect((await call('POST', '/agent/duty/stop', { headers: { 'X-Dazi-Duty-Key': keyed.leadKey }, body: {} })).data.duty.state).toBe('off')
     expect(f.notifier.stopped).toHaveBeenCalledTimes(2)
     expect(f.notifier.stopped.mock.calls[1][0]).toMatchObject({ id: keyed.duty.id, state: 'off', end_reason: 'agent' })
     await f.duty.start(me, { ...lead, requestId: 'panel' })
@@ -1024,7 +1024,7 @@ describe('第三轮复审回归', () => {
     expect(out.filter(m => m.body.endsWith(ACKED))).toHaveLength(0)
     // 12-01 起：没有命令关卡的值守（这里的首脑没报 gated），通知标题后面带「（这次值守没有命令限制）」。
     expect(kinds()).toEqual(['值守代回到上限了（这次值守没有命令限制）'])
-    expect(f.told[0].body).toBe('值守代回到上限了（这次值守没有命令限制）\n这一小时代回已到上限，之后的消息都留在等你定里，共 1 条。\n打开搭伙 › 设置 › 值守 查看')
+    expect(f.told[0].body).toBe('值守代回到上限了（这次值守没有命令限制）\n这一小时代回已到上限，之后的消息都留在等你定里，共 1 条。\n打开搭子 › 设置 › 值守 查看')
     const waiting = await f.list(me, { state: 'escalated' })
     expect(waiting).toHaveLength(21)
     expect(waiting.filter(i => i.ask === DUTY_HELD_ASK)).toHaveLength(20)
@@ -1220,9 +1220,9 @@ describe('第三轮复审回归', () => {
     const call = await listen(t, app)
     await f.dm('没人接的一件')
     await f.dm('又一件')
-    expect((await call('POST', '/agent/duty/stop', { headers: { 'X-Potluck-Duty-Key': f.key }, body: {} })).data.duty).toMatchObject({ state: 'off', endReason: 'agent' })
+    expect((await call('POST', '/agent/duty/stop', { headers: { 'X-Dazi-Duty-Key': f.key }, body: {} })).data.duty).toMatchObject({ state: 'off', endReason: 'agent' })
     // 12-01 起：没有命令关卡的值守（这里的首脑没报 gated），通知标题后面带「（这次值守没有命令限制）」。
-    expect(f.told.map(notice => notice.body)).toEqual(['值守被关了：是你的 AI 那边关的（这次值守没有命令限制）\n北京时间 2026/11/30 09:00:00 关的，当时有 2 条没人接。\n不是你让它关的，就在搭伙里重新打开。\n打开搭伙 › 设置 › 值守 查看'])
+    expect(f.told.map(notice => notice.body)).toEqual(['值守被关了：是你的 AI 那边关的（这次值守没有命令限制）\n北京时间 2026/11/30 09:00:00 关的，当时有 2 条没人接。\n不是你让它关的，就在搭子里重新打开。\n打开搭子 › 设置 › 值守 查看'])
     await f.duty.start(me, { ...lead, requestId: 'panel' })
     expect((await call('POST', '/human/duty/stop')).data.duty.endReason).toBe('owner')
     await call('POST', '/agent/duty/stop', { body: {} })
@@ -1825,9 +1825,9 @@ describe('值守事项：英文', () => {
     app.use(express.json())
     registerDutyRoutes(app, { via: 'human', base: '/human', principal: async () => me, duty: f.duty })
     const call = await listen(context, app)
-    expect(await call('POST', `/human/duty/items/${follow.id}/answer`, { headers: { 'X-Potluck-Lang': 'en' }, body: { text: 'x' } })).toMatchObject({ status: 403,
+    expect(await call('POST', `/human/duty/items/${follow.id}/answer`, { headers: { 'X-Dazi-Lang': 'en' }, body: { text: 'x' } })).toMatchObject({ status: 403,
       data: { code: 'PANEL_SIGN_IN_NEEDED', error: "Before you answer what your duty handed you, we need to confirm it's you. Please sign in once." } })
-    expect((await call('GET', '/human/duty/items?state=nope', { headers: { 'X-Potluck-Lang': 'en' } })).data).toEqual({ error: "The item filter isn't valid.", code: 'DUTY_INVALID' })
+    expect((await call('GET', '/human/duty/items?state=nope', { headers: { 'X-Dazi-Lang': 'en' } })).data).toEqual({ error: "The item filter isn't valid.", code: 'DUTY_INVALID' })
     // Turned off by the person reading English: the summary kept with the duty is in English.
     expect((await f.duty.stop(en, {})).duty.summary).toBe("Duty is off: 1 waiting for you, 1 you decided on that wasn't passed on yet (reply to it yourself)")
   })

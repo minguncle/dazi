@@ -33,7 +33,7 @@ const people = [{ id: 'wang', name: '王小明' }, { id: 'li', name: '李四' },
 const zh = error => ({ statusCode: error?.statusCode, code: error?.code, message: errorMessage(error, 'zh-CN') })
 const as = id => ({ kind: 'user', ...people.find(p => p.id === id) })
 const identity = { getUser: async id => people.find(p => p.id === id) ?? null, listUsers: async ({ q }) => people.filter(p => p.id === q || p.name === q) }
-// One instance of 搭伙 on one pool, with a clock the test moves.
+// One instance of 搭子 on one pool, with a clock the test moves.
 function instance(pool, clock) {
   const messageStore = createMessageStore(pool)
   const messages = createMessages({ store: messageStore, identity, share: async () => ({}) })
@@ -66,7 +66,7 @@ databaseTest('a decision sent to people, voted and changed across two instances;
     expect(changed.mine).toMatchObject({ choices: [2], by: 'agent' })
     const job = (await x.messages.inbox(as('li'), { open: false })).find(m => m.decision)
     expect(job).toMatchObject({ outcome: 'done', outcomeNote: '选了 2「密室逃脱」' })
-    // The last two votes arrive together on the two instances: 搭伙 tells the one who asked exactly once.
+    // The last two votes arrive together on the two instances: 搭子 tells the one who asked exactly once.
     clock.at += 1000
     await Promise.all([x.decisions.vote(as('zhao'), decision.id, { choices: [1] }, 'human'), y.decisions.vote(as('qian'), decision.id, { choices: [1] }, 'human')])
     clock.at += 1000
@@ -136,7 +136,7 @@ databaseTest('the one who asked votes in their own decision, one made before the
   const x = instance(a, clock), y = instance(b, clock)
   // As production keeps one from before: lines only for those asked, one of them voted already.
   const store = createDecisionStore(a), at = () => new Date(clock.at)
-  const made = (id, voters) => store.create({ id, fromId: 'wang', fromName: '王小明', fromAgent: null, question: '搭伙客户端新 Logo 选哪个？', detail: '',
+  const made = (id, voters) => store.create({ id, fromId: 'wang', fromName: '王小明', fromAgent: null, question: '搭子客户端新 Logo 选哪个？', detail: '',
     options: [{ label: 'C 灵动岛', note: '' }, { label: 'E 折角签', note: '' }], multi: false, target: 'people', taskId: null,
     groupId: null, groupName: null, groupMessageId: null, dueAt: null, requestId: null, createdAt: at() }, voters.map(([userId, userName]) => ({ userId, userName, messageId: null })))
   const id = 'b8f54826-0000-4000-8000-0000000000a1', ended = 'b8f54826-0000-4000-8000-0000000000a2'
@@ -162,7 +162,7 @@ databaseTest('the one who asked votes in their own decision, one made before the
 
 databaseTest('options with pictures go into the decision and come back from the other instance as they were', () => withDatabase(async ([a, b]) => {
   const at = new Date('2026-11-28T12:00:00.000Z')
-  const row = { id: '00000000-0000-4000-8000-0000000000c1', fromId: 'wang', fromName: '王小明', fromAgent: null, question: '搭伙客户端新 Logo 选哪个？', detail: '',
+  const row = { id: '00000000-0000-4000-8000-0000000000c1', fromId: 'wang', fromName: '王小明', fromAgent: null, question: '搭子客户端新 Logo 选哪个？', detail: '',
     options: [{ label: 'C 灵动岛', note: '双面胶囊', image: { fileId: 'a'.repeat(32), fileName: 'C 灵动岛.png', fileSize: 204800 } }, { label: '都不要', note: '' }],
     multi: false, target: 'group', taskId: null, groupId: null, groupName: null, groupMessageId: null, dueAt: null, requestId: null, createdAt: at }
   expect((await createDecisionStore(a).create(row, [{ userId: 'li', userName: '李四', messageId: null }])).created).toBe(true)

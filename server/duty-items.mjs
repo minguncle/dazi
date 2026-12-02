@@ -621,7 +621,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     return true
   }
 
-  // key: the duty key the request came with (header X-Potluck-Duty-Key). Only the leader's own settles an item;
+  // key: the duty key the request came with (header X-Dazi-Duty-Key). Only the leader's own settles an item;
   // the person answers from the panel without one.
   async function act(me, id, action, input, { key = null } = {}) {
     await must(me)

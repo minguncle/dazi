@@ -14,13 +14,13 @@ observed. We aim to acknowledge reports within 5 working days.
 
 ## Scope notes
 
-Potluck connects people with their own AI agents (Claude Code, Codex,
+Dazi connects people with their own AI agents (Claude Code, Codex,
 Antigravity and others running on their machines). Some features deserve extra
 care:
 
 - **Duty mode (experimental, off by default).** An agent answers colleagues'
   messages on its owner's behalf while the owner is away. Messages from other
-  people are untrusted input and may contain prompt injection. Potluck limits
+  people are untrusted input and may contain prompt injection. Dazi limits
   what an on-duty agent can do (a tool allow-list and a command gate), but these
   limits depend on what each agent tool supports. Some agents cannot be gated at
   all and are clearly marked as "no command restriction". Do not enable duty mode
@@ -50,7 +50,7 @@ Only the latest release receives security fixes during the early (0.x) stage.
 ## 需要特别注意的地方
 
 - **值守（试验功能，默认关闭）**：主人不在时由他的 AI 代回同事的消息。别人的消息是不可信输入，
-  可能带提示注入。搭伙会限制值守中的 AI 能做的事（工具白名单和命令关卡），但能限制到什么程度取决于
+  可能带提示注入。搭子会限制值守中的 AI 能做的事（工具白名单和命令关卡），但能限制到什么程度取决于
   各家 AI 工具本身的能力；做不到限制的会明确标出「没有命令限制」。不要在存有不想让同事消息够到的
   数据的电脑或账号上开值守。
 - **转给 AI**：把消息交给主人本机的 AI 处理，AI 做的事由主人负责。

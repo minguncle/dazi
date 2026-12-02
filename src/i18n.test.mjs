@@ -8,20 +8,20 @@ import {
   localeOf, localizeTemplate, negotiateLocale, normalizeLocale, pageData, pageMessages, parseAcceptLanguage, renderMarks,
   requestLocale, t,
 } from '../server/i18n/index.mjs'
-import { createPotluckI18n, potluckTranslate } from '../server/i18n/runtime.mjs'
+import { createDaziI18n, daziTranslate } from '../server/i18n/runtime.mjs'
 import { renderHomePage } from '../server/home-page.mjs'
 
 // A request as express gives it to the routes, with only what the language is decided by.
 const request = (headers = {}) => ({ headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])) })
 
 describe('the language of a request', () => {
-  test('a language tag as Potluck knows it: any Chinese is zh-CN, any English is en, nothing else', () => {
+  test('a language tag as Dazi knows it: any Chinese is zh-CN, any English is en, nothing else', () => {
     for (const tag of ['zh', 'zh-CN', 'zh-cn', 'zh-Hans', 'zh-Hant-TW', 'zh_TW', ' zh-SG ']) expect(normalizeLocale(tag)).toBe('zh-CN')
     for (const tag of ['en', 'en-US', 'en_GB', 'EN']) expect(normalizeLocale(tag)).toBe('en')
     for (const tag of ['ja', 'fr-FR', '*', '', null, undefined, 'auto', 'zhx', 'eng']) expect(normalizeLocale(tag)).toBeNull()
   })
 
-  test('Accept-Language: the most wanted language Potluck has, nothing for none', () => {
+  test('Accept-Language: the most wanted language Dazi has, nothing for none', () => {
     expect(parseAcceptLanguage('en;q=0.1, zh-CN;q=0.9, ja')).toEqual(['ja', 'zh-CN', 'en'])
     expect(negotiateLocale('zh-TW,zh;q=0.9,en;q=0.8')).toBe('zh-CN')
     expect(negotiateLocale('en-GB,en;q=0.9,zh;q=0.8')).toBe('en')
@@ -32,15 +32,15 @@ describe('the language of a request', () => {
   })
 
   test('what decides it, in order: the caller says so, then the browser\'s own choice, then Accept-Language, then English', () => {
-    const all = { 'X-Potluck-Lang': 'zh-CN', Cookie: `a=1; ${LANG_COOKIE}=en`, 'Accept-Language': 'zh-CN' }
+    const all = { 'X-Dazi-Lang': 'zh-CN', Cookie: `a=1; ${LANG_COOKIE}=en`, 'Accept-Language': 'zh-CN' }
     expect(requestLocale(request(all))).toEqual({ locale: 'zh-CN', source: 'header' })
     expect(requestLocale(request({ Cookie: all.Cookie, 'Accept-Language': 'zh-CN' }))).toEqual({ locale: 'en', source: 'cookie' })
     expect(requestLocale(request({ 'Accept-Language': 'zh-CN' }))).toEqual({ locale: 'zh-CN', source: 'browser' })
     // Node's own fetch says `Accept-Language: *`: no language, so English.
     expect(requestLocale(request({ 'Accept-Language': '*' }))).toEqual({ locale: DEFAULT_LOCALE, source: 'default' })
     expect(DEFAULT_LOCALE).toBe('en')
-    // A header or cookie with something Potluck does not have is no choice at all.
-    expect(requestLocale(request({ 'X-Potluck-Lang': 'ja', Cookie: `${LANG_COOKIE}=fr`, 'Accept-Language': 'en' }))).toEqual({ locale: 'en', source: 'browser' })
+    // A header or cookie with something Dazi does not have is no choice at all.
+    expect(requestLocale(request({ 'X-Dazi-Lang': 'ja', Cookie: `${LANG_COOKIE}=fr`, 'Accept-Language': 'en' }))).toEqual({ locale: 'en', source: 'browser' })
   })
 
   test('once the request is known to be someone\'s, their own choice wins, but not over what the caller says it shows', () => {
@@ -51,15 +51,15 @@ describe('the language of a request', () => {
     // Following the browser (no locale on the account) keeps what the request had.
     const follows = request({ 'Accept-Language': 'zh-CN' })
     expect(adoptUserLocale(follows, { id: 'u2' })).toBe('zh-CN')
-    const page = request({ 'X-Potluck-Lang': 'zh-CN' })
+    const page = request({ 'X-Dazi-Lang': 'zh-CN' })
     expect(adoptUserLocale(page, { id: 'u1', locale: 'en' })).toBe('zh-CN')
     expect(browserLocale(request({ 'Accept-Language': 'fr, zh;q=0.2' }))).toBe('zh-CN')
     expect(browserLocale(request())).toBe('en')
   })
 
-  test('the command line: POTLUCK_LANG, then the system\'s language, then English', () => {
-    expect(cliLocale({ POTLUCK_LANG: 'zh-CN', LANG: 'en_US.UTF-8' })).toBe('zh-CN')
-    expect(cliLocale({ POTLUCK_LANG: 'auto', LANG: 'zh_CN.UTF-8' })).toBe('zh-CN')
+  test('the command line: DAZI_LANG, then the system\'s language, then English', () => {
+    expect(cliLocale({ DAZI_LANG: 'zh-CN', LANG: 'en_US.UTF-8' })).toBe('zh-CN')
+    expect(cliLocale({ DAZI_LANG: 'auto', LANG: 'zh_CN.UTF-8' })).toBe('zh-CN')
     expect(cliLocale({ LC_ALL: 'en_GB.UTF-8', LANG: 'zh_CN.UTF-8' })).toBe('en')
   })
 
@@ -77,14 +77,14 @@ describe('the dictionaries', () => {
     expect(t('en', 'auth.error.LOGIN_RATE_LIMITED', { count: 1 })).toBe('Too many failed attempts. Try again in 1 minute.')
     expect(t('en', 'auth.error.LOGIN_RATE_LIMITED', { count: 4 })).toBe('Too many failed attempts. Try again in 4 minutes.')
     expect(t('zh-CN', 'auth.error.LOGIN_RATE_LIMITED', { count: 4 })).toBe('失败次数太多，请 4 分钟后再试')
-    // Any spelling of a language; a language Potluck does not have reads English.
+    // Any spelling of a language; a language Dazi does not have reads English.
     expect(t('zh-TW', 'common.lang.label')).toBe('语言')
     expect(t('fr', 'common.lang.label')).toBe('Language')
     expect(t('en', 'no.such.key')).toBe('no.such.key')
     // A placeholder nobody filled stays as written, so the gap is seen.
     expect(t('en', 'home.invite.joined')).toBe('You\'ve joined “{project}”')
     const messages = { 'zh-CN': { 'x.only': '只有英文' }, en: { 'x.only': 'English', 'x.en': 'only in English' } }
-    expect(potluckTranslate(messages, 'zh-CN', 'x.en')).toBe('only in English')
+    expect(daziTranslate(messages, 'zh-CN', 'x.en')).toBe('only in English')
   })
 
   test('a page gets the namespaces it shows, in both languages', () => {
@@ -107,7 +107,7 @@ describe('errors', () => {
     expect(errorBody(request({ 'Accept-Language': 'en' }), error)).toEqual({ error: 'The login name or password is incorrect.', code: 'LOGIN_FAILED' })
     // With params, in each language.
     const limited = appError('PASSWORD_TOO_SHORT', 400, { min: 8 })
-    expect(errorBody(request({ 'X-Potluck-Lang': 'zh-CN' }), limited)).toEqual({ error: '密码至少 8 位', code: 'PASSWORD_TOO_SHORT' })
+    expect(errorBody(request({ 'X-Dazi-Lang': 'zh-CN' }), limited)).toEqual({ error: '密码至少 8 位', code: 'PASSWORD_TOO_SHORT' })
     expect(errorBody(request(), limited)).toEqual({ error: 'The password must be at least 8 characters long.', code: 'PASSWORD_TOO_SHORT' })
     // Words of their own for one case under a code clients know; other fields go on the error as they are.
     const precise = appError('REQUEST_INVALID', 400, { min: 4 }, { key: 'auth.error.PASSWORD_TOO_SHORT', field: 'password' })
@@ -130,8 +130,8 @@ describe('errors', () => {
 describe('the runtime the pages run', () => {
   // A fixed moment, made in this machine's own time zone so the calendar days below are the same everywhere.
   const now = new Date(2026, 10, 28, 15, 0, 0)
-  const zh = createPotluckI18n({ locale: 'zh-CN', messages: pageMessages(['common']) })
-  const en = createPotluckI18n({ locale: 'en', messages: pageMessages(['common']) })
+  const zh = createDaziI18n({ locale: 'zh-CN', messages: pageMessages(['common']) })
+  const en = createDaziI18n({ locale: 'en', messages: pageMessages(['common']) })
   const ago = minutes => new Date(now.getTime() - minutes * 60_000)
 
   test('relative time: just now, minutes, hours, yesterday, days, then the date', () => {
@@ -185,7 +185,7 @@ describe('the runtime the pages run', () => {
   test('switching: <html lang>, every marked node and its attributes, then whoever listens', () => {
     const dom = new JSDOM('<!doctype html><html lang="en"><body><h1 data-i18n="common.lang.label">x</h1><button data-i18n-title="common.lang.auto" data-i18n-aria-label="common.lang.switch"></button><p data-i18n="common.install.prompt.home" data-i18n-params=\'{"unused":1}\'></p></body></html>')
     const { document } = dom.window
-    const i18n = createPotluckI18n({ locale: 'en', setting: 'auto', messages: pageMessages(['common']) }, { document })
+    const i18n = createDaziI18n({ locale: 'en', setting: 'auto', messages: pageMessages(['common']) }, { document })
     i18n.apply()
     expect(document.querySelector('h1').textContent).toBe('Language')
     const heard = []
@@ -195,7 +195,7 @@ describe('the runtime the pages run', () => {
     expect(document.querySelector('h1').textContent).toBe('语言')
     expect(document.querySelector('button').getAttribute('title')).toBe('跟随浏览器')
     expect(document.querySelector('button').getAttribute('aria-label')).toBe('界面语言')
-    // The same language again changes nothing; a language Potluck does not have is refused.
+    // The same language again changes nothing; a language Dazi does not have is refused.
     expect(i18n.setLocale('zh')).toBe(false)
     expect(i18n.setLocale('fr')).toBe(false)
     expect(heard).toEqual(['zh-CN'])
@@ -236,7 +236,7 @@ describe('pages', () => {
     expect(out).toContain('<b data-i18n="common.time.justNow" title="English" data-i18n-title="common.lang.en">刚刚</b>')
     const ready = localizeTemplate('<html lang="zh-CN"><script>const I18N = __I18N_RUNTIME__</script></html>', 'en')
     expect(ready).toContain('<html lang="en">')
-    expect(ready).toContain('function createPotluckI18n(')
+    expect(ready).toContain('function createDaziI18n(')
     expect(ready).not.toContain('export ')
   })
 })

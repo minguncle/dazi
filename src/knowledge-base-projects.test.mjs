@@ -39,12 +39,12 @@ it('serves project CRUD, visible counts, card bindings and conflict responses wi
   const service = createKnowledgeBaseProjectService({ store, listCards: async () => cards })
   const app = express(); app.use(express.json()); registerKnowledgeBaseProjectRoutes(app, { service })
   const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve))
-  // The management page says which language it shows (X-Potluck-Lang); nothing said is English.
+  // The management page says which language it shows (X-Dazi-Lang); nothing said is English.
   const request = async (path = '', method = 'GET', body, headers = {}) => {
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, { method, headers: { 'Content-Type': 'application/json', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     return { status: response.status, data: await response.json() }
   }
-  const chinese = { 'X-Potluck-Lang': 'zh-CN' }
+  const chinese = { 'X-Dazi-Lang': 'zh-CN' }
   try {
     const initial = await request('/kb-projects')
     expect(initial.data.projects[0]).toMatchObject({ id: 'general', name: 'General', description: 'Knowledge bases not bound to any project', count: 2, availableCount: 1 })
@@ -52,7 +52,7 @@ it('serves project CRUD, visible counts, card bindings and conflict responses wi
     // A project is kept under its client: one made without a client could never hold anything, so it is refused.
     for (const client of [undefined, '', '   ']) expect((await request('/kb-projects', 'POST', { name: '客户项目', client })).status).toBe(400)
     expect(await request('/kb-projects', 'POST', { name: '客户项目' })).toEqual({ status: 400, data: { error: t('en', 'projects.clientRequired.management'), code: 'PROJECT_CLIENT_REQUIRED' } })
-    expect(await request('/kb-projects', 'POST', { name: '客户项目' }, chinese)).toEqual({ status: 400, data: { error: '客户必填：搭伙按 客户/<客户>/<项目> 存放内容，没有客户的项目存不进任何东西', code: 'PROJECT_CLIENT_REQUIRED' } })
+    expect(await request('/kb-projects', 'POST', { name: '客户项目' }, chinese)).toEqual({ status: 400, data: { error: '客户必填：搭子按 客户/<客户>/<项目> 存放内容，没有客户的项目存不进任何东西', code: 'PROJECT_CLIENT_REQUIRED' } })
     // Neither language's name of a system category can be taken.
     for (const name of ['General', 'all', '通用项目']) expect((await request('/kb-projects', 'POST', { name, client: '某客户' })).data.code).toBe('PROJECT_NAME_INVALID')
     const created = await request('/kb-projects', 'POST', { name: '客户项目', client: '某客户' })
@@ -120,7 +120,7 @@ it('lists and opens what was filed under 沉淀/ for a live project only', async
   const app = express(); app.use(express.json()); registerKnowledgeBaseProjectRoutes(app, { service, notes, ownSpaces: async req => new Set(owned.get(req.headers['x-test-viewer']) ?? []) })
   const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve))
   // A management page that shows Chinese, unless a test says otherwise.
-  const get = async (path, headers = {}) => { const r = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, { headers: { 'X-Potluck-Lang': 'zh-CN', ...headers } }); return { status: r.status, body: await r.json() } }
+  const get = async (path, headers = {}) => { const r = await fetch(`http://127.0.0.1:${server.address().port}/api${path}`, { headers: { 'X-Dazi-Lang': 'zh-CN', ...headers } }); return { status: r.status, body: await r.json() } }
   try {
     const project = await store.create({ name: '示例居住公寓', client: '示例居住' })
     expect((await get(`/kb-projects/${project.id}/notes`)).body).toEqual({ entries: [{ uri: 'u1', title: '纪要' }], truncated: false })
@@ -155,9 +155,9 @@ it('lists and opens what was filed under 沉淀/ for a live project only', async
     expect((await get('/kb-projects', asBoss)).body.projects.map(p => p.name)).not.toContain('某人的个人空间')
     expect((await get('/kb-projects')).body.projects.map(p => p.name)).not.toContain('某人的个人空间')
     // Its owner reading in English sees it named in English; the name it was made with is kept.
-    expect((await get('/kb-projects', { ...asZhao, 'X-Potluck-Lang': 'en' })).body.projects.map(p => p.name)).toContain("某人's personal space")
+    expect((await get('/kb-projects', { ...asZhao, 'X-Dazi-Lang': 'en' })).body.projects.map(p => p.name)).toContain("某人's personal space")
     expect((await store.get(own.id)).name).toBe('某人的个人空间')
-    expect(await get(`/kb-projects/${own.id}/notes`, { ...asBoss, 'X-Potluck-Lang': 'en' })).toEqual({ status: 403, body: { error: 'Only its owner can see a personal space.', code: 'PROJECT_PERSONAL_SPACE' } })
+    expect(await get(`/kb-projects/${own.id}/notes`, { ...asBoss, 'X-Dazi-Lang': 'en' })).toEqual({ status: 403, body: { error: 'Only its owner can see a personal space.', code: 'PROJECT_PERSONAL_SPACE' } })
   } finally { await new Promise(resolve => server.close(resolve)) }
 })
 

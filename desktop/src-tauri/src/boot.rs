@@ -2,7 +2,7 @@
 //! when it is there. The decisions are here, as pure functions with tests; lib.rs carries them out.
 use std::time::Duration;
 
-/// A page of Potluck says that it is there through the client's own script in it. A page that has finished loading
+/// A page of Dazi says that it is there through the client's own script in it. A page that has finished loading
 /// and has not said so after this long is not one: it is the browser engine's own error page.
 pub const PAGE_SAYS_SO_WITHIN: Duration = Duration::from_secs(2);
 /// The start screen fades out and then says so. Should it not say so, the page is shown after this long anyway.
@@ -12,13 +12,13 @@ pub const REVEAL_ANYWAY: Duration = Duration::from_millis(1500);
 pub enum AfterLoad {
     /// What loaded can be shown.
     Ready,
-    /// A page of Potluck (or what stands in its place when it did not come): wait for it to say that it is there.
+    /// A page of Dazi (or what stands in its place when it did not come): wait for it to say that it is there.
     WaitForPage,
     Nothing,
 }
 
 /// What follows from the main view having finished loading something: `panel_page` when the address is on one of
-/// the two Potluck hosts, `allowed` when it is one the main view may show at all (those and the sign-in hosts).
+/// the two Dazi hosts, `allowed` when it is one the main view may show at all (those and the sign-in hosts).
 pub fn after_load(panel_page: bool, allowed: bool, ready: bool) -> AfterLoad {
     if ready {
         AfterLoad::Nothing
@@ -66,7 +66,7 @@ mod tests {
     use super::*;
     #[test]
     fn what_follows_from_a_finished_load() {
-        // A page of Potluck says itself that it is there: until then the start screen stays.
+        // A page of Dazi says itself that it is there: until then the start screen stays.
         assert_eq!(after_load(true, true, false), AfterLoad::WaitForPage);
         // A sign-in host on the way (the whole view went there): shown as it is.
         assert_eq!(after_load(false, true, false), AfterLoad::Ready);

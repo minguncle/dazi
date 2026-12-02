@@ -193,9 +193,9 @@ export const SCANS = [
   { set: 'server/i18n/locales', sources: ['server', ...PAGES, 'index.html'], extensions: ['.mjs'], except: ['server/i18n/index.mjs'], appError: true },
   // The management page (src/admin, docs/i18n.md): its own dictionaries, named by its components, composables and modules.
   { set: 'src/admin/i18n/locales', sources: ['src/admin'], extensions: ['.vue', '.ts'] },
-  // The Skill's command line, hooks, MCP server and project client: potluck_i18n.py reads this set. Their log files
+  // The Skill's command line, hooks, MCP server and project client: dazi_i18n.py reads this set. Their log files
   // ('cli.log', 'cli.log.1', 'hooks.log') are named like keys.
-  { set: 'server/skill-assets/locales', sources: ['server/skill-assets'], extensions: ['.py'], skip: /\.(?:log|py|txt|ya?ml|zip|lock|tmp)(?:\.\d+)?$/, requiredBy: 'server/skill-assets/potluck_i18n.py' },
+  { set: 'server/skill-assets/locales', sources: ['server/skill-assets'], extensions: ['.py'], skip: /\.(?:log|py|txt|ya?ml|zip|lock|tmp)(?:\.\d+)?$/, requiredBy: 'server/skill-assets/dazi_i18n.py' },
 ]
 
 /** Where the Skill's bodies are, one directory per language with the same files (knowledge-base-project-skill.mjs). */
@@ -534,7 +534,7 @@ export function runCheck(root = join(dirname(fileURLToPath(import.meta.url)), '.
     if (!found) {
       // A line whose code is there but whose dictionaries are not (moved or renamed) is a mistake; a repository
       // without that code at all (a test's little one) has nothing for the line to check. `requiredBy` narrows "its
-      // code" to the one file that reads the set (the Skill's Python set: potluck_i18n.py, not every Skill asset).
+      // code" to the one file that reads the set (the Skill's Python set: dazi_i18n.py, not every Skill asset).
       const codeThere = scan.requiredBy ? existsSync(join(root, scan.requiredBy)) : scan.sources.some(path => existsSync(join(root, path)))
       if (scan.set !== 'server/i18n/locales' && codeThere) problems.push(`${scan.set}: not found`)
       continue

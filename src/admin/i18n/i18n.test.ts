@@ -93,10 +93,10 @@ describe('the document and Element Plus', () => {
   it('<html lang>, the title and the description follow the language; anything not a language changes nothing', () => {
     document.head.innerHTML = '<meta name="description" content=""><title></title>'
     setLocale('en')
-    // Any spelling of a language Potluck has: zh-TW is shown as zh-CN, the way the server reads it.
+    // Any spelling of a language Dazi has: zh-TW is shown as zh-CN, the way the server reads it.
     expect(setLocale('zh-TW')).toBe(true)
     expect(document.documentElement.getAttribute('lang')).toBe('zh-CN')
-    expect(document.title).toBe('搭伙管理 · Potluck')
+    expect(document.title).toBe('搭子管理 · Dazi')
     expect(document.querySelector('meta[name="description"]')!.getAttribute('content')).toBe(t('common.page.description'))
     expect(elementLocale.value.name).toBe('zh-cn')
     expect(elementPlusConfig.locale.name).toBe('zh-cn')
@@ -104,7 +104,7 @@ describe('the document and Element Plus', () => {
     expect(setLocale('fr')).toBe(false)
     expect(locale.value).toBe('zh-CN')
     expect(setLocale('en-GB')).toBe(true)
-    expect([document.documentElement.getAttribute('lang'), document.title, elementLocale.value.name, elementPlusConfig.locale.name]).toEqual(['en', 'Potluck admin', 'en', 'en'])
+    expect([document.documentElement.getAttribute('lang'), document.title, elementLocale.value.name, elementPlusConfig.locale.name]).toEqual(['en', 'Dazi admin', 'en', 'en'])
   })
 })
 
@@ -116,7 +116,7 @@ describe('the server', () => {
     await api('/config')
     setLocale('zh-CN')
     await api('/config', { headers: { 'X-Request-ID': 'r1' } })
-    expect(fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get('X-Potluck-Lang'))).toEqual(['en', 'zh-CN'])
+    expect(fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get('X-Dazi-Lang'))).toEqual(['en', 'zh-CN'])
     expect(new Headers(fetchMock.mock.calls[1]![1]?.headers).get('X-Request-ID')).toBe('r1')
   })
 
@@ -151,7 +151,7 @@ describe('the server', () => {
     expect(locale.value).toBe('zh-CN')
     const [path, init] = calls[1]!
     expect([path, init?.method, init?.credentials, JSON.parse(String(init?.body))]).toEqual(['/api/auth/preferences', 'PUT', 'same-origin', { locale: 'zh-CN' }])
-    expect(new Headers(init?.headers).get('X-Potluck-Lang')).toBe('zh-CN')
+    expect(new Headers(init?.headers).get('X-Dazi-Lang')).toBe('zh-CN')
   })
 
   it('a choice the server could not keep still changes the page, and says so', async () => {

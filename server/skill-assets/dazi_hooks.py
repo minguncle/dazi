@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""搭伙工作记忆：让不同 Agent 共用同一份记忆（只用标准库）。
+"""搭子工作记忆：让不同 Agent 共用同一份记忆（只用标准库）。
 
-  potluck.py hooks install [--client claude|codex|dsh|antigravity|workbuddy|all] [--dsh-profile desktop]   # 给本机 Agent 装钩子，自动查、自动记
-  potluck.py hooks install --client doubao   # 豆包没有钩子：装一个开机自启的小程序，搭伙消息一到就在豆包里开任务处理（不含在 all 里）
-  potluck.py hooks status / potluck.py hooks uninstall
-  potluck.py hooks notify [quiet|session]   # 搭伙消息提醒：session（默认）提示并新开会话处理；quiet 只在回复末尾带卡片，不弹框、不开会话
-  potluck.py history-import [--agent claude|codex|dsh|antigravity|workbuddy|all] [--sessions 20]   # 把历史对话总结进个人记忆
-  potluck.py capture -  # 把标准输入的一段对话交给搭伙提炼
-  potluck.py memories / potluck.py memory-stats
-  potluck.py memory forget|accept|dismiss <编号> [--project 项目]
-  potluck.py memory update <编号> --title 标题 --body 内容
+  dazi.py hooks install [--client claude|codex|dsh|antigravity|workbuddy|all] [--dsh-profile desktop]   # 给本机 Agent 装钩子，自动查、自动记
+  dazi.py hooks install --client doubao   # 豆包没有钩子：装一个开机自启的小程序，搭子消息一到就在豆包里开任务处理（不含在 all 里）
+  dazi.py hooks status / dazi.py hooks uninstall
+  dazi.py hooks notify [quiet|session]   # 搭子消息提醒：session（默认）提示并新开会话处理；quiet 只在回复末尾带卡片，不弹框、不开会话
+  dazi.py history-import [--agent claude|codex|dsh|antigravity|workbuddy|all] [--sessions 20]   # 把历史对话总结进个人记忆
+  dazi.py capture -  # 把标准输入的一段对话交给搭子提炼
+  dazi.py memories / dazi.py memory-stats
+  dazi.py memory forget|accept|dismiss <编号> [--project 项目]
+  dazi.py memory update <编号> --title 标题 --body 内容
 
 钩子只管送和取，存什么、存到哪由服务端判断。钩子出错绝不影响 Agent 工作。
 """
@@ -34,13 +34,13 @@ from urllib.request import Request, urlopen
 from concurrent.futures import ThreadPoolExecutor
 import time
 
-import potluck
+import dazi
 # Chinese and English (docs/i18n.md): what the hooks say, to the person and to the agent, is in locales/ (hooks.*).
-import potluck_i18n
-from potluck_i18n import t
+import dazi_i18n
+from dazi_i18n import t
 
-HOOK_MARK = 'potluck.py" hook '
-DSH_PLUGIN = '@potluck/dsh-memory-plugin'
+HOOK_MARK = 'dazi.py" hook '
+DSH_PLUGIN = '@dazi/dsh-memory-plugin'
 SPACE_CACHE_SECONDS = 3600
 MAX_TURN_CHARS = 4000
 MAX_REPLY_CHARS = 800
@@ -50,7 +50,7 @@ NOISE = ('<environment_context', '<user_instructions', '<permissions', '<command
 
 
 def home():
-    return potluck.credentials_path().parent
+    return dazi.credentials_path().parent
 
 
 def read_json(path, default=None):
@@ -73,14 +73,14 @@ class Memory:
     """The caller's personal space plus the project names it may write to, cached so a hook stays fast."""
 
     def __init__(self, fresh=False):
-        saved = potluck.load_credentials()
-        token = os.environ.get('POTLUCK_TOKEN') or saved.get('token')
+        saved = dazi.load_credentials()
+        token = os.environ.get('DAZI_TOKEN') or saved.get('token')
         if not token:
             raise ValueError(t('hooks.error.notLoggedIn'))
         cache_file = home() / 'memory-space.json'
         cache = None if fresh else read_json(cache_file)
         if not cache or cache.get('token') != hashlib.sha256(token.encode()).hexdigest() or time.time() - cache.get('at', 0) > SPACE_CACHE_SECONDS:
-            _, platform, _, me, _ = potluck.personal_session()
+            _, platform, _, me, _ = dazi.personal_session()
             projects = me.get('projects') or []
             space = next((p for p in projects if p.get('personalSpace')), None)
             if not space:
@@ -95,8 +95,8 @@ class Memory:
         self.token = token
 
     def context(self, project_id, token=None):
-        client = potluck.ContextClient.__new__(potluck.ContextClient)
-        client.opener = potluck.build_opener(potluck.NoRedirect())
+        client = dazi.ContextClient.__new__(dazi.ContextClient)
+        client.opener = dazi.build_opener(dazi.NoRedirect())
         client.platform, client.credential, client.project_id, client.mode = self.info['platform'], token or self.token, project_id, 'personal'
         client.base = client.platform + '/kb-projects/' + project_id + '/skill-api/context'
         return client
@@ -270,7 +270,7 @@ def search_snippets(client, query, limit=3):
 
 
 def unasked(suggestions):
-    """Each suggestion is raised once; asking on every turn would nag, and it stays in `potluck.py memories`."""
+    """Each suggestion is raised once; asking on every turn would nag, and it stays in `dazi.py memories`."""
     path = home() / 'asked-suggestions.json'
     asked = read_json(path, []) or []
     fresh = [s for s in suggestions if s['id'] not in asked]
@@ -297,7 +297,7 @@ def skill_root():
 
 def is_project_package():
     root = skill_root()
-    if root.name.startswith('potluck-project-'):
+    if root.name.startswith('dazi-project-'):
         return True
     config = read_json(root / 'config.json', {})
     return isinstance(config, dict) and ('projectId' in config or 'credential' in config)
@@ -331,7 +331,7 @@ def maybe_update(latest):
 
 def spawn_worker(*args):
     flags = {'creationflags': 0x00000008 | 0x00000200} if os.name == 'nt' else {'start_new_session': True}
-    subprocess.Popen([sys.executable, str(Path(__file__).with_name('potluck.py')), *args],
+    subprocess.Popen([sys.executable, str(Path(__file__).with_name('dazi.py')), *args],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **flags)
 
 
@@ -348,7 +348,7 @@ def read_hook_json(path, limit, default):
 
 
 def update_skill(force=False):
-    """Brings this Skill to the current Potluck version."""
+    """Brings this Skill to the current Dazi version."""
     root, before = skill_root(), local_version()
     result = download_from_vault(root, before, force)
     if result.get('updated'):
@@ -358,20 +358,20 @@ def update_skill(force=False):
 
 
 def skill_language():
-    """The language the Skill is fetched in (docs/i18n.md): POTLUCK_LANG, then the person's own choice (potluck.py lang,
+    """The language the Skill is fetched in (docs/i18n.md): DAZI_LANG, then the person's own choice (dazi.py lang,
     which follows their account), then the language of the package installed here, then this run's."""
     try:
-        installed = potluck.load_package_config().get('locale')
+        installed = dazi.load_package_config().get('locale')
     except (OSError, ValueError):
         installed = None
-    return (potluck_i18n.env_locale() or potluck_i18n.normalize(potluck_i18n.setting()) or potluck_i18n.normalize(installed)
-            or potluck_i18n.locale())
+    return (dazi_i18n.env_locale() or dazi_i18n.normalize(dazi_i18n.setting()) or dazi_i18n.normalize(installed)
+            or dazi_i18n.locale())
 
 
 def download_from_vault(root, before, force):
-    """Replaces this Skill's files with the current package from Potluck. Nothing is deleted, so a half-done run still works."""
-    platform = potluck.platform_url((potluck.load_credentials() or {}).get('platformApiBaseUrl') or potluck.load_package_config().get('platformApiBaseUrl'))
-    with urlopen(Request(platform + '/auth/skill?' + urlencode({'lang': skill_language()}), headers=potluck.agent_headers({})), timeout=120) as response:
+    """Replaces this Skill's files with the current package from Dazi. Nothing is deleted, so a half-done run still works."""
+    platform = dazi.platform_url((dazi.load_credentials() or {}).get('platformApiBaseUrl') or dazi.load_package_config().get('platformApiBaseUrl'))
+    with urlopen(Request(platform + '/auth/skill?' + urlencode({'lang': skill_language()}), headers=dazi.agent_headers({})), timeout=120) as response:
         archive = zipfile.ZipFile(io.BytesIO(response.read(64 * 1024 * 1024)))
     names = [name for name in archive.namelist() if not name.endswith('/')]
     top = {name.split('/', 1)[0] for name in names}
@@ -418,7 +418,7 @@ def notice_coordinate(value):
 
 
 # ---------- Claude desktop: unrelated tasks go to a new session ----------
-# The Code tab setting "when you ask for an unrelated task" (ask / here / new_session). With new_session, a Potluck message
+# The Code tab setting "when you ask for an unrelated task" (ask / here / new_session). With new_session, a Dazi message
 # that arrives in the middle of other work is handled in a session of its own instead of being skipped over.
 NEW_TASK_KEY = 'ccNewTaskPrompt'
 NEW_TASK_VALUE = 'new_session'
@@ -470,7 +470,7 @@ def ensure_new_task_pref(told=False):
         return {'status': 'kept', 'value': current, 'config': str(path)}
     try:
         if raw:
-            backup = path.with_name(path.name + '.before-potluck')
+            backup = path.with_name(path.name + '.before-dazi')
             if not backup.exists():
                 backup.write_bytes(raw)
         data.setdefault('preferences', {})[NEW_TASK_KEY] = NEW_TASK_VALUE
@@ -531,9 +531,9 @@ def notify_mode():
 
 
 def messages_mode():
-    """POTLUCK_MESSAGES, for a client that brings up messages its own way: off leaves them out of the hook altogether
+    """DAZI_MESSAGES, for a client that brings up messages its own way: off leaves them out of the hook altogether
     (nothing is fetched, so nothing is marked told), brief keeps them to one counting line. Anything else: as usual."""
-    mode = os.environ.get('POTLUCK_MESSAGES', '').strip().lower()
+    mode = os.environ.get('DAZI_MESSAGES', '').strip().lower()
     return mode if mode in ('off', 'brief') else ''
 
 
@@ -546,14 +546,14 @@ def notify_command(mode):
         marker.unlink(missing_ok=True)
     now = notify_mode()
     return {'messageNotice': now, 'meaning': t('hooks.notify.quiet') if now == 'quiet' else t('hooks.notify.session'),
-            'change': 'potluck.py hooks notify quiet|session', **({'next': t('hooks.notify.next')} if mode else {})}
+            'change': 'dazi.py hooks notify quiet|session', **({'next': t('hooks.notify.next')} if mode else {})}
 
 
 def system_toast(title, body):
     """One notification from the operating system itself, for a message that has just arrived: seen even when the
     person is looking at another window and has no panel open. Started and left to itself, so the hook never waits on
     it, and silent wherever it cannot be shown. The words go in as arguments and environment, never as script text."""
-    if os.environ.get('POTLUCK_TOAST') == '0' or os.environ.get('VITEST'):
+    if os.environ.get('DAZI_TOAST') == '0' or os.environ.get('VITEST'):
         return
     quiet = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL, 'close_fds': True}
     try:
@@ -561,11 +561,11 @@ def system_toast(title, body):
             script = ("[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null;"
                       "$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);"
                       "$x = $t.GetElementsByTagName('text');"
-                      "$x.Item(0).AppendChild($t.CreateTextNode($env:POTLUCK_TOAST_TITLE)) > $null;"
-                      "$x.Item(1).AppendChild($t.CreateTextNode($env:POTLUCK_TOAST_BODY)) > $null;"
+                      "$x.Item(0).AppendChild($t.CreateTextNode($env:DAZI_TOAST_TITLE)) > $null;"
+                      "$x.Item(1).AppendChild($t.CreateTextNode($env:DAZI_TOAST_BODY)) > $null;"
                       "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($t))")
             subprocess.Popen(['powershell.exe', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script],
-                             env={**os.environ, 'POTLUCK_TOAST_TITLE': title, 'POTLUCK_TOAST_BODY': body}, creationflags=0x08000000, **quiet)
+                             env={**os.environ, 'DAZI_TOAST_TITLE': title, 'DAZI_TOAST_BODY': body}, creationflags=0x08000000, **quiet)
         elif sys.platform == 'darwin':
             subprocess.Popen(['osascript', '-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv)', '-e', 'end run', title, body],
                              start_new_session=True, **quiet)
@@ -576,17 +576,17 @@ def system_toast(title, body):
 
 
 def desktop_client_running():
-    """Whether the Potluck desktop client is open on this computer. It brings up new messages itself, by its own settings,
+    """Whether the Dazi desktop client is open on this computer. It brings up new messages itself, by its own settings,
     and a click on its notification opens the message; a notification from here can only be shown in the name of a
     system program (on macOS Script Editor, whose click opens a file dialog), so while the client runs it does the
     telling. Unknown counts as not running, so a message is never left untold."""
     quiet = {'stdin': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL, 'timeout': 3}
     try:
         if os.name == 'nt':
-            out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq potluck-desktop.exe', '/NH'], stdout=subprocess.PIPE,
+            out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq dazi-desktop.exe', '/NH'], stdout=subprocess.PIPE,
                                  text=True, creationflags=0x08000000, **quiet).stdout
-            return 'potluck-desktop.exe' in (out or '').lower()
-        return subprocess.run(['pgrep', '-x', 'potluck-desktop'], stdout=subprocess.DEVNULL, **quiet).returncode == 0
+            return 'dazi-desktop.exe' in (out or '').lower()
+        return subprocess.run(['pgrep', '-x', 'dazi-desktop'], stdout=subprocess.DEVNULL, **quiet).returncode == 0
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
@@ -657,7 +657,7 @@ def offered_in(ids, save=False):
 
 
 # What a colleague sends is their request to the person, never the person's own instruction. The same words go with
-# every way a message reaches an agent: the reminder here, the brief of a session opened for it, potluck.py's output.
+# every way a message reaches an agent: the reminder here, the brief of a session opened for it, dazi.py's output.
 RISK_FLAG = t('hooks.mark.risk')
 URGENT_FLAG = t('hooks.mark.urgent')
 COLLEAGUE_GATE = t('hooks.agent.colleagueGate')
@@ -696,7 +696,7 @@ def message_section(data, session):
     USER_NOTE.clear()
     if not (arrived_active or unread_active or updates or shares or info_messages):
         return []
-    script, agent = Path(__file__).with_name('potluck.py'), AGENT[0]
+    script, agent = Path(__file__).with_name('dazi.py'), AGENT[0]
     toast_arrivals(arrived_active)
     day = lambda m: str(m.get('sentAt') or '')[5:10]
     brand, head_mark = t('hooks.card.brand'), t('hooks.messages.head')
@@ -792,7 +792,7 @@ def message_section(data, session):
     fresh = any(m.get('id') not in offered and (m.get('hold') == 'new' or m.get('id') not in shown) for m in ours)
     away = t('hooks.card.elsewhere', count=len(elsewhere)) if elsewhere else ''
     numbered = t('hooks.card.numbered')
-    # The person turned the asking off (potluck.py hooks notify quiet): the card says what there is, and that is all.
+    # The person turned the asking off (dazi.py hooks notify quiet): the card says what there is, and that is all.
     quiet = notify_mode() == 'quiet'
     # Claude answers with a session card or a choice box of its own; elsewhere the person answers with a digit.
     choice = '' if agent in ('claude', 'workbuddy') or quiet else numbered
@@ -939,8 +939,8 @@ RECALL_HEAD = t('hooks.recall.head')
 TITLES_HINT = t('hooks.recall.titlesHint')
 # What the hooks read back out of a conversation's transcript was written there in the language of its turn, which
 # need not be this one's: each is recognised in either language.
-RECALL_HEADS = potluck_i18n.variants('hooks.recall.head')
-TITLES_HINTS = potluck_i18n.variants('hooks.recall.titlesHint')
+RECALL_HEADS = dazi_i18n.variants('hooks.recall.head')
+TITLES_HINTS = dazi_i18n.variants('hooks.recall.titlesHint')
 # A rule line ends with its id: `（编号 a）` in Chinese, ` (ID a)` in English.
 RULE_ID = re.compile(r'(?:（编号 ([^）]+)）| \(ID ([^()]+)\))$')
 # Turns nobody typed: a subagent or a background command reporting back, a scheduled run, a message from another
@@ -952,12 +952,12 @@ RULE_ID = re.compile(r'(?:（编号 ([^）]+)）| \(ID ([^()]+)\))$')
 MACHINE_TURNS = tuple(dict.fromkeys(mark.strip() for mark in (
     '<task-notification', '<scheduled-task', '<side-sessions-event', '<ci-monitor-event',
     '<cross-session-message', 'Another Claude session sent a message:', '<agent-message',
-    '<project_claude_message', '<local-command-') + potluck.GOAL_WAKE_HEADS + potluck.GOAL_ENDING_HINTS
-    + tuple(potluck.DUTY_START_PHRASES.values())))
+    '<project_claude_message', '<local-command-') + dazi.GOAL_WAKE_HEADS + dazi.GOAL_ENDING_HINTS
+    + tuple(dazi.DUTY_START_PHRASES.values())))
 SYSTEM_REMINDERS = re.compile(r'^(?:\s*<system-reminder>.*?</system-reminder>)+', re.S)
 # Of those, the ones a client sends as the whole turn and nothing else: only the very words are a machine's. A person
-# may well start with them («开始搭伙值守前，先帮我看规则»), and what follows is theirs.
-WHOLE_MACHINE_TURNS = tuple(potluck.DUTY_START_PHRASES.values())
+# may well start with them («开始搭子值守前，先帮我看规则»), and what follows is theirs.
+WHOLE_MACHINE_TURNS = tuple(dazi.DUTY_START_PHRASES.values())
 PREFIX_MACHINE_TURNS = tuple(mark for mark in MACHINE_TURNS if mark not in WHOLE_MACHINE_TURNS)
 
 
@@ -1031,7 +1031,7 @@ def recall_text(memory, prompt, cwd, session='', transcript='', messages=True):
     with ThreadPoolExecutor(3) as pool:
         # With the asking turned off nothing is offered here, so nothing is held: a hold would keep the message from
         # a conversation on another machine that does offer, and make the others say it is dealt with when it is not.
-        # POTLUCK_MESSAGES=off asks for no messages at all, so none is marked told here; brief offers none, so holds none.
+        # DAZI_MESSAGES=off asks for no messages at all, so none is marked told here; brief offers none, so holds none.
         # A duty seat (messages=False) asks for none either: what comes in for its owner reaches it through goal-wait.
         mode = messages_mode() if messages else 'off'
         recalled = pool.submit(memory.client.call, 'memories/recall', 'POST', {'query': prompt[:4000], 'sessionId': session, 'shares': mode != 'off', 'messages': mode != 'off', 'holds': notify_mode() != 'quiet' and not mode, 'backlog': True, 'agent': AGENT[0]}, timeout=6)
@@ -1066,7 +1066,7 @@ def recall_text(memory, prompt, cwd, session='', transcript='', messages=True):
         lines.append(t('hooks.agent.recallRules'))
         lines += [rule_line(m) for m in rules]
     if index:
-        script = Path(__file__).with_name('potluck.py')
+        script = Path(__file__).with_name('dazi.py')
         lines.append(t('hooks.agent.recallTitles', script=script, hint=TITLES_HINT))
         lines.append(t('hooks.list.comma').join(clip(title, 40) for title in index))
     if found:
@@ -1095,7 +1095,7 @@ def goal_seat_file(agent, session):
     return home() / 'goals' / (safe + '.json')
 
 def process_alive(pid):
-    return potluck.process_alive(pid)
+    return dazi.process_alive(pid)
 
 ANTIGRAVITY_RESTART_NOTICE = t('hooks.agy.restart')
 
@@ -1138,7 +1138,7 @@ def antigravity_recall(payload, ensure_notice=''):
         # The person has written something new: a conversation whose duty has ended is an ordinary one from here on,
         # as hook_recall has it for the others. The same words again (each model call of a turn, a turn the Stop hook
         # continued) are not their coming back. A conversation that never was on duty only has a file looked for.
-        potluck.duty_ended_clear('antigravity', session, person=True)
+        dazi.duty_ended_clear('antigravity', session, person=True)
     if not prompt or last.get('mark') == mark:
         if ensure_notice:
             print(json.dumps({'injectSteps': [{'systemMessage': {'systemMessage': '', 'metadata': {'user_markdown': ensure_notice}}}]}, ensure_ascii=False))
@@ -1172,14 +1172,14 @@ def antigravity_recall(payload, ensure_notice=''):
 
 def hook_recall(agent):
     payload = hook_input()
-    potluck.revive_codex_watchers()
+    dazi.revive_codex_watchers()
     AGENT[0] = agent if agent in AGENTS else ''
     seat_path = goal_seat_file(agent, session_of(payload))
     # A duty seat (its seat file carries duty) gets no message cards. Seen in the same step that notes the turn has
     # begun: the file is not read once more for it, and a session that holds no seat reads nothing at all.
     duty_seat = False
     if seat_path.exists():
-        duty_seat = bool(potluck.update_goal_state(seat_path, {'turn': 'active', 'turnAt': time.time()}, create=False).get('duty'))
+        duty_seat = bool(dazi.update_goal_state(seat_path, {'turn': 'active', 'turnAt': time.time()}, create=False).get('duty'))
     ensure_notice = ensure_once()
     if agent == 'antigravity':
         return antigravity_recall(payload, ensure_notice)
@@ -1187,10 +1187,10 @@ def hook_recall(agent):
     prompt = '' if payload.get('agent_id') or payload.get('ephemeral') else person_words(payload.get('prompt'))
     if prompt:
         # The person is back: a session whose duty has ended is an ordinary session again from this turn on. A turn
-        # nobody typed (a wake, the background wait reporting, 开始搭伙值守) leaves it a duty session. A session that
+        # nobody typed (a wake, the background wait reporting, 开始搭子值守) leaves it a duty session. A session that
         # never was on duty only has a file looked for. Which duty they came back from is noted, so a background wait
         # that only now finds its seat gone does not hold this turn to the duty again.
-        potluck.duty_ended_clear(agent, session_of(payload), person=True)
+        dazi.duty_ended_clear(agent, session_of(payload), person=True)
     try:
         text = recall_text(Memory(), prompt, payload.get('cwd'), session_of(payload), str(payload.get('transcript_path') or ''), **({'messages': False} if duty_seat else {})) if prompt else ''
     except Exception as error:
@@ -1222,7 +1222,7 @@ def log(message):
 
 def hook_capture(agent):
     """Returns at once: distilling takes seconds and must never hold the agent's turn."""
-    potluck.revive_codex_watchers()
+    dazi.revive_codex_watchers()
     payload = hook_input()
     if agent == 'antigravity':
         # Antigravity names things its own way; a Stop that a hook asked to continue from is not the end of a turn.
@@ -1238,55 +1238,55 @@ def hook_capture(agent):
     # the conversation has got is noted so that a later capture of the same session starts after it. The turn in which
     # the duty ended (its seat already gone, the person not yet back) is still the duty's: what the agent sums up there
     # is other people's business too.
-    duty_seat = bool(goal and goal.get('duty')) or potluck.duty_ended(agent, session_of(payload), tidy=True)
+    duty_seat = bool(goal and goal.get('duty')) or dazi.duty_ended(agent, session_of(payload), tidy=True)
     if duty_seat and payload.get('transcript_path'):
         capture_duty_mark(agent, payload)
 
     # Memory capture is always dispatched first, even when a goal asks the client to continue.
     if payload.get('transcript_path') and not payload.get('stop_hook_active') and not duty_seat:
-        job = Path(tempfile.gettempdir()) / f'potluck-capture-{os.getpid()}-{time.time_ns()}.json'
+        job = Path(tempfile.gettempdir()) / f'dazi-capture-{os.getpid()}-{time.time_ns()}.json'
         job.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
         flags = {'creationflags': 0x00000008 | 0x00000200} if os.name == 'nt' else {'start_new_session': True}
-        subprocess.Popen([sys.executable, str(Path(__file__).with_name('potluck.py')), 'hook', 'capture-worker',
+        subprocess.Popen([sys.executable, str(Path(__file__).with_name('dazi.py')), 'hook', 'capture-worker',
                           '--agent', agent, '--job', str(job)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          close_fds=True, **flags)
     if goal:
         if agent in ('claude', 'workbuddy') and not payload.get('stop_hook_active') and not process_alive(goal.get('waitPid')):
             print(json.dumps({'decision': 'block',
-                              'reason': t('hooks.agent.goalNotWaiting', vault=goal.get('vault') or potluck.agent_vault(), group=goal.get('group', ''))}, ensure_ascii=False))
+                              'reason': t('hooks.agent.goalNotWaiting', vault=goal.get('vault') or dazi.agent_vault(), group=goal.get('group', ''))}, ensure_ascii=False))
             return 0
         # A Claude turn that was blocked above has not ended. All normal captures do.
-        potluck.update_goal_state(seat, {'turn': 'idle', 'turnAt': time.time()}, create=False)
+        dazi.update_goal_state(seat, {'turn': 'idle', 'turnAt': time.time()}, create=False)
         if agent == 'antigravity':
             try:
-                potluck.update_goal_state(seat, {'hookPid': os.getpid(), 'hookSince': time.time()}, create=False)
+                dazi.update_goal_state(seat, {'hookPid': os.getpid(), 'hookSince': time.time()}, create=False)
                 try:
-                    # A duty seat's items are told once a wake, and again only after a while (potluck.duty_wake_known).
-                    status, result = potluck.wait_goal_events(None, agent, session_of(payload), seat, max_seconds=potluck.GOAL_WAIT_MAX_SECONDS, client_factory=potluck.goal_client,
-                                                            **({'duty_rewake': potluck.DUTY_REWAKE_SECONDS} if goal.get('duty') else {}))
+                    # A duty seat's items are told once a wake, and again only after a while (dazi.duty_wake_known).
+                    status, result = dazi.wait_goal_events(None, agent, session_of(payload), seat, max_seconds=dazi.GOAL_WAIT_MAX_SECONDS, client_factory=dazi.goal_client,
+                                                            **({'duty_rewake': dazi.DUTY_REWAKE_SECONDS} if goal.get('duty') else {}))
                 finally:
-                    with potluck._goal_state_lock(seat):
-                        current = potluck._read_json_unlocked(seat) or {}
+                    with dazi._goal_state_lock(seat):
+                        current = dazi._read_json_unlocked(seat) or {}
                         if current.get('hookPid') == os.getpid():
                             current.update(hookPid=None, hookSince=None)
-                            potluck._write_json_unlocked(seat, current)
+                            dazi._write_json_unlocked(seat, current)
                 # A duty seat's own: what this hook writes back goes into that duty's seat only, never a later one's.
-                generation = potluck.duty_generation(goal)
+                generation = dazi.duty_generation(goal)
                 if status == 'event':
-                    potluck.duty_seat_update(seat, generation, {'notified': int((result or {}).get('cursor') or 0),
-                                                              **(potluck.duty_wake_record(result, (potluck.read_json(seat, {}) or {}).get('takenAt')) if generation else {})})
-                    potluck.update_goal_state(seat, {'turn': 'active', 'turnAt': time.time()}, create=False)
-                    reason = potluck.GOAL_ENDING_HINT if result.get('ended') else potluck.GOAL_WAKE_HEAD + t('hooks.agent.goalWake', vault=potluck.agent_vault(), group=goal.get('group', ''))
+                    dazi.duty_seat_update(seat, generation, {'notified': int((result or {}).get('cursor') or 0),
+                                                              **(dazi.duty_wake_record(result, (dazi.read_json(seat, {}) or {}).get('takenAt')) if generation else {})})
+                    dazi.update_goal_state(seat, {'turn': 'active', 'turnAt': time.time()}, create=False)
+                    reason = dazi.GOAL_ENDING_HINT if result.get('ended') else dazi.GOAL_WAKE_HEAD + t('hooks.agent.goalWake', vault=dazi.agent_vault(), group=goal.get('group', ''))
                 elif status == 'ended' and (result or {}).get('superseded'):
                     # A later duty of this conversation has the seat now: the next round of this hook waits for that.
                     reason = t('hooks.agent.goalNothing')
                 elif status == 'ended':
                     if generation:
-                        # The mark that the duty has ended first, then the seat: only this duty's (potluck.duty_seat_end).
-                        potluck.duty_seat_end(seat, agent, session_of(payload), generation, gated=goal.get('gated') is True)
+                        # The mark that the duty has ended first, then the seat: only this duty's (dazi.duty_seat_end).
+                        dazi.duty_seat_end(seat, agent, session_of(payload), generation, gated=goal.get('gated') is True)
                     elif (result or {}).get('status') != 404:
-                        potluck.remove_goal_state(seat)
+                        dazi.remove_goal_state(seat)
                     print('{}')
                     return 0
                 else:
@@ -1338,10 +1338,10 @@ def turns_within(agent, path, size):
 
 
 def capture_job(job):
-    """Whether this is a job the Stop hook itself wrote: a potluck-capture-<pid>-<time>.json right in the temp folder
+    """Whether this is a job the Stop hook itself wrote: a dazi-capture-<pid>-<time>.json right in the temp folder
     (hook_capture). The worker reads and removes the file it is given, so a path from anywhere else is left alone."""
     try:
-        return re.fullmatch(r'potluck-capture-\d+-\d+\.json', job.name) is not None and \
+        return re.fullmatch(r'dazi-capture-\d+-\d+\.json', job.name) is not None and \
             os.path.normcase(str(job.resolve().parent)) == os.path.normcase(str(Path(tempfile.gettempdir()).resolve()))
     except (OSError, ValueError):
         return False
@@ -1407,7 +1407,7 @@ def antigravity_hooks():
 
 
 def hook_command(action, agent):
-    python, script = sys.executable, Path(__file__).with_name('potluck.py')
+    python, script = sys.executable, Path(__file__).with_name('dazi.py')
     if agent in ('codex', 'antigravity'):
         # Codex runs hooks through cmd /c on Windows, which mangles a command that starts with a quote.
         return f'{python if " " not in python else "python"} "{script}" hook {action} --agent {agent}'
@@ -1417,15 +1417,15 @@ def hook_command(action, agent):
 def without_ours(groups):
     kept = []
     for group in groups or []:
-        hooks = [h for h in group.get('hooks', []) if not is_potluck_hook(h)]
+        hooks = [h for h in group.get('hooks', []) if not is_dazi_hook(h)]
         if hooks:
             kept.append({**group, 'hooks': hooks})
     return kept
 
 
-def is_potluck_hook(hook):
+def is_dazi_hook(hook):
     command = str(hook.get('command', '')) if isinstance(hook, dict) else ''
-    return 'potluck.py' in command and (' hook recall' in command or ' hook capture' in command)
+    return 'dazi.py' in command and (' hook recall' in command or ' hook capture' in command)
 
 
 def set_hooks(path, agent, install):
@@ -1433,7 +1433,7 @@ def set_hooks(path, agent, install):
     if not isinstance(data, dict):
         raise ValueError(t('hooks.error.notJsonObject', path=path))
     if path.exists() and install:
-        backup = path.with_name(path.name + '.before-potluck')
+        backup = path.with_name(path.name + '.before-dazi')
         if not backup.exists():
             backup.write_bytes(path.read_bytes())
     hooks = data.setdefault('hooks', {})
@@ -1453,22 +1453,22 @@ def installed(path, agent=None):
     data = read_json(path, {}) or {}
     # The whole agent name: "--agent workbuddy-old" is not WorkBuddy's.
     named = re.compile(r'--agent ' + re.escape(agent or '') + r'(?![\w-])')
-    return any(is_potluck_hook(hook) and (agent is None or named.search(str(hook.get('command', ''))))
+    return any(is_dazi_hook(hook) and (agent is None or named.search(str(hook.get('command', ''))))
                for groups in (data.get('hooks') or {}).values() for group in groups or [] for hook in group.get('hooks', []))
 
 
 def set_antigravity(path, install):
-    """Antigravity keeps hooks by name in one hooks.json: ours is the entry called potluck, the rest is left alone."""
+    """Antigravity keeps hooks by name in one hooks.json: ours is the entry called dazi, the rest is left alone."""
     data = read_json(path, {}) or {}
     if not isinstance(data, dict):
         raise ValueError(t('hooks.error.notJsonObject', path=path))
     if path.exists() and install:
-        backup = path.with_name(path.name + '.before-potluck')
+        backup = path.with_name(path.name + '.before-dazi')
         if not backup.exists():
             backup.write_bytes(path.read_bytes())
-    data.pop('potluck', None)
+    data.pop('dazi', None)
     if install:
-        data['potluck'] = {
+        data['dazi'] = {
             'PreInvocation': [{'type': 'command', 'command': hook_command('recall', 'antigravity'), 'timeout': 12}],
             'Stop': [{'type': 'command', 'command': hook_command('capture', 'antigravity'), 'timeout': 7300}],
         }
@@ -1477,13 +1477,13 @@ def set_antigravity(path, install):
 
 
 def antigravity_installed(path):
-    ours = (read_json(path, {}) or {}).get('potluck') if isinstance(read_json(path, {}), dict) else None
+    ours = (read_json(path, {}) or {}).get('dazi') if isinstance(read_json(path, {}), dict) else None
     return any(HOOK_MARK in str(hook.get('command', '')) for hook in (ours or {}).get('PreInvocation', []) if isinstance(hook, dict))
 
 def antigravity_needs_upgrade(path):
     """Ours is there, but its Stop hook is missing or still has the short time limit a waiting seat cannot use."""
     data = read_json(path, {}) or {}
-    ours = (data.get('potluck') or {}) if isinstance(data, dict) else {}
+    ours = (data.get('dazi') or {}) if isinstance(data, dict) else {}
     if not ours:
         return False
     stop = [hook for hook in (ours.get('Stop') or []) if isinstance(hook, dict) and HOOK_MARK in str(hook.get('command', ''))]
@@ -1528,7 +1528,7 @@ def set_dsh(profile, install):
     target = home() / 'dsh-plugin'
     shutil.rmtree(target, ignore_errors=True)
     shutil.copytree(Path(__file__).with_name('dsh-plugin'), target)
-    write_json(home() / 'dsh-plugin.json', {'python': sys.executable, 'vault': str(Path(__file__).with_name('potluck.py'))})
+    write_json(home() / 'dsh-plugin.json', {'python': sys.executable, 'vault': str(Path(__file__).with_name('dazi.py'))})
     run_dsh('plugin', '--profile', profile, 'add', 'file:' + target.as_posix())
     data = read_json(config, {})
     bundles = data.setdefault('dsh', {}).setdefault('profile', {}).setdefault('bundles', [])
@@ -1592,7 +1592,7 @@ def hooks_command(args):
     # Turning hooks off sticks: ensure never brings them back until the user installs again.
     marker = home() / HOOKS_OFF
     if args.action == 'install' and args.client == 'doubao':
-        doubao_ready()  # nothing is changed when the Doubao CLI or the Potluck login is missing
+        doubao_ready()  # nothing is changed when the Doubao CLI or the Dazi login is missing
     if args.action == 'uninstall' and args.client == 'all':
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text('', encoding='utf-8')
@@ -1634,12 +1634,12 @@ def hooks_command(args):
 # Neither the Doubao desktop app nor the Doubao CLI lets a person hook a command onto a turn (checked 2026-11-30
 # against desktop 2.24.9, CLI 2.38.4 and the help centre). What the CLI does have is a one-shot mode,
 # `doubao -p -`, whose conversation then shows in the person's Doubao history on every device. So for someone who
-# works in Doubao, a small watcher started at login asks Potluck every little while for what has come in, and starts one
+# works in Doubao, a small watcher started at login asks Dazi every little while for what has come in, and starts one
 # Doubao task per message: the person is told by a notification, and the task is already on it. Installed only on
 # request (`hooks install --client doubao`): the watcher takes messages for itself, which would take them from a person
 # who works in Claude or Codex as well.
 
-DOUBAO_LABEL = 'com.example.potluck.doubao-watch'
+DOUBAO_LABEL = 'com.example.dazi.doubao-watch'
 DOUBAO_POLL_SECONDS = 20
 DOUBAO_MAX_RUNNING = 2
 DOUBAO_TASK_SECONDS = 60 * 60
@@ -1648,7 +1648,7 @@ DOUBAO_MAX_TRIES = 3
 # What a client sets for its own conversations: a task started from here is Doubao's, whoever started the watcher.
 AGENT_ENV_KEYS = ('CLAUDECODE', 'CLAUDE_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONVERSATION_ID', 'CODEX_THREAD_ID',
                   'CODEX_TOOL_CALL_ID', 'CODEBUDDY_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'ANTIGRAVITY_AGENT',
-                  'DSH_SESSION_ID', 'POTLUCK_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT')
+                  'DSH_SESSION_ID', 'DAZI_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT')
 
 
 def doubao_config():
@@ -1658,8 +1658,8 @@ def doubao_config():
 def doubao_binary():
     """The Doubao CLI's own program, run directly: the npm command in front of it is a script (a .cmd on Windows) that
     only finds this same program. Where it is not, whatever `doubao` the PATH gives."""
-    if os.environ.get('POTLUCK_DOUBAO_BIN'):
-        return os.environ['POTLUCK_DOUBAO_BIN']
+    if os.environ.get('DAZI_DOUBAO_BIN'):
+        return os.environ['DAZI_DOUBAO_BIN']
     if os.name == 'nt':
         native = Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local') / 'doubao_cli' / 'app' / 'current' / 'doubao.exe'
     elif sys.platform == 'darwin':
@@ -1673,8 +1673,8 @@ def doubao_command(binary, *args):
     return (['cmd', '/c', binary] if str(binary).lower().endswith(('.cmd', '.bat')) else [binary]) + list(args)
 
 
-def potluck_identity(memory=None):
-    """Who is signed in to Potluck here (their personal space, which a new login does not change), as a fingerprint: the
+def dazi_identity(memory=None):
+    """Who is signed in to Dazi here (their personal space, which a new login does not change), as a fingerprint: the
     watcher hands messages to the Doubao account it was installed with, so it stops when someone else signs in."""
     try:
         info = (memory or Memory()).info
@@ -1707,7 +1707,7 @@ def doubao_workdir(message_id):
     folder.mkdir(parents=True, exist_ok=True)
     private(folder, 0o700)
     template = root / 'AGENTS.md'
-    python, script = Path(sys.executable).as_posix(), Path(__file__).with_name('potluck.py').as_posix()
+    python, script = Path(sys.executable).as_posix(), Path(__file__).with_name('dazi.py').as_posix()
     try:
         if not template.exists():
             template.write_text(t('hooks.doubao.agent.template', python=python, script=script), encoding='utf-8')
@@ -1721,7 +1721,7 @@ def doubao_workdir(message_id):
 def doubao_brief(m):
     """What the Doubao task is asked to do: the message in one line it can show as its title, then how to handle it.
     A task is reported back on; a message is only read, the way the other clients treat it."""
-    script = Path(__file__).with_name('potluck.py')
+    script = Path(__file__).with_name('dazi.py')
     run_ = f'"{sys.executable}" "{script}"'
     if m.get('groupId'):
         sender = t('hooks.who.inGroup', group=clip(m.get('groupName'), 20), name=clip(m.get('from'), 20))
@@ -1730,7 +1730,7 @@ def doubao_brief(m):
     else:
         sender = clip(m.get('from'), 20) or t('hooks.doubao.senderColleague')
     task = m.get('kind') == 'task' and m.get('noticeKind') != 'mention'
-    # The first line is what Doubao names the conversation after, so the list says it is Potluck's and from whom.
+    # The first line is what Doubao names the conversation after, so the list says it is Dazi's and from whom.
     body = clip(plain_text(m.get('body')), 40) or t('hooks.text.attachmentsOnly')
     head = t('hooks.doubao.headTask', sender=sender, body=body) if task else t('hooks.doubao.headMessage', sender=sender, body=body)
     how = t('hooks.doubao.agent.task', run=run_, id=m.get('id')) if task else t('hooks.doubao.agent.message', run=run_)
@@ -1838,8 +1838,8 @@ class DoubaoWatch:
         title, brief = doubao_brief(m)
         folder = doubao_workdir(m['id'])
         env = {k: v for k, v in os.environ.items() if k not in AGENT_ENV_KEYS}
-        # potluck.py run by this task says it is no particular client's: never a Codex or Claude seat it is not.
-        env['POTLUCK_DOUBAO_TASK'] = str(m.get('id'))
+        # dazi.py run by this task says it is no particular client's: never a Codex or Claude seat it is not.
+        env['DAZI_DOUBAO_TASK'] = str(m.get('id'))
         kwargs = {'stdin': subprocess.PIPE, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL,
                   'cwd': str(folder), 'env': env, 'close_fds': True}
         if os.name == 'nt':
@@ -1960,14 +1960,14 @@ def doubao_watch(once=False):
     script = Path(__file__).resolve()
     stamp = script.stat().st_mtime
     watch = DoubaoWatch(None, since=float(config.get('at') or 0))
-    potluck.REQUEST_AGENT[0] = ''
+    dazi.REQUEST_AGENT[0] = ''
     failures, warned = 0, set()
     def warn(key, title, body):
         if key not in warned:
             warned.add(key)
             system_toast(title, body)
     # Every request says it comes from Doubao's watcher, never from the client whose folder the Skill sits in.
-    os.environ['POTLUCK_DOUBAO_TASK'] = 'watch'
+    os.environ['DAZI_DOUBAO_TASK'] = 'watch'
     while True:
         # Read every round: a reinstall (another account, a moved Doubao CLI) takes effect without a restart.
         config = read_json(doubao_config(), None)
@@ -1975,11 +1975,11 @@ def doubao_watch(once=False):
             break
         try:
             watch.reap()
-            who = potluck_identity()
+            who = dazi_identity()
             if not who:
-                raise RuntimeError('搭伙暂时连不上或没登录')  # counted as a failed look: tried again, slower
+                raise RuntimeError('搭子暂时连不上或没登录')  # counted as a failed look: tried again, slower
             if config.get('user') and who != config['user']:
-                # Someone else signed in to Potluck here: their messages are not for the Doubao account set up before.
+                # Someone else signed in to Dazi here: their messages are not for the Doubao account set up before.
                 warn('identity', t('hooks.doubao.pausedTitle'), t('hooks.doubao.pausedBody'))
             elif not (doubao_binary() or config.get('doubao')):
                 warn('binary', t('hooks.doubao.missingTitle'), t('hooks.doubao.missingBody'))
@@ -2003,7 +2003,7 @@ def doubao_watch(once=False):
             if script.stat().st_mtime != stamp and not watch.running:
                 # The Skill updated itself: carry on as the new version.
                 pid_file.unlink(missing_ok=True)
-                os.execv(sys.executable, [sys.executable, '-B', str(script.with_name('potluck.py')), 'doubao-watch'])
+                os.execv(sys.executable, [sys.executable, '-B', str(script.with_name('dazi.py')), 'doubao-watch'])
         except OSError:
             pass
     if (read_json(pid_file, {}) or {}).get('pid') == os.getpid():
@@ -2022,12 +2022,12 @@ def launch_agent_plist():
 
 
 def windows_startup_file():
-    return Path(os.environ.get('APPDATA') or Path.home() / 'AppData' / 'Roaming') / 'Microsoft' / 'Windows' / 'Start Menu' / 'Programs' / 'Startup' / 'potluck-doubao-watch.vbs'
+    return Path(os.environ.get('APPDATA') or Path.home() / 'AppData' / 'Roaming') / 'Microsoft' / 'Windows' / 'Start Menu' / 'Programs' / 'Startup' / 'dazi-doubao-watch.vbs'
 
 
 def start_doubao_watch():
     """Starts the watcher now, on its own, outside whatever conversation installed it."""
-    command = [pythonw(), '-B', str(Path(__file__).with_name('potluck.py')), 'doubao-watch']
+    command = [pythonw(), '-B', str(Path(__file__).with_name('dazi.py')), 'doubao-watch']
     env = {k: v for k, v in os.environ.items() if k not in AGENT_ENV_KEYS}
     kwargs = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL, 'close_fds': True, 'env': env}
     if os.name == 'nt':
@@ -2038,14 +2038,14 @@ def start_doubao_watch():
 
 
 def doubao_ready():
-    """What has to be true before anything is written: the Doubao CLI is here and someone is signed in to Potluck."""
+    """What has to be true before anything is written: the Doubao CLI is here and someone is signed in to Dazi."""
     binary = doubao_binary()
     if not binary:
         raise ValueError(t('hooks.doubao.noCli'))
-    if not (potluck.load_credentials() or {}).get('token'):
+    if not (dazi.load_credentials() or {}).get('token'):
         # A token only in this terminal's environment never reaches a job started at login.
         raise ValueError(t('hooks.doubao.noLogin'))
-    if not potluck_identity():
+    if not dazi_identity():
         raise ValueError(t('hooks.doubao.noSpace'))
     return binary
 
@@ -2053,18 +2053,18 @@ def doubao_ready():
 def set_doubao(install):
     """At login the watcher starts by itself: a launch agent on macOS, a line in the Startup folder on Windows.
     Returns where that is set up, or None where nothing starts it at login (Linux: started now only)."""
-    script = Path(__file__).with_name('potluck.py')
+    script = Path(__file__).with_name('dazi.py')
     if install:
         binary = doubao_ready()
         before = read_json(doubao_config(), {}) or {}
-        same = before.get('user') == potluck_identity()
+        same = before.get('user') == dazi_identity()
         # A reinstall keeps when the watcher was first turned on and its own name with the server.
-        write_json(doubao_config(), {'doubao': binary, 'python': sys.executable, 'script': str(script), 'user': potluck_identity(),
+        write_json(doubao_config(), {'doubao': binary, 'python': sys.executable, 'script': str(script), 'user': dazi_identity(),
                                      'at': before.get('at') if same and before.get('at') else time.time(),
                                      'session': before.get('session') if same and before.get('session') else 'doubao-watch-' + os.urandom(4).hex()})
     else:
         doubao_config().unlink(missing_ok=True)
-    potluck_home = os.environ.get('POTLUCK_HOME')
+    dazi_home = os.environ.get('DAZI_HOME')
     autostart = None
     if sys.platform == 'darwin':
         plist, domain = launch_agent_plist(), f'gui/{os.getuid()}'
@@ -2075,8 +2075,8 @@ def set_doubao(install):
             job = {'Label': DOUBAO_LABEL, 'ProgramArguments': [sys.executable, '-B', str(script), 'doubao-watch'],
                    'RunAtLoad': True, 'KeepAlive': {'SuccessfulExit': False}, 'ProcessType': 'Background',
                    'StandardOutPath': os.devnull, 'StandardErrorPath': os.devnull}
-            if potluck_home:
-                job['EnvironmentVariables'] = {'POTLUCK_HOME': potluck_home}
+            if dazi_home:
+                job['EnvironmentVariables'] = {'DAZI_HOME': dazi_home}
             plist.write_bytes(plistlib.dumps(job))
             done = subprocess.run(['launchctl', 'bootstrap', domain, str(plist)], capture_output=True, timeout=30)
             if done.returncode:
@@ -2090,8 +2090,8 @@ def set_doubao(install):
             startup.parent.mkdir(parents=True, exist_ok=True)
             quote = lambda value: '""' + str(value).replace('"', '') + '""'
             lines = ['Set shell = CreateObject("WScript.Shell")']
-            if potluck_home:
-                lines.append(f'shell.Environment("PROCESS")("POTLUCK_HOME") = "{potluck_home.replace(chr(34), "")}"')
+            if dazi_home:
+                lines.append(f'shell.Environment("PROCESS")("DAZI_HOME") = "{dazi_home.replace(chr(34), "")}"')
             lines.append(f'shell.Run "{quote(pythonw())} -B {quote(script)} doubao-watch", 0, False')
             startup.write_text('\r\n'.join(lines) + '\r\n', encoding='utf-16')
             start_doubao_watch()
@@ -2109,7 +2109,7 @@ def doubao_status():
     pid = (read_json(home() / 'doubao-watch.pid', {}) or {}).get('pid')
     return {'installed': bool(config), 'running': bool(pid and process_alive(pid)), 'doubaoCli': doubao_binary(),
             'tasksFolder': str(home() / 'doubao'),
-            **({'paused': t('hooks.doubao.paused')} if config and config.get('user') and config['user'] != potluck_identity() else {})}
+            **({'paused': t('hooks.doubao.paused')} if config and config.get('user') and config['user'] != dazi_identity() else {})}
 
 
 # ---------- history and memory commands ----------
@@ -2147,7 +2147,7 @@ def user_lines(agent, limit):
 SKIP_DIRS = {'.git', 'node_modules', '__pycache__', '.venv', 'venv', 'dist', 'build', '.next', '.idea', '.vscode', 'target', '.cache', 'vendor'}
 FILE_TYPES = {'.pdf', '.docx', '.pptx', '.xlsx', '.csv', '.txt', '.md', '.json', '.html', '.htm', '.mp3', '.wav', '.m4a', '.mp4', '.mov', '.png', '.jpg', '.jpeg'}
 # Names that say "do not share this without a person deciding": money, contracts, pay, anything that opens a door.
-SENSITIVE_NAME = potluck.SENSITIVE_NAME
+SENSITIVE_NAME = dazi.SENSITIVE_NAME
 
 
 def scan_sessions(days, limit):
@@ -2288,8 +2288,8 @@ def memory_command(args):
 
 
 def main(argv):
-    potluck.utf8_streams()
-    parser = argparse.ArgumentParser(prog='potluck.py')
+    dazi.utf8_streams()
+    parser = argparse.ArgumentParser(prog='dazi.py')
     sub = parser.add_subparsers(dest='command', required=True)
     hook = sub.add_parser('hook')
     hook.add_argument('action', choices=['recall', 'capture', 'capture-worker', 'update-worker'])
@@ -2338,7 +2338,7 @@ def main(argv):
     args = parser.parse_args(argv)
     if args.command == 'hook':
         # A hook knows which client runs it; every request it makes says so.
-        potluck.REQUEST_AGENT[0] = args.agent if args.agent in AGENTS else ''
+        dazi.REQUEST_AGENT[0] = args.agent if args.agent in AGENTS else ''
         if args.action == 'recall':
             return hook_recall(args.agent)
         if args.action == 'update-worker':

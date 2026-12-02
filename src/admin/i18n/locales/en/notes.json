@@ -1,6 +1,6 @@
 {
   "notes.title": "Notes",
-  "notes.hint": "What people add with potluck.py import, and the lessons and blockers distilled from work conversations, are kept in the project's notes folder. Project members find them when their agents search, and so do the people in a department or company they're shared with.",
+  "notes.hint": "What people add with dazi.py import, and the lessons and blockers distilled from work conversations, are kept in the project's notes folder. Project members find them when their agents search, and so do the people in a department or company they're shared with.",
   "notes.search": "Search note titles",
   "notes.searchPlaceholder": "Search titles",
   "notes.filter": "Filter by category",
@@ -39,5 +39,5 @@
   "notes.from": "From: {project}",
   "notes.source": "Added by: {name}",
   "notes.noContent": "(No content)",
-  "notes.contentTruncated": "The text is long, so only the beginning is shown; read it all with potluck.py read."
+  "notes.contentTruncated": "The text is long, so only the beginning is shown; read it all with dazi.py read."
 }

@@ -265,8 +265,8 @@ test('an administrator renames a user: the name sticks across logins and the per
   expect((await patch('u2', { isAdmin: true })).data.user).toMatchObject({ name: '有名字了', isAdmin: true })
   expect((await patch('u2', { name: '再改', disabled: true })).data.user).toMatchObject({ name: '再改', disabled: true })
   for (const name of ['', '   ', '12345', 'x'.repeat(33), 7]) expect((await patch('u1', { name })).status).toBe(400)
-  // 搭伙 is the system's own name: nobody is renamed to it, however it is spaced or cased.
-  for (const name of ['搭伙', ' 搭 伙 ', 'PotLuck']) expect((await patch('u1', { name })).status).toBe(400)
+  // 搭子 is the system's own name: nobody is renamed to it, however it is spaced or cased.
+  for (const name of ['搭子', ' 搭 子 ', 'DaZi']) expect((await patch('u1', { name })).status).toBe(400)
   expect((await patch('ghost', { name: '谁' })).status).toBe(404)
   expect((await patch('u1', { nameSource: 'login' })).status).toBe(400)
   expect((await store.getUser('u1')).name).toBe('王小明')
@@ -303,11 +303,11 @@ test('everyone signed in reads the company knowledge base, and their 花名册 e
   expect(writes[0].scope.project.id).toBe('c1')
   expect(writes[0].input).toMatchObject({ title: '花名册：小王', type: '实体', kind: '花名册', author: '小王', requestId: expect.stringMatching(/^roster-[0-9a-f]{32}$/) })
   expect(writes[0].input.content).toContain('客户经理')
-  expect(writes[0].input.content).toBe('# 花名册：小王\n\n- 姓名／称呼：小王\n- 岗位：客户经理\n- 搭伙账号：u9\n\n## 负责的项目\n\n负责示例咖啡\n')
+  expect(writes[0].input.content).toBe('# 花名册：小王\n\n- 姓名／称呼：小王\n- 岗位：客户经理\n- 搭子账号：u9\n\n## 负责的项目\n\n负责示例咖啡\n')
   // In English the same entry, replacing the Chinese one (the same requestId); type and kind stay the values they are.
   await write('en')
   expect(writes[1].input).toMatchObject({ title: 'Roster: 小王', type: '实体', kind: '花名册', requestId: writes[0].input.requestId })
-  expect(writes[1].input.content).toBe('# Roster: 小王\n\n- Name: 小王\n- Job title: 客户经理\n- Potluck account: u9\n\n## Projects they look after\n\n负责示例咖啡\n')
+  expect(writes[1].input.content).toBe('# Roster: 小王\n\n- Name: 小王\n- Job title: 客户经理\n- Dazi account: u9\n\n## Projects they look after\n\n负责示例咖啡\n')
   await expect(writeRosterEntry({ user: { id: 'u9', name: '小王' }, profile: {}, projectName: '公司共享知识', projects: async () => [], access: {}, context: {} })).rejects.toMatchObject({ statusCode: 503, code: 'PROJECT_ROSTER_MISSING', message: 'There\'s no “公司共享知识” project yet. Ask an administrator to create it before filling in the roster.' })
   const none = await writeRosterEntry({ user: { id: 'u9', name: '小王' }, profile: {}, projectName: '', projects: async () => [], access: {}, context: {} }).catch(error => error)
   expect({ code: none.code, words: errorMessage(none, 'zh-CN') }).toEqual({ code: 'PROJECT_ROSTER_MISSING', words: '还没有公司共享项目，请管理员先建好再填花名册' })
@@ -334,7 +334,7 @@ async function app(t, store) {
   registerIdentityRoutes(server, {
     store, accounts, passwordParams: FAST_PASSWORD_PARAMS,
     projects: async () => [{ id: 'p1', name: '示例咖啡', client: '示例咖啡' }, { id: 'p2', name: '北山酒店', client: '北山酒店' }],
-    publicBase: () => 'https://potluck.test/api/ov-platform',
+    publicBase: () => 'https://dazi.test/api/ov-platform',
     // An OIDC provider is configured: the page shows its button (the round trip itself is in oidc.test.mjs).
     oidc: { label: '用公司账号登录', start: async () => new URL('https://idp.invalid/authorize'), finish: async () => { throw new Error('unused') } },
   })
@@ -355,7 +355,7 @@ test('command-line login: device code, browser approval by a signed-in local acc
   const store = createMemoryIdentityStore(), call = await app(t, store)
   const started = await call('POST', '/auth/device', { body: { label: 'Claude Code' } })
   expect(started.status).toBe(201)
-  expect(started.data.verificationUri).toBe(`https://potluck.test/api/ov-platform/auth/login?code=${started.data.userCode}`)
+  expect(started.data.verificationUri).toBe(`https://dazi.test/api/ov-platform/auth/login?code=${started.data.userCode}`)
   expect((await call('POST', '/auth/device/token', { body: { deviceCode: started.data.deviceCode } })).status).toBe(202)
   expect((await call('GET', `/auth/device?code=${started.data.userCode}`)).data).toMatchObject({ label: 'Claude Code' })
   expect((await call('POST', '/auth/device/approve', { body: { userCode: started.data.userCode }, sh: 'forged' })).status).toBe(401)
@@ -420,7 +420,7 @@ test('token page, invitations and administration', async t => {
   expect((await call('DELETE', `/auth/tokens/${created.data.id}`, { bearer: created.data.token })).data).toEqual({ revoked: true })
 
   const invite = await call('POST', '/kb-projects/p2/invites', { body: { role: 'viewer', expiresInDays: 3 } })
-  expect(invite.data.url).toBe(`https://potluck.test/api/ov-platform/auth/login?invite=${encodeURIComponent(invite.data.token)}`)
+  expect(invite.data.url).toBe(`https://dazi.test/api/ov-platform/auth/login?invite=${encodeURIComponent(invite.data.token)}`)
   expect((await call('POST', '/auth/invites/describe', { body: { token: invite.data.token } })).data).toMatchObject({ projectName: '北山酒店', role: 'viewer' })
   expect((await call('POST', '/auth/invites/accept', { body: { token: invite.data.token }, sh: 'sh-li' })).data).toEqual({ projectId: 'p2', projectName: '北山酒店', role: 'viewer' })
   expect((await call('GET', '/kb-projects/p2/members')).data.members).toEqual([expect.objectContaining({ userId: 'u2', role: 'viewer', user: expect.objectContaining({ name: '李四' }) })])
@@ -470,12 +470,12 @@ test('project owners manage their own members from the web page or with a person
   expect((await call('PUT', '/auth/projects/p1/members/u1', { body: { role: 'viewer' }, bearer: liToken })).status).toBe(403)
   expect((await call('PUT', '/auth/projects/p1/members/u2', { body: { role: 'god' }, bearer: ownerToken })).data).toEqual({ error: '角色必须是 owner（负责人）、member（成员）或 viewer（只读）', code: 'PROJECT_ROLE_INVALID' })
   expect((await call('PUT', '/auth/projects/p1/members/nobody', { body: { role: 'member' }, bearer: ownerToken })).data.error).toMatch(/邀请链接/)
-  expect((await call('PUT', '/auth/projects/p1/members/nobody', { body: { role: 'member' }, bearer: ownerToken, language: 'en' })).data).toEqual({ error: "This person hasn't signed in to Potluck yet. Send them an invitation link.", code: 'PROJECT_MEMBER_NOT_SIGNED_IN' })
+  expect((await call('PUT', '/auth/projects/p1/members/nobody', { body: { role: 'member' }, bearer: ownerToken, language: 'en' })).data).toEqual({ error: "This person hasn't signed in to Dazi yet. Send them an invitation link.", code: 'PROJECT_MEMBER_NOT_SIGNED_IN' })
 
   // Invitations for people who have never signed in.
   const invite = await call('POST', '/auth/projects/p1/invites', { body: { role: 'viewer', expiresInDays: 3 }, bearer: ownerToken })
   expect(invite.status).toBe(201)
-  expect(invite.data).toMatchObject({ role: 'viewer', projectName: '示例咖啡', url: `https://potluck.test/api/ov-platform/auth/login?invite=${encodeURIComponent(invite.data.token)}` })
+  expect(invite.data).toMatchObject({ role: 'viewer', projectName: '示例咖啡', url: `https://dazi.test/api/ov-platform/auth/login?invite=${encodeURIComponent(invite.data.token)}` })
   const inviteList = (await call('GET', '/auth/projects/p1/members', { sh: 'sh-wang' })).data.invites
   expect(inviteList).toEqual([expect.objectContaining({ id: invite.data.id, role: 'viewer' })])
   expect(inviteList[0].createdBy).toBe('王小明')
@@ -514,7 +514,7 @@ test('personal spaces reject member and invitation management, including old inv
   const accounts = createMemoryAccountStore({ identity: store })
   server.use(express.json())
   registerIdentityRoutes(server, {
-    store, org, accounts, passwordParams: FAST_PASSWORD_PARAMS, projects: async () => projects, publicBase: () => 'https://potluck.test/api/ov-platform',
+    store, org, accounts, passwordParams: FAST_PASSWORD_PARAMS, projects: async () => projects, publicBase: () => 'https://dazi.test/api/ov-platform',
   })
   const listener = await new Promise(resolve => { const s = server.listen(0, '127.0.0.1', () => resolve(s)) })
   t.onTestFinished(() => listener.close())
@@ -686,7 +686,7 @@ test('a system key lists, searches and creates the projects it pushes into', asy
   expect((await call(all, 'POST', '', { name: 'x', client: 'y', extra: 'z' })).status).toBe(400)
   // An owner nobody has is refused before anything is created; a known one runs the new project.
   expect(await call(all, 'POST', '', { name: '无人', client: '某品牌', owner: '查无此人' })).toMatchObject({ status: 404, data: { error: expect.stringMatching(/负责人/), code: 'PROJECT_OWNER_NOT_FOUND' } })
-  expect(await call(all, 'POST', '', { name: '无人', client: '某品牌', owner: '查无此人' }, 'en')).toEqual({ status: 404, data: { error: 'No owner called “查无此人” was found. They need to have signed in to Potluck first.', code: 'PROJECT_OWNER_NOT_FOUND' } })
+  expect(await call(all, 'POST', '', { name: '无人', client: '某品牌', owner: '查无此人' }, 'en')).toEqual({ status: 404, data: { error: 'No owner called “查无此人” was found. They need to have signed in to Dazi first.', code: 'PROJECT_OWNER_NOT_FOUND' } })
   expect(createProject).toHaveBeenCalledTimes(1)
   await store.upsertUser({ id: 'u9', name: '赖小南' })
   expect(await call(all, 'POST', '', { name: '云间咖啡', client: '云间咖啡', owner: '赖小南' })).toMatchObject({ status: 201, data: { created: true, project: { id: 'p4' }, owner: { id: 'u9', name: '赖小南' } } })
@@ -817,7 +817,7 @@ test('a system key reads its plugin binding without changing it', async t => {
   expect(list).toHaveBeenCalledWith('p1')
 })
 
-test('a system finds the 搭伙 project it bound by its own project id', async t => {
+test('a system finds the 搭子 project it bound by its own project id', async t => {
   const store = createMemoryIdentityStore(), app = express()
   const projects = [{ id: 'p1', name: '示例咖啡', client: '示例咖啡' }, { id: 'p2', name: '北山酒店', client: '北山酒店' }, { id: 'p3', name: '青大', client: '青大' }]
   const catalog = [
@@ -935,7 +935,7 @@ test('a personal space follows the name of its owner, at once on rename and on t
   expect((await call(wang, 'GET', '/me')).data.personalSpace).toBe(wangSpace)
   expect(await space(anfuSpace)).toMatchObject({ name: '安福杰尼的个人空间', storageName: anfuSpace })
 
-  // potluck.py name: the space is renamed in the same call; its id and its directory stay.
+  // dazi.py name: the space is renamed in the same call; its id and its directory stay.
   const renamed = await call(anfu, 'PATCH', '/me', { name: 'alice' })
   expect(renamed.data).toEqual({ user: { id: 'u-anfu', name: 'alice', needsName: false }, personalSpace: { id: anfuSpace, name: 'alice的个人空间' } })
   expect(await space(anfuSpace)).toMatchObject({ name: 'alice的个人空间', storageName: anfuSpace, client: '个人空间', description: expect.stringContaining('alice的个人知识') })
@@ -982,9 +982,9 @@ test('a personal space is named in its owner\'s language, kept while either lang
   })
   const listener = await new Promise(resolve => { const s = server.listen(0, '127.0.0.1', () => resolve(s)) })
   t.onTestFinished(() => listener.close())
-  // `language`: what the caller shows (X-Potluck-Lang); without it the person's own setting decides.
+  // `language`: what the caller shows (X-Dazi-Lang); without it the person's own setting decides.
   const call = async (token, method, path, { body, language } = {}) => {
-    const r = await fetch(`http://127.0.0.1:${listener.address().port}/api/auth${path}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(language ? { 'X-Potluck-Lang': language } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) })
+    const r = await fetch(`http://127.0.0.1:${listener.address().port}/api/auth${path}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(language ? { 'X-Dazi-Lang': language } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) })
     return { status: r.status, data: await r.json() }
   }
   const person = async (id, name, locale) => { await store.upsertUser({ id, name }); await store.setLocale(id, locale); return (await store.createToken(id)).token }

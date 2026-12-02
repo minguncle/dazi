@@ -7,7 +7,7 @@ import { errorMessage } from '../server/i18n/index.mjs'
 import { renderEvent } from '../server/system-events.mjs'
 import { withoutOwnList } from './group-picked-fixture.mjs'
 
-// These people read Potluck in Chinese (their own choice): what the server keeps and says for them is in Chinese.
+// These people read Dazi in Chinese (their own choice): what the server keeps and says for them is in Chinese.
 const who = id => ({kind:'user', id, name:id, locale:'zh-CN'})
 // A refusal as someone reading Chinese is told it (an error's own message is English, for logs).
 const inChinese = promise => promise.then(() => null, error => ({statusCode:error.statusCode, code:error.code, message:errorMessage(error, 'zh-CN')}))
@@ -62,7 +62,7 @@ export const dissolutionCases = {
     expect(auto.groupId).not.toBe(next.id)
     expect((await g.detail(owner, auto.groupId)).group.canDissolve).toBe(false)
     await expect(inChinese(g.dissolve(owner, auto.groupId, {name:project.name}))).resolves.toMatchObject({
-      statusCode:403, code:'GROUP_DISSOLVE_SYSTEM', message:'这个群是搭伙自动开的项目群，不能解散；不想被打扰可以设为免打扰'})
+      statusCode:403, code:'GROUP_DISSOLVE_SYSTEM', message:'这个群是搭子自动开的项目群，不能解散；不想被打扰可以设为免打扰'})
   },
 
   async '解散前检查、历史保留与所有群入口隔离'(stores, history) {

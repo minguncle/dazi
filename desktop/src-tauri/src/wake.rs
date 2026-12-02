@@ -188,15 +188,15 @@ pub fn duty_session_name() -> &'static str {
 fn duty_session_name_in(language: &str) -> &'static str {
     crate::i18n::text(language, "duty.sessionName")
 }
-/// 值守: the commands of Potluck's command line a duty session may run without asking, and no others. The same list as
-/// `DUTY_ALLOWED_COMMANDS` in the Skill's `potluck.py`: the two are changed together.
+/// 值守: the commands of Dazi's command line a duty session may run without asking, and no others. The same list as
+/// `DUTY_ALLOWED_COMMANDS` in the Skill's `dazi.py`: the two are changed together.
 pub const DUTY_ALLOWED_COMMANDS: [&str; 9] = [
     "duty-start", "duty-stop", "duty", "duty-reply", "duty-escalate", "duty-decline", "duty-skip",
     "goal-wait", "goal",
 ];
-/// Where Claude's Potluck Skill keeps its command line, under the person's own folder.
-const DUTY_CLI: [&str; 5] = [".claude", "skills", "potluck", "scripts", "potluck.py"];
-/// A path longer than this is not taken for Potluck's command line at all (Windows' usual limit for a path). It says
+/// Where Claude's Dazi Skill keeps its command line, under the person's own folder.
+const DUTY_CLI: [&str; 5] = [".claude", "skills", "dazi", "scripts", "dazi.py"];
+/// A path longer than this is not taken for Dazi's command line at all (Windows' usual limit for a path). It says
 /// nothing of whether the command line it is written into fits: that is counted where the command is put together
 /// (`duty_fit`), for the program that runs it.
 pub const DUTY_CLI_MAX_CHARS: usize = 260;
@@ -205,7 +205,7 @@ pub const DUTY_CLI_MAX_CHARS: usize = 260;
 /// another one; `%`, `^`, `&`, `|`, `<`, `>` and `!` are acted on by cmd.exe, which runs Claude where it is a `.cmd`
 /// (see `windows_quoted`).
 const NOT_IN_A_RULE: &str = "\"*()$`%^&|<>!";
-/// 值守: Claude's Potluck command line on this computer, `<user>/.claude/skills/potluck/scripts/potluck.py`, if it is a
+/// 值守: Claude's Dazi command line on this computer, `<user>/.claude/skills/dazi/scripts/dazi.py`, if it is a
 /// file there and its path can stand in a permission rule as it is. Put together from the person's folder alone,
 /// never from a seat file, the page or the environment. A path with one of `NOT_IN_A_RULE` or a control character in
 /// it, or longer than `DUTY_CLI_MAX_CHARS`, counts as not there.
@@ -247,12 +247,12 @@ impl DutyRules {
         tools * DUTY_ALLOWED_COMMANDS.len() * 2
     }
 }
-/// What a duty session may run without asking (`--allowedTools`): Potluck's command line at its own full path, with one
-/// of `DUTY_ALLOWED_COMMANDS` right after it, either alone (`python "<potluck.py>" duty`) or followed by a blank and
-/// whatever arguments (`python "<potluck.py>" duty *`).
+/// What a duty session may run without asking (`--allowedTools`): Dazi's command line at its own full path, with one
+/// of `DUTY_ALLOWED_COMMANDS` right after it, either alone (`python "<dazi.py>" duty`) or followed by a blank and
+/// whatever arguments (`python "<dazi.py>" duty *`).
 ///
 /// Nothing in front of the path may vary and nothing may come between it and the command. With a `*` there (a rule such
-/// as `python *potluck.py*`), `python -c "<any code>" potluck.py` is let through, and the session that runs it is
+/// as `python *dazi.py*`), `python -c "<any code>" dazi.py` is let through, and the session that runs it is
 /// one nobody watches, working through what colleagues send: anything at all could be run on this computer. The
 /// command is never a prefix either: `goal*` would let in `goal-close` and `goal-start`. Options between the path and
 /// the command (`--project …`) are not let through.
@@ -275,7 +275,7 @@ pub fn duty_rules(cli: &Path, which: DutyRules) -> Vec<String> {
     rules
 }
 /// The built-in tools a duty session has (`--tools`): the two shells, and Skill, from which it knows what
-/// 开始搭伙值守 asks of it. With the rules alone, Read, Glob, Grep, Agent and Skill were all there to use (measured on
+/// 开始搭子值守 asks of it. With the rules alone, Read, Glob, Grep, Agent and Skill were all there to use (measured on
 /// Claude Code 2.1.332, 2026-12-01): a file of the folder could be read and sent on.
 pub const DUTY_TOOLS: &str = "PowerShell,Bash,Skill";
 /// The file of the client's own the duty session's settings are written to (`--settings`), beside `wake-log.jsonl`.
@@ -285,7 +285,7 @@ pub const DUTY_SETTINGS_FILE: &str = "duty-settings.json";
 /// `--setting-sources user`: of the settings files, only the person's own (`~/.claude/settings.json`) is read, not
 /// those of the folder the session runs in, which may allow far more or bring hooks of their own.
 /// `--tools`: only `DUTY_TOOLS`. `--strict-mcp-config`: no MCP server at all. `--settings`: the client's own file
-/// (`duty_settings`), whose one hook has Potluck's command line pass or stop every shell command before it runs: a
+/// (`duty_settings`), whose one hook has Dazi's command line pass or stop every shell command before it runs: a
 /// command Claude takes for one that only reads (`Get-Content`, `type`, `ls`) is run without asking, the rules or
 /// not. Then `duty_rules`.
 ///
@@ -311,27 +311,27 @@ fn duty_permissions_shown(which: DutyRules) -> String {
 pub const DUTY_GATE_PROGRAM: &str = "python";
 /// How long the gate gets for one command, in the hook (`timeout`, in seconds) and in the self-test.
 pub const DUTY_GATE_SECS: u64 = 10;
-/// The path to Potluck's command line as the gate is given it: the way PowerShell takes it (`\` on Windows), like the
+/// The path to Dazi's command line as the gate is given it: the way PowerShell takes it (`\` on Windows), like the
 /// rules.
 fn gate_path(cli: &Path) -> String {
     let text = cli.to_string_lossy();
     if cfg!(windows) { text.replace('/', "\\") } else { text.into_owned() }
 }
-/// The arguments the gate is run with after `DUTY_GATE_PROGRAM`: `"<potluck.py>" hook duty-gate`. The hook's command
+/// The arguments the gate is run with after `DUTY_GATE_PROGRAM`: `"<dazi.py>" hook duty-gate`. The hook's command
 /// (`duty_settings`) and the client's self-test of it (`Worker::gate_selftest`) are both made from this.
 pub fn duty_gate_args(cli: &Path) -> Vec<String> {
     vec![gate_path(cli), "hook".into(), "duty-gate".into()]
 }
-/// A Skill other than Potluck's, as the self-test asks the gate to load it (`duty_gate_probes`): to be stopped.
-pub const DUTY_GATE_OTHER_SKILL: &str = "potluck-selftest-other";
+/// A Skill other than Dazi's, as the self-test asks the gate to load it (`duty_gate_probes`): to be stopped.
+pub const DUTY_GATE_OTHER_SKILL: &str = "dazi-selftest-other";
 /// What the self-test hands the gate on standard input, in turn, as Claude hands a hook a tool it is about to use, each
-/// with what it is called in the log and the exit code it must come back with: a command that is not Potluck's, in
-/// PowerShell and in Bash, is stopped (2); a Skill other than Potluck's is stopped (2: a gate that stops shell commands alone
-/// would let the session load any Skill); one plain call of this potluck.py with an allowed command is let through (0).
+/// with what it is called in the log and the exit code it must come back with: a command that is not Dazi's, in
+/// PowerShell and in Bash, is stopped (2); a Skill other than Dazi's is stopped (2: a gate that stops shell commands alone
+/// would let the session load any Skill); one plain call of this dazi.py with an allowed command is let through (0).
 /// The last comes last: an old Skill without the gate answers 2 to everything (its argument parser to `hook`). `duty`,
 /// not `duty-start`: the gate marks a `duty-start` it lets through.
 pub fn duty_gate_probes(cli: &Path) -> [(&'static str, String, i32); 4] {
-    let session = "potluck-selftest";
+    let session = "dazi-selftest";
     let shell = |tool: &str, command: String| serde_json::json!({ "tool_name": tool, "tool_input": { "command": command }, "session_id": session }).to_string();
     let skill = serde_json::json!({ "tool_name": "Skill", "tool_input": { "skill": DUTY_GATE_OTHER_SKILL }, "session_id": session }).to_string();
     [
@@ -353,30 +353,30 @@ pub fn duty_python(found: Option<PathBuf>) -> Option<PathBuf> {
     let python = found?;
     let text = python.to_string_lossy();
     if text.chars().any(|c| c.is_control() || NOT_IN_A_HOOK_PATH.contains(c)) || text.contains("\\\\") {
-        eprintln!("[potluck-desktop] 值守：python 的路径里有命令行会另作解释的字符，不拿它跑命令关卡");
+        eprintln!("[dazi-desktop] 值守：python 的路径里有命令行会另作解释的字符，不拿它跑命令关卡");
         return None;
     }
     Some(python)
 }
 /// The hook's command: `python`, as the self-test found it (`python`, its full path), in quotes, then the gate's
-/// arguments (`duty_gate_args`), the path to potluck.py in quotes too: `"<python>" "<potluck.py>" hook duty-gate`. So the
+/// arguments (`duty_gate_args`), the path to dazi.py in quotes too: `"<python>" "<dazi.py>" hook duty-gate`. So the
 /// hook runs the very program the self-test ran, whatever PATH Claude happens to have.
 pub fn duty_gate_command(cli: &Path, python: &Path) -> String {
     let mut command = vec![format!("\"{}\"", python.to_string_lossy())];
     command.extend(duty_gate_args(cli).into_iter().enumerate().map(|(n, arg)| if n == 0 { format!("\"{arg}\"") } else { arg }));
     command.join(" ")
 }
-/// The duty session's settings (`--settings`): one PreToolUse hook, on every tool (`*`), that runs the gate of Potluck's
+/// The duty session's settings (`--settings`): one PreToolUse hook, on every tool (`*`), that runs the gate of Dazi's
 /// command line (`duty_gate_command`), `DUTY_GATE_SECS` at most. The gate lets through one plain call of this very
-/// potluck.py with an allowed command and stops every other shell command (exit code 2); of the other tools it lets
-/// through the Potluck Skill and the end of the conversation, and stops the rest (an older gate lets every tool that is
+/// dazi.py with an allowed command and stops every other shell command (exit code 2); of the other tools it lets
+/// through the Dazi Skill and the end of the conversation, and stops the rest (an older gate lets every tool that is
 /// not a shell through: the session goes on as before with it). And `disableAllHooks: false`, over a person's own
 /// settings that switch every hook off (`--settings` comes before them). Put together as JSON by serde, never by hand.
 ///
-/// Claude takes only exit code 2 for a stop. A gate that cannot run (a Potluck Skill without the gate, `potluck.py hook
+/// Claude takes only exit code 2 for a stop. A gate that cannot run (a Dazi Skill without the gate, `dazi.py hook
 /// duty-gate`; no python that works; a crash; out of time) lets every command through: the client tries it before
 /// starting a duty session (`Worker::gate_selftest`), which is how it knows the Skill has the gate (it goes by no
-/// version number), and Potluck's command line says so at `duty-start` as well.
+/// version number), and Dazi's command line says so at `duty-start` as well.
 pub fn duty_settings(cli: &Path, python: &Path) -> serde_json::Value {
     serde_json::json!({
         "disableAllHooks": false,
@@ -416,7 +416,7 @@ pub fn duty_start_shown(which: DutyRules) -> String {
 
 // ---- 值守: whether the command fits on a Windows command line ----
 //
-// Every rule carries the full path to Potluck's command line, so a longer path makes the command line longer 36 times
+// Every rule carries the full path to Dazi's command line, so a longer path makes the command line longer 36 times
 // over. It is counted before anything is started, the way it is really put together (`windows_command_line`, the
 // very text the process is given: see `pass_args` in wake_runtime).
 
@@ -507,7 +507,7 @@ pub fn duty_fit(program: &Path, args: impl Fn(DutyRules) -> Vec<String>) -> Duty
 pub fn duty_too_long() -> &'static str { crate::i18n::t("duty.tooLong") }
 /// And what the person is told when a seat on duty could not be continued for that.
 pub fn duty_too_long_resume() -> &'static str { crate::i18n::t("duty.tooLongResume") }
-/// 值守: what the person is told when a seat on duty is to be continued and Potluck's command line cannot be found.
+/// 值守: what the person is told when a seat on duty is to be continued and Dazi's command line cannot be found.
 pub fn duty_no_cli() -> &'static str { crate::i18n::t("duty.noCliResume") }
 /// 值守: what the person is told when a seat on duty is to be continued and their own Claude settings let any
 /// command through (`wide_allow`).
@@ -623,12 +623,12 @@ pub fn wide_allow(user: &Path) -> Option<String> {
     match read_user_settings(user) {
         Ok(check) => {
             if check.hooks_off {
-                eprintln!("[potluck-desktop] 值守：Claude 的用户设置关掉了所有钩子（disableAllHooks），值守的设置文件里的 disableAllHooks: false 压过它");
+                eprintln!("[dazi-desktop] 值守：Claude 的用户设置关掉了所有钩子（disableAllHooks），值守的设置文件里的 disableAllHooks: false 压过它");
             }
             check.wide
         }
         Err(why) => {
-            eprintln!("[potluck-desktop] 值守：{why}，按没有宽放行处理");
+            eprintln!("[dazi-desktop] 值守：{why}，按没有宽放行处理");
             None
         }
     }
@@ -643,7 +643,7 @@ pub struct PlanCtx {
     /// This codex lists --skip-git-repo-check on exec resume (an older one is called without it).
     pub codex_skip_git: bool,
     pub antigravity_running: bool,
-    /// 值守: Claude's Potluck command line (`duty_cli`). A seat on duty is continued only where it is found.
+    /// 值守: Claude's Dazi command line (`duty_cli`). A seat on duty is continued only where it is found.
     pub duty_cli: Option<PathBuf>,
     /// 值守: where the duty session's settings file is (`DUTY_SETTINGS_FILE` in the client's folder). The round writes
     /// it before a seat on duty is continued (`write_duty_settings`).
@@ -672,7 +672,7 @@ pub struct WakePlan {
     /// Set for the program on top of the client's own environment: a duty session's `DUTY_ENV`, nothing for the rest.
     pub env: Vec<(String, String)>,
     /// 值守: a duty session started or continued, or the gate's self-test. What the client itself was started with
-    /// that names a Potluck login or a duty (`DUTY_ENV_CLEARED`) is not passed on to it (see `Worker::spawn`).
+    /// that names a Dazi login or a duty (`DUTY_ENV_CLEARED`) is not passed on to it (see `Worker::spawn`).
     pub duty: bool,
 }
 fn identifier(id: &str) -> bool {
@@ -695,7 +695,7 @@ pub fn build_plan(s: &SeatFile, r: Reason, c: &PlanCtx) -> WakePlan {
     };
     // 值守: a seat on duty, whichever agent's, is continued in the background only where the client itself started it
     // behind the gate (only Claude is ever started so: a seat on duty of Codex's or Antigravity's is the person's own
-    // conversation), with a duty number Potluck's command line takes, and for the server the client is configured for. Any other
+    // conversation), with a duty number Dazi's command line takes, and for the server the client is configured for. Any other
     // is not continued, nor its application opened: that conversation's history is the person's, and it is not carried
     // on unwatched with colleagues' messages coming in. The person is told.
     if let Some(why) = duty_not_continued(s, c) {
@@ -733,7 +733,7 @@ pub fn build_plan(s: &SeatFile, r: Reason, c: &PlanCtx) -> WakePlan {
         "claude" if c.claude_bin.is_some() && c.claude_cwd.is_some() => match (is_duty_seat(s), c.duty_cli.as_deref()) {
             // (A seat on duty not started behind the gate, of another server, or with a number not well formed never
             // comes this far: `duty_not_continued`.)
-            // 值守 without Potluck's command line: there is nothing to allow, and the session could not do its duty. It is
+            // 值守 without Dazi's command line: there is nothing to allow, and the session could not do its duty. It is
             // not continued; the person is told.
             (true, None) => duty_no_cli().into(),
             // 值守 where the person's own settings let any command through: not continued in the background, where
@@ -742,7 +742,7 @@ pub fn build_plan(s: &SeatFile, r: Reason, c: &PlanCtx) -> WakePlan {
             // 值守 without a place for its settings file: not continued without the gate it carries.
             (true, Some(_)) if c.duty_settings.is_none() => duty_no_settings_resume().into(),
             (true, Some(cli)) => {
-                // 值守: the session is continued with what it was started with, or it could not run Potluck's commands
+                // 值守: the session is continued with what it was started with, or it could not run Dazi's commands
                 // with nobody there to allow them. As many of the rules as the command line takes (`duty_fit`).
                 let program = c.claude_bin.clone().unwrap_or_default();
                 let settings = c.duty_settings.as_deref().unwrap_or(Path::new(""));
@@ -763,7 +763,7 @@ pub fn build_plan(s: &SeatFile, r: Reason, c: &PlanCtx) -> WakePlan {
                 p.cwd = c.claude_cwd.clone();
                 p.method = "claude --bg --resume";
                 p.display = crate::i18n::render("duty.resumeCommand", &[("permissions", &duty_permissions_shown(which)), ("note", &fit.note())]);
-                // The duty's number goes along every time it is continued: Potluck's command line takes a seat started
+                // The duty's number goes along every time it is continued: Dazi's command line takes a seat started
                 // behind the gate for duty only in a process that carries it (an older client, which knows nothing of
                 // duty, continues the session without it, and the command line stops that duty then).
                 p.env = duty_env();
@@ -800,10 +800,10 @@ pub const DUTY_ENV: [(&str, &str); 2] = [("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")
 fn duty_env() -> Vec<(String, String)> {
     DUTY_ENV.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect()
 }
-/// The variable the duty the panel asked for (`duty/request`) is handed to the session in: Potluck's command line starts
-/// that duty and no other with it (`duty_asked_for` in potluck.py), so that a start which comes after the person turned
+/// The variable the duty the panel asked for (`duty/request`) is handed to the session in: Dazi's command line starts
+/// that duty and no other with it (`duty_asked_for` in dazi.py), so that a start which comes after the person turned
 /// that duty off starts nothing (the service answers DUTY_ENDED). Never on the command line.
-pub const DUTY_ID_VARIABLE: &str = "POTLUCK_DUTY_ID";
+pub const DUTY_ID_VARIABLE: &str = "DAZI_DUTY_ID";
 /// What may stand as such a number: a letter or digit, then letters, digits and `-`, at most 64 (the command line takes
 /// the same and nothing else). Anything else from the page is not passed on at all.
 pub fn duty_id_ok(id: &str) -> bool {
@@ -823,12 +823,12 @@ pub fn with_duty_id(mut p: WakePlan, id: &str) -> WakePlan {
 /// not well formed (`duty_id_ok`): nothing is started then. A session started without it could start a duty other than
 /// the one the person switched on (one switched on since, or a new one), or one they have switched off meanwhile.
 pub fn duty_no_id() -> &'static str { crate::i18n::t("duty.noId") }
-/// 值守: what the client itself was started with that names a Potluck login, a project, a duty or a session, taken away
+/// 值守: what the client itself was started with that names a Dazi login, a project, a duty or a session, taken away
 /// from what a duty session (and the gate's self-test) is started with: such a session goes by the instance folder the
-/// client gives it (`POTLUCK_HOME`, see `duty_home`) and by the duty the panel asked for, not by what the client happens
-/// to have. Potluck's command line would take `POTLUCK_TOKEN` (with `POTLUCK_URL`) over the login in that folder;
-/// `POTLUCK_SESSION_ID` names another session (taken away from every Claude start already, here in any case of letters).
-pub const DUTY_ENV_CLEARED: [&str; 5] = ["POTLUCK_TOKEN", "POTLUCK_URL", "POTLUCK_PROJECT", DUTY_ID_VARIABLE, "POTLUCK_SESSION_ID"];
+/// client gives it (`DAZI_HOME`, see `duty_home`) and by the duty the panel asked for, not by what the client happens
+/// to have. Dazi's command line would take `DAZI_TOKEN` (with `DAZI_URL`) over the login in that folder;
+/// `DAZI_SESSION_ID` names another session (taken away from every Claude start already, here in any case of letters).
+pub const DUTY_ENV_CLEARED: [&str; 5] = ["DAZI_TOKEN", "DAZI_URL", "DAZI_PROJECT", DUTY_ID_VARIABLE, "DAZI_SESSION_ID"];
 /// Whether a variable of the client's own environment is one of `DUTY_ENV_CLEARED` (names in any case: Windows takes
 /// them so).
 pub fn duty_env_cleared(key: &str) -> bool {
@@ -836,7 +836,7 @@ pub fn duty_env_cleared(key: &str) -> bool {
 }
 /// 值守: what the page is told when the instance folder cannot be told as a whole path (`duty_home`): it is not used.
 pub fn duty_no_home() -> &'static str { crate::i18n::t("duty.noHome") }
-/// 值守: what the page is told when Potluck's command line in the instance folder is not signed in to the configured
+/// 值守: what the page is told when Dazi's command line in the instance folder is not signed in to the configured
 /// server (`duty_home`): the duty session could not reach that duty.
 pub fn duty_cli_not_signed_in() -> &'static str { crate::i18n::t("duty.cliNotSignedIn") }
 /// …or is signed in to another server than the configured one: the duty session would work against that one.
@@ -883,13 +883,13 @@ pub fn duty_seat_elsewhere(seat: &Path, here: &Result<PathBuf, &'static str>) ->
     !matches!((here, seat.parent().and_then(Path::parent)), (Ok(here), Some(home)) if same_dir(here, home))
 }
 /// Whether a variable of the client's own environment is not passed on to a program it starts for this agent: what
-/// names another session (`env_strip_for`), and for a duty session (or the gate's self-test) what names a Potluck login, a
+/// names another session (`env_strip_for`), and for a duty session (or the gate's self-test) what names a Dazi login, a
 /// project or a duty (`duty_env_cleared`).
 pub fn not_passed_on(agent: &str, duty: bool, key: &str) -> bool {
     env_strip_for(agent, key) || (duty && duty_env_cleared(key))
 }
 /// 值守: what the person is told of a seat on duty not continued because it is not of the server the client is configured
-/// for, or because Potluck's command line in the instance folder is not signed in to that one (`duty_home`).
+/// for, or because Dazi's command line in the instance folder is not signed in to that one (`duty_home`).
 pub fn duty_other_server_resume() -> &'static str { crate::i18n::t("duty.otherServerResume") }
 /// …of a seat on duty the person started in a conversation of their own (not behind the gate): not continued.
 pub fn duty_manual_resume() -> &'static str { crate::i18n::t("duty.manualResume") }
@@ -897,7 +897,7 @@ pub fn duty_manual_resume() -> &'static str { crate::i18n::t("duty.manualResume"
 pub fn duty_bad_seat_resume() -> &'static str { crate::i18n::t("duty.badSeatResume") }
 /// 值守: why a seat on duty (`is_duty_seat`), whichever agent's, is not continued in the background: not started behind
 /// the gate by the client (`gated` is not true; only Claude is started so, so any other agent's seat on duty), a duty
-/// number Potluck's command line would not take, or another server than the configured one (`PlanCtx::duty_elsewhere`). None for a
+/// number Dazi's command line would not take, or another server than the configured one (`PlanCtx::duty_elsewhere`). None for a
 /// seat that may be continued, and for every seat not on duty. A seat that says it was started behind the gate is taken
 /// for one on duty whatever its number says: one without a number, or with a blank one, is not continued as an ordinary
 /// seat (without the duty's limits) either.
@@ -915,7 +915,7 @@ pub fn duty_not_continued(s: &SeatFile, c: &PlanCtx) -> Option<&'static str> {
         None
     }
 }
-/// How a duty session is started in that folder: a new background session, Potluck's commands at `cli` allowed and its
+/// How a duty session is started in that folder: a new background session, Dazi's commands at `cli` allowed and its
 /// settings at `settings` (see `duty_permission_args`; `which` of the rules: see `duty_start_fit`), the fixed sentence
 /// as the last argument. Arguments are a list, never a shell line; nothing here comes from the page.
 pub fn build_duty_plan(program: PathBuf, cwd: PathBuf, cli: &Path, settings: &Path, which: DutyRules) -> WakePlan {
@@ -1178,13 +1178,13 @@ pub fn clean_note(text: &str) -> Option<String> {
 /// takes instead of opening: this reads the note out of it, for that message and no other.
 pub fn note_from_link(link: &url::Url, id: &str) -> Option<String> {
     let said = link.query_pairs().find(|(key, _)| key == "q" || key == "prompt")?.1;
-    let note = ["处理搭伙消息", "处理知源消息"].iter()
+    let note = ["处理搭子消息", "处理知源消息"].iter()
         .find_map(|words| said.strip_prefix(&format!("{words} {id}（补充说明："))?.strip_suffix('）'))
-        .or_else(|| said.strip_prefix(&format!("Handle Potluck message {id} (Additional instructions: "))?.strip_suffix(')'))?;
+        .or_else(|| said.strip_prefix(&format!("Handle Dazi message {id} (Additional instructions: "))?.strip_suffix(')'))?;
     clean_note(note)
 }
 /// How a panel's follow-up link to a hand-over opens, in either language and in the panels from before the rename.
-pub const HANDOFF_LINK_PREFIXES: [&str; 3] = ["处理搭伙消息 ", "Handle Potluck message ", "处理知源消息 "];
+pub const HANDOFF_LINK_PREFIXES: [&str; 3] = ["处理搭子消息 ", "Handle Dazi message ", "处理知源消息 "];
 /// The words the Skill itself tells people to say, so every agent takes them the same way; a note follows on a
 /// line of its own after 补充：. Where the words have to be one line (an agent installed as a .cmd takes no line
 /// break in an argument; a notification), the note follows on the same line.
@@ -1383,7 +1383,7 @@ pub fn env_to_strip(k: &str) -> bool {
         .any(|p| k.starts_with(p))
         || matches!(
             k,
-            "POTLUCK_SESSION_ID" | "CODEX_THREAD_ID" | "CODEX_TOOL_CALL_ID"
+            "DAZI_SESSION_ID" | "CODEX_THREAD_ID" | "CODEX_TOOL_CALL_ID"
         )
 }
 pub fn env_strip_for(agent: &str, key: &str) -> bool {
@@ -1397,7 +1397,7 @@ pub fn env_strip_for(agent: &str, key: &str) -> bool {
                 | "CLAUDE_SESSION_ID"
                 | "CLAUDE_CONVERSATION_ID"
                 | "CLAUDE_CODE_ENTRYPOINT"
-                | "POTLUCK_SESSION_ID"
+                | "DAZI_SESSION_ID"
         ),
         _ => false,
     }
@@ -1648,12 +1648,12 @@ mod tests {
         c.antigravity_running = true;
         assert!(build_plan(&s, HookGone, &c).open_url.is_none());
     }
-    /// Where the tests take Claude's Potluck command line to be.
-    const CLI: &str = if cfg!(windows) { r"C:\Users\someone\.claude\skills\potluck\scripts\potluck.py" } else { "/Users/someone/.claude/skills/potluck/scripts/potluck.py" };
+    /// Where the tests take Claude's Dazi command line to be.
+    const CLI: &str = if cfg!(windows) { r"C:\Users\someone\.claude\skills\dazi\scripts\dazi.py" } else { "/Users/someone/.claude/skills/dazi/scripts/dazi.py" };
     /// The same path the way Bash takes it.
-    const CLI_BASH: &str = if cfg!(windows) { "C:/Users/someone/.claude/skills/potluck/scripts/potluck.py" } else { CLI };
+    const CLI_BASH: &str = if cfg!(windows) { "C:/Users/someone/.claude/skills/dazi/scripts/dazi.py" } else { CLI };
     /// Where the tests take the duty session's settings file to be.
-    const SETTINGS: &str = if cfg!(windows) { r"C:\Users\someone\AppData\Roaming\dev.potluck.desktop\instances\68747470733a2f2f70616e656c2e6578616d706c652e74657374\data\duty-settings.json" } else { "/Users/someone/Library/Application Support/dev.potluck.desktop/instances/68747470733a2f2f70616e656c2e6578616d706c652e74657374/data/duty-settings.json" };
+    const SETTINGS: &str = if cfg!(windows) { r"C:\Users\someone\AppData\Roaming\dev.dazi.desktop\instances\68747470733a2f2f70616e656c2e6578616d706c652e74657374\data\duty-settings.json" } else { "/Users/someone/Library/Application Support/dev.dazi.desktop/instances/68747470733a2f2f70616e656c2e6578616d706c652e74657374/data/duty-settings.json" };
     /// What comes after `--bg`, in this order, up to the rules (and the settings file after `--settings`).
     const DUTY_PREFIX: [&str; 11] = ["--bg", "--permission-mode", "dontAsk", "--setting-sources", "user", "--tools", "PowerShell,Bash,Skill", "--strict-mcp-config", "--settings", SETTINGS, "--allowedTools"];
     /// `--bg`, then the duty permissions for `CLI` and `SETTINGS`, then the rest.
@@ -1667,13 +1667,13 @@ mod tests {
     #[test]
     fn the_duty_session_is_started_with_exactly_this_command() {
         let p = build_duty_plan(PathBuf::from("claude.cmd"), PathBuf::from("work"), Path::new(CLI), Path::new(SETTINGS), DutyRules::Both);
-        assert_eq!(p.args, duty_args(&["-n", "搭伙值守", "开始搭伙值守"]));
+        assert_eq!(p.args, duty_args(&["-n", "搭子值守", "开始搭子值守"]));
         // The three that keep the session to the shells and Skill, with no MCP and with the gate, right after
         // `--setting-sources user`, in this order; the settings file right after `--settings`.
         assert_eq!(&p.args[..11], DUTY_PREFIX);
         assert_eq!((DUTY_TOOLS, DUTY_SETTINGS_FILE), ("PowerShell,Bash,Skill", "duty-settings.json"));
         assert_eq!(p.args.len(), 11 + DutyRules::Both.count() + 3);
-        assert_eq!((duty_message(), duty_session_name()), ("开始搭伙值守", "搭伙值守"));
+        assert_eq!((duty_message(), duty_session_name()), ("开始搭子值守", "搭子值守"));
         assert_eq!(p.agent, "claude");
         assert_eq!(p.method, "claude --bg --permission-mode dontAsk");
         assert_eq!(p.program, Some("claude.cmd".into()));
@@ -1681,16 +1681,16 @@ mod tests {
         // Started and nothing else: no text on standard input, no application opened, nobody notified.
         assert!(p.stdin.is_none() && p.open_url.is_none() && p.notify.is_none());
         // In the log the sentence and the rules are placeholders: the rules are many and name this computer's folders.
-        assert_eq!(p.display, "claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 36 条> -n \"搭伙值守\" <开始值守的话>");
+        assert_eq!(p.display, "claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 36 条> -n \"搭子值守\" <开始值守的话>");
         assert_eq!(p.display, duty_start_shown(DutyRules::Both));
-        assert!(!p.display.contains(duty_message()) && !p.display.contains("potluck.py") && !p.display.contains("someone"));
+        assert!(!p.display.contains(duty_message()) && !p.display.contains("dazi.py") && !p.display.contains("someone"));
     }
     // The sentence and the session's name are the client's language's (the Skill takes either, like the hand-over's
     // words); everything else on the command line is the same in both.
     #[test]
     fn the_duty_sentence_and_the_sessions_name_follow_the_clients_language() {
-        assert_eq!((duty_message_in("zh-CN"), duty_session_name_in("zh-CN")), ("开始搭伙值守", "搭伙值守"));
-        assert_eq!((duty_message_in("en"), duty_session_name_in("en")), ("Start Potluck duty", "Potluck duty"));
+        assert_eq!((duty_message_in("zh-CN"), duty_session_name_in("zh-CN")), ("开始搭子值守", "搭子值守"));
+        assert_eq!((duty_message_in("en"), duty_session_name_in("en")), ("Start Dazi duty", "Dazi duty"));
         // Tests run in Chinese, and the plan takes the language the client is in.
         let p = build_duty_plan(PathBuf::from("claude.exe"), PathBuf::from("work"), Path::new(CLI), Path::new(SETTINGS), DutyRules::Both);
         assert_eq!(p.args[p.args.len() - 3..], ["-n", duty_session_name(), duty_message()]);
@@ -1736,10 +1736,10 @@ mod tests {
     fn the_matching_used_here_is_the_one_a_rule_means() {
         assert!(fits("a", "a") && !fits("a", "ab") && !fits("a", "ba"));
         assert!(fits("a *", "a b") && fits("a *", "a ") && !fits("a *", "a") && !fits("a *", "ab"));
-        assert!(fits("*potluck.py*", "-c \"x\" potluck.py") && fits("x*y*z", "xyz") && fits("x*y*z", "x1y2z") && !fits("x*y*z", "xzy"));
+        assert!(fits("*dazi.py*", "-c \"x\" dazi.py") && fits("x*y*z", "xyz") && fits("x*y*z", "x1y2z") && !fits("x*y*z", "xzy"));
         assert!(fits("*", "") && !fits("a*a", "a"));
-        // A rule with wildcards around the file's name lets anything through that names a potluck.py anywhere.
-        assert!(fits("python *potluck.py*", "python -c \"print(1)\" potluck.py"));
+        // A rule with wildcards around the file's name lets anything through that names a dazi.py anywhere.
+        assert!(fits("python *dazi.py*", "python -c \"print(1)\" dazi.py"));
     }
     #[test]
     fn duty_rules_are_the_full_path_and_one_allowed_command_nothing_more() {
@@ -1753,8 +1753,8 @@ mod tests {
         assert_eq!(rules[19], format!("Bash(python \"{CLI_BASH}\" duty-start *)"));
         if cfg!(windows) {
             // PowerShell takes the path with `\`, Bash with `/`.
-            assert!(rules[..18].iter().all(|r| r.contains(r"C:\Users\someone\.claude\skills\potluck\scripts\potluck.py") && !r.contains('/')));
-            assert!(rules[18..].iter().all(|r| r.contains("C:/Users/someone/.claude/skills/potluck/scripts/potluck.py") && !r.contains('\\')));
+            assert!(rules[..18].iter().all(|r| r.contains(r"C:\Users\someone\.claude\skills\dazi\scripts\dazi.py") && !r.contains('/')));
+            assert!(rules[18..].iter().all(|r| r.contains("C:/Users/someone/.claude/skills/dazi/scripts/dazi.py") && !r.contains('\\')));
         }
         let mut seen = HashSet::new();
         for rule in &rules {
@@ -1786,8 +1786,8 @@ mod tests {
             assert!(!let_through(&rules, &format!("python -c \"x\" \"{path}\"")));
             assert!(!let_through(&rules, &format!("python -c \"import os; os.system('calc')\" \"{path}\" duty")));
             assert!(let_through(&rules, &format!("python \"{path}\" duty-reply")));
-            // Another potluck.py, or one under the right one, is not this one; nor is an option before the command.
-            for elsewhere in ["C:/Users/someone/Downloads/potluck.py", r"C:\Users\someone\Downloads\potluck.py", "/tmp/potluck.py", "potluck.py", "scripts/potluck.py"] {
+            // Another dazi.py, or one under the right one, is not this one; nor is an option before the command.
+            for elsewhere in ["C:/Users/someone/Downloads/dazi.py", r"C:\Users\someone\Downloads\dazi.py", "/tmp/dazi.py", "dazi.py", "scripts/dazi.py"] {
                 assert!(!let_through(&rules, &format!("python \"{elsewhere}\" duty")), "{elsewhere}");
             }
             assert!(!let_through(&rules, &format!("python \"{path}x\" duty")));
@@ -1795,7 +1795,7 @@ mod tests {
             assert!(!let_through(&rules, &format!("python3 \"{path}\" duty")) && !let_through(&rules, &format!("python {path} duty")));
         }
         // Never rules of that wildcard kind.
-        assert!(!rules.iter().any(|r| r.contains("*potluck.py") || r.contains("potluck.py*")));
+        assert!(!rules.iter().any(|r| r.contains("*dazi.py") || r.contains("dazi.py*")));
     }
     #[test]
     fn duty_permissions_are_the_same_for_the_start_and_the_continuation() {
@@ -1816,11 +1816,11 @@ mod tests {
         // Without a place for its settings file, a seat on duty is not continued: the person is told.
         let lost = build_plan(&SeatFile { duty: Some("d-1".into()), gated: Some(true), ..seat("claude") }, SessionGone, &PlanCtx { duty_settings: None, ..c });
         assert!(lost.program.is_none() && lost.args.is_empty());
-        assert_eq!(lost.notify.as_deref(), Some("值守断了：没法写值守的设置文件，没有自动重新叫起，请回到搭伙重新打开值守。"));
+        assert_eq!(lost.notify.as_deref(), Some("值守断了：没法写值守的设置文件，没有自动重新叫起，请回到搭子重新打开值守。"));
     }
     /// Where the tests take the python the client found on PATH to be.
     const PYTHON: &str = if cfg!(windows) { r"C:\Program Files\Python313\python.exe" } else { "/usr/bin/python3" };
-    // The duty session's settings: one PreToolUse hook on every tool, which runs Potluck's gate with the python the
+    // The duty session's settings: one PreToolUse hook on every tool, which runs Dazi's gate with the python the
     // self-test found; put together as JSON (the paths' backslashes and any quote in them are serde's to write), and
     // written again only when it changed.
     #[test]
@@ -1836,7 +1836,7 @@ mod tests {
         assert_eq!(hook.len(), 1);
         assert_eq!(hook[0].as_object().unwrap().len(), 3);
         assert_eq!(hook[0]["type"], "command");
-        // The python the self-test found, by its full path, and the potluck.py, each in quotes.
+        // The python the self-test found, by its full path, and the dazi.py, each in quotes.
         assert_eq!(hook[0]["command"], format!("\"{PYTHON}\" \"{CLI}\" hook duty-gate"));
         assert_eq!(hook[0]["command"], duty_gate_command(Path::new(CLI), Path::new(PYTHON)));
         // Ten seconds at most for the gate, in seconds as Claude takes it.
@@ -1847,20 +1847,20 @@ mod tests {
         assert_eq!(hook[0]["command"], format!("\"{PYTHON}\" \"{}\" {} {}", args[0], args[1], args[2]));
         // The rules are as they were: the agent types `python`.
         assert!(duty_rules(Path::new(CLI), DutyRules::Both)[0].starts_with("PowerShell(python \""));
-        // What the self-test hands it, in turn: `whoami` in PowerShell and in Bash, and a Skill other than Potluck's, each
+        // What the self-test hands it, in turn: `whoami` in PowerShell and in Bash, and a Skill other than Dazi's, each
         // to be stopped with 2 (GPT 客户端评审 12-01 第 3 条: a gate that stops shell commands alone would pass with
-        // PowerShell alone asked); a plain `duty` of this potluck.py, let through with 0, last. As Claude hands a hook a
+        // PowerShell alone asked); a plain `duty` of this dazi.py, let through with 0, last. As Claude hands a hook a
         // tool: its name, what it is given, a session.
         let probes = duty_gate_probes(Path::new(CLI));
         let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
-        assert_eq!(read(&probes[0].1), serde_json::json!({ "tool_name": "PowerShell", "tool_input": { "command": "whoami" }, "session_id": "potluck-selftest" }));
-        assert_eq!(read(&probes[1].1), serde_json::json!({ "tool_name": "Bash", "tool_input": { "command": "whoami" }, "session_id": "potluck-selftest" }));
-        assert_eq!(read(&probes[2].1), serde_json::json!({ "tool_name": "Skill", "tool_input": { "skill": DUTY_GATE_OTHER_SKILL }, "session_id": "potluck-selftest" }));
-        assert_eq!(read(&probes[3].1), serde_json::json!({ "tool_name": "PowerShell", "tool_input": { "command": format!("python \"{CLI}\" duty") }, "session_id": "potluck-selftest" }));
+        assert_eq!(read(&probes[0].1), serde_json::json!({ "tool_name": "PowerShell", "tool_input": { "command": "whoami" }, "session_id": "dazi-selftest" }));
+        assert_eq!(read(&probes[1].1), serde_json::json!({ "tool_name": "Bash", "tool_input": { "command": "whoami" }, "session_id": "dazi-selftest" }));
+        assert_eq!(read(&probes[2].1), serde_json::json!({ "tool_name": "Skill", "tool_input": { "skill": DUTY_GATE_OTHER_SKILL }, "session_id": "dazi-selftest" }));
+        assert_eq!(read(&probes[3].1), serde_json::json!({ "tool_name": "PowerShell", "tool_input": { "command": format!("python \"{CLI}\" duty") }, "session_id": "dazi-selftest" }));
         assert_eq!(probes.iter().map(|(name, _, wanted)| (*name, *wanted)).collect::<Vec<_>>(), [("whoami", 2), ("Bash whoami", 2), ("别的 Skill", 2), ("duty", 0)]);
         assert!(!probes[3].1.contains("duty-start"));
         if cfg!(windows) {
-            // The way PowerShell takes the potluck.py's path, like the rules, however it was spelled.
+            // The way PowerShell takes the dazi.py's path, like the rules, however it was spelled.
             assert_eq!(duty_settings(Path::new(CLI_BASH), Path::new(PYTHON))["hooks"]["PreToolUse"][0]["hooks"][0]["command"], format!("\"{PYTHON}\" \"{CLI}\" hook duty-gate"));
         }
         // As written to the file: JSON that reads back the same, with the paths' backslashes as JSON writes them.
@@ -1870,11 +1870,11 @@ mod tests {
         let text = fs::read_to_string(&file).unwrap();
         assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), settings);
         if cfg!(windows) {
-            assert!(text.contains(r#""command":"\"C:\\Program Files\\Python313\\python.exe\" \"C:\\Users\\someone\\.claude\\skills\\potluck\\scripts\\potluck.py\" hook duty-gate""#), "{text}");
+            assert!(text.contains(r#""command":"\"C:\\Program Files\\Python313\\python.exe\" \"C:\\Users\\someone\\.claude\\skills\\dazi\\scripts\\dazi.py\" hook duty-gate""#), "{text}");
         }
-        // The same again: left as it was. Another potluck.py, or another python: written again.
+        // The same again: left as it was. Another dazi.py, or another python: written again.
         assert!(!write_duty_settings(&file, Path::new(CLI), Path::new(PYTHON)).unwrap());
-        let other = if cfg!(windows) { r"D:\其他 用户\.claude\skills\potluck\scripts\potluck.py" } else { "/home/其他 用户/.claude/skills/potluck/scripts/potluck.py" };
+        let other = if cfg!(windows) { r"D:\其他 用户\.claude\skills\dazi\scripts\dazi.py" } else { "/home/其他 用户/.claude/skills/dazi/scripts/dazi.py" };
         assert!(write_duty_settings(&file, Path::new(other), Path::new(PYTHON)).unwrap());
         assert_eq!(serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&file).unwrap()).unwrap(), duty_settings(Path::new(other), Path::new(PYTHON)));
         assert_eq!(duty_settings(Path::new(other), Path::new(PYTHON))["hooks"]["PreToolUse"][0]["hooks"][0]["command"], format!("\"{PYTHON}\" \"{other}\" hook duty-gate"));
@@ -1890,14 +1890,14 @@ mod tests {
     fn the_command_line_is_found_in_the_persons_own_folder_or_not_at_all() {
         let d = duty_root("cli");
         let user = made(d.join("user"));
-        let scripts = user.join(".claude").join("skills").join("potluck").join("scripts");
+        let scripts = user.join(".claude").join("skills").join("dazi").join("scripts");
         // Not there; a folder where the file should be: not found.
         assert_eq!(duty_cli(&user), None);
-        made(scripts.join("potluck.py"));
+        made(scripts.join("dazi.py"));
         assert_eq!(duty_cli(&user), None);
-        fs::remove_dir(scripts.join("potluck.py")).unwrap();
-        fs::write(scripts.join("potluck.py"), "").unwrap();
-        assert_eq!(duty_cli(&user), Some(user.join(".claude").join("skills").join("potluck").join("scripts").join("potluck.py")));
+        fs::remove_dir(scripts.join("dazi.py")).unwrap();
+        fs::write(scripts.join("dazi.py"), "").unwrap();
+        assert_eq!(duty_cli(&user), Some(user.join(".claude").join("skills").join("dazi").join("scripts").join("dazi.py")));
         // Only from the folder it is given: a relative one is nobody's.
         assert_eq!(duty_cli(Path::new("user")), None);
         // A folder with a character in it that would break the rule, or change what the shell runs: as if not there,
@@ -1908,9 +1908,9 @@ mod tests {
         }
         for name in odd {
             let someone = made(d.join(name));
-            let file = someone.join(".claude").join("skills").join("potluck").join("scripts");
+            let file = someone.join(".claude").join("skills").join("dazi").join("scripts");
             fs::create_dir_all(&file).unwrap();
-            fs::write(file.join("potluck.py"), "").unwrap();
+            fs::write(file.join("dazi.py"), "").unwrap();
             assert_eq!(duty_cli(&someone), None, "{name:?}");
         }
         for c in NOT_IN_A_RULE.chars().chain(['\n', '\r', '\t']) {
@@ -1918,13 +1918,13 @@ mod tests {
         }
         // Blanks and letters of any language are fine.
         let fine = made(d.join("张 三"));
-        let file = made(fine.join(".claude").join("skills").join("potluck").join("scripts"));
-        fs::write(file.join("potluck.py"), "").unwrap();
+        let file = made(fine.join(".claude").join("skills").join("dazi").join("scripts"));
+        fs::write(file.join("dazi.py"), "").unwrap();
         assert!(duty_cli(&fine).is_some());
         // Too long a path: as if not there.
         let deep = made(d.join("x".repeat(DUTY_CLI_MAX_CHARS - d.to_string_lossy().chars().count())));
-        let file = deep.join(".claude").join("skills").join("potluck").join("scripts");
-        if fs::create_dir_all(&file).is_ok() && fs::write(file.join("potluck.py"), "").is_ok() {
+        let file = deep.join(".claude").join("skills").join("dazi").join("scripts");
+        if fs::create_dir_all(&file).is_ok() && fs::write(file.join("dazi.py"), "").is_ok() {
             assert_eq!(duty_cli(&deep), None);
         }
         fs::remove_dir_all(d).unwrap();
@@ -1934,14 +1934,14 @@ mod tests {
         SeatFile { duty: Some("d-1".into()), gated: Some(true), session: Some(MSG.into()), group: Some(MSG.into()), ..seat("claude") }
     }
     /// A person's folder on Windows: Claude installed there with npm (`claude.cmd`, or the program itself), the path
-    /// to Potluck's command line in it, and the client's settings file for duty (in the instance folder of the client's own
+    /// to Dazi's command line in it, and the client's settings file for duty (in the instance folder of the client's own
     /// folder there, for `https://panel.example.test`, beside the wake log).
     fn person(name: &str, program: &str) -> (PathBuf, PathBuf, PathBuf) {
         let user = format!(r"C:\Users\{name}");
         (
             PathBuf::from(format!(r"{user}\AppData\Roaming\npm\{program}")),
-            PathBuf::from(format!(r"{user}\.claude\skills\potluck\scripts\potluck.py")),
-            PathBuf::from(format!(r"{user}\AppData\Roaming\dev.potluck.desktop\instances\68747470733a2f2f70616e656c2e6578616d706c652e74657374\data\duty-settings.json")),
+            PathBuf::from(format!(r"{user}\.claude\skills\dazi\scripts\dazi.py")),
+            PathBuf::from(format!(r"{user}\AppData\Roaming\dev.dazi.desktop\instances\68747470733a2f2f70616e656c2e6578616d706c652e74657374\data\duty-settings.json")),
         )
     }
     /// How a start of duty and a continuation fit for that person.
@@ -2039,18 +2039,18 @@ mod tests {
         }
         // The same permissions around them, and said as such in the log.
         assert_eq!(duty_permission_args(Path::new(CLI), Path::new(SETTINGS), DutyRules::PowerShellOnly)[10..], reduced);
-        assert_eq!(duty_start_shown(DutyRules::PowerShellOnly), "claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 18 条，只有 PowerShell 的> -n \"搭伙值守\" <开始值守的话>");
+        assert_eq!(duty_start_shown(DutyRules::PowerShellOnly), "claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 18 条，只有 PowerShell 的> -n \"搭子值守\" <开始值守的话>");
     }
     #[test]
     fn the_command_line_is_counted_as_it_is_put_together() {
-        let args: Vec<String> = ["--bg", "plain", "with blank", "", "搭伙值守", r#"PowerShell(python "C:\v\potluck.py" duty)"#, r"C:\dir\", "a=b"].map(String::from).into();
+        let args: Vec<String> = ["--bg", "plain", "with blank", "", "搭子值守", r#"PowerShell(python "C:\v\dazi.py" duty)"#, r"C:\dir\", "a=b"].map(String::from).into();
         // For a program: `"<program>"`, then each argument after a blank, in quotes where it has a blank or a quote.
-        assert_eq!(windows_command_line(Path::new(r"C:\x\claude.exe"), &args).unwrap(), r#""C:\x\claude.exe" --bg plain "with blank" "" 搭伙值守 "PowerShell(python \"C:\v\potluck.py\" duty)" C:\dir\ a=b"#);
+        assert_eq!(windows_command_line(Path::new(r"C:\x\claude.exe"), &args).unwrap(), r#""C:\x\claude.exe" --bg plain "with blank" "" 搭子值守 "PowerShell(python \"C:\v\dazi.py\" duty)" C:\dir\ a=b"#);
         // For a `.cmd`: the line cmd.exe is started with, std's own way around it; quotes where std would put them too.
-        assert_eq!(windows_command_line(Path::new(r"C:\x\claude.cmd"), &args).unwrap(), r#"cmd.exe /e:ON /v:OFF /d /c ""C:\x\claude.cmd" --bg plain "with blank" "" 搭伙值守 "PowerShell(python \"C:\v\potluck.py\" duty)" "C:\dir\\" "a=b"""#);
+        assert_eq!(windows_command_line(Path::new(r"C:\x\claude.cmd"), &args).unwrap(), r#"cmd.exe /e:ON /v:OFF /d /c ""C:\x\claude.cmd" --bg plain "with blank" "" 搭子值守 "PowerShell(python \"C:\v\dazi.py\" duty)" "C:\dir\\" "a=b"""#);
         assert_eq!(windows_command_line(Path::new(r"C:\x\claude.cmd"), &[]).unwrap(), r#"cmd.exe /e:ON /v:OFF /d /c ""C:\x\claude.cmd"""#);
-        // Counted the way Windows counts: a letter of 搭伙 is one, like any other.
-        assert_eq!(command_line_units(Path::new("c.exe"), &["搭伙".to_owned()]), Some("\"c.exe\" 搭伙".chars().count()));
+        // Counted the way Windows counts: a letter of 搭子 is one, like any other.
+        assert_eq!(command_line_units(Path::new("c.exe"), &["搭子".to_owned()]), Some("\"c.exe\" 搭子".chars().count()));
         // What cmd.exe would act on is not written by the client for a `.cmd` (std writes it then), and not counted.
         for odd in ["50%", "a!b", "x\ny", "say \"hi"] {
             assert_eq!(windows_arg(odd, true), None, "{odd:?}");
@@ -2117,8 +2117,8 @@ mod tests {
             assert_eq!((start.rules, resume.rules, start.limit), (Some(DutyRules::Both), Some(DutyRules::Both), Some(32766)), "{k}");
             assert!(resume.full.unwrap() <= 32766);
         }
-        // Even the longest path to Potluck's command line that is taken at all, with a program path of 260.
-        let cli = format!(r"C:\{}\potluck.py", "v".repeat(DUTY_CLI_MAX_CHARS - 14));
+        // Even the longest path to Dazi's command line that is taken at all, with a program path of 260.
+        let cli = format!(r"C:\{}\dazi.py", "v".repeat(DUTY_CLI_MAX_CHARS - r"C:\\dazi.py".len()));
         assert_eq!(cli.chars().count(), DUTY_CLI_MAX_CHARS);
         let program = PathBuf::from(format!(r"C:\{}\claude.exe", "p".repeat(260 - 14)));
         let settings = PathBuf::from(format!(r"C:\{}\duty-settings.json", "s".repeat(260 - 22)));
@@ -2152,11 +2152,11 @@ mod tests {
         let all = command_line_units(&program, &resume(&cli, &settings, DutyRules::Both)).unwrap();
         assert!(used <= 8000 && all > 8000);
         assert_eq!(p.display, format!("claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 18 条，只有 PowerShell 的> --resume <会话> <叫醒的话>（全套规则命令行 {all} 字符，超过 8000，降级为只留 PowerShell 的规则：{used} 字符）"));
-        assert!(!p.display.contains("potluck.py") && !p.display.contains("duty-settings.json"));
+        assert!(!p.display.contains("dazi.py") && !p.display.contains("duty-settings.json"));
         // Longer than PowerShell's alone take: not continued; the person is told, and the log says how long.
         let (p, program, cli, settings) = plan(&name(reduced_up_to + 1));
         assert!(p.program.is_none() && p.args.is_empty() && p.cwd.is_none());
-        assert_eq!((p.method, p.notify.as_deref()), ("提醒本人", Some("值守断了。这台电脑上搭伙命令行的路径太长，没法自动重新叫起，请回到搭伙重新打开值守。")));
+        assert_eq!((p.method, p.notify.as_deref()), ("提醒本人", Some("值守断了。这台电脑上搭子命令行的路径太长，没法自动重新叫起，请回到搭子重新打开值守。")));
         let reduced = command_line_units(&program, &resume(&cli, &settings, DutyRules::PowerShellOnly)).unwrap();
         assert!(reduced > 8000 && p.display.starts_with("值守续接（全套规则命令行 ") && p.display.ends_with(&format!("只留 PowerShell 的也有 {reduced} 字符，都超过 8000，放弃）")), "{}", p.display);
         // Whatever the folder, a plan that runs anything is given a line within what it may be.
@@ -2204,7 +2204,7 @@ mod tests {
             let line = format!("claude.exe {} --next", windows_quoted(arg));
             assert_eq!(read_back(&line), ["claude.exe", arg, "--next"], "{arg}");
         }
-        assert_eq!(windows_quoted(r#"PowerShell(python "C:\v\potluck.py" duty)"#), r#""PowerShell(python \"C:\v\potluck.py\" duty)""#);
+        assert_eq!(windows_quoted(r#"PowerShell(python "C:\v\dazi.py" duty)"#), r#""PowerShell(python \"C:\v\dazi.py\" duty)""#);
         // cmd.exe leaves a duty rule written that way as it is: what it reads as outside quotes is only the path.
         for rule in &rules {
             assert!(cmd_leaves_alone(&windows_quoted(rule)), "{rule}");
@@ -2229,10 +2229,10 @@ mod tests {
         }
         for narrow in [
             "Bash(git status)", "Bash(npm test:*)", "Bash(npm run *)", "Bash(git *)", "Bash(pytest *)", "Bash(shellcheck *)", "Bash(nodemon *)",
-            "Bash(python \"C:/x/potluck.py\" duty)", "Bash(python \"C:/x/potluck.py\" duty *)", "Bash(python script.py)", "PowerShell(Get-ChildItem *)",
+            "Bash(python \"C:/x/dazi.py\" duty)", "Bash(python \"C:/x/dazi.py\" duty *)", "Bash(python script.py)", "PowerShell(Get-ChildItem *)",
             "Read(*)", "Read", "WebFetch", "Edit(*)", "mcp__x", "Bash(python", "Bashful(*)", "bash(*)", "", "Bash(sh)",
             // An interpreter that runs one named script, with any arguments: that script, not any command.
-            "Bash(python scripts/potluck.py *)", "Bash(python3 manage.py test:*)", "Bash(node build.js *)", "Bash(sh ./run.sh *)", "Bash(python /opt/tool.py *)",
+            "Bash(python scripts/dazi.py *)", "Bash(python3 manage.py test:*)", "Bash(node build.js *)", "Bash(sh ./run.sh *)", "Bash(python /opt/tool.py *)",
         ] {
             assert!(!is_wide_rule(narrow), "{narrow}");
         }
@@ -2310,7 +2310,7 @@ mod tests {
         let on_duty = SeatFile { duty: Some("d-1".into()), gated: Some(true), ..seat("claude") };
         let p = build_plan(&on_duty, SessionGone, &c);
         assert!(p.program.is_none() && p.args.is_empty() && p.cwd.is_none());
-        assert_eq!((p.method, p.notify.as_deref()), ("提醒本人", Some("值守断了。你的 Claude 设置放行了所有命令，没有自动重新叫起，请回到搭伙重新打开值守。")));
+        assert_eq!((p.method, p.notify.as_deref()), ("提醒本人", Some("值守断了。你的 Claude 设置放行了所有命令，没有自动重新叫起，请回到搭子重新打开值守。")));
         // A seat not on duty is continued as it always was, whatever the settings.
         assert_eq!(build_plan(&seat("claude"), SessionGone, &c).args, ["--bg", "--resume", "s", &wake_message("demo-group")]);
         // Without the wide rule, the seat on duty is continued again.
@@ -2330,7 +2330,7 @@ mod tests {
             assert_eq!(p.display, "claude --bg --resume <会话> <叫醒的话>");
             assert_eq!(p.method, "claude --bg --resume");
         }
-        // Potluck's command line and the settings file found or not: a seat not on duty is continued the same, to the letter.
+        // Dazi's command line and the settings file found or not: a seat not on duty is continued the same, to the letter.
         let c = PlanCtx { duty_cli: Some(CLI.into()), duty_settings: Some(SETTINGS.into()), ..c };
         for none in [None, Some(""), Some("  ")] {
             s.duty = none.map(str::to_owned);
@@ -2348,11 +2348,11 @@ mod tests {
         assert_eq!(p.display, "claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 36 条> --resume <会话> <叫醒的话>");
         assert_eq!((p.method, p.program.clone(), p.cwd.clone()), ("claude --bg --resume", c.claude_bin.clone(), c.claude_cwd.clone()));
         assert!(p.notify.is_none() && p.stdin.is_none());
-        // On duty, and Potluck's command line not found: not continued without its permissions, nor with them. The person
+        // On duty, and Dazi's command line not found: not continued without its permissions, nor with them. The person
         // is told, the way a seat that cannot be woken is.
         let lost = build_plan(&s, SessionGone, &PlanCtx { duty_cli: None, ..c });
         assert!(lost.program.is_none() && lost.args.is_empty() && lost.cwd.is_none());
-        assert_eq!((lost.method, lost.notify.as_deref()), ("提醒本人", Some("值守断了：找不到搭伙命令行")));
+        assert_eq!((lost.method, lost.notify.as_deref()), ("提醒本人", Some("值守断了：找不到搭子命令行")));
         let c = PlanCtx { claude_bin: Some("claude.cmd".into()), claude_cwd: Some("work".into()), codex_bin: Some("codex.exe".into()), duty_cli: Some(CLI.into()), duty_settings: Some(SETTINGS.into()), ..Default::default() };
         // The rules are the seat's own, duty or not: where a Claude seat is only told about, it still is.
         let told = build_plan(&s, NotWaiting, &c);
@@ -2568,7 +2568,7 @@ mod tests {
     #[test]
     fn english_handoff_preserves_user_text() {
         assert_eq!(handoff_message_in("en", MSG, Some("中文 {id}"), false),
-            format!("Handle Potluck message {MSG}\nAdditional instructions: 中文 {{id}}"));
+            format!("Handle Dazi message {MSG}\nAdditional instructions: 中文 {{id}}"));
     }
     #[test]
     fn handoff_takes_only_a_uuid_and_one_of_three_agents() {
@@ -2596,7 +2596,7 @@ mod tests {
             assert!(handoff_agent(bad).is_none(), "{bad}");
             assert!(build_handoff_plan(bad, MSG, None, &PlanCtx::default(), Path::new("home")).is_none(), "{bad}");
         }
-        assert_eq!(handoff_message(MSG, None, false), format!("处理搭伙消息 {MSG}"));
+        assert_eq!(handoff_message(MSG, None, false), format!("处理搭子消息 {MSG}"));
     }
     #[test]
     fn the_agent_picked_in_the_panel_wins_over_the_setting() {
@@ -2651,7 +2651,7 @@ mod tests {
         assert!(p.program.is_none() && p.args.is_empty() && p.stdin.is_none());
         let link = p.open_url.as_deref().unwrap();
         assert_eq!(link, antigravity_prompt_link(&handoff_message(MSG, None, true)));
-        assert_eq!(prompt_from_link(link), format!("处理搭伙消息 {MSG}"));
+        assert_eq!(prompt_from_link(link), format!("处理搭子消息 {MSG}"));
         assert!(p.notify.unwrap().ends_with(&handoff_message(MSG, None, false)));
     }
     fn prompt_from_link(link: &str) -> String {
@@ -2684,12 +2684,12 @@ mod tests {
         assert_eq!(note_from_link(&url::Url::parse_with_params("codex://threads/new", [("prompt", said.as_str())]).unwrap(), MSG).as_deref(), Some("先看附件 & 周五前回"));
         assert_eq!(note_from_link(&url::Url::parse_with_params("antigravity://open", [("prompt", said.as_str())]).unwrap(), MSG).as_deref(), Some("先看附件 & 周五前回"));
         // The renamed panel, in either language.
-        assert_eq!(note_from_link(&link(&format!("处理搭伙消息 {MSG}（补充说明：先看附件）")), MSG).as_deref(), Some("先看附件"));
-        assert_eq!(note_from_link(&link(&format!("Handle Potluck message {MSG} (Additional instructions: check the file)")), MSG).as_deref(), Some("check the file"));
-        assert!(note_from_link(&link(&format!("Handle Potluck message {MSG} (Additional instructions:  )")), MSG).is_none());
+        assert_eq!(note_from_link(&link(&format!("处理搭子消息 {MSG}（补充说明：先看附件）")), MSG).as_deref(), Some("先看附件"));
+        assert_eq!(note_from_link(&link(&format!("Handle Dazi message {MSG} (Additional instructions: check the file)")), MSG).as_deref(), Some("check the file"));
+        assert!(note_from_link(&link(&format!("Handle Dazi message {MSG} (Additional instructions:  )")), MSG).is_none());
         // No note, another message's link, another kind of sentence, an empty note: nothing.
-        assert!(note_from_link(&link(&format!("处理搭伙消息 {MSG}")), MSG).is_none());
-        assert!(note_from_link(&link(&format!("Handle Potluck message {MSG}")), MSG).is_none());
+        assert!(note_from_link(&link(&format!("处理搭子消息 {MSG}")), MSG).is_none());
+        assert!(note_from_link(&link(&format!("Handle Dazi message {MSG}")), MSG).is_none());
         assert!(note_from_link(&link(&said), "11111111-2222-3333-4444-555555555555").is_none());
         assert!(note_from_link(&link(&format!("查看知源消息 {MSG} 中 张三 的回复（已处理）并跟进处理。补充说明：x")), MSG).is_none());
         assert!(note_from_link(&link(&format!("处理知源消息 {MSG}（补充说明： \t ）")), MSG).is_none());
@@ -2704,29 +2704,29 @@ mod tests {
         assert_eq!(clean_note("  第一行\r\n第二行\u{7}\u{1b}[0m \n").as_deref(), Some("第一行\n第二行[0m"));
         assert!(clean_note(" \r\n\u{0} ").is_none());
         // On a line of its own after 补充：; on one line where a line break cannot go.
-        assert_eq!(handoff_message(MSG, Some("第一行\n第二行"), false), format!("处理搭伙消息 {MSG}\n补充：第一行\n第二行"));
-        assert_eq!(handoff_message(MSG, Some("第一行\n第二行  尾"), true), format!("处理搭伙消息 {MSG} 补充：第一行 第二行 尾"));
+        assert_eq!(handoff_message(MSG, Some("第一行\n第二行"), false), format!("处理搭子消息 {MSG}\n补充：第一行\n第二行"));
+        assert_eq!(handoff_message(MSG, Some("第一行\n第二行  尾"), true), format!("处理搭子消息 {MSG} 补充：第一行 第二行 尾"));
         assert_eq!(handoff_message(MSG, None, true), handoff_message(MSG, None, false));
         // Into the plans: an argument of its own for Claude, standard input for Codex, never a shell line.
         let home = Path::new("home");
         let mut c = PlanCtx { claude_bin: Some("bin/claude.exe".into()), codex_bin: Some("codex.cmd".into()), ..Default::default() };
         let nasty = "\" & calc.exe\n`whoami` $(id) %PATH%";
         let p = build_handoff_plan("claude", MSG, Some(nasty), &c, home).unwrap();
-        assert_eq!(p.args, ["--bg".to_owned(), format!("处理搭伙消息 {MSG}\n补充：{nasty}")]);
+        assert_eq!(p.args, ["--bg".to_owned(), format!("处理搭子消息 {MSG}\n补充：{nasty}")]);
         assert!(!p.display.contains("calc"));
         c.claude_bin = Some("bin/claude.CMD".into());
         let p = build_handoff_plan("claude", MSG, Some(nasty), &c, home).unwrap();
-        assert_eq!(p.args, ["--bg".to_owned(), format!("处理搭伙消息 {MSG} 补充：\" & calc.exe `whoami` $(id) %PATH%")]);
+        assert_eq!(p.args, ["--bg".to_owned(), format!("处理搭子消息 {MSG} 补充：\" & calc.exe `whoami` $(id) %PATH%")]);
         let p = build_handoff_plan("codex", MSG, Some("先看附件"), &c, home).unwrap();
         assert_eq!(p.args, ["exec", "-"]);
-        assert_eq!(p.stdin, Some(format!("处理搭伙消息 {MSG}\n补充：先看附件\n")));
+        assert_eq!(p.stdin, Some(format!("处理搭子消息 {MSG}\n补充：先看附件\n")));
         let p = build_handoff_plan("antigravity", MSG, Some("先看\n附件"), &c, home).unwrap();
         assert_eq!(prompt_from_link(p.open_url.as_deref().unwrap()), handoff_message(MSG, Some("先看\n附件"), true));
-        assert!(p.notify.unwrap().ends_with(&format!("处理搭伙消息 {MSG} 补充：先看 附件")));
+        assert!(p.notify.unwrap().ends_with(&format!("处理搭子消息 {MSG} 补充：先看 附件")));
         // A note that is only blanks is no note; one over the limit is cut before it is used.
-        assert_eq!(build_handoff_plan("codex", MSG, Some("  "), &c, home).unwrap().stdin, Some(format!("处理搭伙消息 {MSG}\n")));
+        assert_eq!(build_handoff_plan("codex", MSG, Some("  "), &c, home).unwrap().stdin, Some(format!("处理搭子消息 {MSG}\n")));
         let p = build_handoff_plan("codex", MSG, Some(&long), &c, home).unwrap();
-        assert_eq!(p.stdin.unwrap().chars().count(), format!("处理搭伙消息 {MSG}\n补充：\n").chars().count() + NOTE_MAX_CHARS);
+        assert_eq!(p.stdin.unwrap().chars().count(), format!("处理搭子消息 {MSG}\n补充：\n").chars().count() + NOTE_MAX_CHARS);
     }
     #[test]
     fn a_quote_in_the_note_does_not_end_the_argument_for_a_cmd_claude() {
@@ -2785,7 +2785,7 @@ mod tests {
         assert!(refused >= 10, "{refused}");
         assert_eq!(
             build_handoff_plan("claude", MSG, Some("x\" --permission-mode bypassPermissions \"y"), &c, home).unwrap().args,
-            ["--bg".to_owned(), format!("处理搭伙消息 {MSG} 补充：x\" --permission-mode bypassPermissions \"y")]
+            ["--bg".to_owned(), format!("处理搭子消息 {MSG} 补充：x\" --permission-mode bypassPermissions \"y")]
         );
         // An .exe Claude takes the " as it is; with no Claude the words to type keep it too.
         c.claude_bin = Some("bin/claude.exe".into());
@@ -2798,7 +2798,7 @@ mod tests {
         }
         c.claude_bin = None;
         let p = build_handoff_plan("claude", MSG, Some("他说\"好 再处理"), &c, home).unwrap();
-        assert!(p.notify.unwrap().ends_with(&format!("处理搭伙消息 {MSG} 补充：他说\"好 再处理")));
+        assert!(p.notify.unwrap().ends_with(&format!("处理搭子消息 {MSG} 补充：他说\"好 再处理")));
     }
     #[test]
     fn panel_links_match_the_message_and_agent_once() {
@@ -2807,8 +2807,8 @@ mod tests {
         let entry = |id: &str, agent: &str| PendingLink { id: id.into(), agent: agent.into(), since: now, done: None };
         let mut pending = vec![entry(MSG, "claude"), entry(other, "claude")];
         let link = |said: &str| url::Url::parse(&claude_prompt_link(said)).unwrap();
-        for unrelated in ["处理群事项".into(), format!("处理搭伙消息 a{MSG}"), format!("处理搭伙消息 {MSG}a"),
-            format!("处理搭伙消息 {MSG}-1"), format!("看 f-{MSG}"),
+        for unrelated in ["处理群事项".into(), format!("处理搭子消息 a{MSG}"), format!("处理搭子消息 {MSG}a"),
+            format!("处理搭子消息 {MSG}-1"), format!("看 f-{MSG}"),
             // The panel's follow-up on an answer (not handed to the client) names the same message.
             format!("查看知源消息 {MSG} 中 彭小凡 的回复（已处理）并跟进处理"), format!("看 {MSG}"),
             format!("先别 处理知源消息 {MSG}"), format!("处理知源消息 {other}a（补充说明：同 处理知源消息 {MSG}）")] {
@@ -2827,10 +2827,10 @@ mod tests {
         assert!(take_panel_link(&mut pending, &second, now).is_none());
 
         // The renamed panel's follow-up, in either language, is taken like the old one; a near miss is not.
-        for said in [format!("处理搭伙消息 {MSG}"), format!("处理搭伙消息 {MSG}（补充说明：附件）"),
-            format!("Handle Potluck message {MSG}"), format!("Handle Potluck message {MSG} (Additional instructions: x)")] {
+        for said in [format!("处理搭子消息 {MSG}"), format!("处理搭子消息 {MSG}（补充说明：附件）"),
+            format!("Handle Dazi message {MSG}"), format!("Handle Dazi message {MSG} (Additional instructions: x)")] {
             let mut pending = vec![entry(other, "claude"), entry(MSG, "claude")];
-            for near in [format!("Handle Potluck message {MSG}a"), format!("handle potluck message {MSG}"), format!("Handle Potluck messages {MSG}")] {
+            for near in [format!("Handle Dazi message {MSG}a"), format!("handle dazi message {MSG}"), format!("Handle Dazi messages {MSG}")] {
                 assert!(take_panel_link(&mut pending, &link(&near), now).is_none(), "{near}");
             }
             assert_eq!(take_panel_link(&mut pending, &link(&said), now).unwrap().id, MSG, "{said}");
@@ -2862,7 +2862,7 @@ mod tests {
     }
     #[test]
     fn message_and_env() {
-        assert_eq!(wake_message("abc"),"搭伙目标有新的事。请用 potluck Skill 运行 goal-wait abc --timeout 0 取出并处理，处理完按事件里写的方式回报。返回里的 holding 是你手上还没了结的活：还有就接着做，都了结了再结束这一轮。同一个问题最多来回 3 轮，每小时发言有上限，回报不受限。");
+        assert_eq!(wake_message("abc"),"搭子目标有新的事。请用 dazi Skill 运行 goal-wait abc --timeout 0 取出并处理，处理完按事件里写的方式回报。返回里的 holding 是你手上还没了结的活：还有就接着做，都了结了再结束这一轮。同一个问题最多来回 3 轮，每小时发言有上限，回报不受限。");
         assert!(env_strip_for("codex", "Anthropic_API"));
         assert!(!env_strip_for("claude", "Anthropic_API"));
         assert!(env_strip_for("claude", "CLAUDECODE"));
@@ -3005,23 +3005,23 @@ mod tests {
         }
     }
     #[test]
-    fn a_duty_session_gets_nothing_of_the_clients_own_potluck_login_or_duty() {
-        for key in ["POTLUCK_TOKEN", "potluck_token", "POTLUCK_URL", "POTLUCK_PROJECT", "POTLUCK_DUTY_ID", "Potluck_Duty_Id"] {
+    fn a_duty_session_gets_nothing_of_the_clients_own_dazi_login_or_duty() {
+        for key in ["DAZI_TOKEN", "dazi_token", "DAZI_URL", "DAZI_PROJECT", "DAZI_DUTY_ID", "Dazi_Duty_Id"] {
             assert!(not_passed_on("claude", true, key), "{key}");
             // Any other start keeps them as it did.
             assert!(!not_passed_on("claude", false, key), "{key}");
             assert!(!not_passed_on("codex", false, key), "{key}");
         }
-        // POTLUCK_HOME is set for every start anyway; the rest of the environment goes along.
-        for key in ["POTLUCK_HOME", "PATH", "POTLUCK_MESSAGES", "CLAUDE_CONFIG_DIR"] {
+        // DAZI_HOME is set for every start anyway; the rest of the environment goes along.
+        for key in ["DAZI_HOME", "PATH", "DAZI_MESSAGES", "CLAUDE_CONFIG_DIR"] {
             assert!(!not_passed_on("claude", true, key), "{key}");
         }
         // What names another session is taken away as before; from a duty session in any case of letters.
-        assert!(not_passed_on("claude", true, "CLAUDECODE") && not_passed_on("claude", false, "POTLUCK_SESSION_ID"));
-        for key in ["POTLUCK_SESSION_ID", "potluck_session_id", "Potluck_Session_Id"] {
+        assert!(not_passed_on("claude", true, "CLAUDECODE") && not_passed_on("claude", false, "DAZI_SESSION_ID"));
+        for key in ["DAZI_SESSION_ID", "dazi_session_id", "Dazi_Session_Id"] {
             assert!(not_passed_on("claude", true, key) && duty_env_cleared(key), "{key}");
         }
-        assert_eq!(DUTY_ENV_CLEARED, ["POTLUCK_TOKEN", "POTLUCK_URL", "POTLUCK_PROJECT", "POTLUCK_DUTY_ID", "POTLUCK_SESSION_ID"]);
+        assert_eq!(DUTY_ENV_CLEARED, ["DAZI_TOKEN", "DAZI_URL", "DAZI_PROJECT", "DAZI_DUTY_ID", "DAZI_SESSION_ID"]);
         // The plans that carry it: a start of duty, a seat on duty continued; no other.
         let plan = build_duty_plan("claude".into(), "work".into(), Path::new(CLI), Path::new(SETTINGS), DutyRules::Both);
         assert!(plan.duty);
@@ -3039,7 +3039,7 @@ mod tests {
             let p = build_plan(&SeatFile { duty: Some("d-1".into()), gated, ..seat("claude") }, SessionGone, &c());
             assert_eq!(told(&p), (true, Some(duty_manual_resume().to_owned())), "{gated:?}");
         }
-        // A number Potluck's command line would not take: told, not continued.
+        // A number Dazi's command line would not take: told, not continued.
         for bad in ["d 1", "-d1", "d1;rm", &"a".repeat(65)] {
             let p = build_plan(&SeatFile { duty: Some(bad.into()), gated: Some(true), ..seat("claude") }, SessionGone, &c());
             assert_eq!(told(&p), (true, Some(duty_bad_seat_resume().to_owned())), "{bad}");

@@ -210,7 +210,7 @@ test('the panel is the person: its reading, its face, its pat', async () => {
     const session = (await (await fetch(`${base}/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket }) })).json()).token
     // A panel shown in Chinese: it says so with every call, and the words checked here are the Chinese ones.
     const call = async (path, body, lang = 'zh-CN') => {
-      const res = await fetch(base + '/api/' + path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + session, 'Content-Type': 'application/json', 'X-Potluck-Lang': lang }, ...(body ? { body: JSON.stringify(body) } : {}) })
+      const res = await fetch(base + '/api/' + path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + session, 'Content-Type': 'application/json', 'X-Dazi-Lang': lang }, ...(body ? { body: JSON.stringify(body) } : {}) })
       return { status: res.status, ...await res.json() }
     }
     const sent = await messages.send(scope(li), { to: '赵六', body: '看一下' })

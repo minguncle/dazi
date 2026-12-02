@@ -14,7 +14,7 @@ import { readerLocale, withRequestLocale } from './system-events.mjs'
 // Words (duty.json) are said in the language of the person the duty is theirs: a request's principal carries it
 // (registerDutyRoutes hands the service `withRequestLocale(me, req)`), and what the minute check does for nobody at hand
 // asks `personOf(id)`, which carries the person's own setting. Every call refused while the switch is off
-// (POTLUCK_DUTY_ENABLED, dutySwitch below), or while it is open to a few people this person is not among, answers
+// (DAZI_DUTY_ENABLED, dutySwitch below), or while it is open to a few people this person is not among, answers
 // DUTY_UNAVAILABLE.
 
 // The name of the group a duty runs in, and the title of its goal, as the person reads them: given when the group and
@@ -35,13 +35,13 @@ const closedSummary = locale => t(locale, 'duty.summary.closed')
 // Which agents may lead a duty: those that can wait for what comes in and be woken for it, the ways a goal's leader
 // and seats do (Claude and WorkBuddy wait with goal-wait in the background, Codex has its watcher queue a line into the
 // session, Antigravity waits in its Stop hook). One list with the goals' (group-goals.mjs DUTY_LEADS) and the command
-// line's (potluck.py DUTY_AGENTS): Codex, Antigravity and the like too, not Claude alone.
+// line's (dazi.py DUTY_AGENTS): Codex, Antigravity and the like too, not Claude alone.
 export const DUTY_LEAD_AGENTS = DUTY_LEADS
 const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', workbuddy: 'WorkBuddy' }
 const agentRefused = locale => appError('DUTY_AGENT_UNSUPPORTED', 400, {
   agents: [...DUTY_LEAD_AGENTS].map(agent => AGENT_NAMES[agent] || agent).join(t(locale, 'duty.list.separator')),
 })
-// Which leaders a Potluck client can hold to the duty's commands (the desktop client starts Claude behind its gate,
+// Which leaders a Dazi client can hold to the duty's commands (the desktop client starts Claude behind its gate,
 // docs/duty-mode.md): only from these is what the command line says of it (gated) taken. Any other runs with all
 // its session can do, and its duty is marked so from start to end (the panel, the leader's output, every notice).
 // A client that gets a gate of its own goes in here.
@@ -52,7 +52,7 @@ export const DUTY_GATED_AGENTS = new Set(['claude'])
 // language. {name} stands for the person. The two locked sections are always said as written there: nothing a person
 // saves replaces them. The person reads these in the panel, so they name the four ways an item is settled in words
 // (代回, 转本人, 不做, 不用回), never by a command: which command is which the command line says, after the rules
-// (potluck.py duty-start). Both languages carry the same sections in the same order, with the same permissions.
+// (dazi.py duty-start). Both languages carry the same sections in the same order, with the same permissions.
 export const DEFAULT_RULES = Object.freeze([
   { key: 'who', locked: false, titleKey: 'duty.rules.who.title', textKey: 'duty.rules.who.text' },
   { key: 'can', locked: false, titleKey: 'duty.rules.can.title', textKey: 'duty.rules.can.text' },
@@ -97,7 +97,7 @@ function parseJson(value, fallback) {
 // A duty as its own person sees it. `state` here is what is kept (starting / on / off); whether an on duty is broken
 // is said beside it by whoever reads (stateOf). Which session leads it is never said, nor anything of its key: a
 // leader proves itself with the key it was handed, and nothing read from here stands in for that. `gated`: whether
-// the leader's session said it runs held to the duty's commands (the Potluck client started it so); as the last
+// the leader's session said it runs held to the duty's commands (the Dazi client started it so); as the last
 // session that started or took the duty over said it.
 function dutyView(row) {
   if (!row) return null
@@ -515,9 +515,9 @@ function normalizeSettings(row) {
 }
 
 /**
- * `enabled` is the switch (POTLUCK_DUTY_ENABLED) and `allowed` narrows it to a few people while it is tried out, the
+ * `enabled` is the switch (DAZI_DUTY_ENABLED) and `allowed` narrows it to a few people while it is tried out, the
  * way goals are: in 'pilot', application.mjs hands it the very function the pilots of groups, goals and votes get
- * (groupPilot, that is group-pilot.mjs isGroupPilot: an administrator, or a user ID in POTLUCK_PILOT_USERS, and never
+ * (groupPilot, that is group-pilot.mjs isGroupPilot: an administrator, or a user ID in DAZI_PILOT_USERS, and never
  * an account that is switched off). A duty is a goal, so whoever has no goals has no duty either. `now` is the clock, for tests.
  * `commandUsage` is said after the rules.
  * `personOf(id)` is a person by their id, as the groups take one, for what the minute check does without anyone; it
@@ -738,7 +738,7 @@ export function createDuty({
   const leadBusy = () => appError('GOAL_LEAD_BUSY', 409)
 
   // gated (optional, a boolean): whether this session runs held to the duty's commands, as the command line tells it
-  // (started by the Potluck client so). Not sent is false, and so is anything said for a leader no Potluck client can hold
+  // (started by the Dazi client so). Not sent is false, and so is anything said for a leader no Dazi client can hold
   // (DUTY_GATED_AGENTS); a takeover keeps what the session that took over said.
   async function start(me, input) {
     await must(me)
@@ -976,7 +976,7 @@ export function createDuty({
 }
 
 // The header a duty's leader proves itself with: the key duty/start handed it.
-export const DUTY_KEY_HEADER = 'x-potluck-duty-key'
+export const DUTY_KEY_HEADER = 'x-dazi-duty-key'
 const notInPerson = () => appError('PANEL_SIGN_IN_NEEDED', 403, null, { key: 'auth.inPerson.dutyAnswer' })
 
 // The panel resolves attribution from the authenticated request. The Skill is the person's
@@ -1000,7 +1000,7 @@ export function registerDutyRoutes(app, { base, principal, owner = null, reader 
   })
   route('get', '/duty', me => duty.get(me))
   const starting = action => (me, body, req) => {
-    const version = req.get('X-Potluck-Skill')
+    const version = req.get('X-Dazi-Skill')
     if ((requireSkillVersion || version !== undefined) && (!parseVersion(version, { loose: true }) || needsUpdate(version, '1.37.0'))) {
       throw appError('DUTY_SKILL_UPDATE_REQUIRED', 409)
     }
@@ -1029,9 +1029,9 @@ export function registerDutyRoutes(app, { base, principal, owner = null, reader 
   route('post', '/duty/settings/reset', (me, body) => duty.resetSettings(me, body))
 }
 
-// Whether 值守 is open, as POTLUCK_DUTY_ENABLED says (read in server/application.mjs, declared in
+// Whether 值守 is open, as DAZI_DUTY_ENABLED says (read in server/application.mjs, declared in
 // server/configuration.json): 'on' opens it to everyone, 'pilot' to the same people as the pilots of groups, goals and
-// votes (the administrators and the user IDs in POTLUCK_PILOT_USERS, group-pilot.mjs isGroupPilot), 'off' to no one. 值守 is an experiment: left unset (or empty) it is 'off', wherever the server runs, and nobody has it
+// votes (the administrators and the user IDs in DAZI_PILOT_USERS, group-pilot.mjs isGroupPilot), 'off' to no one. 值守 is an experiment: left unset (or empty) it is 'off', wherever the server runs, and nobody has it
 // until the deployment turns it on. The older spellings 'true' and 'false' read as 'on' and 'off'; anything else is
 // read as 'off', and the log says so. A duty is a goal: with goals off (`goals`), it is off whatever is set. Answers
 // 'on', 'pilot' or 'off'.
@@ -1044,7 +1044,7 @@ export function dutySwitch(value, { goals = true, log = line => console.warn(lin
   else if (said === 'off' || said === 'false') setting = 'off'
   else {
     setting = 'off'
-    log(`[duty] POTLUCK_DUTY_ENABLED=${JSON.stringify([...String(value)].slice(0, 40).join(''))} 认不出来（只认 on、pilot、off，旧写法 true、false），按 off 处理`)
+    log(`[duty] DAZI_DUTY_ENABLED=${JSON.stringify([...String(value)].slice(0, 40).join(''))} 认不出来（只认 on、pilot、off，旧写法 true、false），按 off 处理`)
   }
   return goals ? setting : 'off'
 }

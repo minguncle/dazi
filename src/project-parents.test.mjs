@@ -504,11 +504,11 @@ describe('谁能挂、谁能解除', () => {
     await w.identity.setLocale('both', 'en')
     const asked = await parents.link(await w.user('childOwner'), '北山酒店信息流', '北山酒店', 'Same client')
     expect(asked.warning).toBe(t('en', 'projects.impact.warning', { child: '北山酒店信息流', parent: '北山酒店', entries: '12 saved entries', readers: '3 people' }))
-    expect(asked.next).toBe(`Sent to the owners of “北山酒店” (上级负责人, 两边负责人); it takes effect once they agree. To take it back: potluck.py project-parent-cancel ${asked.request.id.slice(0, 8)}`)
+    expect(asked.next).toBe(`Sent to the owners of “北山酒店” (上级负责人, 两边负责人); it takes effect once they agree. To take it back: dazi.py project-parent-cancel ${asked.request.id.slice(0, 8)}`)
     // One owner of the parent reads English, the other Chinese: the same event in each one's words.
     const to = id => notices.find(n => n.to === id).body
     expect(to('both')).toContain('下级负责人 asks to file the project “北山酒店信息流” under your project “北山酒店”: Same client')
-    expect(to('both')).toContain(`To agree: potluck.py project-parent-approve ${asked.request.id.slice(0, 8)}`)
+    expect(to('both')).toContain(`To agree: dazi.py project-parent-approve ${asked.request.id.slice(0, 8)}`)
     expect(to('both')).toContain('--reason "a one-line reason"')
     expect(to('parentOwner')).toContain('下级负责人 申请把项目「北山酒店信息流」归到你负责的项目「北山酒店」下：Same client')
     expect(to('parentOwner')).toContain('--reason "一句话原因"')

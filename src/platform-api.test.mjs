@@ -66,5 +66,5 @@ it('what another part throws: its own words when it has no status, in the reques
   expect(await plain.call('GET', '/api/resources', { headers: { 'Accept-Language': 'en' } })).toEqual({ status: 400, data: { error: 'OpenViking 连接失败（OV_CONNECTION），请检查服务地址和网络连接。' } })
   const coded = await serve(t, { viking: async () => { throw appError('FILE_STORAGE_UNAVAILABLE', 503) } })
   expect(await coded.call('GET', '/api/resources', { headers: { 'Accept-Language': 'en' } })).toEqual({ status: 503, data: { error: "File storage isn't available right now.", code: 'FILE_STORAGE_UNAVAILABLE' } })
-  expect(await coded.call('GET', '/api/resources', { headers: { 'X-Potluck-Lang': 'zh-CN' } })).toEqual({ status: 503, data: { error: '文件存储暂不可用', code: 'FILE_STORAGE_UNAVAILABLE' } })
+  expect(await coded.call('GET', '/api/resources', { headers: { 'X-Dazi-Lang': 'zh-CN' } })).toEqual({ status: 503, data: { error: '文件存储暂不可用', code: 'FILE_STORAGE_UNAVAILABLE' } })
 })

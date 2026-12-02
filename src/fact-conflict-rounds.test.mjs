@@ -50,11 +50,11 @@ describe('a conflict, from the write to the closing line', () => {
     const w = await rounds(t)
     const { existing, saved, id } = await w.dispute()
     await w.push.idle()
-    // 旧作者 opens the panel: the project now has a group, and 搭伙 has named both authors in it.
+    // 旧作者 opens the panel: the project now has a group, and 搭子 has named both authors in it.
     const { group, messages } = await w.timeline(earlier)
     expect(group).toMatchObject({ name: '项目甲', kind: 'project' })
     expect(messages).toHaveLength(1)
-    expect(messages[0]).toMatchObject({ from: '搭伙', system: true, conflict: { id, event: 'opened' }, mentions: [{ id: writer.id, name: '新作者' }, { id: earlier.id, name: '旧作者' }] })
+    expect(messages[0]).toMatchObject({ from: '搭子', system: true, conflict: { id, event: 'opened' }, mentions: [{ id: writer.id, name: '新作者' }, { id: earlier.id, name: '旧作者' }] })
     // The message names the conflict; the conflict says where it was put and what this person may do with it.
     const listed = (await w.panel(earlier, 'GET', '/conflicts')).data
     expect(listed).toMatchObject({ available: true, conflicts: [{ id, status: 'open', source: 'write', mine: 'existing', canAnswer: true, picks: ['new', 'existing', 'other', 'not_conflict'], group: { id: group.id, messageId: messages[0].id } }] })
@@ -119,10 +119,10 @@ describe('a conflict, from the write to the closing line', () => {
       return (await response.json()).conflict
     }
     for (const [name, expected] of [['unrecognised', 'Agent'], ['codex', 'codex']]) {
-      expect((await answer({ Authorization: 'Bearer ' + session, 'X-Potluck-Agent': name })).answers)
+      expect((await answer({ Authorization: 'Bearer ' + session, 'X-Dazi-Agent': name })).answers)
         .toEqual([expect.objectContaining({ fromAgent: expected })])
     }
-    const result = await answer({ Cookie: await f.signedIn('earlier'), Origin: f.origin, 'X-Potluck-Agent': 'codex' })
+    const result = await answer({ Cookie: await f.signedIn('earlier'), Origin: f.origin, 'X-Dazi-Agent': 'codex' })
     expect(result.status).toBe('resolved')
     expect(result.answers.map(a => [a.by.id, a.fromAgent])).toEqual(expect.arrayContaining([
       [writer.id, 'codex'], [earlier.id, undefined],
@@ -153,10 +153,10 @@ describe('a conflict, from the write to the closing line', () => {
     expect((await w.panel(earlier, 'GET', `/conflicts/${id}`)).status).toBe(404)
   })
 
-  it('speaks the language of the page: its refusals, with their codes, and what 搭伙 said in the group', async t => {
+  it('speaks the language of the page: its refusals, with their codes, and what 搭子 said in the group', async t => {
     const w = await rounds(t), { id } = await w.dispute()
     await w.push.idle()
-    const english = { 'X-Potluck-Lang': 'en' }
+    const english = { 'X-Dazi-Lang': 'en' }
     expect(await w.panel(bystander, 'GET', `/conflicts/${id}`, undefined, english)).toEqual({ status: 404, data: { error: "This conflict doesn't exist.", code: 'FACT_CONFLICT_NOT_FOUND' } })
     expect(await w.panel(bystander, 'GET', `/conflicts/${id}`)).toEqual({ status: 404, data: { error: '冲突单不存在', code: 'FACT_CONFLICT_NOT_FOUND' } })
     expect(await w.panel(earlier, 'POST', `/conflicts/${id}/answer`, { pick: 'maybe' }, english)).toEqual({ status: 400, data: { error: 'pick must be new, existing, other or not_conflict.', code: 'FACT_CONFLICT_INVALID' } })
@@ -164,7 +164,7 @@ describe('a conflict, from the write to the closing line', () => {
     // One record in the group, two readers: each is told it in the language their page shows.
     const [inEnglish] = (await w.timeline(earlier, english)).messages, [inChinese] = (await w.timeline(earlier)).messages
     expect(inEnglish.id).toBe(inChinese.id)
-    expect(inEnglish).toMatchObject({ from: 'Potluck', system: true, conflict: { id, event: 'opened' } })
+    expect(inEnglish).toMatchObject({ from: 'Dazi', system: true, conflict: { id, event: 'opened' } })
     expect(inEnglish.body.split('\n')[0]).toBe('[Conflicting statements] 私信现在用甲工具还是乙工具？')
     expect(inChinese.body.split('\n')[0]).toBe('【口径对不上】私信现在用甲工具还是乙工具？')
   })

@@ -1,5 +1,5 @@
 /**
- * Potluck's management page: the page built from src/admin (`npm run build` -> dist/), served at /admin.
+ * Dazi's management page: the page built from src/admin (`npm run build` -> dist/), served at /admin.
  * The page holds no credential: it signs in with the same form as the home page (login name and password, and the
  * configured OIDC provider), into the same browser session, and every management call it makes is checked by
  * platform-management-auth.mjs.
@@ -20,7 +20,7 @@ const safeScriptJson = value => JSON.stringify(value).replace(/</g, '\\u003c').r
  * values any visitor sees). An OIDC button the deployment gave no words gets the default ones in `locale`.
  */
 export function renderAdminPage(template, { login, nonce, locale = DEFAULT_LOCALE }) {
-  const scripts = `<script nonce="${nonce}">window.__POTLUCK_LOGIN__=${safeScriptJson(loginSettings(login, { locale }))}</script>`
+  const scripts = `<script nonce="${nonce}">window.__DAZI_LOGIN__=${safeScriptJson(loginSettings(login, { locale }))}</script>`
   const page = renderMarks(template, locale).replace(/<html lang="[^"]*"/, () => `<html lang="${locale}"`)
   // A function, so nothing in the settings is read as a replacement pattern.
   return page.replace('</head>', () => `${scripts}</head>`)

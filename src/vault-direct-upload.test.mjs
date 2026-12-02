@@ -1,5 +1,5 @@
 // @vitest-environment node
-// potluck.py itself (spawned as the Skill runs it) against the Skill's real routes and a stand-in bucket: large files for
+// dazi.py itself (spawned as the Skill runs it) against the Skill's real routes and a stand-in bucket: large files for
 // messages and imports go straight to object storage, downloads come from there, and what goes wrong on the way is
 // taken up again without starting over.
 import { afterEach, expect, test } from 'vitest'
@@ -19,7 +19,7 @@ import { fileMime } from '../server/context-api.mjs'
 import { startFakeS3 } from './test/fake-s3.mjs'
 
 const python = ['python3', 'python'].find(cmd => spawnSync(cmd, ['--version']).status === 0)
-const vault = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets', 'potluck.py')
+const vault = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets', 'dazi.py')
 const project = '11111111-2222-4333-8444-555555555555'
 const MB = 1024 * 1024
 const cleanups = []
@@ -44,7 +44,7 @@ async function setup({ importFrom = 6 * MB, limits = null } = {}) {
     startImportUpload: async (s, { fileName, size }) => objectStore.startUpload({ owner: ownerOf(s), purpose: 'import', name: fileName, size }),
     // What import does with a file it is named by: finishes the upload and keeps the address (context-import-object.test.mjs).
     // One sent with the import itself (multipart, the way from before object storage) is taken as it came. The same file
-    // pushed again is answered from the first push's record, as 搭伙 does, and its new upload goes unused.
+    // pushed again is answered from the first push's record, as 搭子 does, and its new upload goes unused.
     import: async (s, fields, upload) => {
       imports.push(fields)
       if (upload) { received.push({ name: upload.name, size: upload.size, sha256: upload.sha256 }); return { uri: 'viking://imported', file: { id: 'f'.repeat(32), storage: 's3', size: upload.size } } }
@@ -64,14 +64,14 @@ async function setup({ importFrom = 6 * MB, limits = null } = {}) {
   const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)) }); cleanups.push(() => new Promise(resolve => server.close(resolve)))
   const base = `http://127.0.0.1:${server.address().port}/api`, home = join(work, 'home'), config = join(work, 'config.json')
   await writeFile(config, JSON.stringify({ platformApiBaseUrl: base, credential: 'test-token', projectId: project }))
-  const env = { ...process.env, POTLUCK_HOME: home, POTLUCK_TOKEN: 'test-token', POTLUCK_URL: base, POTLUCK_RETRY_SCALE: '0.001' }
+  const env = { ...process.env, DAZI_HOME: home, DAZI_TOKEN: 'test-token', DAZI_URL: base, DAZI_RETRY_SCALE: '0.001' }
   const run = args => new Promise(resolve => { const child = spawn(python, [vault, '--config', config, ...args], { cwd: work, env }); let stdout = '', stderr = ''; child.stdout.on('data', b => { stdout += b }); child.stderr.on('data', b => { stderr += b }); child.on('close', code => resolve({ code, stdout, stderr })) })
   const file = async (name, size) => { const data = Buffer.alloc(size); for (let i = 0; i + 4 <= size; i += 4096) data.writeUInt32BE(i, i); const path = join(work, name); await writeFile(path, data); return { path, data } }
   return { fake, objectStore, run, file, saved, imports, received, seen, work }
 }
 const toBucket = (fake, method) => fake.requests.filter(r => r.method === method && 'partNumber' in r.query)
 
-test.skipIf(!python)('一份大附件直接传到对象存储：分片并发、失败重试、地址过期补签，字节不经过搭伙', async () => {
+test.skipIf(!python)('一份大附件直接传到对象存储：分片并发、失败重试、地址过期补签，字节不经过搭子', async () => {
   const s = await setup()
   const { path, data } = await s.file('发布会录像.mp4', 21 * MB)
   s.fake.faults.part.push(500, 403, 'reset', 'damaged')
@@ -81,10 +81,10 @@ test.skipIf(!python)('一份大附件直接传到对象存储：分片并发、�
   expect(sent.attachments.map(a => a.fileName)).toEqual(['发布会录像.mp4'])
   const [kept] = s.saved.values()
   expect(kept).toMatchObject({ name: '发布会录像.mp4', size: 21 * MB })
-  const key = kept.address.slice('s3://potluck-files-test/'.length)
+  const key = kept.address.slice('s3://dazi-files-test/'.length)
   expect(s.fake.objects.get(key)).toMatchObject({ contentType: 'video/mp4' })
-  // The bucket is private: the object is read only on an address 搭伙 signed.
-  expect((await fetch(`${s.fake.endpoint}/potluck-files-test/${key}`)).status).toBe(403)
+  // The bucket is private: the object is read only on an address 搭子 signed.
+  expect((await fetch(`${s.fake.endpoint}/dazi-files-test/${key}`)).status).toBe(403)
   expect(s.fake.objects.get(key).data.equals(data)).toBe(true)
   // Six parts, four that failed once (one arrived damaged and the bucket said so) and went again; none of them carries
   // anything of ours, and every one carries its MD5 for the bucket to check.
@@ -93,12 +93,12 @@ test.skipIf(!python)('一份大附件直接传到对象存储：分片并发、�
   expect(parts.length).toBe(10)
   for (const part of parts) {
     expect(part.headers.authorization).toBeUndefined()
-    expect(part.headers['x-potluck-agent']).toBeUndefined()
+    expect(part.headers['x-dazi-agent']).toBeUndefined()
     expect(part.headers['content-type']).toBe('application/octet-stream')
     expect(part.query['X-Amz-SignedHeaders'].split(';')).toEqual(expect.arrayContaining(['content-length', 'content-md5']))
     expect(part.headers['content-md5']).toMatch(/^[A-Za-z0-9+/]{22}==$/)
   }
-  // The expired address was signed again with the ticket; nothing of the file went to 搭伙.
+  // The expired address was signed again with the ticket; nothing of the file went to 搭子.
   expect(s.seen.some(r => r.path.endsWith('/context/files/direct-uploads/parts'))).toBe(true)
   expect(Math.max(...s.seen.map(r => r.bytes))).toBeLessThan(64 * 1024)
   expect(result.stderr).toContain('上传中 100%')
@@ -125,7 +125,7 @@ test.skipIf(!python)('导入一个大原件：先直传，import 里只带 ticke
   expect(JSON.parse(result.stdout)).toMatchObject({ uri: 'viking://imported', file: { storage: 's3', size: 7 * MB } })
   const [fields] = s.imports
   expect(fields).toMatchObject({ title: '季度会议录像', type: '原料', author: '甲', content: '第三季度复盘会全程', file: { upload: expect.any(String), sha256: createHash('sha256').update(data).digest('hex') } })
-  // No multipart import: the file itself never went to 搭伙.
+  // No multipart import: the file itself never went to 搭子.
   expect(s.seen.filter(r => r.path.endsWith('/context/import')).every(r => r.bytes < 64 * 1024)).toBe(true)
   const fileId = JSON.parse(result.stdout).file.id
 
@@ -186,7 +186,7 @@ test.skipIf(!python)('问怎么传大文件那一下出错（不是 404）：照
 })
 
 test.skipIf(!python)('问怎么传大文件时被拒为 401、403：直接报错，不再把文件随 import 传上去', async () => {
-  const answers = [[401, '登录已过期，请重新运行 potluck.py login'], [403, '你是这个项目的只读成员，不能写入']]
+  const answers = [[401, '登录已过期，请重新运行 dazi.py login'], [403, '你是这个项目的只读成员，不能写入']]
   let answer = 0
   const s = await setup({ limits: (_req, res) => res.status(answers[answer][0]).json({ error: answers[answer][1] }) })
   const { path } = await s.file('访谈录音.mp3', 7 * MB)
@@ -234,7 +234,7 @@ test.skipIf(!python)('服务端没配对象存储时照旧：大附件走原来�
   const config = join(s.work, 'old-config.json')
   await writeFile(config, JSON.stringify({ platformApiBaseUrl: base, credential: 'test-token', projectId: project }))
   const { path } = await s.file('大文件.bin', 21 * MB)
-  const result = await new Promise(resolve => { const child = spawn(python, [vault, '--config', config, 'send', '乙', '旧服务端', '--file', path], { cwd: s.work, env: { ...process.env, POTLUCK_HOME: join(s.work, 'home2'), POTLUCK_TOKEN: 'test-token', POTLUCK_URL: base, POTLUCK_RETRY_SCALE: '0.001' } }); let stderr = ''; child.stderr.on('data', b => { stderr += b }); child.on('close', code => resolve({ code, stderr })) })
+  const result = await new Promise(resolve => { const child = spawn(python, [vault, '--config', config, 'send', '乙', '旧服务端', '--file', path], { cwd: s.work, env: { ...process.env, DAZI_HOME: join(s.work, 'home2'), DAZI_TOKEN: 'test-token', DAZI_URL: base, DAZI_RETRY_SCALE: '0.001' } }); let stderr = ''; child.stderr.on('data', b => { stderr += b }); child.on('close', code => resolve({ code, stderr })) })
   expect(result.code).not.toBe(0)
   expect(started).toBe(1)
   expect(result.stderr).toContain('大文件存储暂不可用')

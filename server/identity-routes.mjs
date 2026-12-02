@@ -70,8 +70,8 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
   }
   // Said in the alert group on the side (activity-notices.mjs); never waited for, never fails the request.
   const tell = (method, ...args) => { try { notices?.[method]?.(...args)?.catch?.(() => {}) } catch {} }
-  // The Skill names the agent it runs in (X-Potluck-Agent) on every call; that alone counts as the agent having come.
-  const agentOf = req => String(req.get?.('X-Potluck-Agent') ?? req.headers?.['x-potluck-agent'] ?? '').trim().toLowerCase().slice(0, 32)
+  // The Skill names the agent it runs in (X-Dazi-Agent) on every call; that alone counts as the agent having come.
+  const agentOf = req => String(req.get?.('X-Dazi-Agent') ?? req.headers?.['x-dazi-agent'] ?? '').trim().toLowerCase().slice(0, 32)
   const noteAgent = (userId, agent, options) => { if (!agent) return; try { agentSeen?.(userId, agent, options)?.catch?.(() => {}) } catch {} }
   /**
    * The person signed in in this browser (the session cookie a local or OIDC sign-in opened). `entry` (home / cli /
@@ -93,7 +93,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
   }
   /**
    * The language to make words in for a person on their own request: the request's when it says one (the caller's
-   * X-Potluck-Lang, the person's own choice, the browser's), otherwise the one their last visit came to (the command line
+   * X-Dazi-Lang, the person's own choice, the browser's), otherwise the one their last visit came to (the command line
    * sends none yet), else the default.
    */
   const personLocale = (req, user) => { const locale = adoptUserLocale(req, user); return req?.localeSource === 'default' ? localeForUser(user) : locale }
@@ -121,11 +121,11 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
   // their own personal space in their words (personalSpaceLabel), whatever language it was made in.
   const accessible = async (user, locale = localeForUser(user)) => (await policy.accessible(user, { inherited: true, locale }))
     .filter(r => r.project.client !== PERSONAL_CLIENT || r.sources.some(s => s.type === 'direct'))
-    // company: one of the deployment's company-wide projects (POTLUCK_COMPANY_PROJECTS), which everyone signed in reads;
+    // company: one of the deployment's company-wide projects (DAZI_COMPANY_PROJECTS), which everyone signed in reads;
     // the command line and the Skill find the company's shared knowledge by this mark, never by a name.
     .map(r => ({ id: r.project.id, name: personalSpaceLabel(r.project, locale, user.name), client: r.project.client || '', role: r.role, ...(r.project.departmentId ? { departmentSpace: true } : {}), ...(r.project.client === PERSONAL_CLIENT ? { personalSpace: true } : {}), ...(r.sources?.some(s => s.type === 'company') ? { company: true } : {}), ...placementFields(r) }))
 
-  // The generic Skill carries no credential, so anyone may download it; access starts with potluck.py login.
+  // The generic Skill carries no credential, so anyone may download it; access starts with dazi.py login.
   // It comes in the downloader's language (skillLocale): their own setting when the request says who they are.
   if (buildGenericSkill) app.get(`${auth}/skill`, async (req, res) => {
     try {
@@ -133,7 +133,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
       try { user = hasBearer(req) ? (await store.findToken(bearer(req.headers.authorization)))?.user ?? null : await sessions.user(req) } catch { user = null }
       const locale = skillLocale(req, user?.disabled ? null : user)
       const archive = await buildGenericSkill({ platformApiBaseUrl: publicBase(req), locale })
-      res.set({ 'Content-Type': 'application/zip', 'Cache-Control': 'no-store', 'Content-Language': locale, Vary: 'Accept-Language, Cookie, Authorization, X-Potluck-Lang', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(archive.fileName)}` }).send(archive.buffer)
+      res.set({ 'Content-Type': 'application/zip', 'Cache-Control': 'no-store', 'Content-Language': locale, Vary: 'Accept-Language, Cookie, Authorization, X-Dazi-Lang', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(archive.fileName)}` }).send(archive.buffer)
     } catch { res.status(503).json(errorBody(req, appError('SKILL_PACKAGE_UNAVAILABLE', 503))) }
   })
   // No page of its own any more: the home page, which opens the sign-in, command-line or invitation card from
@@ -148,7 +148,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
   const localAuth = registerLocalAuthRoutes(app, {
     identity: store, accounts, sessions, oidc, signup, limiter: loginLimiter, publicBase, clientKey, passwordParams,
     displayName: name => displayName(name),
-    // A sign-in that works is enough to use Potluck: the personal space is made here too, and the sign-in is told.
+    // A sign-in that works is enough to use Dazi: the personal space is made here too, and the sign-in is told.
     signedIn: async (user, { entry, created, locale }) => { tell('signedIn', user, { entry, created }); await personalSpace(user, locale)?.catch(() => null) },
   })
   // Device login: the CLI gets a secret device code; the person approves the short user code in a browser.
@@ -240,7 +240,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
   if (panelLink) app.post(`${auth}/panel-ticket`, route(async req => {
     bodyFields(req.body || {}, [])
     const user = await signedIn(req, 'home')
-    // Signing in on the web is enough to use Potluck: the personal space is made here too, not only by the Skill's login.
+    // Signing in on the web is enough to use Dazi: the personal space is made here too, not only by the Skill's login.
     // It is the same lookup as everywhere (found by ownership, made once); the panel opens even if this fails.
     await personalSpace(user, localeOf(req))?.catch(() => null)
     console.info(JSON.stringify({ event: 'panel.login.ticket', userId: user.id }))
@@ -367,7 +367,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
     const { user, tokenId } = await personal(req)
     const words = personLocale(req, user)
     const space = await personalSpace(user, words)?.catch(() => null)
-    // `locale`: the person's own language setting (auto, zh-CN or en); the command line follows it when POTLUCK_LANG is not set.
+    // `locale`: the person's own language setting (auto, zh-CN or en); the command line follows it when DAZI_LANG is not set.
     return { user: { id: user.id, name: user.name, enterprise: user.enterprise, isAdmin: user.isAdmin, needsName: needsName(user) }, tokenId, projects: await accessible(user, words), ...(space ? { personalSpace: space.id } : {}), locale: userSetting(user) }
   }))
   app.patch(`${auth}/me`, route(async req => {
@@ -398,7 +398,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
     const client = await systemClient(req)
     const q = String(req.query.q ?? '').normalize('NFC').trim().toLowerCase()
     const matches = p => !q || [p.name, p.client, p.industry].some(v => String(v || '').normalize('NFC').toLowerCase().includes(q))
-    // ?plugin=<id>&key=<its own project id>: the Potluck project(s) a system already bound under its own id, e.g. a a spaceId.
+    // ?plugin=<id>&key=<its own project id>: the Dazi project(s) a system already bound under its own id, e.g. a a spaceId.
     const pluginId = req.query.plugin, key = req.query.key
     if ((pluginId === undefined) !== (key === undefined)) throw appError('SYSTEM_QUERY_PLUGIN_KEY')
     let bound = null
@@ -412,7 +412,7 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
     }
     return { system: client.name, projects: [...(await projectNames()).values()].filter(p => canRead(client, p.id) && matches(p) && (!bound || bound.has(p.id))).map(p => systemView(client, p)) }
   }))
-  /** The person a system names to run a project it creates: a Potluck user id, or a name only one active person has. */
+  /** The person a system names to run a project it creates: a Dazi user id, or a name only one active person has. */
   const ownerNamed = async (wanted, locale) => {
     const term = typeof wanted === 'string' ? wanted.normalize('NFC').trim() : ''
     if (!term) throw appError('PROJECT_OWNER_MISSING')
@@ -497,9 +497,9 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
     return { projectId: result.projectId, projectName: project.name, role: result.role }
   }))
 
-  // The language a person reads Potluck in (docs/i18n.md): `auto` (follow the browser), `zh-CN` or `en`. Signed in
+  // The language a person reads Dazi in (docs/i18n.md): `auto` (follow the browser), `zh-CN` or `en`. Signed in
   // (the browser's session or a personal token), it is the account's; asked from a browser it is also kept in the
-  // potluck_lang cookie, which is all there is for someone not signed in. `resolved` is the language that comes of it.
+  // dazi_lang cookie, which is all there is for someone not signed in. `resolved` is the language that comes of it.
   const languageOwner = async (req, { change = false } = {}) => {
     if (hasBearer(req)) return { user: (await personal(req)).user, browser: false }
     // Not signed in, a change still has to come from a page of this site; signed in, the session checks that itself.

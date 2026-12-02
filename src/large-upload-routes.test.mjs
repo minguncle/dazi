@@ -78,7 +78,7 @@ it('the panel sends a large file straight to object storage and gets it back by 
   const { call, token } = f
   let result = await call('GET', '/api/messages/files/limits', { token })
   expect(result.data).toEqual({ maxBytes: 100, singleMaxBytes: 50 * 1024 * 1024, largeUploads: true, largeFrom: 20 * 1024 * 1024 })
-  // The page may talk to the bucket, and only to it besides 搭伙.
+  // The page may talk to the bucket, and only to it besides 搭子.
   const page = await fetch(`${f.base}/app`)
   expect(page.headers.get('content-security-policy')).toContain(`connect-src 'self' ${f.fake.endpoint};`)
   const data = Buffer.from('abcdefghij')
@@ -87,7 +87,7 @@ it('the panel sends a large file straight to object storage and gets it back by 
   const started = (await call('POST', '/api/messages/files/uploads', { token, body: { fileName: '方案/终版.pdf', size: data.length } })).data
   expect(started).toMatchObject({ transport: 'direct', partCount: 3, partBytes: 4 })
   expect(started.parts.map(part => part.method)).toEqual(['PUT', 'PUT', 'PUT'])
-  expect(started.parts.every(part => part.url.startsWith(`${f.fake.endpoint}/potluck-files-test/potluck/test/projects/personal/`))).toBe(true)
+  expect(started.parts.every(part => part.url.startsWith(`${f.fake.endpoint}/dazi-files-test/dazi/test/projects/personal/`))).toBe(true)
   expect(await f.fileStore.countActive({ ownerKind: 'user', ownerId: 'u1', projectId: 'personal' })).toBe(0)
   result = await call('POST', '/api/messages/files/direct-uploads/complete', { token, body: { ticket: started.ticket } })
   expect(result.response.status).toBe(409)
@@ -100,14 +100,14 @@ it('the panel sends a large file straight to object storage and gets it back by 
   expect(result.response.status).toBe(200)
   const file = result.data
   expect(file).toMatchObject({ fileName: '方案 终版.pdf', fileSize: 10 })
-  expect(f.files.get(file.fileId)).toMatchObject({ projectId: 'personal', by: '李四', address: expect.stringMatching(/^s3:\/\/potluck-files-test\/potluck\/test\/projects\//) })
+  expect(f.files.get(file.fileId)).toMatchObject({ projectId: 'personal', by: '李四', address: expect.stringMatching(/^s3:\/\/dazi-files-test\/dazi\/test\/projects\//) })
   expect(f.remembered).toEqual([['u1', file.fileId]])
   expect((await call('POST', '/api/messages', { token, body: { to: 'u2', body: '附件', files: [file.fileId] } })).response.status).toBe(200)
 
   // The page asks for the address, then fetches the file from the bucket itself.
-  result = await call('GET', `/api/messages/m1/files/${file.fileId}`, { token, headers: { 'X-Potluck-Link': '1' } })
+  result = await call('GET', `/api/messages/m1/files/${file.fileId}`, { token, headers: { 'X-Dazi-Link': '1' } })
   expect(result.response.status).toBe(200)
-  expect(result.response.headers.get('x-potluck-file-link')).toBe('1')
+  expect(result.response.headers.get('x-dazi-file-link')).toBe('1')
   expect(result.response.headers.get('cache-control')).toBe('no-store')
   expect(result.data).toMatchObject({ name: '方案 终版.pdf', size: 10, mime: 'application/pdf' })
   const fetched = await fetch(result.data.url)
@@ -124,8 +124,8 @@ it('the panel sends a large file straight to object storage and gets it back by 
   result = await call('GET', `/api/messages/m1/files/${file.fileId}`, { token, headers: { 'Accept-Language': 'en' } })
   expect(result.data).toEqual({ error: 'This file is kept in object storage. Please refresh the page, then download it again.', code: 'CLIENT_UPGRADE_REQUIRED' })
   // A group's file the same way.
-  result = await call('GET', `/api/groups/g1/files/${file.fileId}`, { token, headers: { 'X-Potluck-Link': '1' } })
-  expect(result.response.headers.get('x-potluck-file-link')).toBe('1')
+  result = await call('GET', `/api/groups/g1/files/${file.fileId}`, { token, headers: { 'X-Dazi-Link': '1' } })
+  expect(result.response.headers.get('x-dazi-file-link')).toBe('1')
   expect(await (await fetch(result.data.url)).text()).toBe('abcdefghij')
   result = await call('GET', `/api/groups/g1/files/${file.fileId}`, { token })
   expect(result.response.status).toBe(409)
@@ -136,7 +136,7 @@ it('the panel sends a large file straight to object storage and gets it back by 
   const tab = await fetch(`${new URL(f.base).origin}${new URL(view.url).pathname}${new URL(view.url).search}`, { redirect: 'manual' })
   expect(tab.status).toBe(302)
   expect(tab.headers.get('location')).toBe(new URL(tab.headers.get('location')).href)
-  expect(tab.headers.get('location').startsWith(`${f.fake.endpoint}/potluck-files-test/potluck/test/projects/personal/`)).toBe(true)
+  expect(tab.headers.get('location').startsWith(`${f.fake.endpoint}/dazi-files-test/dazi/test/projects/personal/`)).toBe(true)
   const shown = await fetch(tab.headers.get('location'))
   expect(shown.headers.get('content-disposition')).toMatch(/^inline;/)
   expect(shown.headers.get('content-type')).toBe('application/pdf')
@@ -225,27 +225,27 @@ it('the Skill sends a large file for a message straight to object storage, from 
   expect(sent.data.attachments.map(a => a.fileName)).toEqual(['demo.mp4'])
   // The current Skill asks for the address. An older one, or any script with the token, is told to update and given no
   // address: urllib follows a redirect with every header it was given, the token too, to the bucket.
-  result = await f.call('GET', `/context/files/${fileId}`, { headers: { 'X-Potluck-Link': '1' } })
-  expect(result.response.headers.get('x-potluck-file-link')).toBe('1')
+  result = await f.call('GET', `/context/files/${fileId}`, { headers: { 'X-Dazi-Link': '1' } })
+  expect(result.response.headers.get('x-dazi-file-link')).toBe('1')
   expect(await (await fetch(result.data.url)).text()).toBe('0123456789')
   result = await f.call('GET', `/context/files/${fileId}`)
   expect(result.response.status).toBe(409)
   expect(result.response.headers.get('location')).toBeNull()
   expect(result.data).toEqual({ error: t('zh-CN', UPGRADE_TEXT.download), code: 'CLIENT_UPGRADE_REQUIRED' })
-  expect(result.data.error).toBe('这个文件存在对象存储里，这个版本的搭伙 Skill 下载不了：先运行 python scripts/potluck.py update 更新，再下载')
+  expect(result.data.error).toBe('这个文件存在对象存储里，这个版本的搭子 Skill 下载不了：先运行 python scripts/dazi.py update 更新，再下载')
   // A command line on an English system is told the same in English.
   result = await f.call('GET', `/context/files/${fileId}`, { headers: { 'Accept-Language': 'en-US' } })
-  expect(result.data).toEqual({ error: "This file is kept in object storage, which this version of the Potluck Skill can't download from. Run python scripts/potluck.py update first, then download it again.", code: 'CLIENT_UPGRADE_REQUIRED' })
+  expect(result.data).toEqual({ error: "This file is kept in object storage, which this version of the Dazi Skill can't download from. Run python scripts/dazi.py update first, then download it again.", code: 'CLIENT_UPGRADE_REQUIRED' })
   // A file of a message the same way, and a group's, in the Skill's words.
-  result = await f.call('GET', `/context/messages/${sent.data.id}/files/${fileId}`, { headers: { 'X-Potluck-Link': '1' } })
-  expect(result.response.headers.get('x-potluck-file-link')).toBe('1')
+  result = await f.call('GET', `/context/messages/${sent.data.id}/files/${fileId}`, { headers: { 'X-Dazi-Link': '1' } })
+  expect(result.response.headers.get('x-dazi-file-link')).toBe('1')
   expect(await (await fetch(result.data.url)).text()).toBe('0123456789')
   result = await f.call('GET', `/context/messages/${sent.data.id}/files/${fileId}`)
   expect(result.response.status).toBe(409)
   expect(result.response.headers.get('location')).toBeNull()
   expect(result.data).toEqual({ error: t('zh-CN', UPGRADE_TEXT.download), code: 'CLIENT_UPGRADE_REQUIRED' })
-  result = await f.call('GET', `/context/groups/g1/files/${fileId}`, { headers: { 'X-Potluck-Link': '1' } })
-  expect(result.response.headers.get('x-potluck-file-link')).toBe('1')
+  result = await f.call('GET', `/context/groups/g1/files/${fileId}`, { headers: { 'X-Dazi-Link': '1' } })
+  expect(result.response.headers.get('x-dazi-file-link')).toBe('1')
   expect(await (await fetch(result.data.url)).text()).toBe('0123456789')
   result = await f.call('GET', `/context/groups/g1/files/${fileId}`)
   expect(result.response.status).toBe(409)

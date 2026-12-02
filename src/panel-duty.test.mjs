@@ -1,5 +1,5 @@
 // @vitest-environment node
-// 值守在面板里的样子和点法：真的页面跑在 JSDOM 里，后面是装在内存里的整套搭伙，值守是真的服务（src/panel-open-fixture.mjs
+// 值守在面板里的样子和点法：真的页面跑在 JSDOM 里，后面是装在内存里的整套搭子，值守是真的服务（src/panel-open-fixture.mjs
 // 的 duty）。服务端自己的规矩（谁的事、只回一次、通知）在 duty*.test.mjs 里验；这里只验页面：胶囊、状态行、确认卡、
 // 叫起和复制、记录、规则、同事那边看到的标记。
 import { afterEach, expect, test, vi } from 'vitest'
@@ -10,7 +10,7 @@ import { openPanelFixture, PANEL } from './panel-open-fixture.mjs'
 const PEOPLE = { lin: { id: 'u-lin', name: '林晓' }, chen: { id: 'u-chen', name: '陈屿' }, xu: { id: 'u-xu', name: '许安' }, no: { id: 'u-no', name: '周遥' } }
 // Everyone here reads Chinese (their accounts say so, below): what the server says to them is in Chinese (docs/i18n.md).
 const principal = person => ({ kind: 'user', id: person.id, name: person.name, locale: 'zh-CN' })
-const PHRASE = '开始搭伙值守'
+const PHRASE = '开始搭子值守'
 // 复制前的说明卡：标题，和正文固定的第二句。
 const COPY_TITLE = '这样开，值守没有命令限制'
 const COPY_RISK = '你可以把一句话粘到自己的 AI 会话里开值守，但那个会话有它自己的全部权限，值守的命令限制管不到它。那个会话要是开了自动允许，同事消息里藏了诱导的话，它可能在你电脑上做别的事。'
@@ -21,7 +21,7 @@ const cardSays = card => [card.querySelector('strong').textContent, ...[...card.
 vi.setConfig({ testTimeout: 30000 })
 afterEach(() => vi.useRealTimers())
 
-/** 整套搭伙，值守对周遥以外的人开着。每个人先在网页上登录一次。 */
+/** 整套搭子，值守对周遥以外的人开着。每个人先在网页上登录一次。 */
 async function world(t, { duty = async () => ({ allowed: async me => me.id !== PEOPLE.no.id }) } = {}) {
   const f = await openPanelFixture({ people: PEOPLE, duty })
   t.onTestFinished(f.close)
@@ -45,7 +45,7 @@ async function world(t, { duty = async () => ({ allowed: async me => me.id !== P
 }
 
 /**
- * 某个人的 Agent 开值守，之后以它的身份（带着开值守时拿到的钥匙）取事、处理。gated：命令行开值守时报的「在不在搭伙客户端
+ * 某个人的 Agent 开值守，之后以它的身份（带着开值守时拿到的钥匙）取事、处理。gated：命令行开值守时报的「在不在搭子客户端
  * 的命令关卡下」，默认像客户端叫起的那样在关卡下；false 是复制粘贴到自己 AI 会话里开的。
  */
 async function onDuty(f, person, session = 'duty-one', { gated = true } = {}) {
@@ -112,7 +112,7 @@ async function openPage(t, f, session, { shell = null, hash = '', sessionStorage
   window.setInterval = (fn, ms, ...rest) => ms === 5000 ? 0 : realInterval(fn, ms, ...rest)
   if (shell) window.__zhiyuanShell = shell
   for (const [key, value] of Object.entries(sessionStorage)) window.sessionStorage.setItem(key, value)
-  if (session) window.sessionStorage.setItem('potluck-panel-session', session)
+  if (session) window.sessionStorage.setItem('dazi-panel-session', session)
   const script = window.document.querySelector('script[nonce]').textContent
   window.eval(script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, loadMessages, openConversation, openGroup, refreshDuty, renderSettings, show } })\n  start()\n})()'))
   const doc = window.document, $ = id => doc.getElementById(id), panel = window.__panel
@@ -166,7 +166,7 @@ test('值守没对这个人开：答「尚未开放」，看不到胶囊和分�
   expect([closed.errors, open.errors]).toEqual([[], []])
 })
 
-test('开关关着（POTLUCK_DUTY_ENABLED 没设）：面板上没有任何值守的入口，接口都答「未开启」，同事那边也没有标记', async t => {
+test('开关关着（DAZI_DUTY_ENABLED 没设）：面板上没有任何值守的入口，接口都答「未开启」，同事那边也没有标记', async t => {
   const { f, sessions, dm } = await world(t, { duty: async () => ({ enabled: false }) })
   await dm('chen', 'lin', '在吗')
   const page = await openPage(t, f, sessions.lin)
@@ -308,7 +308,7 @@ test('胶囊和状态行的四种样子：关、正在叫起、值守中、断�
 
 test('第一次打开先出确认卡，看过以后一点就开；「看规则」去规则页', async t => {
   const { f, sessions, say } = await world(t)
-  const group = (await say('lin', 'groups', { name: '搭伙开发', memberIds: [PEOPLE.chen.id] })).group
+  const group = (await say('lin', 'groups', { name: '搭子开发', memberIds: [PEOPLE.chen.id] })).group
   await f.duty.saveSettings(principal(PEOPLE.lin), { watchGroups: [group.id] })
   const page = await openPage(t, f, sessions.lin)
   const card = page.$('duty-card')
@@ -322,7 +322,7 @@ test('第一次打开先出确认卡，看过以后一点就开；「看规则�
   // 三行信息下面、按钮上面有一句小字：说这层命令限制。这是网页，叫不起 AI，只能复制粘贴开，没有限制，就照实说
   // （客户端里的 Claude 那句见「用哪一家」那条用例）。
   expect([...card.children].map(node => node.tagName)).toEqual(['STRONG', 'DL', 'P', 'DIV'])
-  expect(card.querySelector('p').textContent).toBe('Claude 现在没有搭伙能加上的命令限制，值守时它能做的事和这个 AI 会话本身一样多。')
+  expect(card.querySelector('p').textContent).toBe('Claude 现在没有搭子能加上的命令限制，值守时它能做的事和这个 AI 会话本身一样多。')
   expect([...card.querySelectorAll('.row button')].map(b => b.textContent)).toEqual(['开始值守', '看规则'])
   // 再点一下胶囊收起来；点别处也收起来。
   pill(page).click()
@@ -412,7 +412,7 @@ test('客户端没叫起来：不直接复制，先出说明卡说清原因和�
   const live = () => page.held.filter(timer => !timer.cleared)
   const reasons = [
     [{ ok: false, reason: 'untrusted' }, 'Claude 里还没有信任过的项目目录，没法在后台叫起。'],
-    [{ ok: false, reason: 'too_long' }, '这台电脑上搭伙命令行的路径太长，没法在后台叫起。'],
+    [{ ok: false, reason: 'too_long' }, '这台电脑上搭子命令行的路径太长，没法在后台叫起。'],
     [{ ok: false, reason: 'not_found' }, '没叫起 Claude。'],
     [{ ok: false, reason: 'failed' }, '没叫起 Claude。'],
     [{ ok: false, reason: 'unsupported' }, '没叫起 Claude。'],
@@ -655,19 +655,19 @@ test('答复等你定的事要本人亲自登录：Skill 开的面板去登录�
   await vi.waitFor(() => expect(page.toasts()).toContain('答复值守的事前要确认是你本人，正在打开登录页…'))
   // 写的字还在框里；也记在这个标签页里，连同「回来以后打开记录」。
   expect(page.doc.querySelector('.duty-item input').value).toBe('可以提前，一起发')
-  expect(JSON.parse(page.window.sessionStorage.getItem('potluck-duty-answer'))).toEqual({ user: PEOPLE.lin.id, item: item.id, text: '可以提前，一起发' })
-  expect(page.window.sessionStorage.getItem('potluck-open-duty')).toBe('1')
+  expect(JSON.parse(page.window.sessionStorage.getItem('dazi-duty-answer'))).toEqual({ user: PEOPLE.lin.id, item: item.id, text: '可以提前，一起发' })
+  expect(page.window.sessionStorage.getItem('dazi-open-duty')).toBe('1')
   expect((await duty.items())[0].ownerAnsweredAt).toBeNull()
   // 页面说完话等 1.2 秒再去登录页，被拒的那个会话先丢掉。
   expect(page.delays).toContain(1200)
   await vi.waitFor(() => expect(page.navigations).toHaveLength(1), { timeout: 3000 })
-  expect(page.window.sessionStorage.getItem('potluck-panel-session')).toBeNull()
+  expect(page.window.sessionStorage.getItem('dazi-panel-session')).toBeNull()
   // 本人登录回来（同一个标签页记着那两样）：直接是记录，答复框里是刚才写的字，点一下就答复了。
-  const kept = { 'potluck-duty-answer': page.window.sessionStorage.getItem('potluck-duty-answer'), 'potluck-open-duty': '1' }
+  const kept = { 'dazi-duty-answer': page.window.sessionStorage.getItem('dazi-duty-answer'), 'dazi-open-duty': '1' }
   const back = await openPage(t, f, sessions.lin, { sessionStorage: kept })
   await vi.waitFor(() => expect(back.doc.querySelector('.duty-item input')).not.toBeNull())
   expect(back.doc.querySelector('.duty-item input').value).toBe('可以提前，一起发')
-  expect(back.window.sessionStorage.getItem('potluck-duty-answer')).toBeNull()
+  expect(back.window.sessionStorage.getItem('dazi-duty-answer')).toBeNull()
   expect(back.button('.duty-item', '答复').disabled).toBe(false)
   back.button('.duty-item', '答复').click()
   await vi.waitFor(() => expect(back.doc.querySelector('.duty-item .duty-tag').textContent).toBe('等你回'))
@@ -675,9 +675,9 @@ test('答复等你定的事要本人亲自登录：Skill 开的面板去登录�
   expect((await duty.items())[0]).toMatchObject({ ownerAnswer: '可以提前，一起发', answerUndelivered: true })
   expect(back.navigations).toEqual([])
   // 换了一个人登录这个标签页：别人写到一半的答复不给他。
-  const stranger = await openPage(t, f, sessions.chen, { sessionStorage: { 'potluck-duty-answer': kept['potluck-duty-answer'] } })
+  const stranger = await openPage(t, f, sessions.chen, { sessionStorage: { 'dazi-duty-answer': kept['dazi-duty-answer'] } })
   await openDutySettings(stranger, 'log')
-  expect(stranger.window.sessionStorage.getItem('potluck-duty-answer')).toBeNull()
+  expect(stranger.window.sessionStorage.getItem('dazi-duty-answer')).toBeNull()
   expect(stranger.doc.querySelector('.duty-item input')).toBeNull()
   expect([page.errors, back.errors, stranger.errors]).toEqual([[], [], []])
 })
@@ -688,7 +688,7 @@ test('只靠网页登录 Cookie 打开的面板（本地账号在首页登录，
   await dm('chen', 'lin', '周五能上线吗')
   const item = await duty.handle('周五能上线吗', 'escalate', { ask: '周五上不上线' })
   const page = await openPage(t, f, null, { cookie: await f.signedIn('lin') })
-  expect(page.window.sessionStorage.getItem('potluck-panel-session')).toBeNull()
+  expect(page.window.sessionStorage.getItem('dazi-panel-session')).toBeNull()
   expect(page.sent('GET', 'duty').length).toBeGreaterThan(0)
   expect(pill(page).hidden).toBe(false)
   expect(pill(page).textContent).toBe('值守中')
@@ -904,7 +904,7 @@ test('没有记录时说一句；记录跟着定时查询更新，正在写答�
 test('规则和设置：锁定的两段只读，保存只发改过的段，恢复一段，全部恢复要再确认一次', async t => {
   const { f, sessions, say } = await world(t)
   const tea = (await say('lin', 'groups', { name: '春茶提案', memberIds: [PEOPLE.chen.id] })).group
-  await say('lin', 'groups', { name: '搭伙开发', memberIds: [PEOPLE.xu.id] })
+  await say('lin', 'groups', { name: '搭子开发', memberIds: [PEOPLE.xu.id] })
   await onDuty(f, PEOPLE.lin)
   const page = await openPage(t, f, sessions.lin)
   await openDutySettings(page, 'rules')
@@ -920,7 +920,7 @@ test('规则和设置：锁定的两段只读，保存只发改过的段，恢�
   expect(page.all('.duty-rule-head .act-link')).toEqual([])
   const idleDefault = rule('idle').value
   // 「全部消息都管」列的是我所在的群，值守自己的那个群不在里面。
-  expect(page.all('.duty-groups label').map(label => label.textContent).sort()).toEqual(['搭伙开发', '春茶提案'])
+  expect(page.all('.duty-groups label').map(label => label.textContent).sort()).toEqual(['搭子开发', '春茶提案'])
   // 提醒一律走站内消息，设置里照实说；没有别的通知渠道要接。
   expect(page.all('.settings-row').at(-1).textContent).toBe('没回多久提醒一次用站内消息提醒，只提醒一次，之后不再催；加急的立刻发15 分钟30 分钟1 小时不提醒')
   expect(page.doc.querySelector('#settings-content').textContent).not.toMatch(/飞书/)
@@ -1027,9 +1027,9 @@ test('通知里的链接带 #duty：打开就是「值守」的记录；带着�
   await vi.waitFor(() => expect(withTicket.doc.querySelector('.duty-log')).not.toBeNull())
   expect(shown(withTicket)).toEqual({ settings: true, tab: 'true', hash: '' })
   // 去登录时地址里的 #duty 丢了，这个标签页记着：登录回来照样打开，而且只打开一次。
-  const back = await openPage(t, f, sessions.lin, { sessionStorage: { 'potluck-open-duty': '1' } })
+  const back = await openPage(t, f, sessions.lin, { sessionStorage: { 'dazi-open-duty': '1' } })
   await vi.waitFor(() => expect(back.doc.querySelector('.duty-log')).not.toBeNull())
-  expect(back.window.sessionStorage.getItem('potluck-open-duty')).toBeNull()
+  expect(back.window.sessionStorage.getItem('dazi-open-duty')).toBeNull()
   expect([direct.errors, withTicket.errors, back.errors]).toEqual([[], [], []])
 })
 
@@ -1123,7 +1123,7 @@ test('同事那边：对方值守中时私信顶栏和通讯录有「AI 值守�
 })
 
 // 记录页顶上那句说明后面紧跟着加的一句（这次值守没有命令限制时），没有就是 null。
-const OPEN_NOTE = '这次值守没有命令限制：不是由搭伙客户端叫起的，它能做的事和那个 AI 会话本身一样多。要有限制，关掉后在搭伙客户端里重新打开。'
+const OPEN_NOTE = '这次值守没有命令限制：不是由搭子客户端叫起的，它能做的事和那个 AI 会话本身一样多。要有限制，关掉后在搭子客户端里重新打开。'
 const leadSays = page => page.doc.querySelector('#settings-content .settings-lead span').textContent
 const noteSays = page => page.doc.querySelector('#settings-content .settings-lead + .duty-open-note')?.textContent ?? null
 /** 状态行里除了圆点以外的每一段：[文字, class]。 */
@@ -1198,7 +1198,7 @@ test('这次值守没有命令限制（gated 为 false）：状态行紧跟着�
 
 test('gated 为 true，或者服务端还没有这个字段（老版本）：状态行和记录页顶上什么都不多说', async t => {
   const { f, sessions } = await world(t)
-  // 由搭伙客户端叫起、在命令关卡下的。
+  // 由搭子客户端叫起、在命令关卡下的。
   await onDuty(f, PEOPLE.lin)
   expect((await f.duty.get(principal(PEOPLE.lin))).duty.gated).toBe(true)
   const gated = await openPage(t, f, sessions.lin)
@@ -1316,20 +1316,20 @@ test('说明卡挂着期间值守被判成没叫起来，再点「复制那句�
 test('用哪一家：客户端设置里选的那家。Codex、Antigravity 没有命令限制：确认卡照实说，每次开都先出说明卡、再去叫起，桥拿到的也是它', async t => {
   const { f, sessions } = await world(t)
   // Antigravity 另说一句不建议用它值守；Codex 没有这一句。
-  const AG_ADVICE = '不建议用它值守：它的钩子只能全局装、读文件的工具关不掉、搭伙也没法在它停下后自动叫醒。'
+  const AG_ADVICE = '不建议用它值守：它的钩子只能全局装、读文件的工具关不掉、搭子也没法在它停下后自动叫醒。'
   for (const [word, agent, name, advice] of [['lin', 'codex', 'Codex', ''], ['xu', 'antigravity', 'Antigravity', AG_ADVICE]]) {
     const me = principal(PEOPLE[word]), asked = []
     let answer = { ok: false, reason: 'unsupported' }
     const page = await openPage(t, f, sessions[word], { shell: { clientSettings: clientSettings(agent), duty: { start: async (...args) => { asked.push(args); return answer } } } })
     const card = page.$('duty-card')
     const buttons = () => [...card.querySelectorAll('button')].map(b => [b.textContent, b.className])
-    const why = `${name} 没有搭伙能加上的命令限制。${advice}`
+    const why = `${name} 没有搭子能加上的命令限制。${advice}`
     // 第一次：确认卡写这一家的名字，那句小字说它没有命令限制。
     pill(page).click()
     await vi.waitFor(() => expect(card.hidden).toBe(false))
     expect(card.querySelector('strong').textContent).toBe('打开值守试验')
     expect(card.querySelectorAll('dd')[0].textContent).toBe(name)
-    expect(card.querySelector('p').textContent).toBe(`${name} 现在没有搭伙能加上的命令限制，值守时它能做的事和这个 AI 会话本身一样多。${advice}`)
+    expect(card.querySelector('p').textContent).toBe(`${name} 现在没有搭子能加上的命令限制，值守时它能做的事和这个 AI 会话本身一样多。${advice}`)
     expect(card.textContent.includes('不建议用它值守')).toBe(agent === 'antigravity')
     // 开始值守：要的是这一家（服务端收下，正在叫起）；还没去叫，先出说明卡，第一句说它没有命令限制，按钮是「先不开」
     // 和「继续」。
@@ -1398,7 +1398,7 @@ test('用哪一家：客户端设置里选的那家。Codex、Antigravity 没有
   pill(claude).click()
   await vi.waitFor(() => expect(claude.$('duty-card').hidden).toBe(false))
   expect(claude.$('duty-card').querySelectorAll('dd')[0].textContent).toBe('Claude')
-  expect(claude.$('duty-card').querySelector('p').textContent).toBe('由搭伙客户端叫起的值守 AI 只能运行搭伙的值守命令和查资料。如果你在 Claude 的设置里放行过所有命令，这层限制对它不起作用。')
+  expect(claude.$('duty-card').querySelector('p').textContent).toBe('由搭子客户端叫起的值守 AI 只能运行搭子的值守命令和查资料。如果你在 Claude 的设置里放行过所有命令，这层限制对它不起作用。')
   claude.button(claude.$('duty-card'), '开始值守').click()
   await vi.waitFor(() => expect(woke).toEqual([['claude', { dutyId: expect.any(String) }]]))
   expect(claude.sent('POST', 'duty/request').map(call => call.body)).toEqual([{ agent: 'claude' }])

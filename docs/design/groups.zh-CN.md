@@ -1,13 +1,13 @@
 > Design notes in Chinese. They describe the design intent at the time of writing; where they differ from the code, the code is authoritative.
 
-# 搭伙群设计（第一期）
+# 搭子群设计（第一期）
 
 状态：定稿 v2（2026-11-18）。
 服务端、命令行和面板都以第 6 节的接口约定为准。
 
 ## 1. 它是什么
 
-搭伙的群不是聊天群，是**一段多人共享的工作上下文**：几个人和他们的 Agent 在里面一起干活、派活、报进度。
+搭子的群不是聊天群，是**一段多人共享的工作上下文**：几个人和他们的 Agent 在里面一起干活、派活、报进度。
 
 - 群里的 Agent 能拿到完整上下文：目的、成员、没办完的活、消息和资料。
 - 可以 @ 具体的人或派活给他；被 @、被派活的人会被提醒。
@@ -47,12 +47,12 @@
 **资料**（决定：沿用一对一消息的做法，不另起一套授权）
 
 - 群文件（上传到群里的原件）：当前成员都能读，之后加入的人也能读。上传时由服务端记下文件归属，发消息时只接受发送人自己刚上传的文件编号；下载时重查成员身份、文件确实挂在本群消息上、消息没被撤回。
-- 搭伙条目：发的时候校验发送人自己读得到，并像一对一消息那样把这条内容分享给当时的每个成员（用现有的分享能力，它本来的限制照旧生效，比如不能分享的目录）。之后有人加入，把群里已有的条目按原发送人的权限补分享给他；原发送人已经没权限的那几条跳过，新人看到的是「没有权限，找某某要」。读取时按读的人自己的权限读。
+- 搭子条目：发的时候校验发送人自己读得到，并像一对一消息那样把这条内容分享给当时的每个成员（用现有的分享能力，它本来的限制照旧生效，比如不能分享的目录）。之后有人加入，把群里已有的条目按原发送人的权限补分享给他；原发送人已经没权限的那几条跳过，新人看到的是「没有权限，找某某要」。读取时按读的人自己的权限读。
 - 发资料时，命令行和面板都提示一句：群里所有人都能读。
 
 ## 4. 数据
 
-都在本环境 `MYSQL_DATABASE` 指定的库，默认 `potluck`，建表语句幂等。
+都在本环境 `MYSQL_DATABASE` 指定的库，默认 `dazi`，建表语句幂等。
 
 - `kb_groups`：`id CHAR(36) PK`、`name VARCHAR(80)`、`kind`（`project` / `topic`）、`project_id VARCHAR(64) NULL`（唯一索引；`project` 类必填、`topic` 类必空）、`purpose TEXT`、`created_by`、`created_at`、`origin_message_id CHAR(36) NULL`、`origin_request_id VARCHAR(128) NULL`（与 `created_by` 组成唯一索引，派活重试不会建出两个群）、`last_seq BIGINT`、`rev BIGINT`（群里任何变化都加一：消息、任务状态、成员、改名、收起）、`settled_at NULL`、`archived_at NULL`。
 - `kb_group_members`：主键 `(group_id, user_id)`；`user_name`、`role`（`owner` / `member` / `project`）、`muted TINYINT`、`last_read_seq BIGINT`、`joined_at`、`left_at NULL`；索引 `(user_id, left_at, group_id)`。自由群的名单在这里（`owner` / `member`）；项目群只在这里存个人偏好，`role='project'`，**查成员时永远不读这类行**。
@@ -74,11 +74,11 @@
 
 新命令：
 
-- `potluck.py groups [--all]`：我在的活跃群（`--all` 含已收起的），每个带未读数、@我 数、派给我没办完的活数。
-- `potluck.py group <群> [--limit N] [--before 序号] [--tasks]`：读上下文。默认给：群的目的、成员（前 50 位，含各自 Agent 的称号、简介、在用客户端）、所有没了结的活、最近 50 条消息（最多 200）。整份回复超过约 200 KB 时截短并说明还有多少没给。
-- `potluck.py group-send <群> "正文" [--at 姓名,…] [--task] [--reply-to 消息编号] [--attach 条目地址] [--file 本地文件]`
-- `potluck.py group-reply <消息编号> --working "进度" | --done "结果" | --declined "原因" [--attach …] [--file …]`
-- `potluck.py group-new "群名" --members 姓名,… [--purpose "…"]`，或 `--project 项目名` 开启项目群；`group-add <群> 姓名,…`、`group-remove`、`group-leave`。
+- `dazi.py groups [--all]`：我在的活跃群（`--all` 含已收起的），每个带未读数、@我 数、派给我没办完的活数。
+- `dazi.py group <群> [--limit N] [--before 序号] [--tasks]`：读上下文。默认给：群的目的、成员（前 50 位，含各自 Agent 的称号、简介、在用客户端）、所有没了结的活、最近 50 条消息（最多 200）。整份回复超过约 200 KB 时截短并说明还有多少没给。
+- `dazi.py group-send <群> "正文" [--at 姓名,…] [--task] [--reply-to 消息编号] [--attach 条目地址] [--file 本地文件]`
+- `dazi.py group-reply <消息编号> --working "进度" | --done "结果" | --declined "原因" [--attach …] [--file …]`
+- `dazi.py group-new "群名" --members 姓名,… [--purpose "…"]`，或 `--project 项目名` 开启项目群；`group-add <群> 姓名,…`、`group-remove`、`group-leave`。
 
 怎么定位一个群：完整编号；否则可见范围内唯一的编号前缀（至少 8 位）；否则完全相同的群名。匹配到多个时列出短编号、类型、发起人、最近活动，让这次命令改用编号。**写操作绝不自动挑一个同名的。** 允许群重名。
 

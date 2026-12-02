@@ -7,8 +7,8 @@
     "en": "Read-only: issues and pull requests of the project's GitHub repository. Without a token it makes unauthenticated requests (public repositories only, about 60 requests per hour per server IP, search 10 per minute); add a read-only fine-grained token for private repositories or higher limits."
   },
   "owner": {
-    "zh-CN": "搭伙示例插件",
-    "en": "Potluck examples"
+    "zh-CN": "搭子示例插件",
+    "en": "Dazi examples"
   },
   "type": "data",
   "keywords": ["github", "issue", "pull request", "合并请求", "缺陷", "工单"],
@@ -18,7 +18,7 @@
     "headers": {
       "Accept": "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "potluck-plugin-github-issues",
+      "User-Agent": "dazi-plugin-github-issues",
       "Authorization": "Bearer {{project.token}}"
     }
   },

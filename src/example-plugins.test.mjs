@@ -13,7 +13,7 @@ import { promisify } from 'node:util'
 import { createVaultPluginRegistry, maskPluginSecrets, prepareProjectPluginParams, validatePluginInput, validateProjectPluginParams } from '../server/vault-plugins.mjs'
 import { createProjectContext } from '../server/context-api.mjs'
 import { registerProjectSkillRoutes } from '../server/knowledge-base-project-skill-routes.mjs'
-import { isolatedPotluckEnv } from './test/potluck-env.mjs'
+import { isolatedDaziEnv } from './test/dazi-env.mjs'
 import { PYTHON_CHILD_TIMEOUT_MS } from './test/python-timeouts.mjs'
 import { copySkillScripts } from './test/skill-scripts.mjs'
 import { errorMessage } from '../server/i18n/index.mjs'
@@ -69,15 +69,15 @@ test('the shipped examples load, are available without configuration, and say wh
     expect(p.descriptionIn.en).toMatch(/^Read-only/)
     expect(p.descriptionIn['zh-CN']).toMatch(/^只读/)
     expect([p.descriptionIn.en, p.ownerIn.en].join(' ')).not.toMatch(/[一-鿿]/)
-    expect(p.ownerIn).toEqual({ 'zh-CN': '搭伙示例插件', en: 'Potluck examples' })
+    expect(p.ownerIn).toEqual({ 'zh-CN': '搭子示例插件', en: 'Dazi examples' })
   }
 })
 
 test('the examples\' words come in both languages: the management page gets the request\'s and every language\'s, an agent its person\'s', async () => {
   const registry = createVaultPluginRegistry({ env: {}, bindings: { list: async () => [{ pluginId: 'open-meteo-weather', params: { latitude: 31.23, longitude: 121.47 }, enabled: true }] } })
   const weather = locale => registry.catalog(locale).find(p => p.id === 'open-meteo-weather')
-  expect(weather('zh-CN')).toMatchObject({ name: 'Open-Meteo 天气', owner: '搭伙示例插件', nameIn: { 'zh-CN': 'Open-Meteo 天气', en: 'Open-Meteo Weather' } })
-  expect(weather('en')).toMatchObject({ name: 'Open-Meteo Weather', owner: 'Potluck examples' })
+  expect(weather('zh-CN')).toMatchObject({ name: 'Open-Meteo 天气', owner: '搭子示例插件', nameIn: { 'zh-CN': 'Open-Meteo 天气', en: 'Open-Meteo Weather' } })
+  expect(weather('en')).toMatchObject({ name: 'Open-Meteo Weather', owner: 'Dazi examples' })
   // A parameter's title and description: in the request's language, and in every language beside.
   expect(weather('zh-CN').projectParams.latitude).toMatchObject({ type: 'number', title: '纬度', description: '项目所在地的纬度，如 31.23', titleIn: { 'zh-CN': '纬度', en: 'Latitude' }, descriptionIn: { en: "Latitude of the project's site, e.g. 31.23." } })
   // The GitHub example's name is the same in both: one string.
@@ -139,7 +139,7 @@ test('GitHub: requests are built from the binding, unauthenticated without a tok
   const log = quiet(), { plugins, requests } = await github(t)
   const list = await plugins.call(scope, 'github-issues', 'list_issues', {})
   expect(requests[0]).toEqual({ path: '/repos/octo/demo/issues', query: { state: 'open', sort: 'updated', direction: 'desc', per_page: '20', page: '1' },
-    authorization: undefined, accept: 'application/vnd.github+json', agent: 'potluck-plugin-github-issues' })
+    authorization: undefined, accept: 'application/vnd.github+json', agent: 'dazi-plugin-github-issues' })
   expect(list).toMatchObject({ count: 2, truncated: false, source: { plugin: 'github-issues', tool: 'list_issues' } })
   // Top-level allowlist, and the noise and personal data inside nested objects dropped at every depth.
   expect(list.rows[0]).toEqual({ number: 1, title: 'Issue 1', state: 'open', user: { login: 'octocat', id: 1, html_url: 'https://github.com/octocat' },
@@ -278,7 +278,7 @@ const calendarText = [
   'BEGIN:VEVENT', 'UID:later', 'SUMMARY:Retro', 'DTSTART;VALUE=DATE:20270115', 'END:VEVENT',
   'END:VCALENDAR', ''].join('\r\n')
 
-async function calendar(t, { env = { POTLUCK_ICS_ALLOW_PRIVATE: '1' }, path = '/private/feed-secret-abc123.ics' } = {}) {
+async function calendar(t, { env = { DAZI_ICS_ALLOW_PRIVATE: '1' }, path = '/private/feed-secret-abc123.ics' } = {}) {
   const app = express(), requests = []
   app.get('/private/:file', (req, res) => { requests.push(req.params.file); req.params.file === 'gone.ics' ? res.status(404).send('<html>Not found</html>') : req.params.file === 'page.ics' ? res.type('html').send('<html>login</html>') : res.type('text/calendar').send(calendarText) })
   const url = await listen(t, app)
@@ -329,8 +329,8 @@ test('ICS: arguments are checked before the feed is fetched, and failures never 
   expect(guarded.requests).toEqual([])
 })
 
-// The path an agent takes: the project Skill's potluck.py lists the tools and calls one through the Skill API route.
-test.skipIf(!python)('potluck.py tools and call reach the open-meteo example through the Skill API', async t => {
+// The path an agent takes: the project Skill's dazi.py lists the tools and calls one through the Skill API route.
+test.skipIf(!python)('dazi.py tools and call reach the open-meteo example through the Skill API', async t => {
   quiet()
   const { plugins, requests } = await weather(t)
   const app = express(), access = {
@@ -340,9 +340,9 @@ test.skipIf(!python)('potluck.py tools and call reach the open-meteo example thr
   registerProjectSkillRoutes(app, { access, context: createProjectContext({ plugins, viking: async () => ({ resources: [] }) }) })
   const url = await listen(t, app), dir = await temp(t)
   await mkdir(join(dir, 'scripts'))
-  await copySkillScripts(join(dir, 'scripts'), ['potluck.py'])
+  await copySkillScripts(join(dir, 'scripts'), ['dazi.py'])
   await writeFile(join(dir, 'config.json'), JSON.stringify({ projectId: project.id, platformApiBaseUrl: `${url}/api`, credential: 'project-token' }))
-  const run = async (...args) => (await promisify(execFile)(python, [join(dir, 'scripts/potluck.py'), ...args], { encoding: 'utf8', env: isolatedPotluckEnv(dir) })).stdout
+  const run = async (...args) => (await promisify(execFile)(python, [join(dir, 'scripts/dazi.py'), ...args], { encoding: 'utf8', env: isolatedDaziEnv(dir) })).stdout
   expect(await run('tools')).toContain('open-meteo-weather\tdaily_forecast\tOpen-Meteo Weather\t可用')
   const tool = JSON.parse(await run('tools', 'open-meteo-weather')).tools.find(item => item.name === 'daily_forecast')
   expect(tool.input.properties).toMatchObject({ days: { maximum: 16 }, fields: { type: 'string' } })

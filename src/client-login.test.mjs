@@ -23,8 +23,8 @@ async function app(t, store, extra = {}) {
   registerIdentityRoutes(server, {
     store, accounts, passwordParams: FAST_PASSWORD_PARAMS,
     projects: async () => [{ id: 'p1', name: '示例咖啡', client: '示例咖啡' }],
-    publicBase: () => 'https://potluck.test/api',
-    panelLink: async (_req, userId) => { links.push(userId); return `https://potluck.test/app#t=ticket-${links.length}` },
+    publicBase: () => 'https://dazi.test/api',
+    panelLink: async (_req, userId) => { links.push(userId); return `https://dazi.test/app#t=ticket-${links.length}` },
     notices: { connected: async (...args) => { told.push(['connected', ...args]) }, signedIn: async (...args) => { told.push(['signedIn', ...args]) } },
     ...extra,
   })
@@ -52,23 +52,23 @@ test('a client device login: five minutes, approved in the browser, then one pan
   vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-27T10:00:00Z') })
   t.onTestFinished(() => vi.useRealTimers())
   const store = createMemoryIdentityStore(), { call, links, told } = await app(t, store)
-  const started = await call('POST', '/auth/device', { body: { label: '搭伙桌面客户端', kind: 'client' } })
+  const started = await call('POST', '/auth/device', { body: { label: '搭子桌面客户端', kind: 'client' } })
   expect(started.status).toBe(201)
   expect(started.data).toMatchObject({ expiresIn: 300, interval: 3 })
   expect(started.data.deviceCode).toMatch(/^zyd_/)
   expect(started.data.userCode).toMatch(/^[BCDFGHJKLMNPQRSTVWXZ2-9]{4}-[BCDFGHJKLMNPQRSTVWXZ2-9]{4}$/)
-  expect(started.data.verificationUri).toBe(`https://potluck.test/api/auth/login?code=${started.data.userCode}`)
+  expect(started.data.verificationUri).toBe(`https://dazi.test/api/auth/login?code=${started.data.userCode}`)
   // Not approved yet: nothing is handed out, and the browser card is told what kind of login this is.
   const waiting = await call('POST', '/auth/device/token', { body: { deviceCode: started.data.deviceCode } })
   expect(waiting).toEqual({ status: 202, data: { status: 'pending' } })
-  expect((await call('GET', `/auth/device?code=${started.data.userCode}`)).data).toMatchObject({ userCode: started.data.userCode, kind: 'client', label: '搭伙桌面客户端' })
+  expect((await call('GET', `/auth/device?code=${started.data.userCode}`)).data).toMatchObject({ userCode: started.data.userCode, kind: 'client', label: '搭子桌面客户端' })
   expect(links).toEqual([])
   // Only the person, signed in, can approve; nothing approves it on its own.
   expect((await call('POST', '/auth/device/approve', { body: { userCode: started.data.userCode } })).status).toBe(401)
   expect((await call('POST', '/auth/device/approve', { body: { userCode: started.data.userCode }, sh: 'sh-wang' })).data).toEqual({ approved: true, kind: 'client', user: { id: 'u1', name: '王小明' } })
   vi.advanceTimersByTime(2600)
   const done = await call('POST', '/auth/device/token', { body: { deviceCode: started.data.deviceCode } })
-  expect(done).toEqual({ status: 200, data: { status: 'approved', url: 'https://potluck.test/app#t=ticket-1', expiresIn: 120 } })
+  expect(done).toEqual({ status: 200, data: { status: 'approved', url: 'https://dazi.test/app#t=ticket-1', expiresIn: 120 } })
   expect(links).toEqual(['u1'])
   // No personal token was made, and nobody was told an AI assistant came on.
   expect(await store.listTokens('u1')).toEqual([])
@@ -114,7 +114,7 @@ test('a client device login runs out after five minutes, a command-line one afte
     // language's words, as nobody said another.
     expect(await store.describeDevice(client.userCode)).toMatchObject({ kind: 'client', label: t('en', 'auth.device.label.client') })
     expect(await store.describeDevice(cli.userCode)).toMatchObject({ kind: 'cli', label: t('en', 'auth.device.label.cli') })
-    expect((await store.describeDevice(client.userCode)).label).toBe('Potluck desktop client')
+    expect((await store.describeDevice(client.userCode)).label).toBe('Dazi desktop client')
     vi.advanceTimersByTime(5 * 60 * 1000 + 1000)
     expect(await store.pollDevice(client.deviceCode)).toEqual({ status: 'expired' })
     expect(await store.describeDevice(client.userCode)).toBeNull()
@@ -195,7 +195,7 @@ test('a browser that is signed in is handed a one-time code for the client\'s st
   expect(links).toEqual([])
   // With the state it was made for: a panel link, no credential of any other kind.
   const done = await call('POST', '/auth/client-login/token', { body: { code: issued.data.code, state: STATE } })
-  expect(done).toEqual({ status: 200, data: { url: 'https://potluck.test/app#t=ticket-1', expiresIn: 120 } })
+  expect(done).toEqual({ status: 200, data: { url: 'https://dazi.test/app#t=ticket-1', expiresIn: 120 } })
   expect(links).toEqual(['u1'])
   // Once.
   expect(await call('POST', '/auth/client-login/token', { body: { code: issued.data.code, state: STATE } })).toEqual(gone)
@@ -259,7 +259,7 @@ test('codes are held to the same limits as device logins, and there are none whe
 
 test('the client\'s page is told where the sign-in page is, and the page may go back to this machine', async () => {
   const config = html => JSON.parse(/<script[^>]*id="zyLogin"[^>]*>([\s\S]*?)<\/script>/.exec(html)[1])
-  const url = 'https://potluck.test/api/auth/login'
+  const url = 'https://dazi.test/api/auth/login'
   expect(config(await renderHomePage({ nonce: 'n', client: true, login, clientLoginUrl: url })).clientLoginUrl).toBe(url)
   // The ordinary home page has no use for it.
   expect(config(await renderHomePage({ nonce: 'n', login, clientLoginUrl: url }))).not.toHaveProperty('clientLoginUrl')
@@ -273,7 +273,7 @@ test('the client\'s page is told where the sign-in page is, and the page may go 
 const login = { oidc: null, signup: { enabled: false } }
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
 const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)) }
-const DEVICE = { deviceCode: 'zyd_fixture-device-code-0123456789', userCode: 'BCDF-2345', verificationUri: 'https://potluck.example/api/auth/login?code=BCDF-2345', expiresIn: 300, interval: 3 }
+const DEVICE = { deviceCode: 'zyd_fixture-device-code-0123456789', userCode: 'BCDF-2345', verificationUri: 'https://dazi.example/api/auth/login?code=BCDF-2345', expiresIn: 300, interval: 3 }
 const USER = { id: 'u1', name: '王小明', isAdmin: false }
 
 /**
@@ -281,7 +281,7 @@ const USER = { id: 'u1', name: '王小明', isAdmin: false }
  * good (a right password, 'right-password', signs it in). Timers of a second or more are held in `timers` and run by
  * hand; navigations JSDOM cannot do are counted.
  */
-async function home({ url = 'https://potluck.example/client', client = true, shell, signedIn = false, tokens = [], kept = null, device = () => json(DEVICE, 201), redeem = null, clientLoginUrl = 'https://potluck.example/api/auth/login', stored = null, routes = {}, locale = 'zh-CN' } = {}) {
+async function home({ url = 'https://dazi.example/client', client = true, shell, signedIn = false, tokens = [], kept = null, device = () => json(DEVICE, 201), redeem = null, clientLoginUrl = 'https://dazi.example/api/auth/login', stored = null, routes = {}, locale = 'zh-CN' } = {}) {
   const html = await renderHomePage({ nonce: 'n', client, login, clientLoginUrl, locale })
   const navigations = [], virtualConsole = new VirtualConsole()
   virtualConsole.on('jsdomError', error => { if (/navigation/i.test(error.message)) navigations.push(error.message) })
@@ -291,14 +291,14 @@ async function home({ url = 'https://potluck.example/client', client = true, she
   const realSetTimeout = window.setTimeout.bind(window)
   window.setTimeout = (fn, ms, ...rest) => { if (!(ms >= 1000)) return realSetTimeout(fn, ms, ...rest); timers.push(fn); return -timers.length }
   window.clearTimeout = () => {}
-  if (kept) window.localStorage.setItem('potluck-panel-session', kept)
+  if (kept) window.localStorage.setItem('dazi-panel-session', kept)
   if (stored) for (const [key, value] of Object.entries(stored)) window.sessionStorage.setItem(key, JSON.stringify(value))
   if (shell) window.__zhiyuanShell = shell
   window.fetch = vi.fn(async (path, init = {}) => {
     const body = init.body ? JSON.parse(init.body) : null
     requests.push({ path, body, credentials: init.credentials, headers: { ...(init.headers || {}) } })
     if (routes[path]) return routes[path](body, server)
-    if (path === '/api/auth/session') return server.signedIn ? json({ user: USER }) : json({ error: '请先登录搭伙', code: 'SIGN_IN_NEEDED' }, 401)
+    if (path === '/api/auth/session') return server.signedIn ? json({ user: USER }) : json({ error: '请先登录搭子', code: 'SIGN_IN_NEEDED' }, 401)
     if (path === '/api/auth/logout') { server.signedIn = false; return json({ ok: true }) }
     if (path === '/api/auth/login') {
       if (body.password !== 'right-password') return json({ error: '登录名或密码不对', code: 'LOGIN_FAILED' }, 401)
@@ -308,7 +308,7 @@ async function home({ url = 'https://potluck.example/client', client = true, she
     if (path === '/api/auth/device' && init.method === 'POST') return device()
     if (path === '/api/auth/device/token') return tokens.shift()?.() ?? json({ status: 'pending' }, 202)
     if (path === '/api/auth/client-login/token' && redeem) return redeem()
-    if (String(path).startsWith('/api/auth/device?')) return json({ userCode: 'BCDF-2345', label: '搭伙桌面客户端', kind: new URL(path, url).searchParams.get('code') === 'BCDF-2345' ? 'client' : 'cli' })
+    if (String(path).startsWith('/api/auth/device?')) return json({ userCode: 'BCDF-2345', label: '搭子桌面客户端', kind: new URL(path, url).searchParams.get('code') === 'BCDF-2345' ? 'client' : 'cli' })
     throw new Error(`unexpected request ${path}`)
   })
   const script = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)].map(match => match[1]).find(text => text.includes('function signIn'))
@@ -331,13 +331,13 @@ test('in a client that can open the system browser, 登录 asks for a client dev
   const opened = []
   const p = await home({ shell: { openSignIn: vi.fn(async url => { opened.push(url) }) }, tokens: [
     () => json({ status: 'pending' }, 202), () => json({ status: 'slow_down' }, 202), () => json({ status: 'slow_down', error: '请求太频繁' }, 429),
-    () => json({ status: 'approved', url: 'https://potluck.example/client#t=one-time', expiresIn: 120 }),
+    () => json({ status: 'approved', url: 'https://dazi.example/client#t=one-time', expiresIn: 120 }),
   ] }); t.onTestFinished(p.close)
   expect(p.$('clientGo').textContent).toBe('登录')
   // The mark the client reads: signing in here is the person's to do in their browser, not the client's to press.
   expect(p.document.documentElement.getAttribute('data-client-login')).toBe('browser')
   p.$('clientGo').click(); await flush()
-  expect(p.requests.map(r => ({ path: r.path, body: r.body }))).toEqual([{ path: '/api/auth/device', body: { label: '搭伙桌面客户端', kind: 'client' } }])
+  expect(p.requests.map(r => ({ path: r.path, body: r.body }))).toEqual([{ path: '/api/auth/device', body: { label: '搭子桌面客户端', kind: 'client' } }])
   expect(opened).toEqual([DEVICE.verificationUri])
   const wait = p.$('clientWait')
   expect(wait.querySelector('.client-title').textContent).toBe('去浏览器里点一下确认')
@@ -353,7 +353,7 @@ test('in a client that can open the system browser, 登录 asks for a client dev
   expect(p.$('clientTitle').hidden).toBe(true)
   expect(p.$('sheet').hidden).toBe(true)
   // The device code stays in memory: not in the address, not in either storage, not anywhere on the page.
-  expect(p.window.location.href).toBe('https://potluck.example/client')
+  expect(p.window.location.href).toBe('https://dazi.example/client')
   expect(JSON.stringify([{ ...p.window.localStorage }, { ...p.window.sessionStorage }])).not.toContain('zyd_')
   expect(p.document.documentElement.outerHTML).not.toContain(DEVICE.deviceCode)
   p.$('clientReopen').click(); await flush()
@@ -381,14 +381,14 @@ test('when the login runs out the welcome card comes back with its button and sa
 
 test('在这里登录 stops waiting, signs out whoever this window still holds, and only then asks for the login name and password', async t => {
   const p = await home({ shell: { openSignIn: async () => {} }, signedIn: true,
-    routes: { '/api/auth/panel-ticket': () => json({ url: 'https://potluck.example/client#t=from-form', expiresIn: 120 }) } }); t.onTestFinished(p.close)
+    routes: { '/api/auth/panel-ticket': () => json({ url: 'https://dazi.example/client#t=from-form', expiresIn: 120 }) } }); t.onTestFinished(p.close)
   p.$('clientGo').click(); await flush()
   p.$('clientHere').click(); await flush()
   expect(p.$('clientWait')).toBeNull()
   // The one held in this window is signed out first: who signs in is who types the password now.
   expect(p.paths().slice(1)).toEqual(['/api/auth/logout'])
   expect(p.server.signedIn).toBe(false)
-  expect(p.$('sheetCard').querySelector('h2').textContent).toBe('登录搭伙客户端')
+  expect(p.$('sheetCard').querySelector('h2').textContent).toBe('登录搭子客户端')
   expect(p.$('loginForm')).not.toBeNull()
   // A wrong password says so and stays; the right one opens the panel with a link the client can keep.
   await p.signInWith('wang', 'wrong')
@@ -453,7 +453,7 @@ test('an older client, or a browser opening /client, signs in on the page itself
   }
   // The shell only counts on the client's own page: on the ordinary home page 登录 is the page's own sign-in, and a
   // browser already signed in goes straight into the panel.
-  const web = await home({ url: 'https://potluck.example/', client: false, shell: { openSignIn: vi.fn() }, signedIn: true }); t.onTestFinished(web.close)
+  const web = await home({ url: 'https://dazi.example/', client: false, shell: { openSignIn: vi.fn() }, signedIn: true }); t.onTestFinished(web.close)
   web.document.querySelector('.js-login:not(#clientGo)').click(); await flush()
   expect(web.paths()).toEqual(['/api/auth/session'])
   expect(web.navigations).toHaveLength(1)
@@ -468,19 +468,19 @@ test('reopened with a kept session the welcome page goes straight to /app; with 
   expect(none.navigations).toEqual([])
   expect(none.$('clientGate').hidden).toBe(false)
   // The ordinary home page never looks at it.
-  const web = await home({ url: 'https://potluck.example/', client: false, kept: 'zps_kept-session-token' }); t.onTestFinished(web.close)
+  const web = await home({ url: 'https://dazi.example/', client: false, kept: 'zps_kept-session-token' }); t.onTestFinished(web.close)
   expect(web.navigations).toEqual([])
 })
 
 // ---- the card in the person's own browser ----
-const CONFIRM_URL = 'https://potluck.example/api/auth/login?code=BCDF-2345'
+const CONFIRM_URL = 'https://dazi.example/api/auth/login?code=BCDF-2345'
 const approved = () => json({ approved: true, kind: 'client', user: { id: 'u1', name: '王小明' } })
 
 test('the card in the browser says it is the desktop client asking, and waits for the person to press', async t => {
   const p = await home({ url: CONFIRM_URL, client: false, signedIn: true, routes: { '/api/auth/device/approve': approved } }); t.onTestFinished(p.close)
   await flush()
   const card = p.$('sheetCard')
-  expect(card.querySelector('h2').textContent).toBe('搭伙桌面客户端在申请登录')
+  expect(card.querySelector('h2').textContent).toBe('搭子桌面客户端在申请登录')
   expect(card.querySelector('.code-big').textContent).toBe('BCDF-2345')
   expect(p.$('go').textContent).toBe('是我，登录客户端')
   expect(card.querySelector('.note-line.is-strong').textContent).toBe('和客户端里显示的一样才继续；不是你点的登录就关掉。')
@@ -489,14 +489,14 @@ test('the card in the browser says it is the desktop client asking, and waits fo
   p.$('go').click(); await flush()
   expect(p.requests.slice(1).map(r => [r.path, r.body])).toEqual([['/api/auth/session', null], ['/api/auth/device/approve', { userCode: 'BCDF-2345' }]])
   // The session is the browser's cookie: the page sends no credential of its own.
-  for (const request of p.requests) { expect(request.credentials).toBe('same-origin'); expect(Object.keys(request.headers)).toEqual(['Content-Type', 'X-Potluck-Lang']); expect(request.headers['X-Potluck-Lang']).toBe('zh-CN') }
-  expect(card.querySelector('h2').textContent).toBe('已确认，可以回到搭伙客户端了')
+  for (const request of p.requests) { expect(request.credentials).toBe('same-origin'); expect(Object.keys(request.headers)).toEqual(['Content-Type', 'X-Dazi-Lang']); expect(request.headers['X-Dazi-Lang']).toBe('zh-CN') }
+  expect(card.querySelector('h2').textContent).toBe('已确认，可以回到搭子客户端了')
   expect(card.querySelector('#open-panel')).toBeNull()
   expect(card.querySelector('.mark')).not.toBeNull()
   expect(card.querySelector('.done-slot .ok-badge')).not.toBeNull()
   expect(card.querySelector('.sheet-foot')).not.toBeNull()
   // A command-line code keeps its own words.
-  const cli = await home({ url: 'https://potluck.example/api/auth/login?code=WXZ2-3456', client: false }); t.onTestFinished(cli.close)
+  const cli = await home({ url: 'https://dazi.example/api/auth/login?code=WXZ2-3456', client: false }); t.onTestFinished(cli.close)
   await flush()
   expect(cli.$('sheetCard').querySelector('h2').textContent).toBe('你的 AI 助手在申请登录')
   expect(cli.$('go').textContent).toBe('是我，确认登录')
@@ -516,24 +516,24 @@ test('pressing 是我 in a browser not signed in shows it is working, asks for t
   await p.signInWith('wang', 'right-password')
   expect(p.requests.filter(r => r.path === '/api/auth/login').at(-1).body).toEqual({ login: 'wang', password: 'right-password', entry: 'home' })
   expect(p.requests.filter(r => r.path === '/api/auth/device/approve').map(r => r.body)).toEqual([{ userCode: 'BCDF-2345' }])
-  expect(p.$('sheetCard').querySelector('h2').textContent).toBe('已确认，可以回到搭伙客户端了')
+  expect(p.$('sheetCard').querySelector('h2').textContent).toBe('已确认，可以回到搭子客户端了')
   // Nothing about the sign-in is kept in the tab.
   expect({ ...p.window.localStorage }).toEqual({})
   expect(JSON.stringify({ ...p.window.sessionStorage })).not.toContain('right-password')
 })
 
 test('a confirmation that fails says so and leaves 再试一次; a command-line code asks to sign in for the command line', async t => {
-  let answer = () => json({ error: '搭伙暂时连不上，请稍后重试' }, 503)
+  let answer = () => json({ error: '搭子暂时连不上，请稍后重试' }, 503)
   const p = await home({ url: CONFIRM_URL, client: false, signedIn: true, routes: { '/api/auth/device/approve': () => answer() } }); t.onTestFinished(p.close)
   await flush()
   p.$('go').click(); await flush()
-  expect(p.$('msg').textContent).toBe('搭伙暂时连不上，请稍后重试')
+  expect(p.$('msg').textContent).toBe('搭子暂时连不上，请稍后重试')
   expect(p.$('go').textContent).toBe('再试一次')
   expect(p.$('go').disabled).toBe(false)
   answer = approved
   p.$('go').click(); await flush()
-  expect(p.$('sheetCard').querySelector('h2').textContent).toBe('已确认，可以回到搭伙客户端了')
-  const cli = await home({ url: 'https://potluck.example/api/auth/login?code=WXZ2-3456', client: false, routes: { '/api/auth/device/approve': () => json({ approved: true, kind: 'cli', user: USER }) } }); t.onTestFinished(cli.close)
+  expect(p.$('sheetCard').querySelector('h2').textContent).toBe('已确认，可以回到搭子客户端了')
+  const cli = await home({ url: 'https://dazi.example/api/auth/login?code=WXZ2-3456', client: false, routes: { '/api/auth/device/approve': () => json({ approved: true, kind: 'cli', user: USER }) } }); t.onTestFinished(cli.close)
   await flush()
   cli.$('go').click(); await flush()
   await cli.signInWith('wang', 'right-password')
@@ -552,17 +552,17 @@ test('a client login that ran out, or was used, sends the person back to the cli
 })
 
 test('back from the OIDC provider (oidc=1), the code that was pressed for is confirmed without a second press, once', async t => {
-  const intent = { 'potluck-login-intent': { what: 'confirm:BCDF-2345', at: Date.now() - 5000 } }
+  const intent = { 'dazi-login-intent': { what: 'confirm:BCDF-2345', at: Date.now() - 5000 } }
   const back = await home({ url: CONFIRM_URL + '&oidc=1', client: false, signedIn: true, stored: intent, routes: { '/api/auth/device/approve': approved } }); t.onTestFinished(back.close)
   await flush(); await flush()
   expect(back.paths().filter(path => path === '/api/auth/device/approve')).toHaveLength(1)
-  expect(back.$('sheetCard').querySelector('h2').textContent).toBe('已确认，可以回到搭伙客户端了')
-  expect(back.window.sessionStorage.getItem('potluck-login-intent')).toBeNull()
+  expect(back.$('sheetCard').querySelector('h2').textContent).toBe('已确认，可以回到搭子客户端了')
+  expect(back.window.sessionStorage.getItem('dazi-login-intent')).toBeNull()
   // The mark is taken out of the address.
   expect(back.window.location.search).toBe('?code=BCDF-2345')
   // Without the mark, too old, or pressed for another code: the person presses for themselves.
   for (const [url, what, at] of [[CONFIRM_URL, 'confirm:BCDF-2345', Date.now()], [CONFIRM_URL + '&oidc=1', 'confirm:BCDF-2345', Date.now() - 11 * 60_000], [CONFIRM_URL + '&oidc=1', 'confirm:WXZ2-3456', Date.now()]]) {
-    const other = await home({ url, client: false, signedIn: true, stored: { 'potluck-login-intent': { what, at } }, routes: { '/api/auth/device/approve': approved } }); t.onTestFinished(other.close)
+    const other = await home({ url, client: false, signedIn: true, stored: { 'dazi-login-intent': { what, at } }, routes: { '/api/auth/device/approve': approved } }); t.onTestFinished(other.close)
     await flush(); await flush()
     expect(other.paths()).not.toContain('/api/auth/device/approve')
     expect(other.$('go').textContent).toBe('是我，登录客户端')
@@ -570,18 +570,18 @@ test('back from the OIDC provider (oidc=1), the code that was pressed for is con
 })
 
 // ---- signing in through the browser with a return to this machine ----
-const LOGIN_URL = 'https://potluck.example/api/auth/login'
+const LOGIN_URL = 'https://dazi.example/api/auth/login'
 const BROWSER_PAGE = `${LOGIN_URL}?client_port=50123&client_state=${STATE}`
 const issue = () => json({ code: 'zyl_issued-code-0123456789', expiresIn: 120 })
 
 test('with signInWithBrowser, 登录 hands the client the sign-in address, waits, and goes in with what comes back', async t => {
   const handed = []
   const p = await home({ shell: { signInWithBrowser: vi.fn(async url => { handed.push(url); return { code: 'zyl_from-browser', state: STATE } }) },
-    redeem: () => json({ url: 'https://potluck.example/client#t=from-browser', expiresIn: 120 }) }); t.onTestFinished(p.close)
+    redeem: () => json({ url: 'https://dazi.example/client#t=from-browser', expiresIn: 120 }) }); t.onTestFinished(p.close)
   expect(p.$('clientGo').textContent).toBe('登录')
   expect(p.document.documentElement.getAttribute('data-client-login')).toBe('browser')
   p.$('clientGo').click(); await flush()
-  expect(handed).toEqual(['https://potluck.example/api/auth/login'])
+  expect(handed).toEqual(['https://dazi.example/api/auth/login'])
   expect(p.requests.map(r => [r.path, r.body])).toEqual([['/api/auth/client-login/token', { code: 'zyl_from-browser', state: STATE }]])
   expect(p.window.location.hash).toBe('#t=from-browser')
   // No device login, no sign-in on this page, nothing kept.
@@ -590,7 +590,7 @@ test('with signInWithBrowser, 登录 hands the client the sign-in address, waits
 
 test('重新打开浏览器 starts over: what the earlier try comes back with is not used', async t => {
   const tries = []
-  const p = await home({ shell: { signInWithBrowser: () => new Promise(resolve => tries.push(resolve)) }, redeem: () => json({ url: 'https://potluck.example/client#t=second', expiresIn: 120 }) }); t.onTestFinished(p.close)
+  const p = await home({ shell: { signInWithBrowser: () => new Promise(resolve => tries.push(resolve)) }, redeem: () => json({ url: 'https://dazi.example/client#t=second', expiresIn: 120 }) }); t.onTestFinished(p.close)
   p.$('clientGo').click(); await flush()
   expect(p.$('clientWait').querySelector('.client-title').textContent).toBe('去浏览器里登录')
   expect([...p.$('clientWait').querySelectorAll('button')].map(b => b.textContent)).toEqual(['重新打开浏览器', '在这里登录'])
@@ -634,7 +634,7 @@ test('in a browser already signed in the sign-in page asks for nothing: a code i
 test('not signed in, the page asks for the login name and password; signed in, it goes on by itself', async t => {
   const p = await home({ url: BROWSER_PAGE, client: false, routes: { '/api/auth/client-login': issue } }); t.onTestFinished(p.close)
   await flush(); await flush()
-  expect(p.$('sheetCard').querySelector('h2').textContent).toBe('登录搭伙客户端')
+  expect(p.$('sheetCard').querySelector('h2').textContent).toBe('登录搭子客户端')
   expect(p.paths()).toEqual(['/api/auth/session'])
   expect(p.navigations).toEqual([])
   await p.signInWith('wang', 'right-password')
@@ -663,7 +663,7 @@ test.each([
   try {
     await flush()
     expect(p.$('sheetCard').querySelector('h2').textContent).toBe('这个登录链接不对')
-    expect(p.$('sheetCard').querySelector('.sub').textContent).toBe('回搭伙客户端再点一次登录。')
+    expect(p.$('sheetCard').querySelector('.sub').textContent).toBe('回搭子客户端再点一次登录。')
     expect(p.$('go')).toBeNull()
     expect(p.requests).toEqual([])
     expect(p.navigations).toEqual([])
@@ -671,7 +671,7 @@ test.each([
 })
 
 // ---- the panel (/app) ----
-const KEY = 'potluck-panel-session'
+const KEY = 'dazi-panel-session'
 /** The panel page in JSDOM, started for real. `me` answers /api/me; anything after it is left hanging. */
 async function panel(t, { url = 'http://127.0.0.1/app', shell, session = null, local = null, me, diagnostics, expose = '' } = {}) {
   const html = (await panelTemplate({ locale: 'zh-CN' }))
@@ -836,7 +836,7 @@ test('提交日志 asks who it is for: any colleague, found by name; nobody pick
   // A name nobody has is said so.
   await p.type('查无此人')
   expect(p.offered()).toEqual([])
-  expect(p.$('report-to-hint').textContent).toBe('没找到「查无此人」，对方要先登录过搭伙')
+  expect(p.$('report-to-hint').textContent).toBe('没找到「查无此人」，对方要先登录过搭子')
   // Opened again, nobody is picked: the last choice is not carried over.
   p.window.openReportDialog()
   expect(p.tag()).toBe('')
@@ -952,7 +952,7 @@ test('客户端分页的图标：0.5.19 起的客户端报了现在用哪款才�
   await openClientSettings(before)
   expect(setting(before, 'close_action')).not.toBeNull()
   expect(setting(before, 'icon')).toBeNull()
-  expect(before.$('settings-content').textContent).not.toContain('搭伙图标')
+  expect(before.$('settings-content').textContent).not.toContain('搭子图标')
 
   const { shell, settings } = clientSettingsShell({ values: { icon: 'pill' } })
   const p = await panel(t, { session: 'zps_live', local: 'zps_live', me: meForSettings, shell })
@@ -1167,7 +1167,7 @@ test('偏好和账号在客户端里的说法：提醒去客户端分页设，�
   expect(clientTab(client).getAttribute('aria-selected')).toBe('true')
   expect(client.$('settings-content').querySelector('[data-client-setting="autostart"]')).not.toBeNull()
   tab(client, 'account').click(); await flush()
-  expect(client.$('settings-content').textContent).toContain('退出这台电脑上的搭伙客户端')
+  expect(client.$('settings-content').textContent).toContain('退出这台电脑上的搭子客户端')
   const browser = await panel(t, { session: 'zps_live', me: meForSettings })
   tab(browser, 'preferences').click(); await flush()
   expect(browser.$('settings-content').textContent).toContain('浏览器弹一条提醒')

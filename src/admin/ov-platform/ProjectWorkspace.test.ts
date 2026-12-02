@@ -95,7 +95,7 @@ describe('项目工作台', () => {
     expect(wrapper.get('[aria-label="Skill 状态"]').text()).toContain('通用 Skill 登录即用')
     await tab('skill')
     expect(wrapper.get('#pane-skill').text()).toContain('沉淀')
-    expect(wrapper.get('#pane-skill').text()).toContain('potluck.py login')
+    expect(wrapper.get('#pane-skill').text()).toContain('dazi.py login')
     expect(wrapper.get('#pane-skill').text()).not.toContain('只检索本项目已导入')
   })
   it('沉淀列出 import 和自动沉淀的条目，按分类筛选，点开看正文和来源人，概览显示条数', async () => {
@@ -133,7 +133,7 @@ describe('项目工作台', () => {
   })
   it('搜不到项目时可以一键回到全部项目', async () => {
     await start()
-    await wrapper.get('input[aria-label="搜索项目"]').setValue('potluck'); await flushPromises()
+    await wrapper.get('input[aria-label="搜索项目"]').setValue('dazi'); await flushPromises()
     const list = wrapper.get('.desktop-projects')
     expect(list.findAll('.project-option')).toHaveLength(0); expect(list.text()).toContain('没有匹配的项目')
     await list.findAll('button').find(b => b.text() === '返回全部项目')!.trigger('click'); await flushPromises()

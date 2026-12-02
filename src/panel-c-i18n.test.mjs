@@ -1,7 +1,7 @@
 // @vitest-environment node
 // The panel's third part in English (docs/i18n.md, panel-c): the welcome card and the install guide, settings (projects,
 // account, preferences, help, apps, the desktop client's tab), duty, the directory and the new-message dialog, the
-// knowledge base, and the note that a newer panel is out. The real page runs in JSDOM against the whole of Potluck in
+// knowledge base, and the note that a newer panel is out. The real page runs in JSDOM against the whole of Dazi in
 // memory (src/panel-open-fixture.mjs); the Chinese is checked by each area's own tests, which read the page in zh-CN.
 // Here: the words are English (taken from the dictionaries, never copied), the words handed to an AI are the English
 // ones with commands as they are, and a switch of language draws these parts again without losing what was going on.
@@ -55,7 +55,7 @@ async function openPage(t_, f, { session, language = 'en', shell = null, answer 
   window.setTimeout = (fn, ms, ...rest) => fn?.name === 'dutyTick' ? 0 : realTimeout(fn, ms, ...rest)
   window.setInterval = (fn, ms, ...rest) => ms === 5000 ? 0 : realInterval(fn, ms, ...rest)
   if (shell) window.__zhiyuanShell = shell
-  if (session) window.sessionStorage.setItem('potluck-panel-session', session)
+  if (session) window.sessionStorage.setItem('dazi-panel-session', session)
   const script = window.document.querySelector('script[nonce]').textContent
   window.eval(script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, I18N, show, renderSettings, refreshDuty, openNewMessage, openKbEntry, noticeUpdate, loadMessages } })\n  start()\n})()'))
   const doc = window.document, $ = id => doc.getElementById(id), panel = window.__panel
@@ -88,9 +88,9 @@ test('a newcomer sees the welcome card and the install guide in English; the wor
   expect(prompt[0]).toBe(en('common.install.prompt.intro'))
   expect(prompt[2]).toBe(`${en('common.install.prompt.download')}${f.origin}/api/auth/skill?lang=en`)
   expect(prompt.at(-1)).toBe(`${en('common.install.prompt.home')}${f.origin}/api/auth/login`)
-  expect(prompt.join('\n')).toContain('python scripts/potluck.py hooks install --client claude')
+  expect(prompt.join('\n')).toContain('python scripts/dazi.py hooks install --client claude')
   expect(card.textContent).not.toMatch(CJK)
-  // Settings › Help › How to install Potluck: the guide, in English.
+  // Settings › Help › How to install Dazi: the guide, in English.
   const help = await page.settings('help', () => page.$('settings-content').querySelector('.settings-help-row'))
   expect([...help.querySelectorAll('.settings-help-row strong')].map(node => node.textContent)).toEqual([en('panel.c.help.install'), en('panel.c.help.news'), en('panel.c.help.report')])
   help.querySelector('.settings-help-row').click()
@@ -147,8 +147,8 @@ test('settings in English: a project made and listed, the account, the preferenc
   // The account.
   host = await page.settings('account', () => page.$('settings-content').querySelector('.settings-account-avatar'))
   expect([...host.querySelectorAll('.settings-row-main strong')].map(node => node.textContent)).toEqual(['Dana Reyes', en('panel.c.account.card'), en('panel.c.account.assistants'), en('panel.c.account.password'), en('panel.c.account.signOut')])
-  // A local account the panel is not told the login name of is a Potluck account.
-  expect(host.querySelector('.settings-row-main span').textContent).toBe(en('panel.c.account.potluck'))
+  // A local account the panel is not told the login name of is a Dazi account.
+  expect(host.querySelector('.settings-row-main span').textContent).toBe(en('panel.c.account.dazi'))
   expect(host.textContent).toContain(en('panel.c.account.assistantsNone'))
   // The preferences: the accent colour named in English, the default said so.
   host = await page.settings('preferences', () => page.$('settings-language'))
@@ -243,9 +243,9 @@ test('duty in English: the pill, the first card, the card before pasting and the
   page.panel.I18N.setLocale('en', { setting: 'en' })
   page.button(card, en('panel.c.duty.open.go')).click()
   await vi.waitFor(() => expect(page.copied).toEqual([en('panel.c.duty.phrase')]))
-  expect(page.copied).toEqual(['Start Potluck duty'])
+  expect(page.copied).toEqual(['Start Dazi duty'])
   await vi.waitFor(() => expect(page.doc.querySelector('.duty-toast span')?.textContent).toBe(en('panel.c.duty.copiedNote')))
-  expect(page.doc.querySelector('.duty-toast code').textContent).toBe('Start Potluck duty')
+  expect(page.doc.querySelector('.duty-toast code').textContent).toBe('Start Dazi duty')
   // The agent takes it: the pill, the line under it and the record, in English.
   const me = { kind: 'user', id: PEOPLE.dana.id, name: PEOPLE.dana.name }
   await f.duty.start(me, { agent: 'claude', session: 'duty-en', requestId: 'r-duty-en', gated: true })

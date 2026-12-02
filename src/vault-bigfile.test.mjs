@@ -9,7 +9,7 @@ import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const python = ['python3', 'python'].find(cmd => spawnSync(cmd, ['--version']).status === 0)
-const vault = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets', 'potluck.py')
+const vault = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets', 'dazi.py')
 const project = '11111111-2222-4333-8444-555555555555'
 
 async function setup({ old = false, conflict = false, completeReset = false, completePartial = false, completeHashFail = false, mutatePath = null, unauthorized = false, multipartFail = false, importMode = null } = {}) {
@@ -52,7 +52,7 @@ async function setup({ old = false, conflict = false, completeReset = false, com
   const home = await mkdtemp(join(tmpdir(), 'vault-bigfile-home-')), dir = await mkdtemp(join(tmpdir(), 'vault-bigfile-work-'))
   const config = join(dir, 'config.json'); const base = `http://127.0.0.1:${server.address().port}`
   await writeFile(config, JSON.stringify({ platformApiBaseUrl: base, credential: 'test-token', projectId: project }))
-  const env = { ...process.env, POTLUCK_HOME: home, POTLUCK_TOKEN: 'test-token', POTLUCK_URL: base, POTLUCK_RETRY_SCALE: '0.001' }
+  const env = { ...process.env, DAZI_HOME: home, DAZI_TOKEN: 'test-token', DAZI_URL: base, DAZI_RETRY_SCALE: '0.001' }
   const run = args => new Promise(resolve => { const child = spawn(python, [vault, '--config', config, ...args], { cwd: dir, env }); let stdout = '', stderr = ''; child.stdout.on('data', b => { stdout += b }); child.stderr.on('data', b => { stderr += b }); child.on('close', code => resolve({ code, stdout, stderr })) })
   return { run, chunks, multipartBodies, importBodies, completeBodies, get uploadedData() { return uploads.get(lastUploadId)?.data }, get counts() { return { completeAttempts, unauthorizedAttempts, multipartAttempts, abortAttempts } }, close: async () => { await new Promise(resolve => server.close(resolve)); await rm(home, { recursive: true, force: true }); await rm(dir, { recursive: true, force: true }) } }
 }

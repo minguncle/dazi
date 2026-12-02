@@ -9,7 +9,7 @@ import { appError } from './i18n/index.mjs'
  * ciphertext: { "$secret": "<iv.tag.data>" }. The key stays on this server, in its own persistent key file.
  */
 export function defaultPluginKeyFile(env = process.env) {
-  if (env.POTLUCK_PLUGIN_KEY_FILE) return env.POTLUCK_PLUGIN_KEY_FILE
+  if (env.DAZI_PLUGIN_KEY_FILE) return env.DAZI_PLUGIN_KEY_FILE
   return fileURLToPath(new URL('../.codex_tmp/plugin-secrets.key', import.meta.url))
 }
 

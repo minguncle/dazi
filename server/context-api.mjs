@@ -142,7 +142,7 @@ const MAX_FILE_BASE64 = Math.ceil(MAX_BASE64_FILE / 3) * 4
 // Documents are held in memory to extract text and save the original; 100 MB keeps that within the service's memory.
 const MAX_DOCUMENT = 100 * 1024 * 1024
 const MAX_MEDIA = 500 * 1024 * 1024
-// Documents are converted to searchable text and the original kept by Potluck; media are stored as-is in OpenViking.
+// Documents are converted to searchable text and the original kept by Dazi; media are stored as-is in OpenViking.
 /** Files sent straight with a message; bigger ones are stored as entries first and attached by address. */
 const MESSAGE_FILE_MAX = 50 * 1024 * 1024
 export const DOCUMENT_FILE_TYPES = ['.pdf', '.docx', '.pptx', '.xlsx', '.csv', '.txt', '.md', '.json', '.html', '.htm']
@@ -184,7 +184,7 @@ export async function downloadPublicFile(value, { fetchFn = fetch, lookupFn, max
   let url = await check(value)
   for (let hop = 0; hop <= 5; hop += 1) {
     let response
-    try { response = await fetchFn(url, { redirect: 'manual', headers: { 'User-Agent': 'Potluck-Importer/1.0' }, signal: AbortSignal.timeout(600_000) }) }
+    try { response = await fetchFn(url, { redirect: 'manual', headers: { 'User-Agent': 'Dazi-Importer/1.0' }, signal: AbortSignal.timeout(600_000) }) }
     catch { throw failed('context.download.unreachable') }
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get('location')
@@ -194,7 +194,7 @@ export async function downloadPublicFile(value, { fetchFn = fetch, lookupFn, max
     }
     if (!response.ok) throw failed('context.download.status', { status: response.status })
     if (Number(response.headers.get('content-length') || 0) > maxBytes) throw tooLarge()
-    const dir = await mkdtemp(join(tmpdir(), 'potluck-file-')), path = join(dir, 'download')
+    const dir = await mkdtemp(join(tmpdir(), 'dazi-file-')), path = join(dir, 'download')
     let size = 0
     try {
       const out = createWriteStream(path)
@@ -302,7 +302,7 @@ async function resolveFile(fetchFile, file, { parseMaxBytes = 0, locale = DEFAUL
     if (file.size > (media || archived ? MAX_MEDIA : MAX_DOCUMENT)) throw fileTooLarge(media || archived)
     if (!archived) return { ...file, media }
     // Base64 uploads are already decoded before this threshold can be checked; below 20 MB they may briefly remain in memory.
-    const dir = await mkdtemp(join(tmpdir(), 'potluck-file-')), path = join(dir, 'upload')
+    const dir = await mkdtemp(join(tmpdir(), 'dazi-file-')), path = join(dir, 'upload')
     await writeFile(path, file.buffer)
     return { ...file, media, archive: true, buffer: undefined, path, dir }
   }
@@ -702,7 +702,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
         if (conflicts.length && confirmConflicts !== true) throw appError('CONTEXT_CONFLICT', 409, null, { key: 'context.conflict.similar', candidates: conflicts })
       }
       const fileName = `${date}_${title.replace(/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f]/g, '-')}.md`
-      // Keep the original: media as-is in OpenViking next to the entry, documents in Potluck's own file store.
+      // Keep the original: media as-is in OpenViking next to the entry, documents in Dazi's own file store.
       // early: the answer goes out once the entry can be read back in full; the store's remaining work (minutes of
       // folder summaries) is followed in the background. Only for a new address: where one exists already the store
       // picks another name at the end of its task, so that one is waited for as before.
@@ -726,7 +726,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
       if (file && !file.object) {
         const mime = fileMime(file.name), record = { projectId: scope.project.id, name: file.name, mime, size: file.size, createdBy: source }
         if (file.archive && objectStore) {
-          // It came through Potluck (an older Skill, or an address Potluck fetched): passed on to object storage, so nothing
+          // It came through Dazi (an older Skill, or an address Dazi fetched): passed on to object storage, so nothing
           // of it stays on this machine's disk.
           if (!file.path) throw appError('FILE_STORAGE_UNAVAILABLE', 503)
           const address = await objectStore.uploadFile(file.path, { projectId: scope.project.id, size: file.size, name: file.name })
@@ -740,7 +740,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
           stored = await files.save({ ...record, storage: 'fs', filePath: archivedPath })
           archived.id = stored.id
           fileStore.mirror?.(archivedPath)
-        // Documents never go to OpenViking: it would parse them again (a vision call per picture in a deck); Potluck already has the text.
+        // Documents never go to OpenViking: it would parse them again (a vision call per picture in a deck); Dazi already has the text.
         } else if (file.media) {
           if (!addRawFile) throw appError('FILE_STORAGE_UNAVAILABLE', 503)
           const blob = file.path ? await openAsBlob(file.path, { type: mime }) : new Blob([file.buffer], { type: mime })
@@ -752,7 +752,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
         } else stored = await files.save({ ...record, storage: 'db', data: file.buffer })
       }
       // The line about the original, and an archived file's details, are written in `locale`; what is markup stays here.
-      const origin = file && `> ${t(locale, 'context.entry.original', { file: file.url ? `[${file.name}](${file.url})` : file.name, size: sizeText(file.size), id: `\`${stored.id}\``, command: `\`potluck.py download ${stored.id}\`` })}\n\n`
+      const origin = file && `> ${t(locale, 'context.entry.original', { file: file.url ? `[${file.name}](${file.url})` : file.name, size: sizeText(file.size), id: `\`${stored.id}\``, command: `\`dazi.py download ${stored.id}\`` })}\n\n`
       const archiveNote = file?.archive ? t(locale, 'context.entry.archiveNote', { max: mbText(parseMaxBytes) }) : ''
       const archiveType = file?.archive ? t(locale, ['.mp4', '.mov', '.mkv', '.webm', '.avi'].includes(extOf(file.name)) ? 'context.entry.type.video' : ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.opus'].includes(extOf(file.name)) ? 'context.entry.type.audio' : ['.png', '.jpg', '.jpeg', '.gif', '.webp'].includes(extOf(file.name)) ? 'context.entry.type.image' : 'context.entry.type.document') : ''
       const archiveDetails = file?.archive ? [archiveNote, ...[
@@ -1237,7 +1237,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
       return { uri: target, deleted: true }
     },
     /** Attaches one entry of this project to a message: the recipient may read it from now on, and gets its original file through the message. */
-    /** A file sent with a message: kept as it is in Potluck's own store. It is the original only, never parsed or indexed. */
+    /** A file sent with a message: kept as it is in Dazi's own store. It is the original only, never parsed or indexed. */
     async keepFile(scope, upload) {
       if (!files) throw appError('FILE_STORAGE_UNAVAILABLE', 503)
       if (!upload?.path || !upload.name) throw invalid('context.invalid.noFile')

@@ -20,7 +20,7 @@ test('the local page follows system language until the user saves a preference',
   const script = await readAsset('i18n.js')
   for (const [system, saved, expected] of [['zh-TW', null, 'zh-CN'], ['fr-FR', null, 'en'], ['en-US', 'zh-CN', 'zh-CN']]) {
     const label = { dataset: { msg: 'brand' } }, picker = {}
-    const storage = new Map([['potluck.uiLanguage', saved]])
+    const storage = new Map([['dazi.uiLanguage', saved]])
     const document = { documentElement: {}, querySelectorAll: () => [label], getElementById: () => picker }
     const page = vm.createContext({ document, navigator: { language: system }, window: {},
       localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) } })
@@ -28,8 +28,8 @@ test('the local page follows system language until the user saves a preference',
     assert.equal(document.documentElement.lang, expected)
     const next = expected === 'en' ? 'zh-CN' : 'en'
     page.applyLanguage(next)
-    assert.equal(storage.get('potluck.uiLanguage'), next)
-    assert.equal(label.textContent, next === 'en' ? 'Potluck' : '搭伙')
+    assert.equal(storage.get('dazi.uiLanguage'), next)
+    assert.equal(label.textContent, next === 'en' ? 'Dazi' : '搭子')
   }
 })
 

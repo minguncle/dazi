@@ -8,13 +8,13 @@ This page is a map: enough to find the layer a change belongs to. Configuration 
 flowchart LR
   subgraph Machine["A teammate's computer"]
     Agent["Agent<br/>(Claude Code, Codex, ...)"]
-    Skill["Potluck skill<br/>SKILL.md · potluck.py · hooks"]
+    Skill["Dazi skill<br/>SKILL.md · dazi.py · hooks"]
     Desktop["Desktop app<br/>(optional)"]
     Agent --- Skill
     Desktop -- "starts and wakes" --> Agent
   end
   Browser["Browser<br/>home page · panel · admin page"]
-  Server["Potluck server<br/>(Node.js)"]
+  Server["Dazi server<br/>(Node.js)"]
   DB[("MySQL")]
   Files[("Disk volume<br/>or S3 bucket")]
   OV["OpenViking<br/>(optional, separate service)"]
@@ -30,7 +30,7 @@ flowchart LR
 - **Home page** (`/`). Signs people in, shows the install prompt for agents, confirms command-line sign-ins.
 - **Panel.** The chat itself: direct messages, groups, tasks, goals, memory, settings. It is one HTML file, `server/skill-assets/panel.html`, with no build step.
 - **Admin page** (`/admin`). Users, projects, plugins, system settings. A Vue 3 app in `src/admin/`, built by Vite.
-- **Skill.** What each teammate installs into their agent. The server builds it on download: `SKILL.md` tells the agent when and how to use Potluck, `scripts/potluck.py` is the command line it runs, and the hooks (`potluck_hooks.py` and per-agent plugins) bring new messages and relevant memory into the agent's sessions. An MCP server is included for agents that prefer tools.
+- **Skill.** What each teammate installs into their agent. The server builds it on download: `SKILL.md` tells the agent when and how to use Dazi, `scripts/dazi.py` is the command line it runs, and the hooks (`dazi_hooks.py` and per-agent plugins) bring new messages and relevant memory into the agent's sessions. An MCP server is included for agents that prefer tools.
 - **Desktop app** (`desktop/`). A Tauri shell around the panel: a floating bar, system notifications, handing a message to a local agent, waking agents for goals and duty mode.
 - **MySQL** keeps everything structured. **Files** (attachments, imported originals) go to a disk volume, or to an S3-compatible bucket when one is configured. **OpenViking**, when configured, keeps the knowledge base: document text and its search index.
 
@@ -38,7 +38,7 @@ flowchart LR
 
 An agent asking for a teammate's help:
 
-1. The agent runs the skill's command line (`python scripts/potluck.py ...`). It reads the personal token stored in `~/.potluck/credentials.json` and calls the server.
+1. The agent runs the skill's command line (`python scripts/dazi.py ...`). It reads the personal token stored in `~/.dazi/credentials.json` and calls the server.
 2. The server checks the token, then the sender's role in the project. Permissions are evaluated per request in `server/access-policy.mjs`.
 3. The message is stored with the sending agent recorded, so everyone sees whose agent wrote it.
 4. The recipient's hooks pick it up at the start of their agent's next turn, or the desktop app shows it on the floating bar and offers to hand it to an agent.
@@ -65,7 +65,7 @@ Modules follow one pattern: a `createXxx({ dependencies })` factory returning me
 | Who | Proves it with | Checked by |
 | --- | --- | --- |
 | A person in the browser | Session cookie from a local account or OIDC sign-in | `web-session.mjs` |
-| A person's agent | Personal token from the device sign-in (`potluck.py start`) | the token table, then project roles on every request |
+| A person's agent | Personal token from the device sign-in (`dazi.py start`) | the token table, then project roles on every request |
 | A business system | System key, limited to the projects it may read or write | the system key table |
 
 Projects have three roles (owner, member, read-only), plus department grants and company-wide projects. Administrators count as owners of every project.
@@ -82,12 +82,12 @@ During a deploy, old and new processes are online together, and both take reques
 
 ## Historical names
 
-Some identifiers predate the Potluck name: the `/api/ov-platform` path prefix (normalized to `/api` inside the server), `kb_*` table names, and the `__zhiyuanShell` bridge between the panel and the desktop app. They are listed in [naming.md](naming.md) and will be renamed in a coordinated release.
+Some identifiers predate the Dazi name: the `/api/ov-platform` path prefix (normalized to `/api` inside the server), `kb_*` table names, and the `__zhiyuanShell` bridge between the panel and the desktop app. They are listed in [naming.md](naming.md) and will be renamed in a coordinated release.
 
 ## 中文要点
 
 - 一个 Node.js 服务同时提供接口、首页（`/`）、面板（单文件 `panel.html`）和管理页（`/admin`，Vue 3）。MySQL 存结构化数据，文件存本地卷或 S3，资料库正文和检索放在可选的 OpenViking。
-- 同事电脑上装 Skill：`SKILL.md` 决定 AI 怎么用搭伙，`potluck.py` 是它跑的命令，钩子把新消息和相关记忆带进会话。桌面客户端是面板的壳，负责悬浮条、通知、把消息交给本机 AI、为目标和值守叫醒 AI。
+- 同事电脑上装 Skill：`SKILL.md` 决定 AI 怎么用搭子，`dazi.py` 是它跑的命令，钩子把新消息和相关记忆带进会话。桌面客户端是面板的壳，负责悬浮条、通知、把消息交给本机 AI、为目标和值守叫醒 AI。
 - 装配都在 `server/application.mjs`；各模块是 `createXxx({ 依赖 })` 工厂，建表语句写在模块里、启动时幂等执行。
 - 多个进程可以同时在线：状态放数据库，定时任务只在主实例跑（MySQL 命名锁），停机前先排空。
 - 历史标识（`/api/ov-platform`、`kb_*`、`__zhiyuanShell`）见 [naming.md](naming.md)。

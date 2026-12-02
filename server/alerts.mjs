@@ -1,7 +1,7 @@
 import { DEFAULT_LOCALE, hasKey, normalizeLocale, t } from './i18n/index.mjs'
 import { say, words } from './system-events.mjs'
 
-// Alerts go to a channel, not to a person: they are said in the deployment's language (POTLUCK_ALERT_LANG, `locale`
+// Alerts go to a channel, not to a person: they are said in the deployment's language (DAZI_ALERT_LANG, `locale`
 // below), with their words in health.json. Times are Beijing time, as the alerts have always given them.
 const TIME_FORMATS = { 'zh-CN': { hour12: false }, en: { dateStyle: 'medium', timeStyle: 'long' } }
 const shanghai = (ms, locale) => new Date(ms).toLocaleString(locale, { timeZone: 'Asia/Shanghai', ...(TIME_FORMATS[locale] ?? TIME_FORMATS.en) })
@@ -25,7 +25,7 @@ export function validAlertWebhook(value) {
 
 /**
  * Sends plain-text alerts to the configured webhook; alerting never throws into the code being watched. `locale`: the
- * language they are said in (POTLUCK_ALERT_LANG; anything else is English), as `alerts.locale` for whatever else says
+ * language they are said in (DAZI_ALERT_LANG; anything else is English), as `alerts.locale` for whatever else says
  * things in the same channel (activity-notices.mjs, the health checks' names in application.mjs).
  */
 export function createAlerts({ webhookUrl, environment = 'production', locale, fetchFn = fetch, now = Date.now, cooldownMs = 3_600_000, log = console.error } = {}) {

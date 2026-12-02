@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standard-library client for one dynamically scoped potluck knowledge-base project."""
+"""Standard-library client for one dynamically scoped dazi knowledge-base project."""
 import argparse
 import json
 from pathlib import Path
@@ -9,11 +9,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
-# The words, in the language the rest of the Skill speaks (potluck_i18n, docs/i18n.md). This client also runs with
+# The words, in the language the rest of the Skill speaks (dazi_i18n, docs/i18n.md). This client also runs with
 # only config.json beside it: then each message is its key with what goes in it, so nothing it says is lost.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    from potluck_i18n import t  # noqa: E402
+    from dazi_i18n import t  # noqa: E402
 except ImportError:
     def t(key, **params):
         return key + (' ' + json.dumps(params, ensure_ascii=False, default=str) if params else '')
@@ -26,14 +26,14 @@ class NoRedirect(HTTPRedirectHandler):
 
 class Client:
     def __init__(self, project=None):
-        # A personal login (potluck.py login) works for every project the person belongs to.
+        # A personal login (dazi.py login) works for every project the person belongs to.
         try:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
-            from potluck import load_credentials, resolve_access  # noqa: E402
+            from dazi import load_credentials, resolve_access  # noqa: E402
         except ImportError:
             load_credentials = resolve_access = None
         import os
-        if resolve_access and (os.environ.get('POTLUCK_TOKEN') or load_credentials().get('token')):
+        if resolve_access and (os.environ.get('DAZI_TOKEN') or load_credentials().get('token')):
             platform, self.credential, project_id, _mode = resolve_access(project=project)
             self.base = platform + '/kb-projects/' + project_id + '/skill-api'
             self.opener = build_opener(NoRedirect())
@@ -59,9 +59,9 @@ class Client:
         query = {k: v for k, v in (query or {}).items() if v is not None}
         url = self.base + '/' + path + ('?' + urlencode(query) if query else '')
         headers = {'Authorization': 'Bearer ' + self.credential, 'Accept': 'application/json'}
-        # Which agent this runs in (X-Potluck-Agent), as potluck.py tells it; nothing else about the work goes along.
+        # Which agent this runs in (X-Dazi-Agent), as dazi.py tells it; nothing else about the work goes along.
         try:
-            from potluck import agent_headers  # noqa: E402
+            from dazi import agent_headers  # noqa: E402
             agent_headers(headers)
         except Exception:
             pass

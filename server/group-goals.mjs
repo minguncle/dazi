@@ -214,7 +214,7 @@ export function createGroupGoals({ groups, enabled = false, allowed = async () =
       console.error('[group-goals] duty close hook failed', error?.code || error?.message)
     }
   }
-  // A word from Potluck to the goal's lead alone: an event, which notifyPersonal puts into the lead's own language.
+  // A word from Dazi to the goal's lead alone: an event, which notifyPersonal puts into the lead's own language.
   const directNotice = async (goal, event, requestId) => {
     if (!notifyPersonal) return false
     try {
@@ -307,8 +307,8 @@ export function createGroupGoals({ groups, enabled = false, allowed = async () =
       if (invitationIds.has(notice.message_id) && (userId === undefined || notice.user_id === userId)) notice.read_at = now()
     }
   }
-  // What a message says and who said it, as the agent reading it is handed it: what Potluck recorded (an event) in the
-  // reader's language, a record from before as it was, and Potluck's own name in the reader's language.
+  // What a message says and who said it, as the agent reading it is handed it: what Dazi recorded (an event) in the
+  // reader's language, a record from before as it was, and Dazi's own name in the reader's language.
   const textOf = (locale, message) => readBody(locale, message.marks_json?.event, message.body)
   const nameOf = (locale, message) => message.from_id === SYSTEM.id ? systemName(locale) : message.from_name
   const eventFor = (ctx, goal, me, agent, session, cursor, page, peek = false, fresh = false) => {
@@ -330,7 +330,7 @@ export function createGroupGoals({ groups, enabled = false, allowed = async () =
       if (!goalWhat && !OTHERS_CAN_WAKE && message.from_id !== goal.lead_user_id) continue
       const parent = message.reply_to_id && ctx.d.messages.find(item => item.id === message.reply_to_id)
       const senderParticipant = message.from_id === goal.lead_user_id || seats.some(item => item.user_id === message.from_id && item.state === 'standby')
-      // 群里任何人本人说话都能叫醒席位；Agent 只有目标参与者的能叫，搭伙系统身份发的通知不叫。
+      // 群里任何人本人说话都能叫醒席位；Agent 只有目标参与者的能叫，搭子系统身份发的通知不叫。
       const canWake = senderParticipant || !message.from_agent && message.from_id !== SYSTEM.id && !/^(?:app|bot):/.test(message.from_id)
       const reportForGoal = message.kind === 'report' && parent && taskBelongsGoal(ctx.d, goal, parent)
       const answerToSeat = canWake && !isLead && parent?.from_id === me.id && (parent.from_agent || '') === agent
@@ -345,7 +345,7 @@ export function createGroupGoals({ groups, enabled = false, allowed = async () =
       const unassigned = senderParticipant && !isLead && online?.agent === agent && ctx.d.states.some(state => state.message_id === message.id && state.user_id === me.id && !(state.agent || '') && active(state.state))
       const systemRelevant = Boolean(goalWhat) && (goalWhat === 'closed' || goalWhat === 'expired' || isLead)
       const relevant = systemRelevant || isLead && (senderParticipant && reportForGoal && !ownAgentMessage || answerToLead || mentioned || leadSeatSame && (assigned || answerToSeat)) || !isLead && (assigned || unassigned || answerToSeat || mentioned)
-      const systemMessage = message.from_id === 'potluck' || message.marks_json?.goalEvent || message.marks_json?.dissolved
+      const systemMessage = message.from_id === 'dazi' || message.marks_json?.goalEvent || message.marks_json?.dissolved
       const ordinaryLeadMessage = isLead && !relevant && message.kind === 'message' && !goalWhat && !systemMessage && !ownAgentMessage
       if (!relevant && !ordinaryLeadMessage) continue
       // A task handed to this seat is a task even when the sender also named the person (--at does both): read as a
@@ -663,7 +663,7 @@ export function createGroupGoals({ groups, enabled = false, allowed = async () =
       appendEvent(ctx, me, goal.summary ? systemEvent('goals.event.closed', { title: goal.title, summary: goal.summary }) : systemEvent('goals.event.closedPlain', { title: goal.title }), 'closed', 'closed', `goal-closed:${goal.id}`); ctx.settle(); ctx.changed(); ctx.goalClosed(goal); return { goal: goalView(goal) }
     })
   }
-  // dutyKey: the key a duty's leader was handed at duty/start (header X-Potluck-Duty-Key). Without the right one this
+  // dutyKey: the key a duty's leader was handed at duty/start (header X-Dazi-Duty-Key). Without the right one this
   // wait is an ordinary leader's: the goal's own events, nothing of the duty's.
   async function wait(me, gid, params = {}, { dutyKey = null } = {}) {
     const agent = agentOf(String(params.agent || '')); const session = text(String(params.session || ''), 255, true); const explicitAfter = params.after !== undefined && params.after !== ''

@@ -272,9 +272,9 @@ test('between two people the decision is its card: the vote it was answered with
   window.state.decisionsOn = true
   window.state.me = { id: 'li', name: '李四' }
   window.putDecision(tallied({ id: 'd2', target: 'people', group: null, messageId: 'msg1', mine: { choices: [1], reason: '', at: '2026-11-26T03:05:00.000Z', by: 'human', agent: null } }))
-  const decision = { id: 'msg1', kind: 'task', from: '王小明', fromId: 'wang', to: '李四', toId: 'li', mine: false, read: true, body: '【决策】周五团建去哪？\n单选，选一个：\n1. 爬山\n2. 密室逃脱\n请在搭伙面板里点选。', sentAt: '2026-11-26T03:00:00.000Z',
+  const decision = { id: 'msg1', kind: 'task', from: '王小明', fromId: 'wang', to: '李四', toId: 'li', mine: false, read: true, body: '【决策】周五团建去哪？\n单选，选一个：\n1. 爬山\n2. 密室逃脱\n请在搭子面板里点选。', sentAt: '2026-11-26T03:00:00.000Z',
     taskId: 't1', decision: { id: 'd2' }, outcome: 'done', outcomeNote: '选了 1「爬山」', outcomeAt: '2026-11-26T03:05:00.000Z', attachments: [] }
-  const nudge = { id: 'msg2', kind: 'message', from: '王小明', fromId: 'wang', to: '李四', toId: 'li', mine: false, read: true, body: '【决策提醒】「周五团建去哪？」还等你投票，请在搭伙面板里点选。', sentAt: '2026-11-26T03:10:00.000Z', decision: { id: 'd2', nudge: true }, attachments: [] }
+  const nudge = { id: 'msg2', kind: 'message', from: '王小明', fromId: 'wang', to: '李四', toId: 'li', mine: false, read: true, body: '【决策提醒】「周五团建去哪？」还等你投票，请在搭子面板里点选。', sentAt: '2026-11-26T03:10:00.000Z', decision: { id: 'd2', nudge: true }, attachments: [] }
   const nodes = window.renderDmItems([decision, nudge])
   expect(nodes).toHaveLength(2)
   expect(nodes[0].classList.contains('decision-item')).toBe(true)
@@ -288,9 +288,9 @@ test('between two people the decision is its card: the vote it was answered with
 test('decisions not open to this person: its message is the job an older client shows, answered the usual way', async t => {
   const { window } = await panelPage(t)
   window.state.me = { id: 'li', name: '李四' }
-  const job = { id: 'msg1', kind: 'task', from: '王小明', fromId: 'wang', to: '李四', toId: 'li', mine: false, read: true, body: '【决策】周五团建去哪？\n单选，选一个：\n1. 爬山\n2. 密室逃脱\n请在搭伙面板里点选。', sentAt: '2026-11-26T03:00:00.000Z',
+  const job = { id: 'msg1', kind: 'task', from: '王小明', fromId: 'wang', to: '李四', toId: 'li', mine: false, read: true, body: '【决策】周五团建去哪？\n单选，选一个：\n1. 爬山\n2. 密室逃脱\n请在搭子面板里点选。', sentAt: '2026-11-26T03:00:00.000Z',
     taskId: 't1', decision: { id: 'd2' }, attachments: [] }
-  const nudge = { id: 'msg2', kind: 'message', from: '王小明', fromId: 'wang', to: '李四', toId: 'li', mine: false, read: true, body: '【决策提醒】「周五团建去哪？」还等你投票，请在搭伙面板里点选。', sentAt: '2026-11-26T03:10:00.000Z', decision: { id: 'd2', nudge: true }, attachments: [] }
+  const nudge = { id: 'msg2', kind: 'message', from: '王小明', fromId: 'wang', to: '李四', toId: 'li', mine: false, read: true, body: '【决策提醒】「周五团建去哪？」还等你投票，请在搭子面板里点选。', sentAt: '2026-11-26T03:10:00.000Z', decision: { id: 'd2', nudge: true }, attachments: [] }
   const [first, second] = window.renderDmItems([job, nudge])
   expect([first, second].some(n => n.querySelector('.decision-card'))).toBe(false)
   expect(first.classList.contains('decision-item')).toBe(false)
@@ -374,7 +374,7 @@ test('starting one, an option takes a picture: it goes up at once, the decision 
   })
   window.URL.createObjectURL = () => 'blob:local'
   window.URL.revokeObjectURL = () => {}
-  const draft = window.newDecisionDraft('搭伙客户端新 Logo 选哪个？')
+  const draft = window.newDecisionDraft('搭子客户端新 Logo 选哪个？')
   Object.assign(draft.options[0], { label: 'C 灵动岛' })
   Object.assign(draft.options[1], { label: 'E 折角签' })
   const host = document.createElement('div')

@@ -45,7 +45,7 @@ function world({ mode = 'on', answer = conflict(), pilotClients } = {}) {
     return { root_uri: uri }
   })
   w.llm = { model: 'fake-model', distill: vi.fn(async () => w.answer) }
-  // The alert channel of a Chinese deployment (POTLUCK_ALERT_LANG=zh-CN; createAlerts gives it as `locale`).
+  // The alert channel of a Chinese deployment (DAZI_ALERT_LANG=zh-CN; createAlerts gives it as `locale`).
   w.alerts = { report: vi.fn(), locale: 'zh-CN' }
   w.store = createMemoryFactConflictStore({ now })
   w.projects = null

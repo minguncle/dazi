@@ -18,7 +18,7 @@ function canonicalIp(value) {
 
 export function clientAddress(env = process.env) {
   const ranges = { ipv4: new BlockList(), ipv6: new BlockList() }
-  for (const part of (env.POTLUCK_TRUSTED_PROXIES ?? '127.0.0.0/8,::1/128').split(',')) {
+  for (const part of (env.DAZI_TRUSTED_PROXIES ?? '127.0.0.0/8,::1/128').split(',')) {
     const item = part.trim()
     if (!item) continue
     const [host, prefix, ...extra] = item.split('/')
@@ -26,7 +26,7 @@ export function clientAddress(env = process.env) {
     const bits = version === 6 ? 128 : 32
     const length = prefix === undefined ? bits : Number(prefix)
     if (!version || !ip || extra.length || (prefix !== undefined && !/^\d+$/.test(prefix)) || length > bits) {
-      warnOnce(`Ignoring invalid POTLUCK_TRUSTED_PROXIES entry: ${JSON.stringify(item)}`)
+      warnOnce(`Ignoring invalid DAZI_TRUSTED_PROXIES entry: ${JSON.stringify(item)}`)
       continue
     }
     // A subnet wholly inside the mapped /96 is equivalent to an IPv4 subnet. Wider IPv6 CIDRs stay IPv6.
@@ -34,8 +34,8 @@ export function clientAddress(env = process.env) {
     else if (version === 6) ranges.ipv6.addSubnet(host, length, 'ipv6')
     else ranges.ipv4.addSubnet(ip, length, 'ipv4')
   }
-  const header = (env.POTLUCK_CLIENT_IP_HEADER ?? 'x-real-ip').trim().toLowerCase()
-  if (!['x-real-ip', 'x-forwarded-for'].includes(header)) warnOnce('Invalid POTLUCK_CLIENT_IP_HEADER; using only the socket peer')
+  const header = (env.DAZI_CLIENT_IP_HEADER ?? 'x-real-ip').trim().toLowerCase()
+  if (!['x-real-ip', 'x-forwarded-for'].includes(header)) warnOnce('Invalid DAZI_CLIENT_IP_HEADER; using only the socket peer')
   const trusted = ip => {
     const family = isIP(ip) === 4 ? 'ipv4' : 'ipv6'
     return ranges[family].check(ip, family)

@@ -6,7 +6,7 @@
   "viking.error.OV_PROCESSING": "The resource is still being processed.",
   "viking.error.OV_HTTP_ERROR": "The OpenViking request failed (HTTP {status}). Check the service and the gateway.",
   "viking.error.OV_TIMEOUT": "The OpenViking request timed out (OV_TIMEOUT). Try again later, and check how fast the service answers.",
-  "viking.error.OV_CONNECTION": "Potluck couldn't connect to OpenViking (OV_CONNECTION). Check the service's address and the network.",
+  "viking.error.OV_CONNECTION": "Dazi couldn't connect to OpenViking (OV_CONNECTION). Check the service's address and the network.",
   "viking.error.OV_REQUEST_FAILED": "The OpenViking request failed (OV_REQUEST_FAILED). Check the service, the permissions or the resource address.",
   "viking.error.OV_IMPORT_UNCONFIRMED": "Sent to OpenViking, but its result never came back (OV_IMPORT_UNCONFIRMED): {reason}",
   "viking.error.OV_IMPORT_FAILED": "The OpenViking import failed: {reason}",

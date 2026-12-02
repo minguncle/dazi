@@ -50,7 +50,7 @@ it('shows a plugin\'s name, description, owner and parameters in the page\'s lan
   const [english, older] = shown()
   expect(english).toEqual({
     name: 'Open-Meteo Weather',
-    words: [expect.stringMatching(/^Read-only weather for the project's location/), t('plugins.owner', { owner: 'Potluck examples' })],
+    words: [expect.stringMatching(/^Read-only weather for the project's location/), t('plugins.owner', { owner: 'Dazi examples' })],
     params: ['Latitude', 'Longitude', 'Time zone'],
     hints: ["Latitude of the project's site, e.g. 31.23.", "Longitude of the project's site, e.g. 121.47.", "IANA time zone for the answer's times, or auto for the location's own."],
   })
@@ -63,7 +63,7 @@ it('shows a plugin\'s name, description, owner and parameters in the page\'s lan
   const [chinese, again] = shown()
   expect(chinese).toEqual({
     name: 'Open-Meteo 天气',
-    words: [expect.stringMatching(/^只读：按项目设置的经纬度/), t('plugins.owner', { owner: '搭伙示例插件' })],
+    words: [expect.stringMatching(/^只读：按项目设置的经纬度/), t('plugins.owner', { owner: '搭子示例插件' })],
     params: ['纬度', '经度', '时区'],
     hints: ['项目所在地的纬度，如 31.23', '项目所在地的经度，如 121.47', '回答里的时间用的 IANA 时区，auto 是当地的时区'],
   })

@@ -248,7 +248,7 @@ test('rows: the time shown, which ones can be handed over, and how a result read
   assert.deepEqual(plain(L.resultWords('已交给 Claude · 已启动 Claude 新会话')), { avatar: 'C', who: '已交给 Claude', msg: '已启动 Claude 新会话' })
   assert.deepEqual(plain(L.resultWords('交给 Codex 失败：Codex 退出码 1：Not inside a trusted directory')), { avatar: 'C', who: '交给 Codex 失败：Codex 退出码 1：Not inside a trusted directory', msg: '' })
   assert.deepEqual(plain(L.resultWords('Antigravity 已打开，要你自己把话带过去')), { avatar: 'A', who: 'Antigravity 已打开，要你自己把话带过去', msg: '' })
-  assert.deepEqual(plain(L.resultWords('无法查询进程，本轮跳过')), { avatar: '伙', who: '无法查询进程，本轮跳过', msg: '' })
+  assert.deepEqual(plain(L.resultWords('无法查询进程，本轮跳过')), { avatar: '搭', who: '无法查询进程，本轮跳过', msg: '' })
 })
 
 test('a new version that is ready is said once, like an ordinary message', () => {

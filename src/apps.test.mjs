@@ -21,7 +21,7 @@ function setup({ now = () => new Date('2026-11-28T00:00:00Z'), groupAccess = asy
 describe('应用与机器人', () => {
   it('创建校验、同名和数量限制', async () => {
     const { apps } = setup(), me = as('u1')
-    for (const name of ['', 'a'.repeat(41), '\u0001x', '搭伙', '李四']) await expect(apps.create(me, { name, description: '' })).rejects.toMatchObject({ statusCode: 400 })
+    for (const name of ['', 'a'.repeat(41), '\u0001x', '搭子', '李四']) await expect(apps.create(me, { name, description: '' })).rejects.toMatchObject({ statusCode: 400 })
     const first = await apps.create(me, { name: '重复', description: '' })
     await expect(apps.create(me, { name: '重复', description: '' })).rejects.toMatchObject({ code: 'APP_NAME_CONFLICT' })
     await apps.disable(me, first.app.id, {})
@@ -138,8 +138,8 @@ describe('应用路由', () => {
     expect(await response.json()).toEqual({ error: "The request body has fields that aren't allowed.", code: 'APP_BAD_REQUEST' })
     response = await fetch(url + '/panel/apps', { method: 'POST', headers: { authorization: 'Bearer panel', 'content-type': 'application/json', 'accept-language': 'zh-CN' }, body: JSON.stringify({ name: '', description: '' }) })
     expect(await response.json()).toEqual({ error: '应用名称无效', code: 'APP_ERROR' })
-    response = await fetch(url + '/panel/apps', { method: 'POST', headers: { authorization: 'Bearer panel', 'content-type': 'application/json', 'accept-language': 'en' }, body: JSON.stringify({ name: '搭伙', description: '' }) })
-    expect(await response.json()).toEqual({ error: '“Potluck” is a name the system keeps for itself. Please choose another.', code: 'APP_NAME_RESERVED' })
+    response = await fetch(url + '/panel/apps', { method: 'POST', headers: { authorization: 'Bearer panel', 'content-type': 'application/json', 'accept-language': 'en' }, body: JSON.stringify({ name: '搭子', description: '' }) })
+    expect(await response.json()).toEqual({ error: '“Dazi” is a name the system keeps for itself. Please choose another.', code: 'APP_NAME_RESERVED' })
     response = await fetch(url + '/panel/apps', { method: 'POST', headers: { authorization: 'Bearer panel', 'content-type': 'application/json' }, body: JSON.stringify({ name: '路由应用', description: '' }) })
     expect(response.status).toBe(201)
     const created = await response.json()

@@ -1,14 +1,14 @@
 /**
- * 搭伙桌面客户端的下载和自动更新：三个公开、只读的地址，都在 `/client/` 下。
+ * 搭子桌面客户端的下载和自动更新：三个公开、只读的地址，都在 `/client/` 下。
  *
  *   GET /client/releases.json                    最新一版和各平台的安装包（给首页用）
  *   GET /client/download/:version/:file          发一个安装包或更新包，可续传
  *   GET /client/update/:target/:arch/:current    Tauri updater 的检查地址
  *
  * 安装包不在镜像里，有两种放法，都不需要对象存储：
- *   - 本地发布目录 `POTLUCK_CLIENT_RELEASES_DIR`：一个版本一个子目录，目录里一份 `release.json` 说明这一版有哪些文件，
- *     文件由这里发（或由 `POTLUCK_CLIENT_DOWNLOAD_BASE` 指的公开地址发，比如 GitHub Releases）。
- *   - 公开发布地址 `POTLUCK_CLIENT_RELEASES_URL`：一份公开的 `release.json`（比如 GitHub Releases 最新一版的附件），
+ *   - 本地发布目录 `DAZI_CLIENT_RELEASES_DIR`：一个版本一个子目录，目录里一份 `release.json` 说明这一版有哪些文件，
+ *     文件由这里发（或由 `DAZI_CLIENT_DOWNLOAD_BASE` 指的公开地址发，比如 GitHub Releases）。
+ *   - 公开发布地址 `DAZI_CLIENT_RELEASES_URL`：一份公开的 `release.json`（比如 GitHub Releases 最新一版的附件），
  *     安装包就在它旁边。这里只读那份清单，下载转到清单旁边的文件。
  * 这里只读不写；两个都没设、目录不在、清单写坏、地址取不到，都当作「还没有发布」，首页不出下载卡片。
  * 目录结构、清单格式和发版步骤见 docs/self-hosting.md「Desktop client downloads」。
@@ -233,7 +233,7 @@ function publicHttps(value) {
 }
 
 /**
- * 从一个公开地址读发布清单（`POTLUCK_CLIENT_RELEASES_URL`，比如 GitHub Releases 的
+ * 从一个公开地址读发布清单（`DAZI_CLIENT_RELEASES_URL`，比如 GitHub Releases 的
  * https://github.com/<组织>/<仓库>/releases/latest/download/release.json）。只有这一版：清单里写的文件都在清单旁边，
  * 下载时转过去。和本地目录的 `list()` 给的形状一样；文件没有本机路径，只有 `url`。取不到时沿用上次取到的，
  * 一次都没取到就当作还没有发布。结果留 `cacheMs` 毫秒。
@@ -319,15 +319,15 @@ export function createDownloadSlots({ perIp = 16, total = 64 } = {}) {
  * 不看请求的 Host。`clientKey(req)` 说这个请求算谁的：使用可信代理和配置的来源头。
  */
 export function registerClientReleaseRoutes(app, {
-  dir = process.env.POTLUCK_CLIENT_RELEASES_DIR, downloadBase = process.env.POTLUCK_CLIENT_DOWNLOAD_BASE,
-  releasesUrl = process.env.POTLUCK_CLIENT_RELEASES_URL, fetch: fetchImpl = globalThis.fetch,
+  dir = process.env.DAZI_CLIENT_RELEASES_DIR, downloadBase = process.env.DAZI_CLIENT_DOWNLOAD_BASE,
+  releasesUrl = process.env.DAZI_CLIENT_RELEASES_URL, fetch: fetchImpl = globalThis.fetch,
   publicBase, log = console.error, cacheMs = 5000, remoteCacheMs = 5 * 60_000, perIp = 16, total = 64,
   clientKey = clientAddress(),
 } = {}) {
   // 本地目录优先；没有目录才看公开发布地址。地址写错了记一行，当作没配。
   const remoteUrl = String(dir ?? '').trim() ? '' : String(releasesUrl ?? '').trim()
-  if (String(dir ?? '').trim() && String(releasesUrl ?? '').trim()) log('client-releases: 同时设了 POTLUCK_CLIENT_RELEASES_DIR 和 POTLUCK_CLIENT_RELEASES_URL，用本地目录')
-  if (remoteUrl && !publicHttps(remoteUrl)) log('client-releases: POTLUCK_CLIENT_RELEASES_URL 不是一个 https 地址，当作没有发布')
+  if (String(dir ?? '').trim() && String(releasesUrl ?? '').trim()) log('client-releases: 同时设了 DAZI_CLIENT_RELEASES_DIR 和 DAZI_CLIENT_RELEASES_URL，用本地目录')
+  if (remoteUrl && !publicHttps(remoteUrl)) log('client-releases: DAZI_CLIENT_RELEASES_URL 不是一个 https 地址，当作没有发布')
   const releases = remoteUrl ? createRemoteClientReleases({ url: remoteUrl, fetch: fetchImpl, log, cacheMs: remoteCacheMs }) : createClientReleases({ dir, log, cacheMs })
   const slots = createDownloadSlots({ perIp, total })
   const origin = req => new URL(publicBase(req)).origin
@@ -342,7 +342,7 @@ export function registerClientReleaseRoutes(app, {
     const text = String(downloadBase).trim().replace(/\/+$/, '')
     const url = publicHttps(text.replaceAll('{version}', '0.0.0'))
     if (url && !url.search) return version => (text.includes('{version}') ? text.replaceAll('{version}', version) : `${text}/${version}`)
-    log('client-releases: POTLUCK_CLIENT_DOWNLOAD_BASE 不是一个 https 地址，下载照旧由本机发')
+    log('client-releases: DAZI_CLIENT_DOWNLOAD_BASE 不是一个 https 地址，下载照旧由本机发')
     return null
   })()
 

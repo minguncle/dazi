@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { createMemoryGroupStore, createGroups, registerGroupRoutes } from '../server/groups.mjs'
 
-// These people read Potluck in Chinese (their own choice); someone reading English is { ...person, locale: 'en' }.
+// These people read Dazi in Chinese (their own choice); someone reading English is { ...person, locale: 'en' }.
 const who = id => ({ kind: 'user', id, name: id, locale: 'zh-CN' })
 const [a, b, c, e] = ['甲', '乙', '丙', '丁'].map(who)
 const PNG = 'data:image/png;base64,' + Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(32)]).toString('base64')
@@ -207,7 +207,7 @@ it('treats the panel as the person and every other door as their agent', async (
     expect((await post(`/panel/groups/${id}/pat`, { userId: a.id, requestId: randomUUID() })).message.pat.id).toBe(a.id)
     // 乙 reads in Chinese; a page that shows English says so, and is answered in English with the same code.
     expect(await post(`/panel/groups/${id}/pat`, { userId: a.id, requestId: randomUUID() })).toMatchObject({ status: 429, code: 'GROUP_LIGHT_LIMIT', error: '刚拍过甲，过一会儿再拍' })
-    expect(await post(`/panel/groups/${id}/pat`, { userId: a.id, requestId: randomUUID() }, { 'X-Potluck-Lang': 'en' }))
+    expect(await post(`/panel/groups/${id}/pat`, { userId: a.id, requestId: randomUUID() }, { 'X-Dazi-Lang': 'en' }))
       .toEqual({ status: 429, code: 'GROUP_LIGHT_LIMIT', error: 'You just patted 甲. Wait a little before patting them again.' })
 
     const picture = await fetch(`${base}/panel/groups/${id}/avatar`)
@@ -246,10 +246,10 @@ it('answers in the language the request asks for, with the codes it always gave,
     // Words of its own under a code clients already know (GROUP_INVALID), with what they take.
     const tooLong = { name: 'x'.repeat(81), memberIds: [] }
     expect(await call('/owner/groups', { method: 'POST', body: tooLong })).toEqual({ status: 400, code: 'GROUP_INVALID', error: 'Enter valid text of 1–80 characters.' })
-    expect(await call('/owner/groups', { method: 'POST', body: tooLong, headers: { 'X-Potluck-Lang': 'zh-CN' } })).toEqual({ status: 400, code: 'GROUP_INVALID', error: '请填写1–80 字的有效文本' })
-    // The name 搭伙 keeps for itself, as a group's name.
-    expect(await call('/owner/groups', { method: 'POST', body: { name: 'Potluck', memberIds: [] } }))
-      .toEqual({ status: 400, code: 'NAME_RESERVED', error: '“Potluck” is a group name the system keeps for itself. Please choose another.' })
+    expect(await call('/owner/groups', { method: 'POST', body: tooLong, headers: { 'X-Dazi-Lang': 'zh-CN' } })).toEqual({ status: 400, code: 'GROUP_INVALID', error: '请填写1–80 字的有效文本' })
+    // The name 搭子 keeps for itself, as a group's name.
+    expect(await call('/owner/groups', { method: 'POST', body: { name: 'Dazi', memberIds: [] } }))
+      .toEqual({ status: 400, code: 'NAME_RESERVED', error: '“Dazi” is a group name the system keeps for itself. Please choose another.' })
     // Something unexpected says nothing about what happened, as GROUP_ERROR; a goal route keeps its own catch-all.
     expect(await call('/broken/groups')).toEqual({ status: 500, code: 'GROUP_ERROR', error: "That group action didn't finish. Please try again later." })
     expect(await call('/broken/groups', { headers: { 'Accept-Language': 'zh-CN' } })).toEqual({ status: 500, code: 'GROUP_ERROR', error: '群操作未完成，请稍后重试' })
@@ -267,7 +267,7 @@ it('draws a card in each reader\'s language, in the conversation and on the grou
   const card = { header: { title: '周报', subtitle: '第 48 周' }, elements: [{ type: 'fields', fields: [{ label: '进度', value: '80%' }, { label: '风险', value: '无' }] }] }
   await g.send(a, id, { card, requestId: randomUUID() })
   const english = { ...b, locale: 'en' }
-  // The card's own words stay as they were written; what Potluck says around them follows the reader.
+  // The card's own words stay as they were written; what Dazi says around them follows the reader.
   expect((await g.detail(b, id, { peek: '1' })).messages.at(-1).body).toBe('周报（第 48 周）\n进度：80%；风险：无')
   expect((await g.detail(english, id, { peek: '1' })).messages.at(-1).body).toBe('周报 (第 48 周)\n进度: 80%; 风险: 无')
   expect((await g.list(b, { all: true })).groups.find(row => row.id === id).lastSnippet).toBe('周报（第 48 周） 进度：80%；风险：无')

@@ -17,7 +17,7 @@ import { registerProjectSkillRoutes } from '../server/knowledge-base-project-ski
 import { pageI18n } from './test/i18n.mjs'
 import { errorMessage } from '../server/i18n/index.mjs'
 
-// These people read Potluck in Chinese (their own choice): what the server says to them is in Chinese.
+// These people read Dazi in Chinese (their own choice): what the server says to them is in Chinese.
 const who = id => ({ kind: 'user', id, name: id, locale: 'zh-CN' })
 const [a, b, c] = ['甲', '乙', '丙'].map(who)
 // A refusal as someone reading Chinese is told it (an error's own message is English, for logs).
@@ -98,17 +98,17 @@ it('已撤回的消息不能置顶；置顶的消息被撤回时自动取消置�
   expect((await g.pin(a, id, file.id)).pins[0].snippet).toBe('报价单.xlsx')
 })
 
-it('置顶的搭伙记录在顶栏里按各人的语言显示，搭伙的名字也是', async () => {
+it('置顶的搭子记录在顶栏里按各人的语言显示，搭子的名字也是', async () => {
   const { groups: g } = fixture()
   const { group: { id } } = await g.create(a, { name: '协作', memberIds: [b.id] })
   await g.transfer(a, id, { to: b.id })
   const record = (await g.detail(b, id, { peek: '1' })).messages.at(-1)
   expect(record).toMatchObject({ system: true, body: '甲 把群主转让给了 乙' })
   const { pins } = await g.pin(b, id, record.id)
-  expect(pins).toMatchObject([{ id: record.id, from: '搭伙', fromId: 'potluck', snippet: '甲 把群主转让给了 乙' }])
+  expect(pins).toMatchObject([{ id: record.id, from: '搭子', fromId: 'dazi', snippet: '甲 把群主转让给了 乙' }])
   // The same pin, read by someone who reads in English.
   const english = { ...a, locale: 'en' }
-  expect((await g.detail(english, id, { peek: '1' })).group.pins).toMatchObject([{ id: record.id, from: 'Potluck', snippet: '甲 handed the group over to 乙.' }])
+  expect((await g.detail(english, id, { peek: '1' })).group.pins).toMatchObject([{ id: record.id, from: 'Dazi', snippet: '甲 handed the group over to 乙.' }])
   expect((await g.list(english)).groups.find(x => x.id === id).pins[0]).not.toHaveProperty('event')
 })
 
@@ -144,9 +144,9 @@ it('面板和命令行走同一套接口：置顶、取消置顶、读群时先�
   await once(server, 'listening')
   const base = 'http://127.0.0.1:' + server.address().port + '/api'
   const panel = base + '/kb-projects/panel/skill-api/api/groups'
-  const vault = fileURLToPath(new URL('../server/skill-assets/potluck.py', import.meta.url))
+  const vault = fileURLToPath(new URL('../server/skill-assets/dazi.py', import.meta.url))
   const run = (user, ...args) => promisify(execFile)(process.platform === 'win32' ? 'python' : 'python3', ['-B', vault, ...args], {
-    env: { ...process.env, POTLUCK_URL: base, POTLUCK_TOKEN: 'test-' + user, POTLUCK_HOME: join(tmpdir(), `potluck-nonexistent-test-home-${process.pid}`), PYTHONUTF8: '1' },
+    env: { ...process.env, DAZI_URL: base, DAZI_TOKEN: 'test-' + user, DAZI_HOME: join(tmpdir(), `dazi-nonexistent-test-home-${process.pid}`), PYTHONUTF8: '1' },
     encoding: 'utf8', timeout: 15000,
   })
   const asPanel = (path, method = 'GET') => fetch(panel + path, { method, headers: { Authorization: 'Bearer zps_example', 'Content-Type': 'application/json' },
@@ -191,10 +191,10 @@ it('面板和命令行走同一套接口：置顶、取消置顶、读群时先�
 }, 60000)
 
 it('旧服务端没有置顶能力时，命令行说清楚要等升级，不发请求', async () => {
-  const helper = fileURLToPath(new URL('../server/skill-assets/potluck.py', import.meta.url))
+  const helper = fileURLToPath(new URL('../server/skill-assets/dazi.py', import.meta.url))
   const script = `import importlib.util, json, sys
 from types import SimpleNamespace
-spec = importlib.util.spec_from_file_location('potluck', sys.argv[1]); v = importlib.util.module_from_spec(spec); spec.loader.exec_module(v)
+spec = importlib.util.spec_from_file_location('dazi', sys.argv[1]); v = importlib.util.module_from_spec(spec); spec.loader.exec_module(v)
 calls = []
 class Client:
     def capabilities(self): return {'groups': {'dissolve': True}}

@@ -15,7 +15,7 @@ import { registerPanelRoutes } from '../server/panel.mjs'
 const temp = mkdtempSync(join(tmpdir(), 'zy-client-releases-'))
 afterAll(() => rmSync(temp, { recursive: true, force: true }))
 
-const WIN = '搭伙_0.10.0_x64-setup.exe', DMG = '搭伙_0.10.0_aarch64.dmg', MAC_UPDATE = '搭伙.app.tar.gz'
+const WIN = '搭子_0.10.0_x64-setup.exe', DMG = '搭子_0.10.0_aarch64.dmg', MAC_UPDATE = '搭子.app.tar.gz'
 const WIN_BYTES = Buffer.from('0123456789abcdefghij'), SIGNATURE = 'dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3Q='
 const SECRET = 'TOP-SECRET-OUTSIDE'
 const manifest = (version, platforms, more = {}) => JSON.stringify({ version, pub_date: '2026-11-25T10:00:00+08:00', notes: `${version} 的更新说明`, platforms, ...more })
@@ -45,7 +45,7 @@ function makeReleases() {
 
 async function serve(t, options = {}) {
   const logs = [], app = express()
-  const mounted = registerClientReleaseRoutes(app, { publicBase: () => 'https://potluck.example/api/ov-platform', log: text => logs.push(text), cacheMs: 0, ...options })
+  const mounted = registerClientReleaseRoutes(app, { publicBase: () => 'https://dazi.example/api/ov-platform', log: text => logs.push(text), cacheMs: 0, ...options })
   app.use((_req, res) => res.status(418).send('fell through'))
   const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve))
   t.onTestFinished(() => server.close())
@@ -88,7 +88,7 @@ describe('版本比较', () => {
 
 describe('路径和文件名', () => {
   it('文件名只能是一个名字', () => {
-    for (const good of ['搭伙_0.5.0_x64-setup.exe', '搭伙.app.tar.gz', 'a b.dmg']) expect(isSafeFileName(good), good).toBe(true)
+    for (const good of ['搭子_0.5.0_x64-setup.exe', '搭子.app.tar.gz', 'a b.dmg']) expect(isSafeFileName(good), good).toBe(true)
     for (const bad of ['', '.', '..', '.hidden', '../a', 'a/b', 'a\\b', 'C:a', 'a\u0000', 'a\nb', 'a.', 'a ', 'release.json', 'Release.JSON', 'x'.repeat(201), 5, null]) expect(isSafeFileName(bad), String(bad)).toBe(false)
   })
   it('只认目录里面的路径', () => {
@@ -101,7 +101,7 @@ describe('路径和文件名', () => {
     expect(isInside(root, `${root}-sibling${sep}a`)).toBe(false)
   })
   it('中文文件名按 RFC 5987 编码', () => {
-    expect(contentDisposition("搭伙 (1)'s.exe")).toBe(`attachment; filename="__ (1)'s.exe"; filename*=UTF-8''%E6%90%AD%E4%BC%99%20%281%29%27s.exe`)
+    expect(contentDisposition("搭子 (1)'s.exe")).toBe(`attachment; filename="__ (1)'s.exe"; filename*=UTF-8''%E6%90%AD%E5%AD%90%20%281%29%27s.exe`)
     expect(contentDisposition('a"b%.exe')).toContain('filename="a_b_.exe"')
   })
 })
@@ -172,8 +172,8 @@ describe('有发布', () => {
     expect(res.json()).toEqual({ latest: {
       version: '0.10.0', pub_date: '2026-11-25T10:00:00+08:00', notes: '0.10.0 的更新说明',
       platforms: {
-        'windows-x86_64': { file: WIN, size: 20, sha256: createHash('sha256').update(WIN_BYTES).digest('hex'), url: `https://potluck.example/client/download/0.10.0/${encodeURIComponent(WIN)}` },
-        'darwin-aarch64': { file: DMG, size: 13, sha256: createHash('sha256').update('mac installer').digest('hex'), url: `https://potluck.example/client/download/0.10.0/${encodeURIComponent(DMG)}` },
+        'windows-x86_64': { file: WIN, size: 20, sha256: createHash('sha256').update(WIN_BYTES).digest('hex'), url: `https://dazi.example/client/download/0.10.0/${encodeURIComponent(WIN)}` },
+        'darwin-aarch64': { file: DMG, size: 13, sha256: createHash('sha256').update('mac installer').digest('hex'), url: `https://dazi.example/client/download/0.10.0/${encodeURIComponent(DMG)}` },
       },
     } })
   })
@@ -200,7 +200,7 @@ describe('有发布', () => {
     expect(res.headers['accept-ranges']).toBe('bytes')
     expect(res.headers['x-content-type-options']).toBe('nosniff')
     expect(res.headers.etag).toMatch(/^"[0-9a-f]+-[0-9a-f]+"$/)
-    expect(res.headers['content-disposition']).toBe(`attachment; filename="___0.10.0_x64-setup.exe"; filename*=UTF-8''%E6%90%AD%E4%BC%99_0.10.0_x64-setup.exe`)
+    expect(res.headers['content-disposition']).toBe(`attachment; filename="___0.10.0_x64-setup.exe"; filename*=UTF-8''%E6%90%AD%E5%AD%90_0.10.0_x64-setup.exe`)
     expect(res.headers['set-cookie']).toBeUndefined()
     const head = await call(download('0.10.0', WIN), { method: 'HEAD' })
     expect([head.status, head.headers['content-length'], head.body.length]).toEqual([200, '20', 0])
@@ -301,7 +301,7 @@ describe('有发布', () => {
   })
 
   it('download limits ignore forwarded addresses from an untrusted socket peer', async t => {
-    vi.stubEnv('POTLUCK_TRUSTED_PROXIES', '10.0.0.0/8')
+    vi.stubEnv('DAZI_TRUSTED_PROXIES', '10.0.0.0/8')
     t.onTestFinished(() => vi.unstubAllEnvs())
     const { call, mounted } = await serve(t, { dir: makeReleases(), perIp: 1 })
     const release = mounted.slots.enter('127.0.0.1')
@@ -318,7 +318,7 @@ describe('有发布', () => {
     expect(res.headers['x-content-type-options']).toBe('nosniff')
     expect(res.json()).toEqual({
       version: '0.10.0', notes: '0.10.0 的更新说明', pub_date: '2026-11-25T10:00:00+08:00',
-      url: `https://potluck.example/client/download/0.10.0/${encodeURIComponent(WIN)}`, signature: SIGNATURE,
+      url: `https://dazi.example/client/download/0.10.0/${encodeURIComponent(WIN)}`, signature: SIGNATURE,
     })
     expect((await call(new URL(res.json().url).pathname)).body.equals(WIN_BYTES)).toBe(true)
     expect((await call('/client/update/windows/x86_64/0.10.0-beta.1')).status).toBe(200)
@@ -336,7 +336,7 @@ describe('有发布', () => {
     }
     // 缺 .sig 的那一版跳过，这个平台拿到的是上一个完整的版本。
     const older = await call('/client/update/darwin/aarch64/0.8.0')
-    expect([older.status, older.json().version, older.json().signature, older.json().url]).toEqual([200, '0.9.0', 'b2xkLW1hYw==', 'https://potluck.example/client/download/0.9.0/old.app.tar.gz'])
+    expect([older.status, older.json().version, older.json().signature, older.json().url]).toEqual([200, '0.9.0', 'b2xkLW1hYw==', 'https://dazi.example/client/download/0.9.0/old.app.tar.gz'])
   })
 
   it('更新检查：平台、架构、版本不认识回 400，形状不对回 404', async t => {
@@ -368,11 +368,11 @@ describe('有发布', () => {
 })
 
 it('面板挂路由的地方带上了这三个地址', async t => {
-  const dir = makeReleases(), before = process.env.POTLUCK_CLIENT_RELEASES_DIR
-  process.env.POTLUCK_CLIENT_RELEASES_DIR = dir
-  t.onTestFinished(() => { if (before === undefined) delete process.env.POTLUCK_CLIENT_RELEASES_DIR; else process.env.POTLUCK_CLIENT_RELEASES_DIR = before })
+  const dir = makeReleases(), before = process.env.DAZI_CLIENT_RELEASES_DIR
+  process.env.DAZI_CLIENT_RELEASES_DIR = dir
+  t.onTestFinished(() => { if (before === undefined) delete process.env.DAZI_CLIENT_RELEASES_DIR; else process.env.DAZI_CLIENT_RELEASES_DIR = before })
   const app = express()
-  registerPanelRoutes(app, { publicBase: () => 'https://potluck.example/api/ov-platform', log: () => {}, groups: {}, goals: {} })
+  registerPanelRoutes(app, { publicBase: () => 'https://dazi.example/api/ov-platform', log: () => {}, groups: {}, goals: {} })
   const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve))
   t.onTestFinished(() => server.close())
   const res = await fetch(`http://127.0.0.1:${server.address().port}/client/releases.json`)
@@ -382,10 +382,10 @@ it('面板挂路由的地方带上了这三个地址', async t => {
 // The home page's download card is written by the server (the page asks for nothing extra when it loads).
 it('the home page shows the download card only when an installer is published, and links only to this site', async () => {
   const { renderHomePage, clientDownloadCard } = await import('../server/home-page.mjs')
-  const download = { version: '0.5.0', platforms: { 'windows-x86_64': { url: '/client/download/0.5.0/potluck_0.5.0_x64-setup.exe' }, 'darwin-aarch64': { url: '/client/download/0.5.0/%E6%90%AD%E4%BC%99_0.5.0_aarch64.dmg' } } }
+  const download = { version: '0.5.0', platforms: { 'windows-x86_64': { url: '/client/download/0.5.0/dazi_0.5.0_x64-setup.exe' }, 'darwin-aarch64': { url: '/client/download/0.5.0/%E6%90%AD%E5%AD%90_0.5.0_aarch64.dmg' } } }
   const page = await renderHomePage({ nonce: 'n', download, locale: 'zh-CN' })
-  expect(page).toContain('href="/client/download/0.5.0/potluck_0.5.0_x64-setup.exe"')
-  expect(page).toContain('href="/client/download/0.5.0/%E6%90%AD%E4%BC%99_0.5.0_aarch64.dmg"')
+  expect(page).toContain('href="/client/download/0.5.0/dazi_0.5.0_x64-setup.exe"')
+  expect(page).toContain('href="/client/download/0.5.0/%E6%90%AD%E5%AD%90_0.5.0_aarch64.dmg"')
   expect(page).toContain('版本 0.5.0')
   // In English, the same card in English words (and the page switching language fills them again from their keys).
   const english = await renderHomePage({ nonce: 'n', download, locale: 'en' })
@@ -413,23 +413,23 @@ it('the home page shows the download card only when an installer is published, a
 // With the files also at a public address (GitHub Releases, a CDN), a download is sent there once it is known to be a published file.
 it('a download goes to the mirror when one is configured, and only for a published file', async t => {
   const dir = join(temp, 'mirror'); mkdirSync(join(dir, '0.5.0'), { recursive: true })
-  writeFileSync(join(dir, '0.5.0', 'potluck_0.5.0_x64-setup.exe'), 'installer')
-  writeFileSync(join(dir, '0.5.0', 'release.json'), JSON.stringify({ version: '0.5.0', pub_date: '2026-11-25T10:00:00+08:00', notes: '', platforms: { 'windows-x86_64': { installer: 'potluck_0.5.0_x64-setup.exe' } } }))
-  const mirrored = await serve(t, { dir, downloadBase: 'https://bucket.example/potluck/client/' })
-  const sent = await mirrored.call('/client/download/0.5.0/potluck_0.5.0_x64-setup.exe')
+  writeFileSync(join(dir, '0.5.0', 'dazi_0.5.0_x64-setup.exe'), 'installer')
+  writeFileSync(join(dir, '0.5.0', 'release.json'), JSON.stringify({ version: '0.5.0', pub_date: '2026-11-25T10:00:00+08:00', notes: '', platforms: { 'windows-x86_64': { installer: 'dazi_0.5.0_x64-setup.exe' } } }))
+  const mirrored = await serve(t, { dir, downloadBase: 'https://bucket.example/dazi/client/' })
+  const sent = await mirrored.call('/client/download/0.5.0/dazi_0.5.0_x64-setup.exe')
   expect(sent.status).toBe(302)
-  expect(sent.headers.location).toBe('https://bucket.example/potluck/client/0.5.0/potluck_0.5.0_x64-setup.exe')
+  expect(sent.headers.location).toBe('https://bucket.example/dazi/client/0.5.0/dazi_0.5.0_x64-setup.exe')
   // What is not published is not sent anywhere.
-  for (const path of ['/client/download/0.5.0/release.json', '/client/download/0.5.0/other.exe', '/client/download/0.4.0/potluck_0.5.0_x64-setup.exe']) expect((await mirrored.call(path)).status).toBe(404)
+  for (const path of ['/client/download/0.5.0/release.json', '/client/download/0.5.0/other.exe', '/client/download/0.4.0/dazi_0.5.0_x64-setup.exe']) expect((await mirrored.call(path)).status).toBe(404)
   // The address the home page and the updater are given stays this site's own.
-  expect(JSON.parse((await mirrored.call('/client/releases.json')).body).latest.platforms['windows-x86_64'].url).toBe('https://potluck.example/client/download/0.5.0/potluck_0.5.0_x64-setup.exe')
+  expect(JSON.parse((await mirrored.call('/client/releases.json')).body).latest.platforms['windows-x86_64'].url).toBe('https://dazi.example/client/download/0.5.0/dazi_0.5.0_x64-setup.exe')
   // A mirror that is not a plain https address is ignored: the file is sent from here, and a line is logged.
   for (const downloadBase of ['http://bucket.example/x', 'not a url', 'https://user@bucket.example/x', 'https://:secret@bucket.example/x', 'https://bucket.example/x?y=1']) {
     const plain = await serve(t, { dir, downloadBase })
-    const got = await plain.call('/client/download/0.5.0/potluck_0.5.0_x64-setup.exe')
+    const got = await plain.call('/client/download/0.5.0/dazi_0.5.0_x64-setup.exe')
     expect(got.status).toBe(200)
     expect(String(got.body)).toBe('installer')
-    expect(plain.logs.some(line => line.includes('POTLUCK_CLIENT_DOWNLOAD_BASE'))).toBe(true)
+    expect(plain.logs.some(line => line.includes('DAZI_CLIENT_DOWNLOAD_BASE'))).toBe(true)
   }
 })
 
@@ -439,52 +439,52 @@ it('the desktop client welcome page and the web home page offer the same sign-in
   const { renderHomePage } = await import('../server/home-page.mjs')
   const login = { oidc: { label: '用公司账号登录' }, signup: { enabled: false } }
   const config = page => JSON.parse(/<script[^>]*id="zyLogin"[^>]*>([^<]*)<\/script>/.exec(page)[1])
-  const web = await renderHomePage({ login, nonce: 'n', clientLoginUrl: 'https://potluck.example/api/auth/login', locale: 'zh-CN' })
-  const client = await renderHomePage({ login, nonce: 'n', client: true, clientLoginUrl: 'https://potluck.example/api/auth/login', locale: 'zh-CN' })
+  const web = await renderHomePage({ login, nonce: 'n', clientLoginUrl: 'https://dazi.example/api/auth/login', locale: 'zh-CN' })
+  const client = await renderHomePage({ login, nonce: 'n', client: true, clientLoginUrl: 'https://dazi.example/api/auth/login', locale: 'zh-CN' })
   expect(config(web)).toEqual({ oidc: { label: '用公司账号登录' }, signup: { enabled: false, inviteCode: false } })
-  expect(config(client)).toEqual({ oidc: { label: '用公司账号登录' }, signup: { enabled: false, inviteCode: false }, clientLoginUrl: 'https://potluck.example/api/auth/login' })
+  expect(config(client)).toEqual({ oidc: { label: '用公司账号登录' }, signup: { enabled: false, inviteCode: false }, clientLoginUrl: 'https://dazi.example/api/auth/login' })
   expect(client).toContain('<html lang="zh-CN" data-theme="light" data-client="1">')
   expect(web).toContain('<html lang="zh-CN" data-theme="light">')
   // And in English, the same page with the language it is in.
-  expect(await renderHomePage({ login, nonce: 'n', client: true, clientLoginUrl: 'https://potluck.example/api/auth/login', locale: 'en' })).toContain('<html lang="en" data-theme="light" data-client="1">')
+  expect(await renderHomePage({ login, nonce: 'n', client: true, clientLoginUrl: 'https://dazi.example/api/auth/login', locale: 'en' })).toContain('<html lang="en" data-theme="light" data-client="1">')
 })
 
 it('a download base may name where the version goes, as GitHub Releases tags do', async t => {
   const dir = join(temp, 'mirror-tag'); mkdirSync(join(dir, '0.6.0'), { recursive: true })
-  writeFileSync(join(dir, '0.6.0', 'potluck_0.6.0_x64-setup.exe'), 'installer')
-  writeFileSync(join(dir, '0.6.0', 'release.json'), JSON.stringify({ version: '0.6.0', pub_date: '2026-11-25T10:00:00+08:00', notes: '', platforms: { 'windows-x86_64': { installer: 'potluck_0.6.0_x64-setup.exe' } } }))
-  const mirrored = await serve(t, { dir, downloadBase: 'https://github.com/example/potluck/releases/download/v{version}' })
-  const sent = await mirrored.call('/client/download/0.6.0/potluck_0.6.0_x64-setup.exe')
+  writeFileSync(join(dir, '0.6.0', 'dazi_0.6.0_x64-setup.exe'), 'installer')
+  writeFileSync(join(dir, '0.6.0', 'release.json'), JSON.stringify({ version: '0.6.0', pub_date: '2026-11-25T10:00:00+08:00', notes: '', platforms: { 'windows-x86_64': { installer: 'dazi_0.6.0_x64-setup.exe' } } }))
+  const mirrored = await serve(t, { dir, downloadBase: 'https://github.com/minguncle/dazi/releases/download/v{version}' })
+  const sent = await mirrored.call('/client/download/0.6.0/dazi_0.6.0_x64-setup.exe')
   expect(sent.status).toBe(302)
-  expect(sent.headers.location).toBe('https://github.com/example/potluck/releases/download/v0.6.0/potluck_0.6.0_x64-setup.exe')
+  expect(sent.headers.location).toBe('https://github.com/minguncle/dazi/releases/download/v0.6.0/dazi_0.6.0_x64-setup.exe')
 })
 
 describe('a public release address instead of a local directory', () => {
-  const RELEASE_URL = 'https://github.com/example/potluck/releases/latest/download/release.json'
+  const RELEASE_URL = 'https://github.com/minguncle/dazi/releases/latest/download/release.json'
   const remote = { version: '0.7.0', pub_date: '2026-11-30T10:00:00+08:00', notes: '公开发布', platforms: {
-    'windows-x86_64': { installer: 'potluck_0.7.0_x64-setup.exe', installer_size: 1234, installer_sha256: 'a'.repeat(64), updater: 'potluck_0.7.0_x64-setup.exe', updater_signature: SIGNATURE },
-    'darwin-aarch64': { installer: '搭伙_0.7.0_aarch64.dmg', updater: '搭伙.app.tar.gz' },
+    'windows-x86_64': { installer: 'dazi_0.7.0_x64-setup.exe', installer_size: 1234, installer_sha256: 'a'.repeat(64), updater: 'dazi_0.7.0_x64-setup.exe', updater_signature: SIGNATURE },
+    'darwin-aarch64': { installer: '搭子_0.7.0_aarch64.dmg', updater: '搭子.app.tar.gz' },
   } }
   // A stand-in for the public address: what it holds, and every address asked.
   const stand = files => { const asked = []; return { asked, fetch: async url => { asked.push(String(url)); const body = files[String(url)]; return body === undefined ? new Response('not found', { status: 404 }) : new Response(body) } } }
 
   it('reads the manifest there, links the home page to this site, and sends each download to the file next to it', async t => {
-    const site = stand({ [RELEASE_URL]: JSON.stringify(remote), [new URL(encodeURIComponent('搭伙.app.tar.gz.sig'), RELEASE_URL).href]: 'bWFjLXNpZw==\n' })
+    const site = stand({ [RELEASE_URL]: JSON.stringify(remote), [new URL(encodeURIComponent('搭子.app.tar.gz.sig'), RELEASE_URL).href]: 'bWFjLXNpZw==\n' })
     const s = await serve(t, { dir: '', releasesUrl: RELEASE_URL, fetch: site.fetch })
     const latest = (await s.call('/client/releases.json')).json().latest
     expect(latest).toMatchObject({ version: '0.7.0', notes: '公开发布' })
-    expect(latest.platforms['windows-x86_64']).toEqual({ file: 'potluck_0.7.0_x64-setup.exe', size: 1234, sha256: 'a'.repeat(64), url: 'https://potluck.example/client/download/0.7.0/potluck_0.7.0_x64-setup.exe' })
+    expect(latest.platforms['windows-x86_64']).toEqual({ file: 'dazi_0.7.0_x64-setup.exe', size: 1234, sha256: 'a'.repeat(64), url: 'https://dazi.example/client/download/0.7.0/dazi_0.7.0_x64-setup.exe' })
     // What the manifest does not say is left out, never made up.
-    expect(latest.platforms['darwin-aarch64']).toEqual({ file: '搭伙_0.7.0_aarch64.dmg', url: `https://potluck.example/client/download/0.7.0/${encodeURIComponent('搭伙_0.7.0_aarch64.dmg')}` })
-    const sent = await s.call('/client/download/0.7.0/potluck_0.7.0_x64-setup.exe')
+    expect(latest.platforms['darwin-aarch64']).toEqual({ file: '搭子_0.7.0_aarch64.dmg', url: `https://dazi.example/client/download/0.7.0/${encodeURIComponent('搭子_0.7.0_aarch64.dmg')}` })
+    const sent = await s.call('/client/download/0.7.0/dazi_0.7.0_x64-setup.exe')
     expect(sent.status).toBe(302)
-    expect(sent.headers.location).toBe('https://github.com/example/potluck/releases/latest/download/potluck_0.7.0_x64-setup.exe')
+    expect(sent.headers.location).toBe('https://github.com/minguncle/dazi/releases/latest/download/dazi_0.7.0_x64-setup.exe')
     // The updater gets the signature written in the manifest, or the .sig next to the file.
-    expect((await s.call('/client/update/windows/x86_64/0.6.0')).json()).toMatchObject({ version: '0.7.0', signature: SIGNATURE, url: 'https://potluck.example/client/download/0.7.0/potluck_0.7.0_x64-setup.exe' })
+    expect((await s.call('/client/update/windows/x86_64/0.6.0')).json()).toMatchObject({ version: '0.7.0', signature: SIGNATURE, url: 'https://dazi.example/client/download/0.7.0/dazi_0.7.0_x64-setup.exe' })
     expect((await s.call('/client/update/darwin/aarch64/0.6.0')).json()).toMatchObject({ version: '0.7.0', signature: 'bWFjLXNpZw==' })
     expect((await s.call('/client/update/windows/x86_64/0.7.0')).status).toBe(204)
     // Nothing that is not in the manifest is sent anywhere.
-    for (const path of ['/client/download/0.7.0/release.json', '/client/download/0.7.0/other.exe', '/client/download/0.6.0/potluck_0.7.0_x64-setup.exe']) expect((await s.call(path)).status).toBe(404)
+    for (const path of ['/client/download/0.7.0/release.json', '/client/download/0.7.0/other.exe', '/client/download/0.6.0/dazi_0.7.0_x64-setup.exe']) expect((await s.call(path)).status).toBe(404)
   })
 
   it('treats an address it cannot read, a broken manifest or a plain http address as nothing published', async t => {

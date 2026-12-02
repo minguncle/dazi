@@ -2,7 +2,7 @@
 // The panel's groups, group tasks, goals, decisions, fact conflicts and group details in English (the panel-b part of
 // docs/i18n.md): the page's own words come from server/i18n/locales/en/panel-b.json, people's names and what they
 // wrote stay as they are, and the words handed to an AI keep their commands and numbers in either language. Parts are
-// drawn from the page's own functions in JSDOM; the last cases run the real page against the whole of Potluck in
+// drawn from the page's own functions in JSDOM; the last cases run the real page against the whole of Dazi in
 // memory (src/panel-open-fixture.mjs) and switch its language in place.
 import { expect, test, vi } from 'vitest'
 import { JSDOM, VirtualConsole } from 'jsdom'
@@ -292,10 +292,10 @@ test('the words handed to an AI come in the reader\'s language, with the same co
     return [english, chinese]
   }
   const [taskEn, taskZh] = both(() => window.groupItemPrompt(group, job, '先看附件'))
-  expect(taskEn).toBe('Handle task m-task-1 in the Potluck group “排期小组” (g-123456). Note: 先看附件')
-  expect(taskZh).toBe('处理搭伙群「排期小组」（g-123456）中的任务 m-task-1（补充说明：先看附件）')
+  expect(taskEn).toBe('Handle task m-task-1 in the Dazi group “排期小组” (g-123456). Note: 先看附件')
+  expect(taskZh).toBe('处理搭子群「排期小组」（g-123456）中的任务 m-task-1（补充说明：先看附件）')
   const [msgEn, msgZh] = both(() => window.groupItemPrompt(group, said))
-  expect(msgEn).toBe('Look at 赵六\'s message m-msg-2 (“你看下这个排期”) in the Potluck group “排期小组” (g-123456) and follow up')
+  expect(msgEn).toBe('Look at 赵六\'s message m-msg-2 (“你看下这个排期”) in the Dazi group “排期小组” (g-123456) and follow up')
   expect(msgZh).toContain('中 赵六 的消息 m-msg-2（「你看下这个排期」）并跟进')
   for (const isLead of [true, false]) {
     const [goalEn, goalZh] = both(() => window.goalPrompt(group, goal, isLead))
@@ -303,9 +303,9 @@ test('the words handed to an AI come in the reader\'s language, with the same co
     expect(goalEn.replace(/“[^”]*”/g, '')).not.toMatch(CJK)
   }
   const [dmEn, dmZh] = both(() => window.buildDmPrompt({ id: 'm-dm-3' }, '周五前回'))
-  expect([dmEn, dmZh]).toEqual(['Handle Potluck message m-dm-3 (note: 周五前回)', '处理搭伙消息 m-dm-3（补充说明：周五前回）'])
+  expect([dmEn, dmZh]).toEqual(['Handle Dazi message m-dm-3 (note: 周五前回)', '处理搭子消息 m-dm-3（补充说明：周五前回）'])
   const [peerEn] = both(() => window.buildDmPrompt({ id: 'm-dm-4', to: '李四', outcome: 'done', outcomeNote: '看完了' }, '', true))
-  expect(peerEn).toBe('Look at 李四\'s reply (“看完了”) to Potluck message m-dm-4 and follow up')
+  expect(peerEn).toBe('Look at 李四\'s reply (“看完了”) to Dazi message m-dm-4 and follow up')
   // Accepting a goal invitation: the words that take the seat check the group and the goal first, then join at the
   // level picked; the commands and their options are the same in both languages.
   await window.acceptGoalInvite(group, goal, 'claude', 'act')
@@ -321,14 +321,14 @@ test('the words handed to an AI come in the reader\'s language, with the same co
   expect(joinZh).toContain(`档位 act：${zh('panel.b.prompt.level.act')}。`)
 })
 
-test('the group timeline in English: 搭伙 speaks as Potluck, a recalled message says who took it back, and what the Agents sent says so', async t_ => {
+test('the group timeline in English: 搭子 speaks as Dazi, a recalled message says who took it back, and what the Agents sent says so', async t_ => {
   const { window } = await panelPage(t_)
   window.state.me = { id: 'wang', name: '王小明' }
   window.state.groupsOn = true
   const group = { id: 'g1', name: '排期小组', myRole: 'member', canPost: true, canPin: false, memberCount: 3 }
   const at = new Date().toISOString()
   const detail = { group, members: [], openTasks: [], latestLoaded: true, hasMore: true, messages: [
-    { id: 's1', seq: 1, system: true, fromId: 'potluck', from: '搭伙', body: '提醒：今天下班前对一下排期', sentAt: at, mentions: [], attachments: [] },
+    { id: 's1', seq: 1, system: true, fromId: 'dazi', from: '搭子', body: '提醒：今天下班前对一下排期', sentAt: at, mentions: [], attachments: [] },
     { id: 'r1', seq: 2, recalled: true, fromId: 'li', from: '李四', kind: 'message', body: '', sentAt: at, mentions: [] },
     { id: 'r2', seq: 3, recalled: true, mine: true, fromId: 'wang', from: '王小明', kind: 'task', body: '', sentAt: at, mentions: [] },
     { id: 'a1', seq: 4, fromId: 'li', from: '李四', fromAgent: 'codex', body: '排期表更新好了', sentAt: at, mentions: [], attachments: [], replyToId: 'r1' },
@@ -337,7 +337,7 @@ test('the group timeline in English: 搭伙 speaks as Potluck, a recalled messag
   const host = window.document.createElement('div')
   host.append(...window.renderGroupItems(detail))
   const item = id => host.querySelector(`[data-dom-id="gmsg:${id}"]`)
-  expect([item('s1').querySelector('.msg-author').textContent, item('s1').querySelector('.sys-tag').textContent]).toEqual(['Potluck', 'System'])
+  expect([item('s1').querySelector('.msg-author').textContent, item('s1').querySelector('.sys-tag').textContent]).toEqual(['Dazi', 'System'])
   expect(item('r1').textContent).toMatch(/^李四 recalled a message · /)
   expect(item('r2').textContent).toMatch(/^You recalled a task · /)
   expect(item('a1').querySelector('.msg-status').textContent).toBe('Sent by 李四\'s agent')
@@ -349,7 +349,7 @@ test('the group timeline in English: 搭伙 speaks as Potluck, a recalled messag
   expect(window.renderGroupItems({ ...detail, messages: [] }).map(n => n.textContent)).toEqual(['Nothing here with this filter'])
 })
 
-// ---- The real page, in a real browser's language, against the whole of Potluck in memory ----
+// ---- The real page, in a real browser's language, against the whole of Dazi in memory ----
 const PEOPLE = { jia: { id: 'u-jia', name: '贾明' }, yi: { id: 'u-yi', name: '易青' } }
 
 async function openPage(t_, f, { session, language = 'en' }) {
@@ -370,7 +370,7 @@ async function openPage(t_, f, { session, language = 'en' }) {
   window.fetch = (path, init) => fetch(new URL(path, url), init)
   const realInterval = window.setInterval.bind(window)
   window.setInterval = (fn, ms, ...rest) => ms === 5000 ? 0 : realInterval(fn, ms, ...rest)
-  window.sessionStorage.setItem('potluck-panel-session', session)
+  window.sessionStorage.setItem('dazi-panel-session', session)
   const script = window.document.querySelector('script[nonce]').textContent
   window.eval(script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, I18N, openGroup, renderDetail } })\n  start()\n})()'))
   const doc = window.document, $ = id => doc.getElementById(id)

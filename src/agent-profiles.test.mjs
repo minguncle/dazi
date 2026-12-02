@@ -28,7 +28,7 @@ test('everyone has a card before they set anything; naming the agent, picking it
   // The face is picked from the id, so it is the same every time and one of those on offer.
   expect(AVATARS).toContain(fresh.avatar)
   expect((await agents.mine(wang, zh)).avatar).toBe(fresh.avatar)
-  expect(await agents.save(wang, { name: '  小明的  搭子 ', avatar: 'strategist', bio: '搭伙、示例服务的事找我' }, zh)).toMatchObject({ name: '小明的 搭子', avatar: 'strategist', bio: '搭伙、示例服务的事找我', custom: true })
+  expect(await agents.save(wang, { name: '  小明的  搭子 ', avatar: 'strategist', bio: '搭子、示例服务的事找我' }, zh)).toMatchObject({ name: '小明的 搭子', avatar: 'strategist', bio: '搭子、示例服务的事找我', custom: true })
   // What is left out stays as it was.
   expect(await agents.save(wang, { bio: '' }, zh)).toMatchObject({ name: '小明的 搭子', avatar: 'strategist', bio: '' })
   await expect(agents.save(wang, { name: ' ' })).rejects.toMatchObject({ statusCode: 400, code: 'AGENT_NAME_INVALID' })
@@ -92,10 +92,10 @@ test('an agent nobody named is called after its person in the reader\'s language
   expect(long).toMatchObject({ statusCode: 400, code: 'AGENT_NAME_INVALID' })
   expect(errorMessage(long, 'zh-CN')).toBe('Agent 的名字要 1–24 个字')
   expect(errorMessage(long, 'en')).toBe("An Agent's name must be 1–24 characters.")
-  const reserved = await agents.save(wang, { name: '搭伙' }).catch(error => error)
+  const reserved = await agents.save(wang, { name: '搭子' }).catch(error => error)
   expect(reserved).toMatchObject({ statusCode: 400, code: 'NAME_RESERVED' })
-  expect(errorMessage(reserved, 'zh-CN')).toBe('「搭伙」是系统保留的 Agent 名字，请换一个')
-  expect(errorMessage(reserved, 'en')).toBe('“Potluck” is an Agent name the system keeps for itself. Please choose another.')
+  expect(errorMessage(reserved, 'zh-CN')).toBe('「搭子」是系统保留的 Agent 名字，请换一个')
+  expect(errorMessage(reserved, 'en')).toBe('“Dazi” is an Agent name the system keeps for itself. Please choose another.')
 })
 
 test('a picture of one\'s own: checked by its bytes, kept under a name from its content, usable only by whoever uploaded it', async () => {

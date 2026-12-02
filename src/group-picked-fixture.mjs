@@ -6,7 +6,7 @@ import { createGroups } from '../server/groups.mjs'
 import { errorMessage } from '../server/i18n/index.mjs'
 import { renderEvent, systemEvent } from '../server/system-events.mjs'
 
-// These people read Potluck in Chinese (their own choice): what the server says to them is in Chinese.
+// These people read Dazi in Chinese (their own choice): what the server says to them is in Chinese.
 const who = id => ({kind:'user', id, name:id, locale:'zh-CN'})
 // A refusal as someone reading Chinese is told it (an error's own message is English, for logs).
 const inChinese = promise => promise.then(() => null, error => ({statusCode:error.statusCode, code:error.code, message:errorMessage(error, 'zh-CN')}))
@@ -129,7 +129,7 @@ export const pickedCases = {
     expect(ids((await r.detail(owner, group.id)).members)).toEqual([owner.id, member.id, viewer.id])
   },
 
-  async '搭伙自己开的项目群照旧全项目都在，只提醒被点名的人'(stores) {
+  async '搭子自己开的项目群照旧全项目都在，只提醒被点名的人'(stores) {
     const {g, r, roles, told} = fixture(stores)
     roles.set(newcomer.id, 'member')
     const opened = await g.announce(project, {body:'【口径对不上】哪个对？', mentions:[member.id], requestId:'conflict-open:1'})
@@ -142,7 +142,7 @@ export const pickedCases = {
     expect(told).toEqual([])
   },
 
-  async '人开的项目群里搭伙点到群外的人：单独告诉他，不拉进群'(stores) {
+  async '人开的项目群里搭子点到群外的人：单独告诉他，不拉进群'(stores) {
     const {g, r, roles, told, heard} = fixture(stores)
     roles.set(newcomer.id, 'member')
     const {group} = await g.create(owner, {name:'项目群', projectId:project.id, memberIds:[member.id]})
@@ -153,9 +153,9 @@ export const pickedCases = {
     // 第二张冲突单点到 丁：他在项目里，但不在这个群里。
     const second = await r.announce(project, {body:'【口径对不上】另一处', mentions:[newcomer.id], requestId:'conflict-open:2'})
     expect(second).toMatchObject({groupId:group.id, opened:false})
-    expect(told).toEqual([[newcomer.id, '搭伙在项目「项目」的群里点了你的名（你不在这个群里，所以单独发给你）：\n【口径对不上】另一处', 'conflict-open:2:丁']])
-    // Kept as an event: someone reading in English is told in English, and the line itself is as 搭伙 said it.
-    expect(renderEvent('en', heard[0])).toBe("Potluck mentioned you in the group of the project “项目” (you're not in that group, so this is sent to you on its own):\n【口径对不上】另一处")
+    expect(told).toEqual([[newcomer.id, '搭子在项目「项目」的群里点了你的名（你不在这个群里，所以单独发给你）：\n【口径对不上】另一处', 'conflict-open:2:丁']])
+    // Kept as an event: someone reading in English is told in English, and the line itself is as 搭子 said it.
+    expect(renderEvent('en', heard[0])).toBe("Dazi mentioned you in the group of the project “项目” (you're not in that group, so this is sent to you on its own):\n【口径对不上】另一处")
     await expect(r.detail(newcomer, group.id)).rejects.toMatchObject({statusCode:404})
     expect(await r.inbox(newcomer, {unread:true})).toEqual([])
     // 同一句重试：群里不多说一句；单独那条用同一个请求编号，消息库按编号只存一次。
@@ -163,12 +163,12 @@ export const pickedCases = {
     expect(retry).toMatchObject({messageId:second.messageId, opened:false})
     expect(told.map(t => t[2])).toEqual(['conflict-open:2:丁', 'conflict-open:2:丁'])
     expect((await r.detail(owner, group.id)).messages.map(m => m.body)).toEqual(['【口径对不上】哪个对？', '【口径对不上】另一处'])
-    // A line 搭伙 says as an event (any will do; this one is short) reaches everyone in their own words: in the group,
+    // A line 搭子 says as an event (any will do; this one is short) reaches everyone in their own words: in the group,
     // and in what is told on its own to someone outside it.
     await r.announce(project, {event:systemEvent('groups.event.reportDone'), mentions:[newcomer.id], requestId:'conflict-open:3'})
     expect([renderEvent('zh-CN', heard.at(-1)), renderEvent('en', heard.at(-1))]).toEqual([
-      '搭伙在项目「项目」的群里点了你的名（你不在这个群里，所以单独发给你）：\n已完成',
-      "Potluck mentioned you in the group of the project “项目” (you're not in that group, so this is sent to you on its own):\nDone"])
+      '搭子在项目「项目」的群里点了你的名（你不在这个群里，所以单独发给你）：\n已完成',
+      "Dazi mentioned you in the group of the project “项目” (you're not in that group, so this is sent to you on its own):\nDone"])
     expect((await r.detail(owner, group.id, {peek:'1'})).messages.at(-1).body).toBe('已完成')
     expect((await r.detail({...member, locale:'en'}, group.id, {peek:'1'})).messages.at(-1).body).toBe('Done')
   },

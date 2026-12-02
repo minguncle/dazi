@@ -642,7 +642,7 @@ impl GateCheck {
         GateCheck { runs: vec![("whoami", GateRun::NotStarted, 2)] }
     }
     /// Every one of `duty_gate_probes` came out right: `whoami` stopped (2), in PowerShell and in Bash, a Skill other
-    /// than Potluck's stopped (2), `duty` let through (0).
+    /// than Dazi's stopped (2), `duty` let through (0).
     fn ok(&self) -> bool {
         self.runs.len() == DUTY_GATE_PROBES && self.runs.iter().all(|(_, run, wanted)| matches!(run, GateRun::Exited(code, _) if code == wanted))
     }
@@ -659,7 +659,7 @@ const DUTY_GATE_PROBES: usize = 4;
 impl GateCheck {
     /// A self-test that came out right, at once (for tests that time the start alone).
     fn all_right() -> Self {
-        GateCheck { runs: duty_gate_probes(Path::new("potluck.py")).into_iter().map(|(name, _, wanted)| (name, GateRun::Exited(wanted, Duration::ZERO), wanted)).collect() }
+        GateCheck { runs: duty_gate_probes(Path::new("dazi.py")).into_iter().map(|(name, _, wanted)| (name, GateRun::Exited(wanted, Duration::ZERO), wanted)).collect() }
     }
 }
 /// What is written in the log of a rehearsal instead: the self-test is not run in one.
@@ -776,7 +776,7 @@ fn duty_resumed_text(on_duty: bool, done: String) -> String {
 struct DutyMeans {
     /// The claude program, where a wake finds it (`claude_bin`: npm's `claude.cmd` as its `claude.exe`).
     claude: Option<PathBuf>,
-    /// Claude's Potluck command line, the one the session is allowed to run (`duty_cli`).
+    /// Claude's Dazi command line, the one the session is allowed to run (`duty_cli`).
     cli: Option<PathBuf>,
     /// The rule (or mode) of the person's own Claude settings that lets any command through, if any (`wide_allow`).
     wide: Option<String>,
@@ -877,7 +877,7 @@ impl Worker {
     /// crash, out of time) lets every command through, the ones that only read included. So the gate is run here the
     /// way the hook runs it, the same program and arguments (`DUTY_GATE_PROGRAM`, `duty_gate_args`), and handed on
     /// standard input each of `duty_gate_probes` in turn, `limit` each: `whoami` is to be stopped (2), a plain `duty` of
-    /// this potluck.py let through (0). The second is tried only where the first came out right. Started the way any
+    /// this dazi.py let through (0). The second is tried only where the first came out right. Started the way any
     /// program is here (`spawn`: arguments by `pass_args`, the environment as for Claude; one out of time is stopped
     /// with what it started).
     fn gate_selftest(&self, python: Option<&Path>, cli: &Path, home: &Path, limit: Duration) -> GateCheck {
@@ -885,7 +885,7 @@ impl Worker {
         let args = duty_gate_args(cli);
         let mut runs = Vec::new();
         for (name, input, wanted) in duty_gate_probes(cli) {
-            // Started the way a duty session is (`duty`: without the Potluck login or duty the client has itself), as the
+            // Started the way a duty session is (`duty`: without the Dazi login or duty the client has itself), as the
             // hook runs in the duty session's environment.
             let p = WakePlan { agent: "claude".into(), program: Some(python.to_path_buf()), stdin: Some(input + "\n"), duty: true, ..Default::default() };
             let began = Instant::now();
@@ -909,7 +909,7 @@ impl Worker {
         GateCheck { runs }
     }
     /// 值守: a seat about to be continued by `p`. For a seat on duty, the settings file the plan names is written first,
-    /// for the potluck.py the plan was made with and the python found (the hook runs that one), and the gate is tried
+    /// for the dazi.py the plan was made with and the python found (the hook runs that one), and the gate is tried
     /// (`gate_selftest`); where there is no python, or either does not come out right, the plan is turned into telling
     /// the person, and nothing more is run. Any other seat's plan is as it was. What the self-test came to is in the
     /// plan's `display`, for the log.
@@ -922,7 +922,7 @@ impl Worker {
             return told(&p, duty_gate_off_resume(), crate::i18n::render("duty.resumeShown", &[("note", &check.note())]));
         };
         if let Err(e) = write_duty_settings(settings, cli, python) {
-            eprintln!("[potluck-desktop] 值守：写不了值守的设置文件：{e}");
+            eprintln!("[dazi-desktop] 值守：写不了值守的设置文件：{e}");
             return told(&p, duty_no_settings_resume(), String::new());
         }
         let check = self.gate_selftest(Some(python), cli, home, limit);
@@ -981,7 +981,7 @@ impl Worker {
             // write, nor to try.
             let written = means.python.as_deref().map(|python| write_duty_settings(&settings, cli, python));
             if let Some(Err(e)) = &written {
-                eprintln!("[potluck-desktop] 值守：写不了值守的设置文件：{e}");
+                eprintln!("[dazi-desktop] 值守：写不了值守的设置文件：{e}");
             }
             // Then the gate is tried, the way the hook runs it: a gate that cannot stop a command is no gate, and
             // nothing is started without one, not even `claude agents`.
@@ -1017,7 +1017,7 @@ impl Worker {
         } else if means.claude.is_none() {
             (DutyResult::refused("not_found", None), crate::i18n::t("duty.claudeMissing").to_owned(), None)
         } else {
-            // Without Potluck's command line there is nothing the session could be allowed to run: nothing is started.
+            // Without Dazi's command line there is nothing the session could be allowed to run: nothing is started.
             (DutyResult::refused("not_found", None), crate::i18n::t("duty.cliMissing").to_owned(), None)
         };
         // The command as it is written everywhere (the sentence and the rules placeholders), with how long it came out
@@ -1107,12 +1107,12 @@ impl Worker {
     fn spawn(&self, program: &Path, p: &WakePlan, args: &[String], home: &Path) -> io::Result<(Child, Tail)> {
         let mut cmd = command(program);
         pass_args(&mut cmd, program, args)?;
-        if let Some(origin) = &self.instance_origin { cmd.env("POTLUCK_SERVER_ORIGIN", origin); }
-        cmd.env("POTLUCK_HOME", home).stderr(Stdio::piped());
+        if let Some(origin) = &self.instance_origin { cmd.env("DAZI_SERVER_ORIGIN", origin); }
+        cmd.env("DAZI_HOME", home).stderr(Stdio::piped());
         for (k, _) in env::vars_os() {
             let key = k.to_string_lossy();
-            // 值守: nothing of a Potluck login, a project or a duty the client itself was started with reaches a duty session
-            // (or the gate's self-test): it goes by the folder given in POTLUCK_HOME and the duty the plan names.
+            // 值守: nothing of a Dazi login, a project or a duty the client itself was started with reaches a duty session
+            // (or the gate's self-test): it goes by the folder given in DAZI_HOME and the duty the plan names.
             if not_passed_on(&p.agent, p.duty, &key) {
                 cmd.env_remove(k);
             }
@@ -1147,8 +1147,8 @@ impl Worker {
         }
         #[cfg(not(test))]
         {
-            if url.starts_with("claude:") && (env::var("POTLUCK_SELFTEST").as_deref() == Ok("1")
-                || env::var("POTLUCK_NO_EXTERNAL_OPEN").as_deref() == Ok("1")) {
+            if url.starts_with("claude:") && (env::var("DAZI_SELFTEST").as_deref() == Ok("1")
+                || env::var("DAZI_NO_EXTERNAL_OPEN").as_deref() == Ok("1")) {
                 return Err(crate::i18n::t("process.externalDisabled").into());
             }
             super::open_agent_link(url)
@@ -1589,7 +1589,7 @@ impl Worker {
 /// Brings Claude's desktop app to the front (through its own address, the way a hand-over opens it). Says whether
 /// that was asked of the system. (Never from a test or a copy under test.)
 fn open_claude_app() -> bool {
-    if cfg!(test) || env::var("POTLUCK_SELFTEST").as_deref() == Ok("1") || env::var("POTLUCK_NO_EXTERNAL_OPEN").as_deref() == Ok("1") {
+    if cfg!(test) || env::var("DAZI_SELFTEST").as_deref() == Ok("1") || env::var("DAZI_NO_EXTERNAL_OPEN").as_deref() == Ok("1") {
         return false;
     }
     open_external("claude://").is_ok()
@@ -1678,7 +1678,7 @@ pub fn start(app: AppHandle, home: PathBuf, user: PathBuf) {
             // click), rehearsed when rehearsal is on. The page is answered last, when the floating bar has the
             // result and the next start can be asked for.
             if let Some(request) = r.take_duty() {
-                let dry = s.wake_dry_run || env::var("POTLUCK_WAKE_DRY_RUN").as_deref() == Ok("1");
+                let dry = s.wake_dry_run || env::var("DAZI_WAKE_DRY_RUN").as_deref() == Ok("1");
                 let mut status = r.status();
                 let means = DutyMeans::here(&request.user);
                 let result = w.duty(&request, &means, dry, &log, &mut status);
@@ -1699,7 +1699,7 @@ pub fn start(app: AppHandle, home: PathBuf, user: PathBuf) {
             // own click), rehearsed when rehearsal is on.
             let jobs = r.due_handoffs(Instant::now());
             if !jobs.is_empty() {
-                let dry = s.wake_dry_run || env::var("POTLUCK_WAKE_DRY_RUN").as_deref() == Ok("1");
+                let dry = s.wake_dry_run || env::var("DAZI_WAKE_DRY_RUN").as_deref() == Ok("1");
                 let mut ctx = PlanCtx { codex_bin: bin("codex"), claude_bin: claude_bin(), ..Default::default() };
                 ctx.codex_skip_git = ctx.codex_bin.as_deref().is_some_and(|p| w.codex_skips_git(p));
                 let mut status = r.status();
@@ -1726,7 +1726,7 @@ pub fn start(app: AppHandle, home: PathBuf, user: PathBuf) {
                 status.enabled = s.wake_enabled;
                 status.paused = r.paused.load(Ordering::SeqCst);
                 status.interval_secs = s.wake_interval_secs;
-                status.dry_run_forced = env::var("POTLUCK_WAKE_DRY_RUN").as_deref() == Ok("1");
+                status.dry_run_forced = env::var("DAZI_WAKE_DRY_RUN").as_deref() == Ok("1");
                 status.dry_run = s.wake_dry_run || status.dry_run_forced;
                 status.homes = vec![home.clone()];
                 status.last_check_utc = utc(now);
@@ -2005,7 +2005,7 @@ mod tests {
         fs::create_dir_all(&work).unwrap();
         fs::create_dir_all(home.join("goals")).unwrap();
         fs::write(home.join("goals/seat.json"), serde_json::json!({"agent":"claude","cwd":work}).to_string()).unwrap();
-        fs::write(dir.join("claude.cmd"), "@echo off\r\nchcp 65001>nul\r\nif \"%~1\"==\"agents\" exit /b 0\r\n>>claude-args.txt echo [%*] home=[%POTLUCK_HOME%]\r\nexit /b 0\r\n").unwrap();
+        fs::write(dir.join("claude.cmd"), "@echo off\r\nchcp 65001>nul\r\nif \"%~1\"==\"agents\" exit /b 0\r\n>>claude-args.txt echo [%*] home=[%DAZI_HOME%]\r\nexit /b 0\r\n").unwrap();
         fs::write(dir.join("codex.cmd"), "@echo off\r\nchcp 65001>nul\r\nset /p request=\r\n>>codex-args.txt echo [%*] stdin=[%request%]\r\necho Not inside a trusted directory 1>&2\r\nexit /b 1\r\n").unwrap();
         let ctx = PlanCtx { claude_bin: Some(dir.join("claude.cmd")), codex_bin: Some(dir.join("codex.cmd")), ..Default::default() };
         let said = std::cell::RefCell::new(Vec::new());
@@ -2020,11 +2020,11 @@ mod tests {
         assert_eq!(status.recent[0].result, "演练：未执行");
         assert!(status.recent[0].dry_run);
 
-        // For real, to the stand-in: started once, in the seat folder, with the one sentence and the Potluck folder.
+        // For real, to the stand-in: started once, in the seat folder, with the one sentence and the Dazi folder.
         w.handoff(&tell, &handoff_to("claude", &home), &ctx, false, &dir, &means, &log, &mut status);
         let calls = fs::read_to_string(work.join("claude-args.txt")).unwrap();
         assert_eq!(calls.lines().count(), 1);
-        assert_eq!(calls.trim(), format!("[--bg \"处理搭伙消息 {MSG}\"] home=[{}]", home.display()));
+        assert_eq!(calls.trim(), format!("[--bg \"处理搭子消息 {MSG}\"] home=[{}]", home.display()));
         assert_eq!(status.island_text, "已交给 Claude · 已启动 Claude 新会话");
         assert_eq!(status.recent[0].result, "已启动 Claude 新会话");
         assert_eq!(status.recent[0].reason, "一键交给 Agent");
@@ -2036,7 +2036,7 @@ mod tests {
         // one line), and nothing in it is run.
         w.handoff(&tell, &Handoff { note: Some("先看附件 & echo hacked>hacked.txt".into()), ..handoff_to("claude", &home) }, &ctx, false, &dir, &means, &log, &mut status);
         let calls = fs::read_to_string(work.join("claude-args.txt")).unwrap();
-        assert_eq!(calls.lines().last().unwrap().trim(), format!("[--bg \"处理搭伙消息 {MSG} 补充：先看附件 & echo hacked>hacked.txt\"] home=[{}]", home.display()));
+        assert_eq!(calls.lines().last().unwrap().trim(), format!("[--bg \"处理搭子消息 {MSG} 补充：先看附件 & echo hacked>hacked.txt\"] home=[{}]", home.display()));
         assert!(!work.join("hacked.txt").exists() && !dir.join("hacked.txt").exists() && !home.join("hacked.txt").exists());
         assert_eq!(status.recent[0].reason, "一键交给 Agent（带补充说明）");
         assert!(!status.recent[0].command.contains("附件"));
@@ -2050,7 +2050,7 @@ mod tests {
 
         // A failure is a failure with its reason, on the bar and to the person.
         w.handoff(&tell, &handoff_to("codex", &home), &ctx, false, &dir, &means, &log, &mut status);
-        assert_eq!(fs::read_to_string(dir.join("codex-args.txt")).unwrap().trim(), format!("[exec -] stdin=[处理搭伙消息 {MSG}]"));
+        assert_eq!(fs::read_to_string(dir.join("codex-args.txt")).unwrap().trim(), format!("[exec -] stdin=[处理搭子消息 {MSG}]"));
         assert_eq!(status.island_text, "交给 Codex 失败：Codex 退出码 1：Not inside a trusted directory");
         assert_eq!(status.recent[0].result, "执行失败：Codex 退出码 1：Not inside a trusted directory");
         assert_eq!(said.borrow().as_slice(), ["交给 Codex 没成：Codex 退出码 1：Not inside a trusted directory"]);
@@ -2059,7 +2059,7 @@ mod tests {
         // Without the CLI, the desktop application gets the prompt.
         w.handoff(&tell, &handoff_to("claude", &home), &PlanCtx::default(), false, &dir, &means, &log, &mut status);
         assert_eq!(status.island_text, "Claude 已打开，指令已填好，回车发送");
-        assert_eq!(said.borrow().as_slice(), [format!("Claude 在后台没起来（找不到 Claude 命令行），已打开 Claude 并把指令填进新对话，回车发送。没填上就自己输入：处理搭伙消息 {MSG}")]);
+        assert_eq!(said.borrow().as_slice(), [format!("Claude 在后台没起来（找不到 Claude 命令行），已打开 Claude 并把指令填进新对话，回车发送。没填上就自己输入：处理搭子消息 {MSG}")]);
         assert_eq!(fs::read_to_string(work.join("claude-args.txt")).unwrap().lines().count(), 3);
 
         assert_eq!(w.opened, [claude_prompt_link(&handoff_message(MSG, None, true))]);
@@ -2122,9 +2122,9 @@ mod tests {
             let log = root.join("log.jsonl");
             w.handoff(&|_| panic!("dry notification"), &h, &ctx, true, &user, &means, &log, &mut status);
             let dry_command = match case {
-                "empty" => "claude --bg <处理搭伙消息 编号>（没有可用的工作目录）".into(),
+                "empty" => "claude --bg <处理搭子消息 编号>（没有可用的工作目录）".into(),
                 "missing" => CLAUDE_LINK_SHOWN.into(),
-                _ => format!("claude --bg <处理搭伙消息 编号>（工作目录：{}）", first.display()),
+                _ => format!("claude --bg <处理搭子消息 编号>（工作目录：{}）", first.display()),
             };
             assert_eq!(status.recent[0].command, dry_command);
             assert_eq!(status.island_text, if case == "missing" { "演练：本该把消息交给 Claude（打开 Claude 并填好指令）" } else { "演练：本该把消息交给 Claude（claude --bg）" });
@@ -2140,8 +2140,8 @@ mod tests {
             let entry = &status.recent[0];
             if case == "second" {
                 assert!(second.join("started.txt").is_file());
-                assert_eq!(fs::read_to_string(second.join("args.txt")).unwrap().trim(), format!("--bg \"处理搭伙消息 {MSG}\""));
-                assert_eq!(entry.command, format!("claude --bg <处理搭伙消息 编号>（工作目录：{}）", second.display()));
+                assert_eq!(fs::read_to_string(second.join("args.txt")).unwrap().trim(), format!("--bg \"处理搭子消息 {MSG}\""));
+                assert_eq!(entry.command, format!("claude --bg <处理搭子消息 编号>（工作目录：{}）", second.display()));
                 assert_eq!(entry.result, "已启动 Claude 新会话");
                 assert!(w.opened.is_empty() && notices.borrow().is_empty());
             } else {
@@ -2439,7 +2439,7 @@ mod tests {
     const DUTY_STAND_IN: &str = concat!(
         "@echo off\r\nchcp 65001>nul\r\n",
         "if \"%~1\"==\"agents\" goto agents\r\n",
-        ">>\"%~dp0calls.txt\" echo [%*] cwd=[%CD%] home=[%POTLUCK_HOME%]\r\n",
+        ">>\"%~dp0calls.txt\" echo [%*] cwd=[%CD%] home=[%DAZI_HOME%]\r\n",
         "if exist untrusted.flag goto untrusted\r\n",
         "if exist broken.flag goto broken\r\n",
         "if exist slow.flag goto slow\r\n",
@@ -2461,7 +2461,7 @@ mod tests {
         "exit /b 0\r\n",
     );
     /// The gate's stand-in (as `python.cmd`): writes down what it was called with and what it was handed on standard
-    /// input, then answers as Potluck's gate does (a command with `whoami` in it, and a Skill other than Potluck's, stopped
+    /// input, then answers as Dazi's gate does (a command with `whoami` in it, and a Skill other than Dazi's, stopped
     /// with 2, anything else let through with 0), unless `gate-mode.txt` beside it says to answer `zero`, `one`, `two`
     /// (as an old Skill's argument parser does to `hook`), to be `slow` (30 seconds), or `anyskill` (as a gate that
     /// stops shell commands alone and lets any Skill through). The probe is
@@ -2483,16 +2483,16 @@ mod tests {
         "if \"!mode!\"==\"slow\" ping -n 30 127.0.0.1 >nul\r\n",
         "findstr /c:\"whoami\" \"%~dp0gate-probe.txt\" >nul && exit /b 2\r\n",
         "if \"!mode!\"==\"anyskill\" exit /b 0\r\n",
-        "findstr /c:\"potluck-selftest-other\" \"%~dp0gate-probe.txt\" >nul && exit /b 2\r\n",
+        "findstr /c:\"dazi-selftest-other\" \"%~dp0gate-probe.txt\" >nul && exit /b 2\r\n",
         "exit /b 0\r\n",
     );
     /// The duty the stage's starts of duty are asked for.
     #[cfg(windows)]
     const STAND_IN_DUTY: &str = "d0700000-0000-4000-8000-0000000000c1";
-    /// Where the stand-in takes Potluck's command line to be. Short: the stand-in is a `.cmd`, and cmd.exe takes 8191
+    /// Where the stand-in takes Dazi's command line to be. Short: the stand-in is a `.cmd`, and cmd.exe takes 8191
     /// characters at most (a test folder under the system's temporary folder would come close by itself).
     #[cfg(windows)]
-    const STAND_IN_CLI: &str = r"C:\pl\scripts\potluck.py";
+    const STAND_IN_CLI: &str = r"C:\pl\scripts\dazi.py";
     /// The duty permissions as the stand-in is given them, the way cmd shows them: each rule in quotes, its `"` as
     /// `\"` (see `windows_quoted`).
     #[cfg(windows)]
@@ -2505,7 +2505,7 @@ mod tests {
     /// What the stand-in is given when duty is started, as cmd shows it.
     #[cfg(windows)]
     fn duty_given(settings: &Path) -> String {
-        format!("[--bg {} -n 搭伙值守 开始搭伙值守]", duty_permissions_given(settings))
+        format!("[--bg {} -n 搭子值守 开始搭子值守]", duty_permissions_given(settings))
     }
     /// A logged command with the times the gate's self-test took (which differ from run to run) as `_`.
     #[cfg(windows)]
@@ -2523,7 +2523,7 @@ mod tests {
     #[cfg(windows)]
     const GATE_OK_LOGGED: &str = "（命令关卡自测：whoami 退出码 2，用时 _ 秒；Bash whoami 退出码 2，用时 _ 秒；别的 Skill 退出码 2，用时 _ 秒；duty 退出码 0，用时 _ 秒）";
     #[cfg(windows)]
-    const DUTY_LOGGED: &str ="claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 36 条> -n \"搭伙值守\" <开始值守的话>";
+    const DUTY_LOGGED: &str ="claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 36 条> -n \"搭子值守\" <开始值守的话>";
     /// A computer of this test's own: the person's folder, the instance folder (handed to the session as its home, with
     /// the wake log in it and the duty settings beside that, as the client keeps them), a folder for temporary files,
     /// and the stand-in.
@@ -2818,7 +2818,7 @@ mod tests {
         let stray = DutyRequest { agent: "codex".into(), home: "home".into(), user: "user".into(), accepted_wide: Some("Bash".into()), duty_id: "d07".into(), at: Instant::now(), token: 9, given_up: Default::default(), reply };
         let log = env::temp_dir().join(format!("duty-stray-{}.jsonl", std::process::id()));
         let mut status = WakeStatus::default();
-        let means = DutyMeans { claude: Some("no-such-claude.exe".into()), cli: Some("potluck.py".into()), wide: Some("Bash".into()), temp: env::temp_dir(), probe: Duration::ZERO, list: list_sessions, each: Duration::ZERO, total: Duration::ZERO, python: Some("no-such-python.exe".into()), gate: Duration::ZERO, try_gate: Worker::gate_selftest };
+        let means = DutyMeans { claude: Some("no-such-claude.exe".into()), cli: Some("dazi.py".into()), wide: Some("Bash".into()), temp: env::temp_dir(), probe: Duration::ZERO, list: list_sessions, each: Duration::ZERO, total: Duration::ZERO, python: Some("no-such-python.exe".into()), gate: Duration::ZERO, try_gate: Worker::gate_selftest };
         assert_eq!(serde_json::to_string(&Worker::default().duty(&stray, &means, false, &log, &mut status)).unwrap(), r#"{"ok":false,"reason":"unsupported"}"#);
         assert!(!log.exists() && status.island_text.is_empty() && status.recent.is_empty());
 
@@ -2989,7 +2989,7 @@ mod tests {
         let p = w.duty_continuation(build_plan(&seat(Some("d-1")), Reason::SessionGone, &ctx_blocked), &ctx_blocked, true, Some(&python), &stage.home, limit);
         assert!(p.program.is_none() && p.args.is_empty());
         assert_eq!(w.execute(&tell, &p, "s", &stage.home).unwrap(), "已提醒本人");
-        assert_eq!(said.borrow().last().map(String::as_str), Some("值守断了：没法写值守的设置文件，没有自动重新叫起，请回到搭伙重新打开值守。"));
+        assert_eq!(said.borrow().last().map(String::as_str), Some("值守断了：没法写值守的设置文件，没有自动重新叫起，请回到搭子重新打开值守。"));
         assert_eq!(stage.calls().len(), 2);
         // The gate does not stop `whoami`: not continued; the person is told; Claude is not started.
         stage.gate_mode(Some("zero"));
@@ -2997,17 +2997,17 @@ mod tests {
         assert!(p.program.is_none() && p.args.is_empty());
         assert!(p.display.starts_with("值守续接（命令关卡自测没过：whoami 退出码 0，用时 "), "{}", p.display);
         assert_eq!(w.execute(&tell, &p, "s", &stage.home).unwrap(), "已提醒本人");
-        assert_eq!(said.borrow().last().map(String::as_str), Some("值守断了。命令关卡没生效，没有自动重新叫起，请回到搭伙重新打开值守。"));
+        assert_eq!(said.borrow().last().map(String::as_str), Some("值守断了。命令关卡没生效，没有自动重新叫起，请回到搭子重新打开值守。"));
         // No python on this computer: the same.
         stage.gate_mode(None);
         let p = w.duty_continuation(build_plan(&seat(Some("d-1")), Reason::SessionGone, &ctx), &ctx, true, None, &stage.home, limit);
-        assert_eq!((p.program.as_ref(), p.notify.as_deref()), (None, Some("值守断了。命令关卡没生效，没有自动重新叫起，请回到搭伙重新打开值守。")));
+        assert_eq!((p.program.as_ref(), p.notify.as_deref()), (None, Some("值守断了。命令关卡没生效，没有自动重新叫起，请回到搭子重新打开值守。")));
         assert_eq!(stage.calls().len(), 2);
-        // Potluck's command line not found: the seat on duty is not continued at all, and the person is told so.
+        // Dazi's command line not found: the seat on duty is not continued at all, and the person is told so.
         let lost = build_plan(&seat(Some("d-1")), Reason::SessionGone, &PlanCtx { duty_cli: None, ..ctx });
         assert_eq!(w.execute(&tell, &lost, "s", &stage.home).unwrap(), "已提醒本人");
         assert_eq!(stage.calls().len(), 2);
-        assert_eq!(said.borrow().last().map(String::as_str), Some("值守断了：找不到搭伙命令行"));
+        assert_eq!(said.borrow().last().map(String::as_str), Some("值守断了：找不到搭子命令行"));
         assert!(w.children.is_empty());
         fs::remove_dir_all(&stage.dir).unwrap();
     }
@@ -3019,10 +3019,10 @@ mod tests {
     fn recorded_lines(dir: &Path) -> Vec<String> {
         String::from_utf8(fs::read(dir.join("lines.txt")).unwrap_or_default()).unwrap().lines().map(str::to_owned).collect()
     }
-    /// A path to Potluck's command line of `n` characters, `C:\vvv…\potluck.py`.
+    /// A path to Dazi's command line of `n` characters, `C:\vvv…\dazi.py`.
     #[cfg(windows)]
     fn cli_of(n: usize) -> PathBuf {
-        PathBuf::from(format!(r"C:\{}\potluck.py", "v".repeat(n - 14)))
+        PathBuf::from(format!(r"C:\{}\dazi.py", "v".repeat(n - 14)))
     }
     // What is counted is what is run: the line a `.cmd` is really started with (as cmd.exe has it) is the very line
     // `windows_command_line` puts together, for a start of duty, a continuation, all the rules or PowerShell's alone;
@@ -3046,7 +3046,7 @@ mod tests {
             let expected = windows_command_line(&recorder, &build_duty_plan(recorder.clone(), work.clone(), &cli, &settings, which).args).unwrap();
             assert_eq!(recorded_lines(&stage.dir).last(), Some(&expected));
             assert!(expected.encode_utf16().count() <= BATCH_LINE_MAX);
-            // The line names the settings file the worker wrote, for this very potluck.py.
+            // The line names the settings file the worker wrote, for this very dazi.py.
             assert!(expected.contains(&format!(" --settings {} ", settings.display())));
             assert_eq!(serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&settings).unwrap()).unwrap(), duty_settings(&cli, &stage.dir.join("python.cmd")));
         }
@@ -3067,7 +3067,7 @@ mod tests {
         fs::remove_dir_all(&stage.dir).unwrap();
     }
     // The gate is tried before a duty session is started: the same program and arguments as the hook, `whoami` handed
-    // in first (to be stopped, 2), then a plain `duty` of this potluck.py (to be let through, 0). Only when both come
+    // in first (to be stopped, 2), then a plain `duty` of this dazi.py (to be let through, 0). Only when both come
     // out right is anything else run.
     #[cfg(windows)]
     #[test]
@@ -3081,7 +3081,7 @@ mod tests {
         // The program and arguments of the hook in the settings file, as the stand-in was given them.
         let args = windows_args(&duty_gate_args(Path::new(STAND_IN_CLI)), true).unwrap();
         assert_eq!(calls, vec![format!("[{}]", args.trim_start()); 4]);
-        assert_eq!(calls[0], r"[C:\pl\scripts\potluck.py hook duty-gate]");
+        assert_eq!(calls[0], r"[C:\pl\scripts\dazi.py hook duty-gate]");
         // The hook in the settings file the worker wrote runs the very python the self-test ran (the stand-in here, by
         // its full path), with the same arguments.
         let python = stage.dir.join("python.cmd");
@@ -3108,13 +3108,13 @@ mod tests {
         stage.seat_folder("work", None);
         let mut w = Worker::default();
         let mut status = WakeStatus::default();
-        let off = r#"{"ok":false,"reason":"failed","detail":"命令关卡没生效（搭伙 Skill 版本太旧，或这台电脑的 python 用不了）"}"#;
+        let off = r#"{"ok":false,"reason":"failed","detail":"命令关卡没生效（搭子 Skill 版本太旧，或这台电脑的 python 用不了）"}"#;
         for (mode, said) in [("zero", "whoami 退出码 0"), ("one", "whoami 退出码 1"), ("two", "duty 退出码 2")] {
             stage.gate_mode(Some(mode));
             let result = w.duty(&stage.request("claude"), &stage.means(), false, &stage.log, &mut status);
             assert_eq!(serde_json::to_string(&result).unwrap(), off, "{mode}");
             assert!(stage.calls().is_empty(), "{mode}: Claude's stand-in was called");
-            assert_eq!(status.island_text, "值守没叫起：命令关卡没生效（搭伙 Skill 版本太旧，或这台电脑的 python 用不了）");
+            assert_eq!(status.island_text, "值守没叫起：命令关卡没生效（搭子 Skill 版本太旧，或这台电脑的 python 用不了）");
             let logged = stage.logged();
             let command = logged.last().unwrap()["command"].as_str().unwrap().to_owned();
             assert!(command.contains("（命令关卡自测没过：") && command.contains(said), "{mode}: {command}");
@@ -3156,7 +3156,7 @@ mod tests {
         assert_eq!(stage.calls().len(), 2);
         fs::remove_dir_all(&stage.dir).unwrap();
     }
-    // GPT 客户端评审（12-01）第 1、2 条：what the client itself was started with that names a Potluck login, a project or a
+    // GPT 客户端评审（12-01）第 1、2 条：what the client itself was started with that names a Dazi login, a project or a
     // duty does not reach a duty session: it goes by the instance folder given and the duty the panel asked for.
     #[cfg(windows)]
     #[test]
@@ -3166,12 +3166,12 @@ mod tests {
         fs::write(stage.dir.join("claude.cmd"), concat!(
             "@echo off\r\nchcp 65001>nul\r\n",
             "if \"%~1\"==\"agents\" exit /b 0\r\n",
-            ">>\"%~dp0env.txt\" echo token=[%POTLUCK_TOKEN%] url=[%POTLUCK_URL%] project=[%POTLUCK_PROJECT%] duty=[%POTLUCK_DUTY_ID%] session=[%POTLUCK_SESSION_ID%] home=[%POTLUCK_HOME%] origin=[%POTLUCK_SERVER_ORIGIN%]\r\n",
+            ">>\"%~dp0env.txt\" echo token=[%DAZI_TOKEN%] url=[%DAZI_URL%] project=[%DAZI_PROJECT%] duty=[%DAZI_DUTY_ID%] session=[%DAZI_SESSION_ID%] home=[%DAZI_HOME%] origin=[%DAZI_SERVER_ORIGIN%]\r\n",
             "exit /b 0\r\n",
         )).unwrap();
         // Only names nothing else in these tests reads, and only while this start runs.
-        let parent = [("POTLUCK_TOKEN", "zyp_parent"), ("POTLUCK_URL", "https://other.example.test/api/ov-platform"), ("POTLUCK_PROJECT", "p-parent"), ("POTLUCK_DUTY_ID", "d-parent"),
-            ("potluck_session_id", "s-parent"), ("POTLUCK_SERVER_ORIGIN", "https://other.example.test")];
+        let parent = [("DAZI_TOKEN", "zyp_parent"), ("DAZI_URL", "https://other.example.test/api/ov-platform"), ("DAZI_PROJECT", "p-parent"), ("DAZI_DUTY_ID", "d-parent"),
+            ("dazi_session_id", "s-parent"), ("DAZI_SERVER_ORIGIN", "https://other.example.test")];
         for (key, value) in parent {
             env::set_var(key, value);
         }
@@ -3189,7 +3189,7 @@ mod tests {
         assert_eq!(said.trim(), format!("token=[] url=[] project=[] duty=[{STAND_IN_DUTY}] session=[] home=[{}] origin=[https://panel.example.test]", stage.home.display()));
         fs::remove_dir_all(&stage.dir).unwrap();
     }
-    // With the python of this computer (skipped where there is none that works): a potluck.py that has the gate comes out
+    // With the python of this computer (skipped where there is none that works): a dazi.py that has the gate comes out
     // right; one from before it (its argument parser answers 2 to `hook`, and to everything else) does not.
     #[cfg(windows)]
     #[test]
@@ -3199,7 +3199,7 @@ mod tests {
             return;
         };
         let stage = DutyStage::new("python");
-        let gate = stage.dir.join("gate").join("potluck.py");
+        let gate = stage.dir.join("gate").join("dazi.py");
         fs::create_dir_all(gate.parent().unwrap()).unwrap();
         fs::write(&gate, concat!(
             "import json, sys\n",
@@ -3212,7 +3212,7 @@ mod tests {
         let w = Worker::default();
         let check = w.gate_selftest(Some(&python), &gate, &stage.home, Duration::from_secs(10));
         assert!(check.ok(), "{check:?}");
-        let old = stage.dir.join("old").join("potluck.py");
+        let old = stage.dir.join("old").join("dazi.py");
         fs::create_dir_all(old.parent().unwrap()).unwrap();
         fs::write(&old, "import argparse\nparser = argparse.ArgumentParser()\nparser.add_argument('command', choices=['duty', 'search'])\nparser.parse_args()\n").unwrap();
         let check = w.gate_selftest(Some(&python), &old, &stage.home, Duration::from_secs(10));
@@ -3222,7 +3222,7 @@ mod tests {
         fs::remove_dir_all(&stage.dir).unwrap();
     }
     // The duty session's settings file, with the gate on every shell command: written beside the log right before a
-    // start, not again while it says the same, again for another potluck.py; a rehearsal writes nothing; where it cannot
+    // start, not again while it says the same, again for another dazi.py; a rehearsal writes nothing; where it cannot
     // be written nothing is started, not even `claude agents`; a path to it cmd would act on goes the way of any
     // argument a `.cmd` cannot take.
     #[cfg(windows)]
@@ -3238,9 +3238,9 @@ mod tests {
         assert!(!settings.exists());
         // No python found: no hook to write (it would name the python), and nothing started.
         let result = w.duty(&stage.request("claude"), &DutyMeans { python: None, ..stage.means() }, false, &stage.log, &mut status);
-        assert_eq!(result.detail.as_deref(), Some("命令关卡没生效（搭伙 Skill 版本太旧，或这台电脑的 python 用不了）"));
+        assert_eq!(result.detail.as_deref(), Some("命令关卡没生效（搭子 Skill 版本太旧，或这台电脑的 python 用不了）"));
         assert!(!settings.exists() && stage.calls().is_empty());
-        // Started: the file is there, for the potluck.py the rules name.
+        // Started: the file is there, for the dazi.py the rules name.
         assert!(w.duty(&stage.request("claude"), &stage.means(), false, &stage.log, &mut status).ok);
         let read = || serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&settings).unwrap()).unwrap();
         assert_eq!(read(), duty_settings(Path::new(STAND_IN_CLI), &stage.dir.join("python.cmd")));
@@ -3250,8 +3250,8 @@ mod tests {
         fs::File::options().write(true).open(&settings).unwrap().set_modified(then).unwrap();
         assert!(w.duty(&stage.request("claude"), &stage.means(), false, &stage.log, &mut status).ok);
         assert_eq!(fs::metadata(&settings).unwrap().modified().unwrap(), then);
-        // Another potluck.py: written again, for that one.
-        let other = PathBuf::from(r"C:\pl\other\potluck.py");
+        // Another dazi.py: written again, for that one.
+        let other = PathBuf::from(r"C:\pl\other\dazi.py");
         assert!(w.duty(&stage.request("claude"), &DutyMeans { cli: Some(other.clone()), ..stage.means() }, false, &stage.log, &mut status).ok);
         assert_eq!(read(), duty_settings(&other, &stage.dir.join("python.cmd")));
         let calls = stage.calls().len();
@@ -3292,23 +3292,23 @@ mod tests {
         let given: Vec<String> = duty_rules(&reduced, DutyRules::PowerShellOnly).iter().map(|r| windows_quoted(r)).collect();
         let calls = stage.calls();
         assert_eq!(calls[0], "agents --json --all");
-        assert_eq!(calls[1], format!("[--bg --permission-mode dontAsk --setting-sources user --tools \"PowerShell,Bash,Skill\" --strict-mcp-config --settings {} --allowedTools {} -n 搭伙值守 开始搭伙值守] cwd=[{}] home=[{}]", settings.display(), given.join(" "), DutyStage::shown(&work), stage.home.display()));
+        assert_eq!(calls[1], format!("[--bg --permission-mode dontAsk --setting-sources user --tools \"PowerShell,Bash,Skill\" --strict-mcp-config --settings {} --allowedTools {} -n 搭子值守 开始搭子值守] cwd=[{}] home=[{}]", settings.display(), given.join(" "), DutyStage::shown(&work), stage.home.display()));
         assert!(!calls[1].contains("Bash("));
         let fit = duty_start_fit(&program, &reduced, &settings);
         let logged = stage.logged();
         assert_eq!(logged[0]["result"].as_str(), Some("已开始值守 · Claude"));
         let command = logged[0]["command"].as_str().unwrap();
         assert!(command.contains("<值守放行规则 18 条，只有 PowerShell 的>") && command.contains(&format!("（全套规则命令行 {} 字符，超过 8000，降级为只留 PowerShell 的规则：{} 字符）", fit.full.unwrap(), fit.reduced.unwrap())), "{command}");
-        assert!(!command.contains("potluck.py") && !command.contains("PowerShell(python"));
+        assert!(!command.contains("dazi.py") && !command.contains("PowerShell(python"));
         // Too long either way: nothing at all is started, not even `claude agents`.
         let means = DutyMeans { cli: Some(too_long.clone()), ..stage.means() };
         let result = w.duty(&stage.request("claude"), &means, false, &stage.log, &mut status);
-        assert_eq!(serde_json::to_string(&result).unwrap(), r#"{"ok":false,"reason":"too_long","detail":"搭伙命令行的路径太长，没法在后台叫起"}"#);
+        assert_eq!(serde_json::to_string(&result).unwrap(), r#"{"ok":false,"reason":"too_long","detail":"搭子命令行的路径太长，没法在后台叫起"}"#);
         assert_eq!(stage.calls().len(), 2);
-        assert_eq!(status.island_text, "值守没叫起：搭伙命令行的路径太长");
+        assert_eq!(status.island_text, "值守没叫起：搭子命令行的路径太长");
         let fit = duty_start_fit(&program, &too_long, &settings);
         let logged = stage.logged();
-        assert_eq!(logged[1]["result"].as_str(), Some("值守没叫起：搭伙命令行的路径太长"));
+        assert_eq!(logged[1]["result"].as_str(), Some("值守没叫起：搭子命令行的路径太长"));
         assert!(logged[1]["command"].as_str().unwrap().ends_with(&format!("（全套规则命令行 {} 字符，只留 PowerShell 的也有 {} 字符，都超过 8000，放弃）", fit.full.unwrap(), fit.reduced.unwrap())));
         // Saying yes to wide settings does not make it shorter.
         let accepted = DutyRequest { accepted_wide: Some("Bash".into()), ..stage.request("claude") };
@@ -3318,7 +3318,7 @@ mod tests {
         let seat = SeatFile { agent: Some("claude".into()), session: Some("s".into()), group: Some("demo-group".into()), duty: Some("d-1".into()), gated: Some(true), ..Default::default() };
         let said = std::cell::RefCell::new(Vec::new());
         assert_eq!(w.execute(&|m| said.borrow_mut().push(m.to_owned()), &build_plan(&seat, Reason::SessionGone, &ctx), "s", &stage.home).unwrap(), "已提醒本人");
-        assert_eq!(said.borrow().as_slice(), ["值守断了。这台电脑上搭伙命令行的路径太长，没法自动重新叫起，请回到搭伙重新打开值守。"]);
+        assert_eq!(said.borrow().as_slice(), ["值守断了。这台电脑上搭子命令行的路径太长，没法自动重新叫起，请回到搭子重新打开值守。"]);
         assert!(stage.calls().len() == 2 && w.children.is_empty());
         fs::remove_dir_all(&stage.dir).unwrap();
     }
@@ -3357,14 +3357,14 @@ mod tests {
         }
         (shim, exe)
     }
-    // npm's `claude.cmd` is started as the `claude.exe` beside it, wherever that is (a folder with a blank and Potluck in
+    // npm's `claude.cmd` is started as the `claude.exe` beside it, wherever that is (a folder with a blank and Dazi in
     // its name here): no cmd.exe in between, so every argument reaches it whole, the eight a `.cmd` cannot take
     // included, and duty takes all its rules on a path long enough to cut a `.cmd`'s down.
     #[cfg(windows)]
     #[test]
     fn npm_claude_is_started_as_its_claude_exe_and_takes_every_argument_whole() {
         let stage = DutyStage::new("npm");
-        let dir = stage.dir.join("搭伙 测试 npm");
+        let dir = stage.dir.join("搭子 测试 npm");
         let (shim, exe) = npm_claude(&dir, true);
         assert_eq!(claude_program(shim.clone()), exe);
         assert_eq!(claude_program(PathBuf::from(shim.to_string_lossy().to_uppercase())).to_string_lossy().to_lowercase(), exe.to_string_lossy().to_lowercase());
@@ -3377,7 +3377,7 @@ mod tests {
         assert_eq!(claude_program(other.clone()), other);
         let work = stage.folder("work", None);
         let mut w = Worker::default();
-        for arg in CMD_CANNOT_TAKE.iter().copied().chain(["plain", "搭伙 值守", "", r"C:\dir\", "a b\\"]) {
+        for arg in CMD_CANNOT_TAKE.iter().copied().chain(["plain", "搭子 值守", "", r"C:\dir\", "a b\\"]) {
             let p = WakePlan { agent: "claude".into(), program: Some(exe.clone()), args: vec!["--bg".into(), arg.into(), "--next".into()], cwd: Some(work.clone()), ..Default::default() };
             w.execute(&|_| {}, &p, "s", &stage.home).unwrap();
             assert_eq!(echoed(&exe).unwrap(), ["--bg", arg, "--next"], "{arg:?}");
@@ -3400,7 +3400,7 @@ mod tests {
         assert_eq!(said.borrow().len(), 8);
         // Any other failure is not taken for that one.
         assert!(!is_unsafe_for_cmd(&io::Error::other(unsafe_for_cmd_text())) && !is_unsafe_for_cmd(&io::ErrorKind::InvalidInput.into()));
-        // Duty, started the way the panel asks, and continued: the claude.exe, with all the rules on a path to Potluck's
+        // Duty, started the way the panel asks, and continued: the claude.exe, with all the rules on a path to Dazi's
         // command line that would cut a `.cmd`'s down to PowerShell's.
         let settings = stage.settings();
         let long = (15..=DUTY_CLI_MAX_CHARS).map(cli_of).find(|v| duty_start_fit(&shim, v, &settings).rules == Some(DutyRules::PowerShellOnly)).unwrap();
@@ -3527,13 +3527,13 @@ mod tests {
         fs::remove_dir_all(&stage.dir).unwrap();
     }
     // Still through a `.cmd`, and an argument it cannot take (not expected of duty's fixed words: here a path to
-    // Potluck's command line with a `%` in it, which `duty_cli` would never give): nothing is started, said as it is.
+    // Dazi's command line with a `%` in it, which `duty_cli` would never give): nothing is started, said as it is.
     #[cfg(windows)]
     #[test]
     fn duty_through_a_cmd_with_what_cmd_cannot_take_starts_nothing() {
         let stage = DutyStage::new("unsafe");
         let work = stage.seat_folder("work", None);
-        let odd = PathBuf::from(r"C:\pl\50%\potluck.py");
+        let odd = PathBuf::from(r"C:\pl\50%\dazi.py");
         let mut w = Worker::default();
         let mut status = WakeStatus::default();
         let means = DutyMeans { cli: Some(odd.clone()), ..stage.means() };
@@ -3550,7 +3550,7 @@ mod tests {
         assert!(p.program.is_none() && p.args.is_empty());
         let said = std::cell::RefCell::new(Vec::new());
         assert_eq!(w.execute(&|m| said.borrow_mut().push(m.to_owned()), &p, "s", &stage.home).unwrap(), "已提醒本人");
-        assert_eq!(said.borrow().as_slice(), ["值守断了：参数没法安全地交给 cmd，没有自动重新叫起，请回到搭伙重新打开值守。"]);
+        assert_eq!(said.borrow().as_slice(), ["值守断了：参数没法安全地交给 cmd，没有自动重新叫起，请回到搭子重新打开值守。"]);
         assert!(stage.calls().is_empty());
         fs::remove_dir_all(&stage.dir).unwrap();
     }
@@ -3638,37 +3638,37 @@ mod tests {
         let p = build_plan(&seat, Reason::SessionGone, &ctx);
         assert_eq!(w.execute(&|m| said.borrow_mut().push(m.to_owned()), &p, "s", &stage.home).unwrap(), "已提醒本人");
         assert!(stage.calls().is_empty() && w.children.is_empty());
-        assert_eq!(said.borrow().as_slice(), ["值守断了。你的 Claude 设置放行了所有命令，没有自动重新叫起，请回到搭伙重新打开值守。"]);
+        assert_eq!(said.borrow().as_slice(), ["值守断了。你的 Claude 设置放行了所有命令，没有自动重新叫起，请回到搭子重新打开值守。"]);
         fs::remove_dir_all(&stage.dir).unwrap();
     }
-    // 值守 without Potluck's command line in the person's folder: nothing is started (not even `claude agents`), and the
+    // 值守 without Dazi's command line in the person's folder: nothing is started (not even `claude agents`), and the
     // page is told `not_found`, as for a computer without Claude.
     #[cfg(windows)]
     #[test]
-    fn duty_without_potlucks_command_line_is_not_found_and_starts_nothing() {
+    fn duty_without_dazis_command_line_is_not_found_and_starts_nothing() {
         let stage = DutyStage::new("no-cli");
         stage.seat_folder("work", None);
         let mut w = Worker::default();
         let mut status = WakeStatus::default();
-        let skill = |user: &Path| user.join(".claude").join("skills").join("potluck").join("scripts");
+        let skill = |user: &Path| user.join(".claude").join("skills").join("dazi").join("scripts");
         let missing = DutyMeans { cli: duty_cli(&stage.user), ..stage.means() };
         assert!(missing.cli.is_none());
         let result = w.duty(&stage.request("claude"), &missing, false, &stage.log, &mut status);
         assert_eq!(serde_json::to_string(&result).unwrap(), r#"{"ok":false,"reason":"not_found"}"#);
-        assert_eq!(status.island_text, "值守没叫起：找不到搭伙命令行");
+        assert_eq!(status.island_text, "值守没叫起：找不到搭子命令行");
         assert!(stage.calls().is_empty() && !stage.dir.join("calls.txt").exists());
         let logged = stage.logged();
-        assert_eq!((logged[0]["reason"].as_str(), logged[0]["result"].as_str(), logged[0]["command"].as_str(), logged[0]["dry_run"].as_bool()), (Some("开始值守"), Some("值守没叫起：找不到搭伙命令行"), Some(DUTY_LOGGED), Some(false)));
+        assert_eq!((logged[0]["reason"].as_str(), logged[0]["result"].as_str(), logged[0]["command"].as_str(), logged[0]["dry_run"].as_bool()), (Some("开始值守"), Some("值守没叫起：找不到搭子命令行"), Some(DUTY_LOGGED), Some(false)));
         // A rehearsal is a rehearsal all the same.
         assert_eq!(serde_json::to_string(&w.duty(&stage.request("claude"), &missing, true, &stage.log, &mut status)).unwrap(), r#"{"ok":false,"reason":"dry_run"}"#);
         // Looked for in the person's own folder, where the Skill is, and found once it is there.
         fs::create_dir_all(skill(&stage.user)).unwrap();
-        fs::write(skill(&stage.user).join("potluck.py"), "").unwrap();
-        assert_eq!(DutyMeans::here(&stage.user).cli, Some(skill(&stage.user).join("potluck.py")));
+        fs::write(skill(&stage.user).join("dazi.py"), "").unwrap();
+        assert_eq!(DutyMeans::here(&stage.user).cli, Some(skill(&stage.user).join("dazi.py")));
         // A folder whose name would break the rules: as if there were none, though the file is there.
         let odd = stage.dir.join("someone (x)");
         fs::create_dir_all(skill(&odd)).unwrap();
-        fs::write(skill(&odd).join("potluck.py"), "").unwrap();
+        fs::write(skill(&odd).join("dazi.py"), "").unwrap();
         let odd_means = DutyMeans { cli: DutyMeans::here(&odd).cli, ..stage.means() };
         assert!(odd_means.cli.is_none());
         let request = DutyRequest { user: odd.clone(), ..stage.request("claude") };

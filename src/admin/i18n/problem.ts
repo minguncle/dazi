@@ -1,6 +1,6 @@
 /**
  * What a page shows when something did not work. Words from the server arrive in the page's language already (every
- * call says it in X-Potluck-Lang) and are shown as they came; the page's own words are kept as a key, so a message
+ * call says it in X-Dazi-Lang) and are shown as they came; the page's own words are kept as a key, so a message
  * still on screen is drawn again in the new language after a switch. A toast says its words once and is not redrawn.
  */
 import { t, type Params } from './index'

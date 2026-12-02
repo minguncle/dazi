@@ -101,9 +101,9 @@ impl Channel {
 pub fn channel() -> Option<&'static Channel> {
     static CHANNEL: std::sync::OnceLock<Option<Channel>> = std::sync::OnceLock::new();
     CHANNEL.get_or_init(|| Channel::new(
-        option_env!("POTLUCK_UPDATER_REPOSITORY").or(option_env!("GITHUB_REPOSITORY")).unwrap_or(""),
-        option_env!("POTLUCK_UPDATER_PUBKEY").unwrap_or(""),
-        option_env!("POTLUCK_UPDATER_ENDPOINT").unwrap_or(""),
+        option_env!("DAZI_UPDATER_REPOSITORY").or(option_env!("GITHUB_REPOSITORY")).unwrap_or(""),
+        option_env!("DAZI_UPDATER_PUBKEY").unwrap_or(""),
+        option_env!("DAZI_UPDATER_ENDPOINT").unwrap_or(""),
     )).as_ref()
 }
 
@@ -344,7 +344,7 @@ mod tests {
     #[test]
     fn the_ready_package_is_kept_whole_or_not_at_all() {
         let panel = "github.com";
-        let dir = std::env::temp_dir().join(format!("potluck-update-cache-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dazi-update-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(cache_read(&dir).is_none(), "nothing kept yet");
         let release = serde_json::json!({ "version": "0.5.3", "url": format!("https://{panel}/client/download/0.5.3/x.exe").as_str(), "signature": "c2ln", "notes": "说明" });
@@ -408,13 +408,13 @@ mod tests {
     #[test]
     fn a_client_opened_straight_from_its_download_says_how_to_get_updates_instead_of_failing_in_english() {
         use std::path::Path;
-        for from in ["/private/var/folders/dh/h8w6h/T/AppTranslocation/7C2D/d/搭伙.app/Contents/MacOS/potluck-desktop", "/Volumes/搭伙/搭伙.app/Contents/MacOS/potluck-desktop"] {
+        for from in ["/private/var/folders/dh/h8w6h/T/AppTranslocation/7C2D/d/搭子.app/Contents/MacOS/dazi-desktop", "/Volumes/搭子/搭子.app/Contents/MacOS/dazi-desktop"] {
             assert!(install_trouble(Path::new(from)).is_some_and(|say| say.contains("应用程序")), "{from}");
         }
-        for fine in ["/Applications/搭伙.app/Contents/MacOS/potluck-desktop", "/Users/a/Applications/搭伙.app/Contents/MacOS/potluck-desktop", "C:\\Users\\a\\AppData\\Local\\搭伙\\potluck-desktop.exe"] {
+        for fine in ["/Applications/搭子.app/Contents/MacOS/dazi-desktop", "/Users/a/Applications/搭子.app/Contents/MacOS/dazi-desktop", "C:\\Users\\a\\AppData\\Local\\搭子\\dazi-desktop.exe"] {
             assert!(install_trouble(Path::new(fine)).is_none(), "{fine}");
         }
-        let said = install_failure_words("Read-only file system (os error 30) at path \"/private/var/folders/dh/x/T/AppTranslocation/1/d/搭伙.app\"");
+        let said = install_failure_words("Read-only file system (os error 30) at path \"/private/var/folders/dh/x/T/AppTranslocation/1/d/搭子.app\"");
         assert!(said.contains("应用程序") && !said.contains("os error") && !said.contains("/private/"), "{said}");
         assert!(install_failure_words("Permission denied (os error 13)").contains("重新从首页下载"));
         assert_eq!(install_failure_words("disk full"), "disk full");

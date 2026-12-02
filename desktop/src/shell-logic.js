@@ -33,7 +33,7 @@
   }
 
   // ---- 主题色 ----
-  // The five presets of the Potluck mark, blue first (the default). An unknown word counts as the default.
+  // The five presets of the Dazi mark, blue first (the default). An unknown word counts as the default.
   var ACCENTS = [['blue', t('blue')], ['teal', t('teal')], ['violet', t('violet')], ['olive', t('olive')], ['graphite', t('graphite')]];
   function accentOf(value) {
     for (var i = 0; i < ACCENTS.length; i++) if (ACCENTS[i][0] === value) return value;

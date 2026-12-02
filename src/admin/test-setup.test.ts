@@ -48,5 +48,5 @@ test('without it Vue drops that click, which is what failed at random in the gat
 })
 
 test('tests under src/admin run on the steadied clock', () => {
-  expect((Date.now as unknown as Record<symbol, unknown>)[Symbol.for('potluck.admin.test.steady-clock')]).toBe(true)
+  expect((Date.now as unknown as Record<symbol, unknown>)[Symbol.for('dazi.admin.test.steady-clock')]).toBe(true)
 })

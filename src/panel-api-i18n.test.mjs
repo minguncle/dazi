@@ -11,7 +11,7 @@ it('names the personal space and the faces the way the viewer reads, and keeps t
   t.onTestFinished(f.close)
   // Signed in from a browser that reads Chinese: the space is made with its Chinese name.
   const { session } = await f.webSignIn('li')
-  const get = async (path, lang) => (await fetch(`${f.origin}${PANEL}/api/${path}`, { headers: { Authorization: `Bearer ${session}`, 'X-Potluck-Lang': lang } })).json()
+  const get = async (path, lang) => (await fetch(`${f.origin}${PANEL}/api/${path}`, { headers: { Authorization: `Bearer ${session}`, 'X-Dazi-Lang': lang } })).json()
   const space = me => me.projects.find(project => project.personal)
   expect(space(await get('me', 'zh-CN')).name).toBe('李四的个人空间')
   const english = space(await get('me', 'en'))

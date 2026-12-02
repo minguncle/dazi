@@ -1,6 +1,6 @@
 {
   "notes.title": "沉淀",
-  "notes.hint": "用 potluck.py import 存进项目的内容，和工作对话里自动沉淀的经验、卡点，都在项目的「沉淀」目录里。项目成员用 Agent 检索就能查到；分享到部门或全公司的，那些人也能查到。",
+  "notes.hint": "用 dazi.py import 存进项目的内容，和工作对话里自动沉淀的经验、卡点，都在项目的「沉淀」目录里。项目成员用 Agent 检索就能查到；分享到部门或全公司的，那些人也能查到。",
   "notes.search": "搜索沉淀标题",
   "notes.searchPlaceholder": "搜索标题",
   "notes.filter": "按分类筛选",
@@ -39,5 +39,5 @@
   "notes.from": "来自：{project}",
   "notes.source": "来源人：{name}",
   "notes.noContent": "（没有正文）",
-  "notes.contentTruncated": "正文太长，只显示前一部分；完整内容请用 potluck.py read 查看。"
+  "notes.contentTruncated": "正文太长，只显示前一部分；完整内容请用 dazi.py read 查看。"
 }

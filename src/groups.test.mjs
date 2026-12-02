@@ -22,7 +22,7 @@ import { createGroupGoals } from '../server/group-goals.mjs'
 import { checkSeatCalls, checkDissolvedSeatCalls } from './test/seat-call-cases.mjs'
 import { errorMessage, localeForUser } from '../server/i18n/index.mjs'
 import { isEvent, renderEvent } from '../server/system-events.mjs'
-// These people read Potluck in Chinese (their own choice): what the server says to them, here and from the command
+// These people read Dazi in Chinese (their own choice): what the server says to them, here and from the command
 // line, is in Chinese.
 const who=id=>({kind:'user',id,name:id,locale:'zh-CN'})
 const [a,b,c,e]=['甲','乙','丙','丁'].map(who)
@@ -456,10 +456,10 @@ it('uses the same groups from the panel and the real CLI and refuses ambiguous w
   await once(server,'listening')
   const base = 'http://127.0.0.1:'+server.address().port+'/api'
   const panel = base+'/kb-projects/panel/skill-api/api/groups'
-  const vault = fileURLToPath(new URL('../server/skill-assets/potluck.py',import.meta.url))
+  const vault = fileURLToPath(new URL('../server/skill-assets/dazi.py',import.meta.url))
   const run = (user, ...args) => promisify(execFile)(process.platform==='win32'?'python':'python3',['-B',vault,...args],{
-    // The command line in Chinese (docs/i18n.md: POTLUCK_LANG makes it send X-Potluck-Lang), as these people's own choice is.
-    env:{...process.env, POTLUCK_URL:base,POTLUCK_TOKEN:'test-'+user,POTLUCK_HOME:join(tmpdir(), `potluck-nonexistent-test-home-${process.pid}`),PYTHONUTF8:'1',POTLUCK_LANG:'zh-CN'},
+    // The command line in Chinese (docs/i18n.md: DAZI_LANG makes it send X-Dazi-Lang), as these people's own choice is.
+    env:{...process.env, DAZI_URL:base,DAZI_TOKEN:'test-'+user,DAZI_HOME:join(tmpdir(), `dazi-nonexistent-test-home-${process.pid}`),PYTHONUTF8:'1',DAZI_LANG:'zh-CN'},
     encoding:'utf8',timeout:15000,
   })
   try {
@@ -569,7 +569,7 @@ it('命令行转让群主：看一眼可以按名字，真转只认看到的那�
   const assets = fileURLToPath(new URL('../server/skill-assets/',import.meta.url))
   const script = `
 import argparse, json, subprocess, sys
-import potluck
+import dazi
 G1, G2 = 'ab11cd11-11ef-4111-8111-abcdef111111', '22222222-2222-4222-8222-222222222222'
 me, old, new = dict(id='u-me', name='我', role='owner'), dict(id='u-old', name='李明', role='member'), dict(id='u-new', name='李明', role='member')
 group = lambda gid, name: dict(id=gid, name=name, kind='topic', createdBy=dict(name='我'), lastAt='')
@@ -585,7 +585,7 @@ class Client:
         return {'members': self.members[path.split('/')[1]], 'membersMore': False}
 def run(client, target, member, confirm=None):
     args = argparse.Namespace(command='group-transfer', target=target, member=member, confirm=confirm)
-    try: return ['ok', potluck.group_command(client, args)]
+    try: return ['ok', dazi.group_command(client, args)]
     except ValueError as e: return ['refused', str(e)]
 here = Client([group(G1, '素材群')], {G1: [me, old]})
 out = dict(
@@ -597,13 +597,13 @@ out = dict(
     before=list(posts),
     done=run(here, G1.upper(), 'u-old', '李明'),
     posts=posts,
-    script=potluck.shell_quoted(potluck.Path(potluck.__file__).resolve().as_posix()),
+    script=dazi.shell_quoted(dazi.Path(dazi.__file__).resolve().as_posix()),
 )
 one = lambda person: Client([group(G1, '素材群')], {G1: [me, person]})
 names = ['李明', '小 A', 'a$b', "it's", '“双11”', '--Alex', '-x y', 'a!b', 'a&b|c;d', '老"K"', '甲' + chr(92) + '乙', "‘甲’和$乙", "it's $5", '']
-out['quoted'] = [potluck.shell_quoted(text) for text in names]
+out['quoted'] = [dazi.shell_quoted(text) for text in names]
 slashed = ['/设计', '设计/前端', 'x=/y', '(/x)', '//x']
-out['slashed'] = [[potluck.shell_quoted(text), potluck.shell_value(text)] for text in slashed]
+out['slashed'] = [[dazi.shell_quoted(text), dazi.shell_value(text)] for text in slashed]
 out['slashName'] = run(one(dict(id='u-s', name='设计/前端', role='member')), '素材群', 'u-s')
 out['slashId'] = run(one(dict(id='/team/42', name='王芳', role='member')), '素材群', '王芳')
 out['dollar'] = run(one(dict(id='u-d', name='a$b', role='member')), '素材群', 'a$b')
@@ -618,37 +618,37 @@ def parsed(*argv):
         seen['confirm'] = real(self, args, namespace).confirm
         raise SystemExit(0)
     argparse.ArgumentParser.parse_args = spy
-    try: potluck.main(list(argv))
+    try: dazi.main(list(argv))
     except SystemExit as e: seen['exit'] = e.code
     finally: argparse.ArgumentParser.parse_args = real
     return seen
-sys.stderr = open(potluck.os.devnull, 'w')
+sys.stderr = open(dazi.os.devnull, 'w')
 out['parsed'] = [parsed('group-transfer', G1, 'u-a', '--confirm=--Alex'), parsed('group-transfer', G1, 'u-a', '--confirm', '--Alex')]
 # The whole line as a POSIX shell hands it to python, argument by argument: this script's place taken by one that
 # prints what it was given. (PowerShell 7, Windows PowerShell 5.1 and Git Bash on Windows were checked by hand.)
 if sys.platform != 'win32':
     import tempfile, shutil
-    echo = potluck.Path(tempfile.mkdtemp()) / 'echo $argv.py'
+    echo = dazi.Path(tempfile.mkdtemp()) / 'echo $argv.py'
     echo.write_text('import sys, json; print(json.dumps(sys.argv[1:]))', encoding='utf-8')
-    head = 'python ' + potluck.shell_quoted(potluck.Path(potluck.__file__).resolve().as_posix()) + ' '
+    head = 'python ' + dazi.shell_quoted(dazi.Path(dazi.__file__).resolve().as_posix()) + ' '
     out['sh'] = []
     for name in names:
         for uid in ['u-1', 'u $(id)', '乙']:
-            line = potluck.shell_line('group-transfer', [G1, uid], name)
+            line = dazi.shell_line('group-transfer', [G1, uid], name)
             if not line: continue
             assert line.startswith(head), line
-            got = subprocess.run(['sh', '-c', potluck.shell_quoted(sys.executable) + ' ' + potluck.shell_quoted(echo.as_posix()) + ' ' + line[len(head):]], capture_output=True)
+            got = subprocess.run(['sh', '-c', dazi.shell_quoted(sys.executable) + ' ' + dazi.shell_quoted(echo.as_posix()) + ' ' + line[len(head):]], capture_output=True)
             out['sh'].append([json.loads(got.stdout.decode('utf-8')), ['group-transfer', G1, uid, '--confirm=' + name]])
     shutil.rmtree(echo.parent, ignore_errors=True)
 print(json.dumps(out, ensure_ascii=False))
 `
   const {stdout} = await promisify(execFile)(process.platform==='win32'?'python':'python3',['-B','-c',script],{
-    cwd:assets,env:{...process.env,PYTHONUTF8:'1',POTLUCK_HOME:assets+'unused-group-test-home'}, encoding:'utf8',
+    cwd:assets,env:{...process.env,PYTHONUTF8:'1',DAZI_HOME:assets+'unused-group-test-home'}, encoding:'utf8',
   })
   const out = JSON.parse(stdout), G1 = 'ab11cd11-11ef-4111-8111-abcdef111111'
   // 给出的是能原样运行的一整条：带上这份脚本自己的路径。
   const command = `用户确认后运行（用编号，免得期间换了同名的人）：python ${out.script} group-transfer ${G1} u-old --confirm="李明"`
-  expect(out.script).toMatch(/\/potluck\.py["']$/)
+  expect(out.script).toMatch(/\/dazi\.py["']$/)
   // 按名字看：不转，给出带两个编号的命令。
   expect(out.look).toEqual(['refused', expect.stringContaining(command)])
   expect(out.look[1].endsWith(command)).toBe(true)
@@ -689,7 +689,7 @@ print(json.dumps(out, ensure_ascii=False))
 it('renders a named mention, an assignment and the group outcome in the real hook cards', async () => {
   const assets = fileURLToPath(new URL('../server/skill-assets/',import.meta.url))
   const script = `
-import potluck_hooks as hooks
+import dazi_hooks as hooks
 hooks.seen_in = lambda *args: set()
 hooks.notify_mode = lambda: 'quiet'
 hooks.AGENT[0] = 'codex'
@@ -700,7 +700,7 @@ update = dict(group, id='report', to='丙', event='done', note='结论已写好'
 print('\\n'.join(hooks.message_section({'messages':[mention,task],'messageUpdates':[update]}, 'test')))
 `
   const {stdout} = await promisify(execFile)(process.platform==='win32'?'python':'python3',['-B','-c',script],{
-    cwd:assets,env:{...process.env,PYTHONUTF8:'1',POTLUCK_HOME:assets+'unused-group-test-home'}, encoding:'utf8',
+    cwd:assets,env:{...process.env,PYTHONUTF8:'1',DAZI_HOME:assets+'unused-group-test-home'}, encoding:'utf8',
   })
   expect(stdout).toContain('群「周会」里甲点名了你')
   expect(stdout).toContain('群「周会」里乙派来的任务（做完要回报）')
@@ -863,7 +863,7 @@ for (const [name, check] of Object.entries(transferCases)) it(name, async () => 
 
 it('普通个人系统消息进入成员收件箱，重发去重', async () => {
   const store = createMemoryMessageStore()
-  // Kept the way application.mjs keeps what 搭伙 tells one person: an event, its words in the recipient's language.
+  // Kept the way application.mjs keeps what 搭子 tells one person: an event, its words in the recipient's language.
   const {groups,identity} = fixture({notifyPersonal:(person,body,requestId,options) => {
     const event = isEvent(body) ? body : null
     return store.add({
@@ -892,7 +892,7 @@ it('普通个人系统消息进入成员收件箱，重发去重', async () => {
     expect(told && {statusCode:told.statusCode,message:errorMessage(told,'zh-CN')}).toMatchObject({statusCode:400,message:hint})
   }
   expect(await messages.inbox(a)).toEqual([])
-  expect(await messages.inbox(b)).toMatchObject([{id:expect.any(String),from:'搭伙',fromId:SYSTEM.id,info:true,
+  expect(await messages.inbox(b)).toMatchObject([{id:expect.any(String),from:'搭子',fromId:SYSTEM.id,info:true,
     body:'甲 解散了群「协作」。历史消息和文件保留，但群不再显示，也不能再发消息。',sentAt:expect.anything()}])
   // The notice is kept as what happened: read in English, it is in English.
   expect((await messages.inbox({...b,locale:'en'}))[0].body).toBe('甲 dissolved the group “协作”. Its messages and files are kept, but the group is no longer shown and nobody can post in it.')

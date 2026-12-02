@@ -8,11 +8,11 @@ it('独立实例后台任务开关默认开启', () => {
 })
 
 it('独立实例后台任务开关显式 false 时关闭', () => {
-  expect(shouldRunBackgroundTasks({ POTLUCK_BACKGROUND_ENABLED: 'false' })).toBe(false)
+  expect(shouldRunBackgroundTasks({ DAZI_BACKGROUND_ENABLED: 'false' })).toBe(false)
 })
 
 it('独立实例后台任务开关的其他值保持开启', () => {
-  expect(shouldRunBackgroundTasks({ POTLUCK_BACKGROUND_ENABLED: '0' })).toBe(true)
+  expect(shouldRunBackgroundTasks({ DAZI_BACKGROUND_ENABLED: '0' })).toBe(true)
 })
 
 it('后台关闭时只参加实例锁，后台开启时才申请主锁', async () => {
@@ -27,7 +27,7 @@ it('后台关闭时只参加实例锁，后台开启时才申请主锁', async (
 })
 
 it('后台任务关闭时，项目笔记数量仍由每个实例启动自己的刷新', async () => {
-  expect(shouldRunBackgroundTasks({ POTLUCK_BACKGROUND_ENABLED: 'false' })).toBe(false)
+  expect(shouldRunBackgroundTasks({ DAZI_BACKGROUND_ENABLED: 'false' })).toBe(false)
   let calls = 0
   const counts = createNoteCounts({
     projects: async () => [{ id: 'p1', name: '项目' }],

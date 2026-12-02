@@ -1,7 +1,7 @@
 /**
- * When someone has trouble with Potluck the administrator asks them to hand in their logs: one action from the panel or
- * from `potluck.py report`. What they send is kept for thirty days with what this server saw of their last requests, and
- * it can be read by the one colleague it was handed to and by administrators (`potluck.py reports`). Whoever sends it
+ * When someone has trouble with Dazi the administrator asks them to hand in their logs: one action from the panel or
+ * from `dazi.py report`. What they send is kept for thirty days with what this server saw of their last requests, and
+ * it can be read by the one colleague it was handed to and by administrators (`dazi.py reports`). Whoever sends it
  * names that colleague, anyone they could send a message to, and only that one is told; one that names nobody (an
  * older Skill or page) is kept, told to no one, and read by administrators only. No message text, file content or credential belongs in it:
  * the client leaves them out, and what arrives is cleared of anything that looks like a credential once more here.

@@ -53,20 +53,20 @@ describe('what is sent to the model and what is taken from its answer', () => {
 
   it('uses the deployment model unless a fact-check override is configured', () => {
     expect(factCheckModel({ env: {} })).toBe('')
-    expect(factCheckModel({ env: { POTLUCK_FACT_CHECK_MODEL: '', MODEL_NAME: 'shared' } })).toBe('shared')
-    expect(factCheckModel({ env: { POTLUCK_FACT_CHECK_MODEL: ' gpt-6.2-sol ' } })).toBe('gpt-6.2-sol')
+    expect(factCheckModel({ env: { DAZI_FACT_CHECK_MODEL: '', MODEL_NAME: 'shared' } })).toBe('shared')
+    expect(factCheckModel({ env: { DAZI_FACT_CHECK_MODEL: ' gpt-6.2-sol ' } })).toBe('gpt-6.2-sol')
   })
 
   it('reads the switch: unset or empty falls to the environment (test and production check, local does nothing)', () => {
     expect(factCheckMode({ env: {}, runtime: 'test' })).toBe('on')
     expect(factCheckMode({ env: {}, runtime: 'production' })).toBe('on')
     expect(factCheckMode({ env: {}, runtime: undefined })).toBe('off')
-    expect(factCheckMode({ env: { POTLUCK_FACT_CHECK: '' }, runtime: 'production' })).toBe('on')
+    expect(factCheckMode({ env: { DAZI_FACT_CHECK: '' }, runtime: 'production' })).toBe('on')
     // The way back without a release: production can be told to only record again, or to stop.
-    expect(factCheckMode({ env: { POTLUCK_FACT_CHECK: 'record' }, runtime: 'production' })).toBe('record')
-    expect(factCheckMode({ env: { POTLUCK_FACT_CHECK: 'off' }, runtime: 'production' })).toBe('off')
-    expect(factCheckMode({ env: { POTLUCK_FACT_CHECK: 'off' }, runtime: 'test' })).toBe('off')
-    expect(factCheckMode({ env: { POTLUCK_FACT_CHECK: 'yes' }, runtime: 'test' })).toBe('off')
+    expect(factCheckMode({ env: { DAZI_FACT_CHECK: 'record' }, runtime: 'production' })).toBe('record')
+    expect(factCheckMode({ env: { DAZI_FACT_CHECK: 'off' }, runtime: 'production' })).toBe('off')
+    expect(factCheckMode({ env: { DAZI_FACT_CHECK: 'off' }, runtime: 'test' })).toBe('off')
+    expect(factCheckMode({ env: { DAZI_FACT_CHECK: 'yes' }, runtime: 'test' })).toBe('off')
   })
 
   it('takes an address, encoded or not, a file or the entry itself, to its entry', () => {

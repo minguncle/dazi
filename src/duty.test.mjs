@@ -1030,10 +1030,10 @@ describe('值守：接口', () => {
     for (const action of ['request', 'start']) {
       const body = action === 'request' ? { agent: 'claude' } : { ...lead, requestId: 'v1' }
       for (const version of ['1.9.9', '1.37.0-beta.1', 'unknown']) {
-        expect(await call('POST', '/x/duty/' + action, { body, headers: { ...asMe, 'X-Potluck-Skill': version } }))
+        expect(await call('POST', '/x/duty/' + action, { body, headers: { ...asMe, 'X-Dazi-Skill': version } }))
           .toMatchObject({ status: 409, data: { code: 'DUTY_SKILL_UPDATE_REQUIRED' } })
       }
-      expect((await call('POST', '/x/duty/' + action, { body, headers: { ...asMe, 'X-Potluck-Skill': action === 'request' ? '1.37.0' : '1.100.0' } })).status).toBe(200)
+      expect((await call('POST', '/x/duty/' + action, { body, headers: { ...asMe, 'X-Dazi-Skill': action === 'request' ? '1.37.0' : '1.100.0' } })).status).toBe(200)
     }
   })
 
@@ -1167,7 +1167,7 @@ describe('值守：接口', () => {
       expect(await call('POST', skill + '/duty/' + action, { headers: versionless, body: { ...lead, requestId: 'legacy' } }))
         .toMatchObject({ status: 409, data: { code: 'DUTY_SKILL_UPDATE_REQUIRED' } })
     }
-    const asSkill = { ...versionless, 'X-Potluck-Skill': '1.37.0' }
+    const asSkill = { ...versionless, 'X-Dazi-Skill': '1.37.0' }
     expect((await call('GET', `${skill}/capabilities`, { headers: asSkill })).data.duty).toEqual({ available: true })
     expect((await call('GET', `${skill}/capabilities`, { headers: { Authorization: 'Bearer test-third' } })).data.duty).toEqual({ available: false })
     const started = await call('POST', `${skill}/duty/start`, { headers: asSkill, body: { ...lead, requestId: 'r1' } })
@@ -1414,9 +1414,9 @@ describe('第三轮复审回归', () => {
 })
 
 // 开源版的值守开关：值守是试验功能，没设时一律不开（不分运行环境）；pilot 和群、目标、投票的试点一样，对管理员和
-// POTLUCK_PILOT_USERS 里的人开（group-pilot.mjs isGroupPilot，停用的人不算）；on（旧写法 true）全员；off、false 不开；
+// DAZI_PILOT_USERS 里的人开（group-pilot.mjs isGroupPilot，停用的人不算）；on（旧写法 true）全员；off、false 不开；
 // 乱写的按 off 并记日志。
-describe('值守开关 POTLUCK_DUTY_ENABLED', () => {
+describe('值守开关 DAZI_DUTY_ENABLED', () => {
   const read = (value, goals = true, more = {}) => {
     const log = vi.fn()
     return { setting: dutySwitch(value, { goals, log, ...more }), log }
@@ -1447,14 +1447,14 @@ describe('值守开关 POTLUCK_DUTY_ENABLED', () => {
     expect(read('Pilot').setting).toBe('pilot')
     expect(read('OFF').setting).toBe('off')
   })
-  it('application.mjs 用这个判断：开关取 POTLUCK_DUTY_ENABLED 和目标开关；试点时用群、目标、投票共用的 groupPilot（isGroupPilot：管理员加 POTLUCK_PILOT_USERS）', async () => {
+  it('application.mjs 用这个判断：开关取 DAZI_DUTY_ENABLED 和目标开关；试点时用群、目标、投票共用的 groupPilot（isGroupPilot：管理员加 DAZI_PILOT_USERS）', async () => {
     const source = await readFile(new URL('../server/application.mjs', import.meta.url), 'utf8')
-    expect(source).toMatch(/const dutySetting = dutySwitch\(process\.env\.POTLUCK_DUTY_ENABLED, \{ goals: goalsEnabled/)
+    expect(source).toMatch(/const dutySetting = dutySwitch\(process\.env\.DAZI_DUTY_ENABLED, \{ goals: goalsEnabled/)
     expect(source).toContain("const dutyEnabled = dutySetting !== 'off'")
     expect(source).toContain("...(dutySetting === 'pilot' ? { allowed: groupPilot } : {}),")
-    // 群、目标、投票的试点也是这一个函数，它按 isGroupPilot 判断，名单就是 POTLUCK_PILOT_USERS。
+    // 群、目标、投票的试点也是这一个函数，它按 isGroupPilot 判断，名单就是 DAZI_PILOT_USERS。
     for (const setting of ['groupsSetting', 'goalsSetting', 'decisionsSetting']) expect(source).toContain(`...(${setting} === 'pilot' ? { allowed: groupPilot } : {})`)
-    expect(source).toContain('const pilotUsers = pilotUserIds(process.env.POTLUCK_PILOT_USERS)')
+    expect(source).toContain('const pilotUsers = pilotUserIds(process.env.DAZI_PILOT_USERS)')
     expect(source).toContain('const value = isGroupPilot(user, pilotUsers)')
     // 值守没有自己另一份试点规则。
     expect(source).not.toContain('dutyPilot')
@@ -1495,11 +1495,11 @@ describe('值守开关 POTLUCK_DUTY_ENABLED', () => {
   it('部署配置声明了开关、默认 off；.env.example、docker-compose.yml、自部署文档都写着 off', async () => {
     const file = name => readFile(new URL(name, import.meta.url), 'utf8')
     const schema = JSON.parse(await file('../server/configuration.json'))
-    expect(schema.POTLUCK_DUTY_ENABLED).toMatchObject({ default: 'off', required: false })
-    expect(schema.POTLUCK_DUTY_ENABLED.description).toMatch(/experimental \(off, pilot, on\)/)
-    expect(await file('../.env.example')).toMatch(/^POTLUCK_DUTY_ENABLED=off$/m)
-    expect(await file('../docker-compose.yml')).toContain('POTLUCK_DUTY_ENABLED: "${POTLUCK_DUTY_ENABLED:-off}"')
-    expect(await file('../docs/self-hosting.md')).toContain('| `POTLUCK_DUTY_ENABLED` | `off` | no |')
+    expect(schema.DAZI_DUTY_ENABLED).toMatchObject({ default: 'off', required: false })
+    expect(schema.DAZI_DUTY_ENABLED.description).toMatch(/experimental \(off, pilot, on\)/)
+    expect(await file('../.env.example')).toMatch(/^DAZI_DUTY_ENABLED=off$/m)
+    expect(await file('../docker-compose.yml')).toContain('DAZI_DUTY_ENABLED: "${DAZI_DUTY_ENABLED:-off}"')
+    expect(await file('../docs/self-hosting.md')).toContain('| `DAZI_DUTY_ENABLED` | `off` | no |')
   })
 })
 
@@ -1633,11 +1633,11 @@ describe('四审：按 dutyId 接管', () => {
   })
 })
 
-// The routes speak to whoever asks in the request's language (X-Potluck-Lang, the person's choice, the browser): the
+// The routes speak to whoever asks in the request's language (X-Dazi-Lang, the person's choice, the browser): the
 // same codes, the words in English, and what the duty makes (its group, its goal's summary, the agent's rules) in the
 // language of the person whose duty it is.
 describe('值守：英文', () => {
-  const english = { 'X-Potluck-Lang': 'en' }
+  const english = { 'X-Dazi-Lang': 'en' }
   const agentRoutes = (f, principal = async () => me) => app => registerDutyRoutes(app, { base: '/x', duty: f.duty, via: 'agent', principal })
 
   it('refusals, the rules, the duty group and the summary in English; codes as in Chinese', async t => {

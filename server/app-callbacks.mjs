@@ -1,4 +1,4 @@
-// What an app hears back from Potluck, and the pictures apps and webhook bots send:
+// What an app hears back from Dazi, and the pictures apps and webhook bots send:
 //   - a press of a callback button on one of its cards, with what was typed into the card's inputs: the app answers
 //     within three seconds with a line to show the person and, if it wants, the card to put in place of the old one;
 //   - a reply someone wrote to it: handed over, nothing expected back.
@@ -205,8 +205,8 @@ export function createAppCallbacks({ apps, store, transport = createCallbackTran
     let answer
     try {
       answer = await transport({ url: target.callbackUrl, body, timeoutMs, headers: {
-        'Content-Type': 'application/json; charset=utf-8', 'Content-Length': String(Buffer.byteLength(body)), 'User-Agent': 'Potluck-Apps/1',
-        'X-Potluck-Event': type, 'X-Potluck-Event-Id': eventId, 'X-Potluck-Timestamp': timestamp, 'X-Potluck-Signature': `sha256=${signature}` } })
+        'Content-Type': 'application/json; charset=utf-8', 'Content-Length': String(Buffer.byteLength(body)), 'User-Agent': 'Dazi-Apps/1',
+        'X-Dazi-Event': type, 'X-Dazi-Event-Id': eventId, 'X-Dazi-Timestamp': timestamp, 'X-Dazi-Signature': `sha256=${signature}` } })
     } catch (error) {
       // What went wrong is the owner's to read in the panel; the person who pressed is only told the app did not answer.
       await record({ ...row, status: 'failed', httpStatus: null, tookMs: Date.now() - started, error: failure(error) }, error)

@@ -1,4 +1,4 @@
-# Contributing to Potluck
+# Contributing to Dazi
 
 Thanks for helping. Issues, fixes, docs, translations and new plugins are all welcome. 中文要点在本文末尾。
 
@@ -14,7 +14,7 @@ By contributing you agree that your contribution is licensed under [Apache-2.0](
 
 | Path | What it is |
 | --- | --- |
-| `server/` | The Node.js server: API, panel and home page (`server/skill-assets/`), the skill and its command line (`potluck.py`, hooks, MCP) |
+| `server/` | The Node.js server: API, panel and home page (`server/skill-assets/`), the skill and its command line (`dazi.py`, hooks, MCP) |
 | `src/` | The admin page (Vue 3) and the server's tests (Vitest) |
 | `desktop/` | The desktop app (Tauri 2, Rust and plain JS) |
 | `docker/`, `docker-compose.yml` | Container image and Compose profiles |
@@ -33,10 +33,10 @@ npx vitest run             # unit tests; the MySQL tests skip themselves
 MySQL tests run against a throwaway MySQL 8.0:
 
 ```bash
-docker run -d --name potluck-test-mysql -e MYSQL_ROOT_PASSWORD=test-only -p 127.0.0.1:3307:3306 mysql:8.0
+docker run -d --name dazi-test-mysql -e MYSQL_ROOT_PASSWORD=test-only -p 127.0.0.1:3307:3306 mysql:8.0
 RUN_KB_PROJECT_DB_TEST=true MYSQL_HOST=127.0.0.1 MYSQL_PORT=3307 MYSQL_USER=root MYSQL_PASSWORD=test-only \
   npx vitest run mysql.test
-docker rm -f potluck-test-mysql
+docker rm -f dazi-test-mysql
 ```
 
 To run the server locally, copy `.env.example` to `.env`, point it at a MySQL database and run `npm run server`. `npm run dev` serves the admin page with hot reload. The easiest full setup is still `docker compose up -d --build`.

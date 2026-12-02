@@ -22,7 +22,7 @@ const xmlText = (xml, tag) => xmlParagraphs(xml, tag).join('\n')
 
 /**
  * Local extraction only: no macros, scripts, links or external XML resources are executed. `bodyOnly`: the caller
- * files the text under a title and a line about the original of its own (Potluck's import, a message's attachment), so a
+ * files the text under a title and a line about the original of its own (Dazi's import, a message's attachment), so a
  * web page comes back without its file name as a heading and without the line saying where it came from. `locale`: the
  * language of the words the text gets of its own (a slide's heading), the language of whoever files it.
  */

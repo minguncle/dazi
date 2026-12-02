@@ -1,5 +1,5 @@
 /**
- * Effective access in Potluck's permission model v2: what a person may do in a project, and why.
+ * Effective access in Dazi's permission model v2: what a person may do in a project, and why.
  *
  * - a grant reaches the person directly (person × project in kb_project_members, person × client),
  *   or through a department they belong to, or any department above it (a grant to AI解决方案部门
@@ -7,7 +7,7 @@
  * - a grant on a client covers every project of that client;
  * - a department space (a project with departmentId) needs no grants: its head is owner, members of it
  *   and of the teams below are members, and people in departments above it may read;
- * - company-wide projects (named in POTLUCK_COMPANY_PROJECTS, Company by default) are readable by everyone who has signed in;
+ * - company-wide projects (named in DAZI_COMPANY_PROJECTS, Company by default) are readable by everyone who has signed in;
  * - several sources combine to the highest role. Admins are owners everywhere;
  * - a project filed under a parent project (parentId, two levels only) lends its readers the parent, read-only:
  *   whoever can read the child may search, read and browse the parent (source type 'child'). Nothing goes the

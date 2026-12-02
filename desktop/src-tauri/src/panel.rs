@@ -445,7 +445,7 @@ mod tests {
         for inside in [format!("https://{panel}/app").as_str(), format!("https://{panel}/app/").as_str(), format!("https://{panel}/api/ov-platform/panel?ticket=abc").as_str(), format!("https://{panel}/panel/3#x").as_str(), format!("https://{panel}/client/panel").as_str()] {
             assert!(past_sign_in(&u("https://panel.example.org"), &u(inside)), "{inside}");
         }
-        // Pages a person signs in from keep their sign-in window; so does anything that is not Potluck.
+        // Pages a person signs in from keep their sign-in window; so does anything that is not Dazi.
         for before in [
             format!("https://{panel}/client").as_str(),
             format!("https://{panel}/client/").as_str(),

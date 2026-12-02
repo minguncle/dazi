@@ -129,7 +129,7 @@ it('panel chunk uploads are resumable, attachable, downloadable, and view links 
   const token = result.data.token
   result = await call('GET', '/api/messages/files/limits', { token })
   expect(result.data).toEqual({ maxBytes: 100, singleMaxBytes: 50 * 1024 * 1024, largeUploads: true, largeFrom: 20 * 1024 * 1024 })
-  // Without object storage, starting a large file says it goes through 搭伙 onto its disk, and where to.
+  // Without object storage, starting a large file says it goes through 搭子 onto its disk, and where to.
   result = await call('POST', '/api/messages/files/uploads', { token, body: { fileName: 'note.md', size: 6 } })
   const { uploadId } = result.data
   expect(result.data).toEqual({ transport: 'relay', uploadId, size: 6, offset: 0, chunkBytes: 4, sha256: true, uploadPath: `messages/files/uploads/${uploadId}` })

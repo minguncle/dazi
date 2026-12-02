@@ -25,8 +25,8 @@ describe('a stored event', () => {
     expect(say('en', 'groups.event.dissolved', { name: list(['Dana', 'Lee', 'Sam']) })).toBe('Dana, Lee, and Sam dissolved this group.')
     expect(say('en', 'groups.event.dissolved', { name: list(['Dana', 'Lee'], 'or') })).toBe('Dana or Lee dissolved this group.')
     // Words inside words follow the same language.
-    expect(say('zh-CN', 'groups.event.dissolved', { name: words('common.brand.name') })).toBe('搭伙 解散了这个群')
-    expect(say('en', 'groups.event.dissolved', { name: words('common.brand.name') })).toBe('Potluck dissolved this group.')
+    expect(say('zh-CN', 'groups.event.dissolved', { name: words('common.brand.name') })).toBe('搭子 解散了这个群')
+    expect(say('en', 'groups.event.dissolved', { name: words('common.brand.name') })).toBe('Dazi dissolved this group.')
   })
 
   it('leaves a record from before, with only its body, as it was; an unknown type is no event', () => {
@@ -58,10 +58,10 @@ describe('the language of work no request asks for', () => {
     // The browser's language, then what the page says it shows, which comes first.
     noteVisitLocale(counting, user, request({ 'Accept-Language': 'zh-CN,zh;q=0.9' })); await settle()
     expect((await identity.getUser('u1')).seenLocale).toBe('zh-CN')
-    noteVisitLocale(counting, await identity.getUser('u1'), request({ 'X-Potluck-Lang': 'en', 'Accept-Language': 'zh-CN' })); await settle()
+    noteVisitLocale(counting, await identity.getUser('u1'), request({ 'X-Dazi-Lang': 'en', 'Accept-Language': 'zh-CN' })); await settle()
     expect((await identity.getUser('u1')).seenLocale).toBe('en')
     // The same again is not written again.
-    noteVisitLocale(counting, await identity.getUser('u1'), request({ 'X-Potluck-Lang': 'en' })); await settle()
+    noteVisitLocale(counting, await identity.getUser('u1'), request({ 'X-Dazi-Lang': 'en' })); await settle()
     expect(writes).toEqual(['zh-CN', 'en'])
     expect(localeForUser(await identity.getUser('u1'))).toBe('en')
     // A store that cannot keep it, or no person, is left alone.
@@ -84,14 +84,14 @@ describe('a principal\'s language', () => {
 
   it('is refined by a route from its request: the caller\'s own language first, then the person\'s choice, then the browser\'s', () => {
     const me = { kind: 'user', id: 'u1', name: 'Dana', role: 'member' }
-    expect(withRequestLocale({ ...me, locale: 'zh-CN' }, request({ 'X-Potluck-Lang': 'en' }))).toMatchObject({ id: 'u1', locale: 'en' })
+    expect(withRequestLocale({ ...me, locale: 'zh-CN' }, request({ 'X-Dazi-Lang': 'en' }))).toMatchObject({ id: 'u1', locale: 'en' })
     expect(withRequestLocale({ ...me, locale: 'zh-CN' }, request({ 'Accept-Language': 'en' }))).toMatchObject({ locale: 'zh-CN' })
     expect(withRequestLocale(me, request({ 'Accept-Language': 'zh-CN' }))).toMatchObject({ locale: 'zh-CN' })
     expect(withRequestLocale(me, request({}))).toMatchObject({ locale: 'en' })
     expect(withRequestLocale(null, request({}))).toBeNull()
     // The principal handed in is not changed.
     const given = { ...me }
-    withRequestLocale(given, request({ 'X-Potluck-Lang': 'zh-CN' }))
+    withRequestLocale(given, request({ 'X-Dazi-Lang': 'zh-CN' }))
     expect(given).toEqual(me)
   })
 })

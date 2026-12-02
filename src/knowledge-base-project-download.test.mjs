@@ -11,7 +11,7 @@ import { createKnowledgeBaseProjectAccess, projectIdentityHash } from '../server
 import { createPlatformManagementAuth, normalizePlatformPrefix, usesRouteOwnedSkillAuth } from '../server/platform-management-auth.mjs'
 import { registerProjectSkillRoutes, registerProjectSkillDownloadRoutes } from '../server/knowledge-base-project-skill-routes.mjs'
 import { buildProjectSkillArchive } from '../server/knowledge-base-project-skill.mjs'
-import { isolatedPotluckEnv } from './test/potluck-env.mjs'
+import { isolatedDaziEnv } from './test/dazi-env.mjs'
 import { createMemoryIdentityStore } from '../server/identity-store.mjs'
 import { signedInBrowsers } from './test/web-session.mjs'
 
@@ -21,7 +21,7 @@ it('downloads an opaque package through management auth and rejects its real CLI
   let discoveries=0
   const ensureCatalogue=async()=>{ if(await store.catalogueIdentity() === projectIdentityHash(config)) return; discoveries++; await store.replaceCatalogue([{spaceId:'a',name:'测试库'}],projectIdentityHash(config)) }
   const access=createKnowledgeBaseProjectAccess({store,ensureCatalogue,getConfig:async()=>config,getSigningSecret:async()=>'test-only-secret',listSources:async()=>[{id:'a',spaceId:'a',state:'ready',targetUri:'viking://resources/a'}],checkResource:async()=>true})
-  // A browser signed in as a 搭伙 administrator: the management guard's only way in.
+  // A browser signed in as a 搭子 administrator: the management guard's only way in.
   const identity=createMemoryIdentityStore(),{sessions,as}=await signedInBrowsers(identity,{boss:{id:'boss',name:'管理员'}});await identity.updateUser('boss',{isAdmin:true})
   const app=express();app.use(normalizePlatformPrefix)
   app.use(createPlatformManagementAuth({sessions}))
@@ -39,20 +39,20 @@ it('downloads an opaque package through management auth and rejects its real CLI
     const response=await fetch(endpoint,{headers});expect(response.status,await response.clone().text()).toBe(200)
     expect(discoveries).toBe(1)
     expect(await store.catalogueIdentity()).toBe(projectIdentityHash(config))
-    const zip=await JSZip.loadAsync(await response.arrayBuffer()),root=`potluck-project-${project.id}`
+    const zip=await JSZip.loadAsync(await response.arrayBuffer()),root=`dazi-project-${project.id}`
     for(const name of ['config.json','scripts/project_client.py']){const target=join(directory,root,name);await mkdir(join(target,'..'),{recursive:true});await writeFile(target,await zip.file(`${root}/${name}`).async('nodebuffer'))}
     const packaged=JSON.parse(await zip.file(`${root}/config.json`).async('string'))
     expect((await fetch(origin+'/api/config',{headers:{Authorization:`Bearer ${packaged.credential}`}})).status).toBe(401)
-    const run=()=>new Promise((resolve,reject)=>{const child=spawn(process.platform==='win32'?'python':'python3',[join(directory,root,'scripts/project_client.py'),'libraries'],{env:isolatedPotluckEnv(directory)});let output='';child.stdout.on('data',data=>output+=data);child.stderr.on('data',data=>output+=data);child.on('error',reject);child.on('close',code=>resolve({code,output}))})
+    const run=()=>new Promise((resolve,reject)=>{const child=spawn(process.platform==='win32'?'python':'python3',[join(directory,root,'scripts/project_client.py'),'libraries'],{env:isolatedDaziEnv(directory)});let output='';child.stdout.on('data',data=>output+=data);child.stderr.on('data',data=>output+=data);child.on('error',reject);child.on('close',code=>resolve({code,output}))})
     const before=await run();expect(before.code).toBe(0);expect(before.output).toContain('测试库')
     expect((await fetch(endpoint+'/rotate',{method:'POST',headers})).status).toBe(200)
     const after=await run();expect(after.code).not.toBe(0);expect(after.output).not.toContain('viking://resources/a')
     // The package comes in the administrator's language: their own setting, else the link's, the browser's, English.
-    for(const [query,extra,name,language] of [['?lang=zh-CN',{},'测试项目-搭伙-Skill.zip','zh-CN'],['',{},'测试项目-Potluck-Skill.zip','en'],['',{'Accept-Language':'zh-CN,zh;q=0.9'},'测试项目-搭伙-Skill.zip','zh-CN']]){
+    for(const [query,extra,name,language] of [['?lang=zh-CN',{},'测试项目-搭子-Skill.zip','zh-CN'],['',{},'测试项目-Dazi-Skill.zip','en'],['',{'Accept-Language':'zh-CN,zh;q=0.9'},'测试项目-搭子-Skill.zip','zh-CN']]){
       const got=await fetch(endpoint+query,{headers:{...headers,...extra}})
       expect(got.status).toBe(200);expect(got.headers.get('content-language')).toBe(language);expect(got.headers.get('content-disposition')).toContain(encodeURIComponent(name))
     }
     await identity.setLocale('boss','en')
-    const own=await fetch(endpoint+'?lang=zh-CN',{headers});expect(own.headers.get('content-language')).toBe('en');expect(own.headers.get('content-disposition')).toContain(encodeURIComponent('测试项目-Potluck-Skill.zip'))
+    const own=await fetch(endpoint+'?lang=zh-CN',{headers});expect(own.headers.get('content-language')).toBe('en');expect(own.headers.get('content-disposition')).toContain(encodeURIComponent('测试项目-Dazi-Skill.zip'))
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await rm(directory,{recursive:true,force:true})}
 })

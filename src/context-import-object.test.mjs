@@ -1,6 +1,6 @@
 // @vitest-environment node
 // Large originals in object storage (README「大文件存储」): sent there by the Skill before the import, or passed on there
-// by 搭伙 when an older Skill still sends them through; fetched from there; taken away with their entry.
+// by 搭子 when an older Skill still sends them through; fetched from there; taken away with their entry.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
@@ -46,7 +46,7 @@ async function fixture({ withDisk = true, imports = null } = {}) {
   }
   return { fake, objectStore, dir, files, context, addMarkdown, parseFile, sendParts, viking, imports }
 }
-const keyOf = row => row.filePath.slice('s3://potluck-files-test/'.length)
+const keyOf = row => row.filePath.slice('s3://dazi-files-test/'.length)
 const diskFiles = async dir => (await readdir(join(dir, 'files')).catch(() => [])).length
 
 describe('large imports in object storage', () => {
@@ -63,7 +63,7 @@ describe('large imports in object storage', () => {
     expect(result).toMatchObject({ parsed: false, file: { storage: 's3', name: '发布会.mp4', size: 5000 } })
     const row = await f.files.meta(result.file.id)
     expect(row).toMatchObject({ storage: 's3', size: 5000, createdBy: '张三' })
-    expect(row.filePath).toMatch(new RegExp(`^s3://potluck-files-test/potluck/test/projects/${project.id}/[0-9a-f]{32}$`))
+    expect(row.filePath).toMatch(new RegExp(`^s3://dazi-files-test/dazi/test/projects/${project.id}/[0-9a-f]{32}$`))
     expect(f.parseFile).not.toHaveBeenCalled()
     expect(await diskFiles(f.dir)).toBe(0)
     const body = f.addMarkdown.mock.calls[0][1].content
@@ -83,14 +83,14 @@ describe('large imports in object storage', () => {
     await expect(f.context.import({ ...scope, principal: { ...principal, id: 'u2' } }, { title: '别人的', type: '原料', author: '李四', summary: '说明', file: { upload: started.ticket } })).rejects.toMatchObject({ statusCode: 404 })
   })
 
-  it('passes a large file that came through 搭伙 on to object storage, and nothing stays on the disk', async () => {
+  it('passes a large file that came through 搭子 on to object storage, and nothing stays on the disk', async () => {
     const f = await fixture()
     const path = join(f.dir, 'upload'), data = Buffer.alloc(3000, 67)
     await writeFile(path, data)
     const result = await f.context.import(scope, { title: '旧版 Skill 传的大文件', type: '案例', author: '张三' }, { name: 'report.pdf', path, size: data.length, sha256: 'a'.repeat(64) })
     expect(result.file.storage).toBe('s3')
     const row = await f.files.meta(result.file.id)
-    const key = row.filePath.slice('s3://potluck-files-test/'.length)
+    const key = row.filePath.slice('s3://dazi-files-test/'.length)
     expect(f.fake.objects.get(key).data).toEqual(data)
     expect(await diskFiles(f.dir)).toBe(0)
   })

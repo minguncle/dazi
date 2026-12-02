@@ -25,16 +25,16 @@
     { "text": "日期", "call": "tagLookup", "kind": "stored", "why": "The tag key an entry's date is kept under." },
     { "text": "不处理", "kind": "compat", "why": "A report declined before system events was stored with 不处理 as its text, and is shown as a plain decline like groups.event.reportDeclined." },
     { "text": "/^【目标】(.+?) 的 (claude|codex|antigravity|dsh|workbuddy) /", "kind": "compat", "why": "A seat's offline record from before records named the seat has only its Chinese sentence, and the seat is found by it." },
-    { "text": "/个人空间|potluck\\.py start/", "kind": "compat", "why": "An older server still running while instances are replaced answers a file with Chinese words about the personal space; recognised to say what is really going on (panel.a.upload.spaceNotReady)." }
+    { "text": "/个人空间|dazi\\.py start/", "kind": "compat", "why": "An older server still running while instances are replaced answers a file with Chinese words about the personal space; recognised to say what is really going on (panel.a.upload.spaceNotReady)." }
   ],
-  "server/skill-assets/potluck.py": [
+  "server/skill-assets/dazi.py": [
     { "text": "[已隐藏]", "kind": "log", "why": "What a secret is replaced with in the diagnostic report and cli.log, which src/diagnostics.test.mjs and src/vault-report.test.mjs check." },
     { "text": "\\1[标题已隐藏]", "kind": "log", "why": "What a title is replaced with in the hooks.log lines a diagnostic report carries." },
     { "text": "退出码 {code}", "kind": "log", "why": "A failed command's line in cli.log when it said nothing else." },
     { "call": "goal_log", "kind": "log", "why": "Lines of goal-watch.log, which the goal tests read." },
     { "call": "_stop_codex_resume", "kind": "log", "why": "Why a Codex fallback was ended, written only into goal-watch.log." },
-    { "text": "开始搭伙值守", "kind": "protocol", "why": "The words the desktop client sends to start a duty when its interface is Chinese (DUTY_START_PHRASES); the English one is Start Potluck duty." },
-    { "text": "搭伙值守", "kind": "protocol", "why": "The name the desktop client gives a duty's session when its interface is Chinese (DUTY_SESSION_NAMES)." },
+    { "text": "开始搭子值守", "kind": "protocol", "why": "The words the desktop client sends to start a duty when its interface is Chinese (DUTY_START_PHRASES); the English one is Start Dazi duty." },
+    { "text": "搭子值守", "kind": "protocol", "why": "The name the desktop client gives a duty's session when its interface is Chinese (DUTY_SESSION_NAMES)." },
     { "match": "负责人|成员|只读|只读成员", "kind": "protocol", "why": "Role words the commands take in Chinese as well as owner, member, viewer and head (ROLE_ALIASES, dept_role)." },
     { "match": "个人|部门|公司|不公开", "kind": "protocol", "why": "Words share --to and listing take in Chinese as well as user, department, company and hidden." },
     { "text": "所有人", "kind": "protocol", "why": "group-send --at takes 所有人 as well as everyone; only the command line reads it and the server gets all." },
@@ -44,12 +44,12 @@
     { "match": "不支持的字段|请求包含不支持的字段", "kind": "compat", "why": "An older server refuses a field it does not know only in Chinese words; the code REQUEST_FIELDS_UNSUPPORTED is read first." },
     { "text": "转不出文字", "kind": "compat", "why": "An older server says a picture, recording or video has no words only in Chinese; the code CONTEXT_MEDIA_NEEDS_TEXT is read first." }
   ],
-  "server/skill-assets/potluck_hooks.py": [
+  "server/skill-assets/dazi_hooks.py": [
     { "text": "用户：", "kind": "protocol", "why": "The mark of a person's turn in what capture hands the server, which parses it (docs/i18n.md, Command line); the Agent's is AI：." },
     { "text": "(?:（编号 ([^）]+)）| \\(ID ([^()]+)\\))$", "kind": "marker", "why": "A rule line's id at its end, （编号 a） in Chinese and (ID a) in English, read back from a transcript written in either language." },
     { "call": "log", "kind": "log", "why": "Lines of hooks.log: what capture saved and what it left alone." },
     { "call": "_failed", "kind": "log", "why": "Why a Doubao task failed, written only into hooks.log; the person is told with hooks.doubao.*." },
-    { "text": "搭伙暂时连不上或没登录", "call": "RuntimeError", "kind": "log", "why": "A failed look of the Doubao watcher, caught and written only into hooks.log." },
+    { "text": "搭子暂时连不上或没登录", "call": "RuntimeError", "kind": "log", "why": "A failed look of the Doubao watcher, caught and written only into hooks.log." },
     { "match": "偏好|边界|经验|卡点|决策|产物|进展|规范|案例|实体", "kind": "stored", "why": "A memory's kind and the entry type it is filed as when it is accepted (kind_type), stored values the server compares." },
     { "text": "日期={day}", "kind": "stored", "why": "The date tag an accepted memory is kept with, read by the tag search." }
   ],

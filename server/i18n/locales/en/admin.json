@@ -44,8 +44,8 @@
   "admin.error.SYSTEM_PLUGIN_PARAMS_REQUIRED": "Switching it on for the first time needs params.",
   "admin.error.SYSTEM_QUERY_KEY_EMPTY": "key can't be empty.",
   "admin.error.SYSTEM_QUERY_PLUGIN_KEY": "Send plugin and key together.",
-  "admin.page.description": "The Potluck admin console.",
-  "admin.page.title": "Potluck admin",
+  "admin.page.description": "The Dazi admin console.",
+  "admin.page.title": "Dazi admin",
   "admin.systemKey.cannotWrite": "This system key can't write to this project.",
   "admin.systemKey.pluginConfigure": "This system key can't configure the plugin “{plugin}”."
 }

@@ -6,7 +6,7 @@ import { DEFAULT_LOCALE, normalizeLocale, requestLocale, t, userLocale } from '.
 
 /**
  * The Skill packages (docs/i18n.md): a project's (with its credential) and the generic one (none; people sign in with
- * `potluck.py start`), each in Chinese or English. The body is the same template in both packages,
+ * `dazi.py start`), each in Chinese or English. The body is the same template in both packages,
  * skill-assets/skill/<locale>/project.md, with stable placeholders the generator fills in for the kind of package:
  * {{TITLE}}, {{GENERIC_RULES}} (skill-assets/skill/<locale>/generic.md, the generic package's own rules), {{IDENTITY}}
  * and {{CREDENTIAL}}. The shorter words (description, title, the two sentences, agents/openai.yaml, the file name) are
@@ -15,9 +15,9 @@ import { DEFAULT_LOCALE, normalizeLocale, requestLocale, t, userLocale } from '.
 const ASSETS = join(dirname(fileURLToPath(import.meta.url)), 'skill-assets')
 const asset = name => readFile(join(ASSETS, name), 'utf8')
 const DSH_PLUGIN_FILES = ['package.json', 'cordis.patch.yml', 'index.mjs']
-// The Skill's own words in both languages (potluck_i18n.py and its dictionaries). They go into the package before the
+// The Skill's own words in both languages (dazi_i18n.py and its dictionaries). They go into the package before the
 // scripts that read them: an update writes the files in this order, so a run in between never misses them.
-const I18N_FILES = ['potluck_i18n.py', 'locales/zh-CN.json', 'locales/en.json']
+const I18N_FILES = ['dazi_i18n.py', 'locales/zh-CN.json', 'locales/en.json']
 const validProjectId = value => value === 'general' || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
 
 export const GENERIC_VERSION = '1.37.0'
@@ -26,9 +26,9 @@ export const GENERIC_VERSION = '1.37.0'
 export const skillPackageLocale = value => normalizeLocale(value) ?? DEFAULT_LOCALE
 
 /**
- * The language a Skill download is made in: `X-Potluck-Lang` (a command line with POTLUCK_LANG set), the downloader's
+ * The language a Skill download is made in: `X-Dazi-Lang` (a command line with DAZI_LANG set), the downloader's
  * own setting when the request says who they are (`user`), the `lang` the link asks for (the home page and the panel
- * put the language they show), the `potluck_lang` cookie, `Accept-Language`, English.
+ * put the language they show), the `dazi_lang` cookie, `Accept-Language`, English.
  */
 export function skillLocale(req, user = null) {
   const found = requestLocale(req)
@@ -92,14 +92,14 @@ function openaiYaml(kind, locale, { name = '', skillName }) {
 
 async function scripts() {
   const [i18n, client, vault, vaultMcp, vaultHooks, dshHistory, dshPlugin] = await Promise.all([
-    Promise.all(I18N_FILES.map(asset)), asset('project-client.py'), asset('potluck.py'), asset('potluck_mcp.py'), asset('potluck_hooks.py'), asset('dsh_history.mjs'), Promise.all(DSH_PLUGIN_FILES.map(file => asset(`dsh-plugin/${file}`))),
+    Promise.all(I18N_FILES.map(asset)), asset('project-client.py'), asset('dazi.py'), asset('dazi_mcp.py'), asset('dazi_hooks.py'), asset('dsh_history.mjs'), Promise.all(DSH_PLUGIN_FILES.map(file => asset(`dsh-plugin/${file}`))),
   ])
   return root => {
     I18N_FILES.forEach((file, index) => root.file(`scripts/${file}`, i18n[index]))
     root.file('scripts/project_client.py', client, { unixPermissions: '755' })
-    root.file('scripts/potluck.py', vault, { unixPermissions: '755' })
-    root.file('scripts/potluck_mcp.py', vaultMcp, { unixPermissions: '755' })
-    root.file('scripts/potluck_hooks.py', vaultHooks, { unixPermissions: '755' })
+    root.file('scripts/dazi.py', vault, { unixPermissions: '755' })
+    root.file('scripts/dazi_mcp.py', vaultMcp, { unixPermissions: '755' })
+    root.file('scripts/dazi_hooks.py', vaultHooks, { unixPermissions: '755' })
     root.file('scripts/dsh_history.mjs', dshHistory)
     DSH_PLUGIN_FILES.forEach((file, index) => root.file(`scripts/dsh-plugin/${file}`, dshPlugin[index]))
   }
@@ -109,7 +109,7 @@ const zipped = zip => zip.generateAsync({ type: 'nodebuffer', platform: 'UNIX', 
 
 function platformBase(value) {
   const url = new URL(value)
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash || url.search) throw new Error('Invalid Potluck platform address')
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash || url.search) throw new Error('Invalid Dazi platform address')
   return url.toString().replace(/\/$/, '')
 }
 
@@ -121,7 +121,7 @@ export async function buildProjectSkillArchive(input) {
   if (!validProjectId(projectId) || !name || /[\r\n\u0000-\u001f]/.test(name) || !credential || /[\r\n]/.test(credential)) throw new Error('Invalid project Skill configuration')
   const platformApiBaseUrl = platformBase(input.platformApiBaseUrl)
   const locale = skillPackageLocale(input?.locale)
-  const skillName = `potluck-project-${projectId}`
+  const skillName = `dazi-project-${projectId}`
   const [document, addScripts] = await Promise.all([skillDocument('project', locale, { skillName, name }), scripts()])
   const zip = new JSZip(), root = zip.folder(skillName)
   root.file('SKILL.md', document)
@@ -136,18 +136,18 @@ const GENERIC_KEPT = 8
 const genericPackages = new Map()
 
 async function makeGenericSkill(base, locale) {
-  const skillName = 'potluck'
+  const skillName = 'dazi'
   const [document, addScripts] = await Promise.all([skillDocument('generic', locale, { skillName }), scripts()])
   const zip = new JSZip(), root = zip.folder(skillName)
   root.file('SKILL.md', document)
   root.file('agents/openai.yaml', openaiYaml('generic', locale, { skillName }))
-  // The package's language: its auto-update asks for the same one unless the person chose another (potluck_hooks.py).
+  // The package's language: its auto-update asks for the same one unless the person chose another (dazi_hooks.py).
   root.file('config.json', JSON.stringify({ schemaVersion: 2, platformApiBaseUrl: base, locale }, null, 2) + '\n')
   addScripts(root)
   return { fileName: t(locale, WORDS.generic.fileName), buffer: await zipped(zip) }
 }
 
-/** A Skill with no credential at all: people sign in with `potluck.py login`. `locale`: any zh or en tag, else English. */
+/** A Skill with no credential at all: people sign in with `dazi.py login`. `locale`: any zh or en tag, else English. */
 export async function buildGenericSkillArchive({ platformApiBaseUrl, locale } = {}) {
   const base = platformBase(platformApiBaseUrl), language = skillPackageLocale(locale)
   const key = `generic|${GENERIC_VERSION}|${language}|${base}`

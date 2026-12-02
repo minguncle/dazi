@@ -10,7 +10,7 @@
  *   the asker may take it back. Either side's owner, or an administrator, ends it without asking.
  * - Asking and approving both say what it opens up: how many entries of the parent become searchable to the child's
  *   people, and how many people gain read access.
- * Everything here is reached from the Skill (potluck.py project-parent …) and, with the same rules, from the panel's
+ * Everything here is reached from the Skill (dazi.py project-parent …) and, with the same rules, from the panel's
  * settings page (which first asks what a link would open up, `preview`, and which projects can be picked, `candidates`).
  *
  * Languages (docs/i18n.md): what is answered (warnings, notes, refusals) is in the language of whoever asks; the
@@ -41,7 +41,7 @@ const TERMS = { child: ['projects.parent.childTermMissing', 'projects.parent.chi
 /**
  * `store`: the project store. `policy` / `identity`: who owns what. `projects()`: the live list.
  * `visible(user)`: ids of the projects listed to this person in the directory (so a project they cannot know of
- * does not exist for them). `notify(person, event, requestId)`: a personal Potluck notice, an event put into words for
+ * does not exist for them). `notify(person, event, requestId)`: a personal Dazi notice, an event put into words for
  * the person who reads it. `countEntries(project)` and `rosters(projects)` feed the impact figures; either may be
  * missing or fail, the figure is then null.
  * Each call takes the person asking first: a user, or a principal whose `locale` says the language to answer in

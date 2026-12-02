@@ -1,8 +1,8 @@
 {
-  "common.brand.name": "Potluck",
-  "common.brand.alt": "搭伙",
-  "common.page.title": "Potluck admin",
-  "common.page.description": "The Potluck admin console.",
+  "common.brand.name": "Dazi",
+  "common.brand.alt": "搭子",
+  "common.page.title": "Dazi admin",
+  "common.page.description": "The Dazi admin console.",
   "common.lang.switch": "Interface language",
   "common.lang.zh-CN": "简体中文",
   "common.lang.en": "English",
@@ -36,5 +36,5 @@
   "common.request.failed": "The request failed.",
   "common.request.httpStatus": "The request failed (HTTP {status}).",
   "common.request.download": "The download failed (HTTP {status}).",
-  "common.request.unreachable": "Can't reach the Potluck server."
+  "common.request.unreachable": "Can't reach the Dazi server."
 }

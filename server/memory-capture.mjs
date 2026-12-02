@@ -79,7 +79,7 @@ const TIDY_EVERY_MS = 7 * 24 * 3_600_000, TIDY_MIN_RULES = 4, TIDY_MAX_MERGES = 
 
 /**
  * The language to write in for the person whose memory it is: their own choice, else the language their last visit
- * came to, else the language of what they wrote (`sample`), so that someone Potluck has not seen in a language yet is
+ * came to, else the language of what they wrote (`sample`), so that someone Dazi has not seen in a language yet is
  * not answered in English about rules they wrote in Chinese.
  */
 const ownerLocale = (principal, sample = '') => userLocale(principal) ?? seenLocale(principal) ?? (/[\u3400-\u9fff]/.test(String(sample)) ? 'zh-CN' : DEFAULT_LOCALE)

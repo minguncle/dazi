@@ -12,7 +12,7 @@ import { PYTHON_CHILD_TIMEOUT_MS } from './test/python-timeouts.mjs'
 vi.setConfig({ testTimeout: PYTHON_CHILD_TIMEOUT_MS })
 
 const python = ['python3', 'python'].find(cmd => spawnSync(cmd, ['--version']).status === 0)
-const vault = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets', 'potluck.py')
+const vault = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets', 'dazi.py')
 const space = '11111111-2222-4333-8444-555555555555', hotel = '22222222-2222-4333-8444-555555555555', feed = '33333333-2222-4333-8444-555555555555'
 const official = '44444444-2222-4333-8444-555555555555', other = '55555555-2222-4333-8444-555555555555'
 const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -37,7 +37,7 @@ async function setup(handler = () => ({ status: 404, body: { error: 'not found' 
   const home = await mkdtemp(join(tmpdir(), 'vault-parent-home-')), dir = await mkdtemp(join(tmpdir(), 'vault-parent-work-')), config = join(dir, 'config.json')
   const base = `http://127.0.0.1:${server.address().port}`
   await writeFile(config, JSON.stringify({ platformApiBaseUrl: base, credential: 'test-token', projectId: space }))
-  const env = { ...process.env, POTLUCK_HOME: home, POTLUCK_TOKEN: 'test-token', POTLUCK_PROJECT: feed, POTLUCK_URL: base }
+  const env = { ...process.env, DAZI_HOME: home, DAZI_TOKEN: 'test-token', DAZI_PROJECT: feed, DAZI_URL: base }
   const run = args => new Promise(resolve => { const child = spawn(python, [vault, '--config', config, ...args], { cwd: dir, env }); let stdout = '', stderr = ''; child.stdout.on('data', b => { stdout += b }); child.stderr.on('data', b => { stderr += b }); child.on('close', code => resolve({ code, stdout, stderr })) })
   return { run, requests, close: async () => { await new Promise(resolve => server.close(resolve)); await rm(home, { recursive: true, force: true }); await rm(dir, { recursive: true, force: true }) } }
 }
@@ -68,7 +68,7 @@ test.skipIf(!python)('project-parent shows, files and ends a link from the perso
     return { status: 404, body: { error: 'not found' } }
   })
   try {
-    // No project named: the one in use (here POTLUCK_PROJECT).
+    // No project named: the one in use (here DAZI_PROJECT).
     const shown = await server.run(['project-parent'])
     expect(shown.code).toBe(0)
     expect(JSON.parse(shown.stdout).parent).toEqual({ id: hotel, name: '北山酒店' })

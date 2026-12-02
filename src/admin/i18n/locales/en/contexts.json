@@ -1,6 +1,6 @@
 {
   "contexts.intro": "Save where a session got to, so the next one picks up from here.",
-  "contexts.howTo": "Context is saved in Potluck. Tell a knowledge base Skill “cache the current context”, then confirm the project, purpose and tags.",
+  "contexts.howTo": "Context is saved in Dazi. Tell a knowledge base Skill “cache the current context”, then confirm the project, purpose and tags.",
   "contexts.search": "Search context",
   "contexts.searchPlaceholder": "Search titles, purposes, tags or summaries",
   "contexts.allProjects": "All projects",

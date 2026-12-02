@@ -5,7 +5,7 @@ import { appendFile, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-export const name = 'potluck-memory';
+export const name = 'dazi-memory';
 export const inject = ['agents', 'sessions'];
 
 function realMessage(message) {
@@ -51,13 +51,13 @@ export function install(ctx, dependencies = {}) {
   });
   let config;
   try {
-    config = JSON.parse(readFileSync(join(home, '.potluck', 'dsh-plugin.json'), 'utf8'));
+    config = JSON.parse(readFileSync(join(home, '.dazi', 'dsh-plugin.json'), 'utf8'));
     if (typeof config.python !== 'string' || !config.python.trim()
       || typeof config.vault !== 'string' || !config.vault.trim()) return;
   } catch { return; }
 
   const states = new WeakMap();
-  const directory = join(home, '.potluck', 'dsh');
+  const directory = join(home, '.dazi', 'dsh');
   function stateFor(session) {
     let state = states.get(session);
     if (!state) {
@@ -100,7 +100,7 @@ export function install(ctx, dependencies = {}) {
       if (!context || signal?.aborted) return decision;
       const message = await createMessage({
         content: [{ type: 'text', text: context }],
-        source: { kind: 'plugin:potluck-memory', plugin: name },
+        source: { kind: 'plugin:dazi-memory', plugin: name },
       });
       if (signal?.aborted) return decision;
       return { ...decision, messages: [...decision.messages, message] };

@@ -70,7 +70,7 @@ function boot({ updatesEnabled = true, origin = 'https://' + panelHost, host = p
     clearInterval: id => { if (intervals[id - 1]) intervals[id - 1].live = false },
   })
   context.AbortSignal = AbortSignal
-  vm.runInContext(source.replace('__POTLUCK_BRIDGE_LABELS__', JSON.stringify({ message: '有新消息', login: '请在面板页中登录' })).replace('__UPDATES_ENABLED__', String(updatesEnabled)).replace('__CONFIGURED_ORIGIN__', JSON.stringify(origin)), context)
+  vm.runInContext(source.replace('__DAZI_BRIDGE_LABELS__', JSON.stringify({ message: '有新消息', login: '请在面板页中登录' })).replace('__UPDATES_ENABLED__', String(updatesEnabled)).replace('__CONFIGURED_ORIGIN__', JSON.stringify(origin)), context)
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)) }
   // Runs the timers that are due (the debounce), like the page would after a moment.
   const runTimers = async () => { await settle(); for (const t of timers.splice(0)) if (t.live) t.fn(); await settle() }

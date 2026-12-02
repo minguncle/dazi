@@ -11,9 +11,9 @@ const request = (peer, real, chain) => ({
 
 test('the Compose gateway accepts the real address; a standalone process only trusts loopback by default', () => {
   const compose = readFileSync(new URL('../docker-compose.yml', import.meta.url), 'utf8')
-  const proxies = compose.match(/POTLUCK_TRUSTED_PROXIES: "\$\{POTLUCK_TRUSTED_PROXIES:-(.*?)\}"/)[1]
+  const proxies = compose.match(/DAZI_TRUSTED_PROXIES: "\$\{DAZI_TRUSTED_PROXIES:-(.*?)\}"/)[1]
   const req = request('::ffff:172.18.0.1', '192.0.2.17', '198.51.100.3')
-  expect(clientAddress({ POTLUCK_TRUSTED_PROXIES: proxies })(req)).toBe('192.0.2.17')
+  expect(clientAddress({ DAZI_TRUSTED_PROXIES: proxies })(req)).toBe('192.0.2.17')
   expect(clientAddress({})(req)).toBe('172.18.0.1')
   const standalone = clientAddress({})
   expect(standalone(request('127.255.0.1', '192.0.2.17', '198.51.100.3'))).toBe('192.0.2.17')
@@ -23,7 +23,7 @@ test('the Compose gateway accepts the real address; a standalone process only tr
 })
 
 test('XFF validates every hop and only trusts the configured IPv4 and IPv6 ranges', () => {
-  const address = clientAddress({ POTLUCK_CLIENT_IP_HEADER: 'x-forwarded-for', POTLUCK_TRUSTED_PROXIES: '10.1.0.0/16,2001:db8:4::/48,::ffff:c000:200/120' })
+  const address = clientAddress({ DAZI_CLIENT_IP_HEADER: 'x-forwarded-for', DAZI_TRUSTED_PROXIES: '10.1.0.0/16,2001:db8:4::/48,::ffff:c000:200/120' })
   const from = chain => address(request('2001:db8:4::8', '203.0.113.9', chain))
   expect(from('203.0.113.8, 10.2.0.1, 10.1.0.1, 2001:db8:4:1::9')).toBe('10.2.0.1')
   expect(from('::ffff:192.0.2.22, 10.1.0.2')).toBe('192.0.2.22')
@@ -36,7 +36,7 @@ test('XFF validates every hop and only trusts the configured IPv4 and IPv6 range
 test('invalid configured items are warned about and ignored', () => {
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
   try {
-    const address = clientAddress({ POTLUCK_TRUSTED_PROXIES: '127.0.0.1,10.0.0.0/33,bad-host' })
+    const address = clientAddress({ DAZI_TRUSTED_PROXIES: '127.0.0.1,10.0.0.0/33,bad-host' })
     expect(warning).toHaveBeenCalledTimes(2)
     expect(address(request('10.0.0.1', '192.0.2.1'))).toBe('10.0.0.1')
     expect(address(request('127.0.0.1', '192.0.2.1'))).toBe('192.0.2.1')

@@ -1,3 +1,3 @@
 - insert:
-    - id: potluck-memory-runtime
-      name: '@potluck/dsh-memory-plugin'
+    - id: dazi-memory-runtime
+      name: '@dazi/dsh-memory-plugin'

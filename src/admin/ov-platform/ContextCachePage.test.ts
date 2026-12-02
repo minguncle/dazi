@@ -6,7 +6,7 @@ import ContextCachePage from './ContextCachePage.vue'
 import { api } from './api'
 import { setLocale } from '../i18n'
 vi.mock('./api', () => ({ api: vi.fn() }))
-const sample = { id: 'c1', spaceId: 's1', scopeLabel: '会议纪要', title: '表格导入', project: '搭伙', purpose: '继续验证', tags: ['项目'], summary: '授权已完成', content: '下一步验证文件', sessionRef: 'thread-1', revision: 3, updatedAt: '2026-09-07T06:00:00Z' }
+const sample = { id: 'c1', spaceId: 's1', scopeLabel: '会议纪要', title: '表格导入', project: '搭子', purpose: '继续验证', tags: ['项目'], summary: '授权已完成', content: '下一步验证文件', sessionRef: 'thread-1', revision: 3, updatedAt: '2026-09-07T06:00:00Z' }
 let wrapper: ReturnType<typeof mount>
 beforeEach(() => {
   // These cases check the Chinese words.
@@ -36,8 +36,8 @@ it('loads full content on demand and includes revision and confirmed labels when
   expect(JSON.parse(String(write[1]?.body))).toMatchObject({ revision: 3, labelsConfirmed: true, tags: ['项目'] })
 })
 it('shows request failure instead of reporting a successful empty list', async () => {
-  vi.mocked(api).mockRejectedValue(new Error('搭伙暂不可用'))
+  vi.mocked(api).mockRejectedValue(new Error('搭子暂不可用'))
   wrapper = mount(ContextCachePage, { global: { plugins: [ElementPlus] } }); await flushPromises()
-  expect(wrapper.text()).toContain('搭伙暂不可用')
+  expect(wrapper.text()).toContain('搭子暂不可用')
   expect(wrapper.text()).not.toContain('暂无上下文缓存')
 })

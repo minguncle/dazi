@@ -1,19 +1,19 @@
 /**
- * Potluck's strings and formatting: the part the server and the pages share (docs/i18n.md).
+ * Dazi's strings and formatting: the part the server and the pages share (docs/i18n.md).
  *
  * The server imports this module (server/i18n/index.mjs). The home page and the panel run the very same code: when
  * the server sends a page it writes this file into the page's script, with the `export` keywords dropped. So
  * everything here stays self-contained: no imports, nothing but the standard Intl and DOM objects, and every
  * declaration at the top level of this file.
  */
-export const POTLUCK_LOCALES = Object.freeze(['zh-CN', 'en'])
-export const POTLUCK_DEFAULT_LOCALE = 'en'
-export const POTLUCK_LOCALE_SETTINGS = Object.freeze(['auto', 'zh-CN', 'en'])
+export const DAZI_LOCALES = Object.freeze(['zh-CN', 'en'])
+export const DAZI_DEFAULT_LOCALE = 'en'
+export const DAZI_LOCALE_SETTINGS = Object.freeze(['auto', 'zh-CN', 'en'])
 /** The attributes a static node may have translated, each marked `data-i18n-<attribute>="key"`. */
-export const POTLUCK_I18N_ATTRIBUTES = Object.freeze(['title', 'aria-label', 'placeholder', 'alt', 'content'])
+export const DAZI_I18N_ATTRIBUTES = Object.freeze(['title', 'aria-label', 'placeholder', 'alt', 'content'])
 
-/** A language tag as Potluck knows it: zh, zh-CN, zh-Hans, zh_TW… → 'zh-CN'; en, en-US… → 'en'; anything else → null. */
-export function potluckLocale(value) {
+/** A language tag as Dazi knows it: zh, zh-CN, zh-Hans, zh_TW… → 'zh-CN'; en, en-US… → 'en'; anything else → null. */
+export function daziLocale(value) {
   const tag = String(value ?? '').trim().replace(/_/g, '-').toLowerCase()
   if (tag === 'zh' || tag.startsWith('zh-')) return 'zh-CN'
   if (tag === 'en' || tag.startsWith('en-')) return 'en'
@@ -21,24 +21,24 @@ export function potluckLocale(value) {
 }
 
 /** The first supported language of a list in order of preference (a browser's `navigator.languages`), or null. */
-export function potluckNegotiate(tags) {
+export function daziNegotiate(tags) {
   for (const tag of Array.isArray(tags) ? tags : []) {
-    const locale = potluckLocale(tag)
+    const locale = daziLocale(tag)
     if (locale) return locale
   }
   return null
 }
 
-const POTLUCK_PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g
-const potluckPluralRules = new Map()
+const DAZI_PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g
+const daziPluralRules = new Map()
 /** The plural category of `count` in `locale`: 'one' or 'other' for English, always 'other' for Chinese. */
-export function potluckPlural(locale, count) {
-  if (!potluckPluralRules.has(locale)) {
+export function daziPlural(locale, count) {
+  if (!daziPluralRules.has(locale)) {
     let rules = null
     try { rules = new Intl.PluralRules(locale) } catch { /* the plain English rule below */ }
-    potluckPluralRules.set(locale, rules)
+    daziPluralRules.set(locale, rules)
   }
-  const rules = potluckPluralRules.get(locale)
+  const rules = daziPluralRules.get(locale)
   return rules ? rules.select(count) : (count === 1 ? 'one' : 'other')
 }
 
@@ -48,23 +48,23 @@ export function potluckPlural(locale, count) {
  * them (`key.one`, `key.other`). A key the locale lacks is looked up in English; a key nobody has comes back as the
  * key itself, so a missing string shows as its name and never as nothing. Placeholders without a value stay as written.
  */
-export function potluckTranslate(messages, locale, key, params) {
+export function daziTranslate(messages, locale, key, params) {
   const own = (dict, name) => Boolean(dict) && Object.prototype.hasOwnProperty.call(dict, name)
   const find = lang => {
     const dict = messages?.[lang]
     if (!dict) return undefined
     if (params && typeof params.count === 'number' && own(dict, `${key}.other`)) {
-      const form = `${key}.${potluckPlural(lang, params.count)}`
+      const form = `${key}.${daziPlural(lang, params.count)}`
       return own(dict, form) ? dict[form] : dict[`${key}.other`]
     }
     if (own(dict, key)) return dict[key]
     return own(dict, `${key}.other`) ? dict[`${key}.other`] : undefined
   }
   let text = find(locale)
-  if (typeof text !== 'string' && locale !== POTLUCK_DEFAULT_LOCALE) text = find(POTLUCK_DEFAULT_LOCALE)
+  if (typeof text !== 'string' && locale !== DAZI_DEFAULT_LOCALE) text = find(DAZI_DEFAULT_LOCALE)
   if (typeof text !== 'string') return key
   if (!params) return text
-  return text.replace(POTLUCK_PLACEHOLDER, (whole, name) => Object.prototype.hasOwnProperty.call(params, name) && params[name] !== undefined && params[name] !== null ? String(params[name]) : whole)
+  return text.replace(DAZI_PLACEHOLDER, (whole, name) => Object.prototype.hasOwnProperty.call(params, name) && params[name] !== undefined && params[name] !== null ? String(params[name]) : whole)
 }
 
 /**
@@ -78,16 +78,16 @@ export function potluckTranslate(messages, locale, key, params) {
  * listens with `onChange(fn)`), `apply(root)` (fills the marked nodes under `root`) and `fmt`, the formatting helpers,
  * which always follow the current language.
  */
-export function createPotluckI18n(data, { document: doc = typeof document === 'undefined' ? null : document } = {}) {
+export function createDaziI18n(data, { document: doc = typeof document === 'undefined' ? null : document } = {}) {
   const messages = data && typeof data.messages === 'object' && data.messages ? data.messages : {}
-  let locale = potluckLocale(data?.locale) || POTLUCK_DEFAULT_LOCALE
-  let setting = POTLUCK_LOCALE_SETTINGS.includes(data?.setting) ? data.setting : 'auto'
+  let locale = daziLocale(data?.locale) || DAZI_DEFAULT_LOCALE
+  let setting = DAZI_LOCALE_SETTINGS.includes(data?.setting) ? data.setting : 'auto'
   const listeners = new Set()
-  const t = (key, params) => potluckTranslate(messages, locale, key, params)
+  const t = (key, params) => daziTranslate(messages, locale, key, params)
   // The words of key in a given language (any spelling of one; anything else is the page's), for what may have been
   // written in either: a name the server gave before the page changed language.
-  const tl = (lang, key, params) => potluckTranslate(messages, potluckLocale(lang) || locale, key, params)
-  const has = key => potluckTranslate(messages, locale, key) !== key
+  const tl = (lang, key, params) => daziTranslate(messages, daziLocale(lang) || locale, key, params)
+  const has = key => daziTranslate(messages, locale, key) !== key
   // The few patterns the helpers below put words in: from `common`, with a plain fallback where a page has no `common`.
   const say = (key, params, fallback) => has(key) ? t(key, params) : fallback
 
@@ -189,7 +189,7 @@ export function createPotluckI18n(data, { document: doc = typeof document === 'u
     compare: (a, b) => intl('Collator', { numeric: true }).compare(String(a ?? ''), String(b ?? '')),
   }
 
-  const ATTRIBUTES = POTLUCK_I18N_ATTRIBUTES
+  const ATTRIBUTES = DAZI_I18N_ATTRIBUTES
   const SELECTOR = ['[data-i18n]', ...ATTRIBUTES.map(name => `[data-i18n-${name}]`)].join(',')
   const paramsOf = node => {
     const raw = node.getAttribute('data-i18n-params')
@@ -212,8 +212,8 @@ export function createPotluckI18n(data, { document: doc = typeof document === 'u
   }
   /** Shows the page in another language. Answers whether the language changed. */
   const setLocale = (next, options = {}) => {
-    if (POTLUCK_LOCALE_SETTINGS.includes(options.setting)) setting = options.setting
-    const value = potluckLocale(next)
+    if (DAZI_LOCALE_SETTINGS.includes(options.setting)) setting = options.setting
+    const value = daziLocale(next)
     if (!value || value === locale) return false
     locale = value
     if (doc && doc.documentElement) doc.documentElement.setAttribute('lang', locale)
@@ -224,15 +224,15 @@ export function createPotluckI18n(data, { document: doc = typeof document === 'u
     return true
   }
   const onChange = listener => { listeners.add(listener); return () => listeners.delete(listener) }
-  /** What a setting comes to here: the language itself, or for `auto` the browser's first language Potluck has. */
-  const resolve = value => potluckLocale(value)
-    || potluckNegotiate(typeof navigator === 'undefined' ? [] : navigator.languages?.length ? [...navigator.languages] : [navigator.language])
-    || POTLUCK_DEFAULT_LOCALE
+  /** What a setting comes to here: the language itself, or for `auto` the browser's first language Dazi has. */
+  const resolve = value => daziLocale(value)
+    || daziNegotiate(typeof navigator === 'undefined' ? [] : navigator.languages?.length ? [...navigator.languages] : [navigator.language])
+    || DAZI_DEFAULT_LOCALE
 
   return {
     get locale() { return locale },
     get setting() { return setting },
-    locales: POTLUCK_LOCALES,
+    locales: DAZI_LOCALES,
     t, tl, has, fmt, apply, setLocale, onChange, resolve,
   }
 }

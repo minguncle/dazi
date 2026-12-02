@@ -79,7 +79,7 @@ export const PIN_LIMIT = 3
 const tooOften = (key, params) => appError('GROUP_LIGHT_LIMIT', 429, params, { key })
 const marksOf = m => m.marks_json ?? {}
 // What a message says to this reader: a card in their words (it is drawn from marks.card, the body only keeps the words
-// of whoever sent it), Potluck's records from their event, anything else as it was written.
+// of whoever sent it), Dazi's records from their event, anything else as it was written.
 const shownBody = (locale, m) => {
   const marks = marksOf(m)
   return marks.card && Array.isArray(marks.card.elements) ? cardText(marks.card, { locale }) : readBody(locale, marks.event, m.body ?? '')
@@ -128,8 +128,8 @@ function letIntoProjectGroup(g, ids) {
   return changed
 }
 // Kept on the group itself (meta_json.pins, oldest first), with the line the bar shows: a message's words never change,
-// and a message taken back is taken off the list, so nothing here goes stale. A line kept as an event (what Potluck said, a
-// report without words of its own) is pinned with its event, so each reader gets it, and Potluck's name, in their language.
+// and a message taken back is taken off the list, so nothing here goes stale. A line kept as an event (what Dazi said, a
+// report without words of its own) is pinned with its event, so each reader gets it, and Dazi's name, in their language.
 const pinsOf = g => Array.isArray(metaOf(g).pins) ? metaOf(g).pins : []
 const pinViews = (g, locale) => pinsOf(g).map(({ event, ...p }) => ({ ...p,
   ...(p.fromId === SYSTEM.id ? { from: systemName(locale) } : {}),
@@ -249,7 +249,7 @@ export async function migrateGroups(pool) {
     // request_ids: every duty/start request this row was started or taken over by, so that one of them asked again
     // later (even once the duty is off) gets this row back instead of opening another. lead_seq is where the goal said
     // its current leader came in, and lead_key_hash the SHA-256 of the key handed to that leader alone.
-    // gated: whether the leader's session said it runs held to the duty's commands (the Potluck client started it so).
+    // gated: whether the leader's session said it runs held to the duty's commands (the Dazi client started it so).
     // cap_at: when this duty last reached its hourly limit of replies (for an hour from then, what comes in waits for
     // the person untold of one by one); cap_notified_at: when the person was last told of that.
     // stop_notice_pending: turned off from the agent's side and its person not told of that yet: how many items nobody
@@ -380,7 +380,7 @@ function activity(d, uid, unread, calls = 0, locale = DEFAULT_LOCALE) {
   }
 }
 
-// What Potluck says is not counted as unread for anyone: it reminds exactly those it names (their mention count), and the
+// What Dazi says is not counted as unread for anyone: it reminds exactly those it names (their mention count), and the
 // rest of the project is not to be called over for a conflict that is not theirs.
 function unreadCount(d, uid, seq) {
   return d.messages.filter(m => !m.recalled_at && m.seq > seq && m.from_id !== uid && m.from_id !== SYSTEM.id && !presenceEvent(m)).length
@@ -561,7 +561,7 @@ export function createMemoryGroupStore() {
         return {
           ...d.group,
           ...stats,
-          // The last line when it is kept as an event (Potluck's records, a pat, …): the list says it in the reader's words.
+          // The last line when it is kept as an event (Dazi's records, a pat, …): the list says it in the reader's words.
           lastEvent: last ? marksOf(last).event ?? null : null,
           lastCard: last ? marksOf(last).card ?? null : null,
           role: prefOf(d, uid)?.role,
@@ -1129,7 +1129,7 @@ function messageView(d, m, me, includeSeatJoined = false) {
   })})
   const count = status => people.filter(s => s.state === status).length
   const mine = people.find(s => s.id === me.id)?.state
-  // What Potluck said, kept as an event, is put into words for this reader; a record from before shows its body as it was.
+  // What Dazi said, kept as an event, is put into words for this reader; a record from before shows its body as it was.
   const marks = marksOf(m), locale = readerLocale(me)
   const view = {
     id: m.id, seq: Number(m.seq), groupId: m.group_id, kind: m.kind, from: m.from_id === SYSTEM.id ? systemName(locale) : m.from_name, fromId: m.from_id,
@@ -1138,7 +1138,7 @@ function messageView(d, m, me, includeSeatJoined = false) {
     attachments: m.recalled_at ? [] : publicFiles(m.attachments_json), sentAt: m.created_at, recalled: Boolean(m.recalled_at),
   }
   if (marks.duty) view.marks = { duty: marks.duty }
-  // Which of Potluck's own sentences the body is (its dictionary key: groups.event.reportDeclined …): a reader that
+  // Which of Dazi's own sentences the body is (its dictionary key: groups.event.reportDeclined …): a reader that
   // needs to know what was said, not only to show it, reads this rather than the words.
   if (isEvent(marks.event)) view.event = marks.event.type
   if (marks.app) view.fromApp = { id: marks.app.id, name: marks.app.name, avatar: marks.app.avatar ?? null }
@@ -1154,7 +1154,7 @@ function messageView(d, m, me, includeSeatJoined = false) {
   if (marks.goalSeat) view.goalSeat = marks.goalSeat
   if (marks.offlineReason) view.offlineReason = marks.offlineReason
   if (marks.decision) view.decision = marks.decision
-  // What Potluck itself said, and the conflict it said it about (事实冲突设计 7.8).
+  // What Dazi itself said, and the conflict it said it about (事实冲突设计 7.8).
   if (m.from_id === SYSTEM.id) view.system = true
   if (marks.conflict) view.conflict = marks.conflict
   if (!m.recalled_at) Object.assign(view, riskMark(m.body))
@@ -1449,7 +1449,7 @@ export function createGroups({
     return out
   }
 
-  // `locale`: the reader's language, for what Potluck itself made or said (its name, the lines it pinned).
+  // `locale`: the reader's language, for what Dazi itself made or said (its name, the lines it pinned).
   function groupView(g, role, project, uid, activity, locale = DEFAULT_LOCALE) {
     return {
       id: g.id,
@@ -2118,7 +2118,7 @@ export function createGroups({
           if (p.id !== me.id) join(d, p, 'member')
         }
       }
-      // The project has its group already (Potluck opened it, another owner did, or an earlier try of this request): an
+      // The project has its group already (Dazi opened it, another owner did, or an earlier try of this request): an
       // owner opening it again comes in, with the people they chose, the way an owner in it would let them in.
       // Counted before access(), which shares the group's history with whoever is new in it: a refusal shares nothing.
       if (project && !fresh && letIntoProjectGroup(d.group, [me.id, ...people.map(p => p.id)])) {
@@ -2239,7 +2239,7 @@ export function createGroups({
       })
     },
     /**
-     * Potluck says something in a project's group: the one way anything that is not a person writes there. The group is
+     * Dazi says something in a project's group: the one way anything that is not a person writes there. The group is
      * opened when the project has none. Whoever is named must hold the project now, read-only people included; a name
      * that does not is left out rather than refused, since nobody is there to hand the refusal to. The same requestId
      * finds the message it made before. `settles` are the request ids of earlier messages of its own whose reminders
@@ -2253,16 +2253,16 @@ export function createGroups({
       if (isEvent(event)) marks = { ...marks, event }
       const members = await roster({}, project) ?? []
       const named = [...new Set(mentions)].map(id => members.find(p => p.id === id)).filter(Boolean).slice(0, 20)
-      // A group Potluck opens keeps no list of its own: it holds the whole project, which sees what is put to it while only
+      // A group Dazi opens keeps no list of its own: it holds the whole project, which sees what is put to it while only
       // those named are called (docs/design/fact-conflicts.zh-CN.md 7). Only a group someone opened by hand holds the people they chose.
       const initial = {
-        // A project may itself be called Potluck or 搭伙; its group then says what it is, so nobody takes it for the sender. The
+        // A project may itself be called Dazi or 搭子; its group then says what it is, so nobody takes it for the sender. The
         // name is kept as it is made: nobody asked for it, so it is in the default language.
         id: randomUUID(), name: [...String(isReservedName(project.name) ? t(DEFAULT_LOCALE, 'groups.name.reservedProject', { name: project.name }) : project.name || t(DEFAULT_LOCALE, 'groups.name.project'))].slice(0, 80).join(''), kind: 'project', project_id: project.id, purpose: '',
         created_by: SYSTEM.id, created_name: SYSTEM.name, created_at: now(), roster_hash: null, origin_message_id: null, origin_request_id: null,
         last_seq: 0, rev: 1, settled_at: null, archived_at: null, dissolved_at: null, dissolved_by: null, meta_json: {},
       }
-      // Someone named who is not in the group (not chosen into it, or taken out) cannot read it there. Potluck does not
+      // Someone named who is not in the group (not chosen into it, or taken out) cannot read it there. Dazi does not
       // let them in, since its group is the people's as much as its own: it tells them on their own instead, once per
       // line and person, so a retry of the same line tells nobody twice.
       const tellOutside = async (people, groupId) => {
@@ -2321,7 +2321,7 @@ export function createGroups({
       await tellOutside(outside, said.groupId)
       return said
     },
-    /** Who holds a project now, with their roles: whom Potluck may name there. */
+    /** Who holds a project now, with their roles: whom Dazi may name there. */
     projectPeople: async project => await roster({}, project) ?? [],
     availableFor: me => me?.kind === 'user' ? allowed(me) : false,
     async list(me, query = {}) {
@@ -2928,7 +2928,7 @@ export function createGroups({
             }
           } else {
             // Human routes may finish a task, but their request body must never select an Agent seat.
-            // Agent routes retain the existing header-based selection used by potluck.py reports.
+            // Agent routes retain the existing header-based selection used by dazi.py reports.
             const wantedAgent = via === 'human' ? '' : input.fromAgent ? notReserved(string(input.fromAgent, 32), 'auth.reserved.agentName') : ''
             const candidates = d.states.filter(x => x.message_id === mid && x.user_id === me.id)
             const activeCandidates = candidates.filter(x => active(x.state))
@@ -3254,6 +3254,6 @@ export function registerGroupRoutes(app, base, groups, principal, source = 'agen
     goalRoute('patch','/:gid/goal',(me,p,b)=>goals.patch(me,p.gid,b))
     goalRoute('post','/:gid/goal/close',(me,p,b)=>goals.close(me,p.gid,b))
     // A duty's leader proves itself with the key duty/start handed it, in a header and never in the address.
-    goalRoute('get','/:gid/goal/wait',(me,p,b,q,req)=>goals.wait(me,p.gid,q,{dutyKey:req.get('x-potluck-duty-key')||null}))
+    goalRoute('get','/:gid/goal/wait',(me,p,b,q,req)=>goals.wait(me,p.gid,q,{dutyKey:req.get('x-dazi-duty-key')||null}))
   }
 }

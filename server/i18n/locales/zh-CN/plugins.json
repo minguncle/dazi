@@ -11,7 +11,7 @@
   "plugins.input.minLength.other": "{path} 至少 {count} 个字",
   "plugins.input.maxLength.one": "{path} 最多 {count} 个字",
   "plugins.input.maxLength.other": "{path} 最多 {count} 个字",
-  "plugins.input.projectParam": "项目范围参数只能由搭伙注入",
+  "plugins.input.projectParam": "项目范围参数只能由搭子注入",
   "plugins.error.PLUGIN_BINDING_INVALID": "project.scopes 必须是 1–100 个范围",
   "plugins.binding.scopeName": "project.scopes[{index}].name 必须是 1–40 个字的名称",
   "plugins.binding.scopeDuplicate": "范围名称重复：{name}",

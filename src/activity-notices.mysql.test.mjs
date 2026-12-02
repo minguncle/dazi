@@ -75,11 +75,11 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('activity notices
     clock.at += 13 * HOUR
     const a = instance(), b = instance()
     await Promise.all([a.notices.signedIn({ id: 'n1', name: '赵六' }, { entry: 'cli' }), b.notices.signedIn({ id: 'n1', name: '赵六' }, { entry: 'cli' })])
-    expect(sent).toEqual(['【搭伙·测试】新同事加入：赵六 · 从首页登录 · 11-23 15:20（补发）'])
+    expect(sent).toEqual(['【搭子·测试】新同事加入：赵六 · 从首页登录 · 11-23 15:20（补发）'])
     clock.at += 13 * HOUR
     await a.notices.signedIn({ id: 'n1', name: '赵六' }, { entry: 'cli' })
     expect(sent).toHaveLength(2)
-    expect(sent[1]).toMatch(/^【搭伙·测试】赵六 登录了（命令行）/)
+    expect(sent[1]).toMatch(/^【搭子·测试】赵六 登录了（命令行）/)
   })
 
   it('an agent whose notice did not go out is sent once by another instance at the next visit, and given up after three tries', async () => {
@@ -92,7 +92,7 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('activity notices
     clock.at += 11 * MINUTE
     const a = instance(), b = instance()
     await Promise.all([a.agents.seen('rr', 'claude'), b.agents.seen('rr', 'claude')])
-    expect(sent).toEqual(['【搭伙·测试】王五 的 Claude 接上了 · 11-24 17:20（补发）'])
+    expect(sent).toEqual(['【搭子·测试】王五 的 Claude 接上了 · 11-24 17:20（补发）'])
     // Three failed tries, then nothing more.
     reset()
     net.down = true
@@ -114,14 +114,14 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('activity notices
     await Promise.all([a.notices.signedIn(zhang, { entry: 'cli' }), b.notices.signedIn(zhang, { entry: 'cli' })])
     const untimed = list => list.map(text => text.replace(/ · \d\d-\d\d \d\d:\d\d$/, ''))
     expect(untimed(sent)).toEqual([
-      '【搭伙·测试】新同事加入：张三（示例组织）· 从首页登录',
-      '【搭伙·测试】张三 的 Codex 接上了',
-      '【搭伙·测试】张三 登录了（命令行）',
+      '【搭子·测试】新同事加入：张三（示例组织）· 从首页登录',
+      '【搭子·测试】张三 的 Codex 接上了',
+      '【搭子·测试】张三 登录了（命令行）',
     ])
     // Back after more than a month: again once, said as a return.
     clock.at += 31 * DAY
     await Promise.all([a.agents.seen('zs', 'codex'), b.agents.seen('zs', 'codex')])
-    expect(untimed(sent.slice(3))).toEqual(['【搭伙·测试】张三 的 Codex 隔了一个多月又接上了'])
+    expect(untimed(sent.slice(3))).toEqual(['【搭子·测试】张三 的 Codex 隔了一个多月又接上了'])
   })
 })
 
@@ -231,7 +231,7 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('activity notices
     expect(owed.status).toBe('pending')
     clock.at += 11 * MINUTE
     await n.signedIn({ id: 'p5', name: 'p5' }, { entry: 'cli' })
-    expect(sent).toEqual([expect.stringMatching(/^【搭伙·生产】新同事加入：p5 · 从首页登录 · .*（补发）$/)])
+    expect(sent).toEqual([expect.stringMatching(/^【搭子·生产】新同事加入：p5 · 从首页登录 · .*（补发）$/)])
   })
 
   it('4. rolled back: the old code starts and works on the new table, and takes an owed row as said, without error', async () => {
@@ -263,7 +263,7 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('activity notices
     // The old send failed and gave its claim back: the next time, the new code tells it.
     await legacy.release('agent:p8:dsh', at)
     expect(await n.connected('p8', 'dsh')).toBe('sent')
-    expect(sent).toEqual([expect.stringMatching(/^【搭伙·生产】p8 的 DeepSeek Harness 接上了/)])
+    expect(sent).toEqual([expect.stringMatching(/^【搭子·生产】p8 的 DeepSeek Harness 接上了/)])
   })
 
   it('a table from the test-only version with states but no pending_since keeps its owed rows owed', async () => {
@@ -274,7 +274,7 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('activity notices
     await newPool.query('ALTER TABLE kb_activity_notices DROP COLUMN pending_since')
     await migrateActivityNotices(newPool)
     clock.at += 11 * MINUTE; await n.visited('p9')
-    expect(sent).toEqual([expect.stringMatching(/^【搭伙·生产】p9 的 Claude 接上了 · .*（补发）$/)])
+    expect(sent).toEqual([expect.stringMatching(/^【搭子·生产】p9 的 Claude 接上了 · .*（补发）$/)])
   })
 
   it('a start that added pending_since and stopped before filling it in is made good by the next start', async () => {
@@ -288,6 +288,6 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('activity notices
     expect(sent).toEqual([])
     await migrateActivityNotices(newPool)
     clock.at += 11 * MINUTE; await n.visited('p10')
-    expect(sent).toEqual([expect.stringMatching(/^【搭伙·生产】p10 的 Claude 接上了 · .*（补发）$/)])
+    expect(sent).toEqual([expect.stringMatching(/^【搭子·生产】p10 的 Claude 接上了 · .*（补发）$/)])
   })
 })

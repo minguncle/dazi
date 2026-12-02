@@ -216,7 +216,7 @@ describe('值守事项 MySQL', () => {
     await notices.tick()
     await notices.tick()
     // 12-01 起：没有命令关卡的值守（这里的首脑没报 gated），通知标题后面带「（这次值守没有命令限制）」。
-    expect(told.filter(body => body.startsWith('等你定'))).toEqual(['等你定（这次值守没有命令限制）\n同事：几点\n打开搭伙 › 设置 › 值守 查看'])
+    expect(told.filter(body => body.startsWith('等你定'))).toEqual(['等你定（这次值守没有命令限制）\n同事：几点\n打开搭子 › 设置 › 值守 查看'])
     expect((await pool.query('SELECT notified_at FROM kb_duty_items WHERE id=?', [e.itemId]))[0][0].notified_at).toBeInstanceOf(Date)
   }), 120000)
 

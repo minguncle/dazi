@@ -4,7 +4,7 @@ import { SYSTEM } from '../server/system-identity.mjs'
 import { errorMessage } from '../server/i18n/index.mjs'
 import { withoutOwnList } from './group-picked-fixture.mjs'
 
-// These people read Potluck in Chinese (their own choice); someone reading English is { ...person, locale: 'en' }.
+// These people read Dazi in Chinese (their own choice); someone reading English is { ...person, locale: 'en' }.
 const who = id => ({ kind: 'user', id, name: id, locale: 'zh-CN' })
 const [owner, member, other, outsider] = ['甲', '乙', '丙', '丁'].map(who)
 
@@ -131,8 +131,8 @@ export const transferCases = {
     const { group } = await g.create(owner, { name: '话题', memberIds: [member.id, other.id] })
     await g.transfer(owner, group.id, { to: member.id })
     const record = async person => (await r.detail(person, group.id, { peek: true })).messages.at(-1)
-    expect(await record(member)).toMatchObject({ system: true, from: '搭伙', fromId: SYSTEM.id, body: '甲 把群主转让给了 乙' })
-    expect(await record(english)).toMatchObject({ system: true, from: 'Potluck', fromId: SYSTEM.id, body: '甲 handed the group over to 乙.' })
+    expect(await record(member)).toMatchObject({ system: true, from: '搭子', fromId: SYSTEM.id, body: '甲 把群主转让给了 乙' })
+    expect(await record(english)).toMatchObject({ system: true, from: 'Dazi', fromId: SYSTEM.id, body: '甲 handed the group over to 乙.' })
     const lastLine = async person => (await r.list(person, { all: true })).groups.find(x => x.id === group.id).lastSnippet
     expect(await lastLine(member)).toBe('甲 把群主转让给了 乙')
     expect(await lastLine(english)).toBe('甲 handed the group over to 乙.')

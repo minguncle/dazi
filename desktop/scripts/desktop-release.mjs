@@ -16,7 +16,7 @@ if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== tag
   throw new Error('Expected tag ' + tag)
 }
 const out = 'dist-release'
-const base = 'Potluck_' + version
+const base = 'Dazi_' + version
 const setup = base + '_x64-setup.exe'
 const dmg = base + '_aarch64.dmg'
 const archive = base + '_aarch64.app.tar.gz'
@@ -54,7 +54,7 @@ function manifest() {
     if (!signature) throw new Error('Missing signature for ' + file)
     return { url: 'https://github.com/' + repository + '/releases/download/' + tag + '/' + file, signature }
   }
-  const latest = { version, notes: 'Potluck ' + version, pub_date: new Date().toISOString(), platforms: {
+  const latest = { version, notes: 'Dazi ' + version, pub_date: new Date().toISOString(), platforms: {
     'windows-x86_64': platform(setup), 'darwin-aarch64': platform(archive),
   } }
   fs.writeFileSync(path.join(out, 'latest.json'), JSON.stringify(latest, null, 2) + '\n')

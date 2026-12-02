@@ -30,7 +30,7 @@ async function fixture(t, options = {}) {
   app.use(normalizePlatformPrefix)
   app.use(createPlatformManagementAuth({ sessions, ...options }))
   app.use((req, res, next) => usesRouteOwnedSkillAuth(req.path) ? next() : express.json()(req, res, next))
-  app.use((req, res) => { seen.push(req.potluckAdmin?.id ?? null); res.json({ path: req.path, parsed: req.body !== undefined }) })
+  app.use((req, res) => { seen.push(req.daziAdmin?.id ?? null); res.json({ path: req.path, parsed: req.body !== undefined }) })
   return { url: await listen(t, app), as, cookies, seen }
 }
 
@@ -40,7 +40,7 @@ test('management APIs refuse a request without a signed-in browser before JSON p
   for (const path of ['/api/config', '/api/context-caches', '/api/kb-projects', '/api/identity/users', '/api/system-clients']) {
     assert.equal((await fetch(url + path)).status, 401, path)
     // A personal or project token, another login service's header or a made-up session cookie are not a session here.
-    for (const headers of [{ authorization: 'Bearer zyu_project-only' }, { 'sh-authorization': 'session' }, { 'x-token': 'management' }, { cookie: 'potluck_session=zps_not-a-session' }]) {
+    for (const headers of [{ authorization: 'Bearer zyu_project-only' }, { 'sh-authorization': 'session' }, { 'x-token': 'management' }, { cookie: 'dazi_session=zps_not-a-session' }]) {
       const response = await fetch(url + path, { method: 'POST', headers: { ...headers, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' }, body: '{broken' })
       assert.equal(response.status, 401, `${path} ${Object.keys(headers)[0]}`)
       assert.equal((await response.json()).code, 'SIGN_IN_NEEDED')
@@ -61,7 +61,7 @@ test('only an enabled administrator signed in in this browser passes; the guard 
     const refused = await fetch(`${url}/api/ov-platform/config`, { headers: { ...as(who), 'accept-language': 'zh-CN' } })
     assert.equal(refused.status, status, who)
     const answer = await refused.json()
-    if (status === 403) { assert.match(answer.error, /只有搭伙管理员/); assert.equal(answer.code, 'ADMIN_ONLY') }
+    if (status === 403) { assert.match(answer.error, /只有搭子管理员/); assert.equal(answer.code, 'ADMIN_ONLY') }
     else assert.equal(answer.code, 'SIGN_IN_NEEDED')
   }
   assert.deepEqual(seen, ['admin'])
@@ -81,7 +81,7 @@ test('a change asked for with the cookie must come from a page of this site: ano
   assert.equal((await post({ 'sec-fetch-site': 'same-origin' })).status, 200)
   assert.equal((await post({ origin: url })).status, 200)
   // Behind a reverse proxy the Host is rewritten; the public host the proxy names, or the configured one, still counts.
-  assert.equal((await post({ origin: 'https://potluck.example', 'x-forwarded-host': 'potluck.example' })).status, 200)
+  assert.equal((await post({ origin: 'https://dazi.example', 'x-forwarded-host': 'dazi.example' })).status, 200)
   // A read sends nothing anywhere and is answered to the page only (no CORS): it needs no such proof.
   assert.equal((await fetch(`${url}/api/ov-platform/config`, { headers: { cookie: cookies.admin } })).status, 200)
   assert.deepEqual(seen, ['admin', 'admin', 'admin', 'admin'])
@@ -95,7 +95,7 @@ test('the guard fails closed: no session service, one that fails, or an answer w
     app.use((_req, res) => res.send('ok'))
     return listen(t, app)
   }
-  const status = async url => (await fetch(`${url}/api/ov-platform/config`, { headers: { cookie: 'potluck_session=zps_x' } })).status
+  const status = async url => (await fetch(`${url}/api/ov-platform/config`, { headers: { cookie: 'dazi_session=zps_x' } })).status
   assert.equal(await status(await serve({})), 503)
   assert.equal(await status(await serve({ sessions: { user: async () => { throw new Error('connect ECONNREFUSED') } } })), 503)
   assert.equal(await status(await serve({ sessions: { user: async () => ({ id: 'truthy', isAdmin: 1, disabled: false }) } })), 403)
@@ -137,7 +137,7 @@ test('the home page, the panel shell and the desktop client entry are public to 
 // button, the client's update check). They pass this gate to read; what is beside them, and writing, do not.
 test('the desktop client download and update addresses are public to read, and only those', async t => {
   const { url } = await fixture(t)
-  const open = ['/client/releases.json', '/client/download/0.5.0/potluck_0.5.0_x64-setup.exe', '/client/download/0.5.0/%E6%90%AD%E4%BC%99.app.tar.gz', '/client/update/windows/x86_64/0.5.0', '/client/update/darwin/aarch64/0.4.9?x=1']
+  const open = ['/client/releases.json', '/client/download/0.5.0/dazi_0.5.0_x64-setup.exe', '/client/download/0.5.0/%E6%90%AD%E5%AD%90.app.tar.gz', '/client/update/windows/x86_64/0.5.0', '/client/update/darwin/aarch64/0.4.9?x=1']
   for (const path of open) assert.notEqual((await fetch(url + path)).status, 401, path)
   for (const path of ['/client/releases', '/client/releases.json/x', '/client/download', '/client/download/0.5.0', '/client/download/0.5.0/a/b', '/client/update/windows/x86_64', '/client/update/windows/x86_64/0.5.0/x', '/client/upload/0.5.0/a']) {
     assert.equal((await fetch(url + path)).status, 401, path)

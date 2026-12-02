@@ -75,7 +75,7 @@ test('asking to join reaches the people who run the project, and only for a proj
   expect(inbox[0].from).toBe('王小明')
   expect(inbox[0].body).toContain('申请加入项目「保密项目」：要接手这个项目的投放')
   // The message tells the owner's agent exactly what granting it takes.
-  expect(inbox[0].body).toContain('potluck.py --project "保密项目" add "王小明"')
+  expect(inbox[0].body).toContain('dazi.py --project "保密项目" add "王小明"')
   // Already in it, not listed to me, nobody to ask: each says so, and nothing is sent.
   expect(await refusal(directory.request(users.wang, '北山酒店'))).toMatchObject({ statusCode: 409, code: 'PROJECT_ALREADY_IN', message: '你已经在「北山酒店」里了（member）' })
   await expect(directory.request(users.li, '保密项目')).rejects.toMatchObject({ statusCode: 404, code: 'PROJECT_ACCESS_NOT_FOUND' })
@@ -94,9 +94,9 @@ test('the request is kept as an event: said in the asker\'s language, read by ea
   const read = async locale => (await messages.inbox({ kind: 'user', id: 'zhao', name: '赵六', role: 'member', locale }))[0].body
   const inEnglish = await read('en'), inChinese = await read('zh-CN')
   expect(inEnglish).toBe(t('en', 'projects.event.access.requestedBecause', { project: '保密项目', name: '王小明', reason: '要接手投放' }))
-  expect(inEnglish).toContain('potluck.py --project "保密项目" add "王小明" (a member by default; add --role viewer for read-only)')
+  expect(inEnglish).toContain('dazi.py --project "保密项目" add "王小明" (a member by default; add --role viewer for read-only)')
   expect(inChinese).toContain('申请加入项目「保密项目」：要接手投放')
-  expect(inChinese).toContain('potluck.py --project "保密项目" add "王小明"（默认成员，要只读加 --role 只读）')
+  expect(inChinese).toContain('dazi.py --project "保密项目" add "王小明"（默认成员，要只读加 --role 只读）')
   // Refusals have the same codes, in English words for whoever reads English.
   expect(await refusal(directory.request(english, '北山酒店'), 'en')).toMatchObject({ statusCode: 409, code: 'PROJECT_ALREADY_IN', message: "You're already in “北山酒店” (member)." })
   expect(await refusal(directory.create(english, { name: '北山酒店', client: '北山' }), 'en')).toMatchObject({ statusCode: 409, code: 'PROJECT_EXISTS', message: t('en', 'projects.exists.directory', { name: '北山酒店' }) })

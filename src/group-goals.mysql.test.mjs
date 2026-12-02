@@ -11,7 +11,7 @@ import { SYSTEM } from '../server/system-identity.mjs'
 import { isEvent, renderEvent } from '../server/system-events.mjs'
 import { errorMessage } from '../server/i18n/index.mjs'
 
-// The people here read Chinese (docs/i18n.md, Tests). What 搭伙 tells one of them is kept as application.mjs keeps it:
+// The people here read Chinese (docs/i18n.md, Tests). What 搭子 tells one of them is kept as application.mjs keeps it:
 // an event is put into the recipient's language. A refusal is read as a Chinese reader is given it.
 const said = body => isEvent(body) ? renderEvent('zh-CN', body) : body
 const zhSays = expected => error => typeof expected === 'string' ? errorMessage(error, 'zh-CN').includes(expected) : expected.test(errorMessage(error, 'zh-CN'))

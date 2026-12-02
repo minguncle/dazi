@@ -34,7 +34,7 @@ async function world(t_, { oidc = null, loginLimits } = {}) {
     const text = await response.text()
     let data; try { data = JSON.parse(text) } catch { data = text }
     const setCookie = response.headers.getSetCookie()
-    return { status: response.status, data, setCookie, headers: response.headers, session: setCookie.map(line => line.split(';')[0]).find(line => line.startsWith('potluck_session=zps_')) ?? null }
+    return { status: response.status, data, setCookie, headers: response.headers, session: setCookie.map(line => line.split(';')[0]).find(line => line.startsWith('dazi_session=zps_')) ?? null }
   }
   const make = async (login, extra = {}) => accounts.createAccount({ login, name: extra.name ?? login, passwordHash: await hashPassword(`${login}-password`, FAST_PASSWORD_PARAMS), ...extra })
   return { identity, accounts, call, make, origin }
@@ -50,8 +50,8 @@ test('a failed sign-in: the same code in every language, the words in the reques
   // No language at all (a command line): English.
   expect((await w.call('POST', '/auth/login', { body: wrong })).data).toEqual({ error: t('en', 'auth.error.LOGIN_FAILED'), code: 'LOGIN_FAILED' })
   // What the page says it shows beats the browser; the browser's own choice (the cookie) beats Accept-Language.
-  expect((await w.call('POST', '/auth/login', { body: wrong, headers: { ...en, 'X-Potluck-Lang': 'zh-CN' } })).data.error).toBe('登录名或密码不对')
-  expect((await w.call('POST', '/auth/login', { body: wrong, headers: { ...en, Cookie: 'potluck_lang=zh-CN' } })).data.error).toBe('登录名或密码不对')
+  expect((await w.call('POST', '/auth/login', { body: wrong, headers: { ...en, 'X-Dazi-Lang': 'zh-CN' } })).data.error).toBe('登录名或密码不对')
+  expect((await w.call('POST', '/auth/login', { body: wrong, headers: { ...en, Cookie: 'dazi_lang=zh-CN' } })).data.error).toBe('登录名或密码不对')
   // The other refusals of the form, with their codes.
   expect((await w.call('POST', '/auth/login', { body: { login: 'dana', password: '' }, headers: en })).data).toEqual({ error: 'Enter your login name and password.', code: 'LOGIN_FIELDS_MISSING' })
   expect((await w.call('POST', '/auth/login', { body: { ...wrong, extra: 1 }, headers: zh })).data).toEqual({ error: '请求包含不支持的字段', code: 'REQUEST_FIELDS_UNSUPPORTED' })
@@ -91,7 +91,7 @@ test('the device login and invitations: codes in every language, and a login wit
   expect((await w.call('GET', `/auth/device?code=${english.data.userCode}`)).data).toMatchObject({ kind: 'cli', label: 'Command line' })
   expect((await w.call('GET', `/auth/device?code=${chinese.data.userCode}`)).data).toMatchObject({ kind: 'cli', label: '命令行登录' })
   // Approving needs someone signed in in this browser, said in English here.
-  expect(await w.call('POST', '/auth/device/approve', { body: { userCode: english.data.userCode }, headers: en })).toMatchObject({ status: 401, data: { code: 'SIGN_IN_NEEDED', error: 'Please sign in to Potluck first.' } })
+  expect(await w.call('POST', '/auth/device/approve', { body: { userCode: english.data.userCode }, headers: en })).toMatchObject({ status: 401, data: { code: 'SIGN_IN_NEEDED', error: 'Please sign in to Dazi first.' } })
   // Approved, the token comes with the person's language setting, for the command line to follow from the start.
   const dana = await w.make('dana-cli')
   await w.identity.setLocale(dana.id, 'en')
@@ -106,12 +106,12 @@ test('the language setting: in the browser when signed out, with the account whe
   expect((await w.call('GET', '/auth/preferences', { headers: zh })).data).toEqual({ locale: 'auto', resolved: 'zh-CN', locales: ['zh-CN', 'en'] })
   const chosen = await w.call('PUT', '/auth/preferences', { body: { locale: 'en' }, headers: zh })
   expect(chosen.data).toEqual({ locale: 'en', resolved: 'en', locales: ['zh-CN', 'en'] })
-  expect(chosen.setCookie).toEqual(['potluck_lang=en; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax'])
-  expect((await w.call('GET', '/auth/preferences', { headers: { ...zh, Cookie: 'potluck_lang=en' } })).data).toMatchObject({ locale: 'en', resolved: 'en' })
+  expect(chosen.setCookie).toEqual(['dazi_lang=en; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax'])
+  expect((await w.call('GET', '/auth/preferences', { headers: { ...zh, Cookie: 'dazi_lang=en' } })).data).toMatchObject({ locale: 'en', resolved: 'en' })
   // Back to following the browser: the cookie goes.
-  const auto = await w.call('PUT', '/auth/preferences', { body: { locale: 'auto' }, headers: { ...zh, Cookie: 'potluck_lang=en' } })
+  const auto = await w.call('PUT', '/auth/preferences', { body: { locale: 'auto' }, headers: { ...zh, Cookie: 'dazi_lang=en' } })
   expect(auto.data).toMatchObject({ locale: 'auto', resolved: 'zh-CN' })
-  expect(auto.setCookie).toEqual(['potluck_lang=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax'])
+  expect(auto.setCookie).toEqual(['dazi_lang=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax'])
   // Refused: a language there is not, a field there is not, and a change from another site's page.
   expect(await w.call('PUT', '/auth/preferences', { body: { locale: 'fr' }, headers: en })).toMatchObject({ status: 400, data: { code: 'LOCALE_INVALID' } })
   expect(await w.call('PUT', '/auth/preferences', { body: { locale: 'en', theme: 'dark' }, headers: en })).toMatchObject({ status: 400, data: { code: 'REQUEST_FIELDS_UNSUPPORTED' } })
@@ -122,14 +122,14 @@ test('the language setting: in the browser when signed out, with the account whe
   const session = (await w.call('POST', '/auth/login', { body: { login: 'lee', password: 'lee-password' }, headers: zh })).session
   const saved = await w.call('PUT', '/auth/preferences', { body: { locale: 'en' }, headers: { ...zh, Cookie: session } })
   expect(saved.data).toMatchObject({ locale: 'en', resolved: 'en' })
-  expect(saved.setCookie).toEqual(['potluck_lang=en; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax'])
+  expect(saved.setCookie).toEqual(['dazi_lang=en; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax'])
   expect((await w.identity.getUser(user.id)).locale).toBe('en')
   // Their answers are in their language now, whatever the browser says; a page that says what it shows still wins.
   const wrongCurrent = { currentPassword: 'nope', newPassword: 'a-new-password-1' }
   expect((await w.call('POST', '/auth/password', { body: wrongCurrent, headers: { ...zh, Cookie: session } })).data).toEqual({ error: 'The current password is incorrect.', code: 'WRONG_PASSWORD' })
-  expect((await w.call('POST', '/auth/password', { body: wrongCurrent, headers: { ...zh, Cookie: session, 'X-Potluck-Lang': 'zh-CN' } })).data.error).toBe('现在的密码不对')
+  expect((await w.call('POST', '/auth/password', { body: wrongCurrent, headers: { ...zh, Cookie: session, 'X-Dazi-Lang': 'zh-CN' } })).data.error).toBe('现在的密码不对')
 
-  // The command line: its token reads the setting (to follow it when POTLUCK_LANG says nothing) and may change it.
+  // The command line: its token reads the setting (to follow it when DAZI_LANG says nothing) and may change it.
   const token = (await w.call('POST', '/auth/tokens', { body: { label: 'laptop' }, headers: { Cookie: session } })).data.token
   const bearer = { Authorization: `Bearer ${token}` }
   expect((await w.call('GET', '/auth/me', { headers: bearer })).data.locale).toBe('en')
@@ -147,22 +147,22 @@ test('signing in keeps the language: a choice made before becomes the account\'s
   const w = await world(t_)
   const ann = await w.make('ann'), bo = await w.make('bo')
   // Picked English on the home page, then signed in: the account follows.
-  const signedIn = await w.call('POST', '/auth/login', { body: { login: 'ann', password: 'ann-password' }, headers: { ...zh, Cookie: 'potluck_lang=en' } })
+  const signedIn = await w.call('POST', '/auth/login', { body: { login: 'ann', password: 'ann-password' }, headers: { ...zh, Cookie: 'dazi_lang=en' } })
   expect(signedIn.status).toBe(200)
   expect((await w.identity.getUser(ann.id)).locale).toBe('en')
-  expect(signedIn.setCookie.filter(line => line.startsWith('potluck_lang='))).toEqual([])
+  expect(signedIn.setCookie.filter(line => line.startsWith('dazi_lang='))).toEqual([])
   // An account that has a language, in a browser that never chose: the browser is given it, after the session.
   await w.identity.setLocale(bo.id, 'zh-CN')
   const fresh = await w.call('POST', '/auth/login', { body: { login: 'bo', password: 'bo-password' }, headers: en })
-  expect(fresh.setCookie[0]).toMatch(/^potluck_session=zps_/)
-  expect(fresh.setCookie.slice(1)).toEqual(['potluck_lang=zh-CN; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax'])
+  expect(fresh.setCookie[0]).toMatch(/^dazi_session=zps_/)
+  expect(fresh.setCookie.slice(1)).toEqual(['dazi_lang=zh-CN; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax'])
 })
 
 test('the home page comes in the visitor\'s language: their account\'s, this browser\'s choice, then the browser\'s', async t_ => {
   const w = await world(t_)
   const page = async headers => {
     const response = await w.call('GET', '/auth/login', { headers })
-    return { html: response.data, lang: /<html lang="([^"]+)"/.exec(response.data)?.[1], title: /<title[^>]*>([^<]*)</.exec(response.data)?.[1], contentLanguage: response.headers.get('content-language'), data: JSON.parse(/<script type="application\/json" id="potluck-i18n">([^<]*)<\/script>/.exec(response.data)[1]) }
+    return { html: response.data, lang: /<html lang="([^"]+)"/.exec(response.data)?.[1], title: /<title[^>]*>([^<]*)</.exec(response.data)?.[1], contentLanguage: response.headers.get('content-language'), data: JSON.parse(/<script type="application\/json" id="dazi-i18n">([^<]*)<\/script>/.exec(response.data)[1]) }
   }
   const chinese = await page(zh)
   expect(chinese).toMatchObject({ lang: 'zh-CN', title: t('zh-CN', 'home.meta.title'), contentLanguage: 'zh-CN' })
@@ -173,12 +173,12 @@ test('the home page comes in the visitor\'s language: their account\'s, this bro
   expect(english).toMatchObject({ lang: 'en', title: t('en', 'home.meta.title'), contentLanguage: 'en' })
   expect(english.html).toContain(`data-i18n="home.hero.title">${t('en', 'home.hero.title').replaceAll('\'', '&#39;')}</h1>`)
   expect((await page()).lang).toBe('en')
-  expect((await page({ ...en, Cookie: 'potluck_lang=zh-CN' }))).toMatchObject({ lang: 'zh-CN', data: { setting: 'zh-CN' } })
+  expect((await page({ ...en, Cookie: 'dazi_lang=zh-CN' }))).toMatchObject({ lang: 'zh-CN', data: { setting: 'zh-CN' } })
   // Signed in with an account in English: English, whatever this browser chose before.
   const user = await w.make('kim')
   const session = (await w.call('POST', '/auth/login', { body: { login: 'kim', password: 'kim-password' } })).session
   await w.identity.setLocale(user.id, 'en')
-  expect(await page({ ...zh, Cookie: `${session}; potluck_lang=zh-CN` })).toMatchObject({ lang: 'en', data: { locale: 'en', setting: 'en' } })
+  expect(await page({ ...zh, Cookie: `${session}; dazi_lang=zh-CN` })).toMatchObject({ lang: 'en', data: { locale: 'en', setting: 'en' } })
 })
 
 test('while there is no administrator the sign-in card says how to make the first one, and only then', async t_ => {
@@ -203,11 +203,11 @@ test('the OIDC button says what the deployment set, or the default words in the 
 
 test('the management guard answers in the request\'s language too', async t_ => {
   const w = await world(t_)
-  expect(await w.call('GET', '/identity/users?q=', { headers: en })).toMatchObject({ status: 401, data: { code: 'SIGN_IN_NEEDED', error: 'Please sign in to Potluck first.' } })
+  expect(await w.call('GET', '/identity/users?q=', { headers: en })).toMatchObject({ status: 401, data: { code: 'SIGN_IN_NEEDED', error: 'Please sign in to Dazi first.' } })
   await w.make('pat')
   const session = (await w.call('POST', '/auth/login', { body: { login: 'pat', password: 'pat-password' } })).session
-  expect(await w.call('GET', '/identity/users?q=', { headers: { ...zh, Cookie: session } })).toMatchObject({ status: 403, data: { code: 'ADMIN_ONLY', error: '只有搭伙管理员能进管理页' } })
-  expect(await w.call('GET', '/identity/users?q=', { headers: { ...en, Cookie: session } })).toMatchObject({ status: 403, data: { code: 'ADMIN_ONLY', error: 'Only Potluck administrators can open the management page.' } })
+  expect(await w.call('GET', '/identity/users?q=', { headers: { ...zh, Cookie: session } })).toMatchObject({ status: 403, data: { code: 'ADMIN_ONLY', error: '只有搭子管理员能进管理页' } })
+  expect(await w.call('GET', '/identity/users?q=', { headers: { ...en, Cookie: session } })).toMatchObject({ status: 403, data: { code: 'ADMIN_ONLY', error: 'Only Dazi administrators can open the management page.' } })
   const bad = await fetch(`${w.origin}/api/ov-platform/a//b`, { headers: en })
   expect(await bad.json()).toEqual({ error: 'This request path isn\'t valid.', code: 'PATH_INVALID' })
 })

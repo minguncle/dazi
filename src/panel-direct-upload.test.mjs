@@ -1,6 +1,6 @@
 // @vitest-environment node
 // The real panel page, in a simulated browser, sending a large file the way starting it says: straight to object
-// storage and fetching it back, or through 搭伙 onto its disk.
+// storage and fetching it back, or through 搭子 onto its disk.
 import { expect, test, vi } from 'vitest'
 import { JSDOM } from 'jsdom'
 import { createObjectStore } from '../server/object-store.mjs'
@@ -30,7 +30,7 @@ async function openPage(t, f, session) {
   window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
   window.HTMLDialogElement.prototype.close ??= function () { this.open = false }
   window.CSS ??= { escape: value => String(value).replace(/["\\]/g, '\\$&') }
-  window.sessionStorage.setItem('potluck-panel-session', session)
+  window.sessionStorage.setItem('dazi-panel-session', session)
   const script = window.document.querySelector('script[nonce]').textContent
   window.eval(script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, addLocalFiles, newTray, api } })\n  start()\n})()'))
   await vi.waitFor(() => expect(window.document.getElementById('app').hidden).toBe(false), { timeout: 8000 })
@@ -63,33 +63,33 @@ test('the panel sends a large file to object storage in parts, with no credentia
 
   const item = tray.files[0], [file] = kept.values()
   expect(item).toMatchObject({ fileId: file.id, size: 21 * MB })
-  expect(file).toMatchObject({ name: '季度复盘.mp4', size: 21 * MB, address: expect.stringMatching(/^s3:\/\/potluck-files-test\/potluck\/test\/projects\//) })
+  expect(file).toMatchObject({ name: '季度复盘.mp4', size: 21 * MB, address: expect.stringMatching(/^s3:\/\/dazi-files-test\/dazi\/test\/projects\//) })
   // Three parts, each a PUT to the bucket with the agreed header only: no token of ours, no cookie.
   const puts = page.sent.filter(r => r.method === 'PUT')
   expect(puts.map(r => r.bytes).sort((a, b) => a - b)).toEqual([5 * MB, 8 * MB, 8 * MB])
   for (const put of puts) {
-    expect(put.url.startsWith(`${fake.endpoint}/potluck-files-test/`)).toBe(true)
+    expect(put.url.startsWith(`${fake.endpoint}/dazi-files-test/`)).toBe(true)
     expect(put.headers).toEqual({ 'Content-Type': 'application/octet-stream' })
     expect(put.credentials).toBe('omit')
   }
-  // Nothing of the file went through 搭伙.
+  // Nothing of the file went through 搭子.
   expect(page.sent.filter(r => r.url.startsWith(f.origin)).every(r => r.bytes < 4096)).toBe(true)
-  const key = file.address.slice('s3://potluck-files-test/'.length)
+  const key = file.address.slice('s3://dazi-files-test/'.length)
   expect(fake.objects.get(key).data.equals(data)).toBe(true)
   expect(item.progress).toBe(1)
 
-  // Fetching it back: the page asks 搭伙 for the address, then takes the file from the bucket, again without our token.
+  // Fetching it back: the page asks 搭子 for the address, then takes the file from the bucket, again without our token.
   const response = await page.panel.api('test-file', { raw: true })
   expect(Buffer.from(await response.arrayBuffer()).equals(data)).toBe(true)
   // The page keeps polling for changes meanwhile, so the fetch from the bucket is found by where it went.
   const asked = page.sent.find(r => r.url.endsWith('/api/test-file')), taken = page.sent.find(r => r.method === 'GET' && r.url.startsWith(`${fake.endpoint}/`))
-  expect(asked.headers['X-Potluck-Link']).toBe('1')
-  expect(taken.url.startsWith(`${fake.endpoint}/potluck-files-test/${key}?`)).toBe(true)
+  expect(asked.headers['X-Dazi-Link']).toBe('1')
+  expect(taken.url.startsWith(`${fake.endpoint}/dazi-files-test/${key}?`)).toBe(true)
   expect(taken.headers).toEqual({})
   expect(taken.credentials).toBe('omit')
 }, 30_000)
 
-test('without object storage the panel sends a large file to 搭伙 in chunks, where starting it says, and nothing goes elsewhere', async t => {
+test('without object storage the panel sends a large file to 搭子 in chunks, where starting it says, and nothing goes elsewhere', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'panel-relay-'))
   t.onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const fileStore = createFileStore({ dir, maxBytes: 100 * MB, reserveBytes: 0, chunkBytes: 8 * MB })

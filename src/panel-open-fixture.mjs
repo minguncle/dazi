@@ -1,4 +1,4 @@
-// A whole 搭伙 in memory, put together the way application.mjs does it: local accounts (one per person, made the first
+// A whole 搭子 in memory, put together the way application.mjs does it: local accounts (one per person, made the first
 // time the test uses that person's word, then signed in with its password like the home page does), the identity
 // routes, the panel, messages and groups. Used by the tests that check what someone who only signed in on the web can
 // do, and by the local server the panel screenshots are taken from.
@@ -109,7 +109,7 @@ export async function openPanelFixture({ people, port = 0, before = null, object
     // in Chinese, as these tests expect (docs/i18n.md).
     const response = await fetch(`${origin}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin', 'Accept-Language': 'zh-CN' }, body: JSON.stringify({ login: word, password: `${word}-password` }) })
     if (response.status !== 200) throw new Error(`login ${response.status}`)
-    const cookie = response.headers.getSetCookie().map(line => line.split(';')[0]).find(line => line.startsWith('potluck_session='))
+    const cookie = response.headers.getSetCookie().map(line => line.split(';')[0]).find(line => line.startsWith('dazi_session='))
     cookies.set(word, cookie)
     return cookie
   }
@@ -133,7 +133,7 @@ export async function openPanelFixture({ people, port = 0, before = null, object
     const device = await json(await fetch(`${origin}/api/auth/device`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ label: 'Claude Code' }) }))
     await auth(word, 'POST', 'device/approve', { userCode: device.data.userCode })
     const token = await json(await fetch(`${origin}/api/auth/device/token`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceCode: device.data.deviceCode }) }))
-    // What potluck.py start does next: who am I, which also makes the personal space.
+    // What dazi.py start does next: who am I, which also makes the personal space.
     await json(await fetch(`${origin}/api/auth/me`, { headers: { Authorization: `Bearer ${token.data.token}` } }))
     return token.data.token
   }

@@ -26,10 +26,10 @@ export function registerProjectSkillDownloadRoutes(app,{access,store,platformApi
     const scope=await access.resolve(req.params.projectId,null,{management:true})
     const credential=await access.issue(req.params.projectId)
     // In the language of the administrator downloading it (the management guard leaves them on the request), else the link's.
-    const locale=skillLocale(req,req.potluckAdmin)
+    const locale=skillLocale(req,req.daziAdmin)
     const archive=await buildArchive({projectId:scope.project.id,name:scope.project.name,credential,platformApiBaseUrl:platformApiBaseUrl(req),locale})
     await access.assertCurrent(scope)
-    res.set({'Content-Type':'application/zip','Content-Language':locale,Vary:'Accept-Language, Cookie, X-Potluck-Lang','Content-Disposition':`attachment; filename*=UTF-8''${encodeURIComponent(archive.fileName)}`}).send(archive.buffer)
+    res.set({'Content-Type':'application/zip','Content-Language':locale,Vary:'Accept-Language, Cookie, X-Dazi-Lang','Content-Disposition':`attachment; filename*=UTF-8''${encodeURIComponent(archive.fileName)}`}).send(archive.buffer)
   }))
   app.post('/api/kb-projects/:projectId/skill/rotate',route(async(req,res)=>{bodyFields(req.body||{},[]);const project=await store.rotate(req.params.projectId);res.json({rotated:true,credentialEpoch:project.credentialEpoch})}))
 }
@@ -49,9 +49,9 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
       req.projectSkill=await access.authenticate(req.params.projectId,req.headers.authorization)
       const p=req.projectSkill.principal
       console.info(JSON.stringify({event:'vault.access',projectId:req.params.projectId,principal:p&&{kind:p.kind,id:p.id,name:p.name,role:p.role},method:req.method,path:req.path}))
-      // The Skill names the agent it runs in on every call (X-Potluck-Agent), so any command at all counts as the agent
+      // The Skill names the agent it runs in on every call (X-Dazi-Agent), so any command at all counts as the agent
       // having come, with no prompt sent. Only on a person's own token; written now and then, and never fails the call.
-      const agent=p?.kind==='user'&&agents?String(req.get('X-Potluck-Agent')??'').trim():''
+      const agent=p?.kind==='user'&&agents?String(req.get('X-Dazi-Agent')??'').trim():''
       if(agent){try{agents.seen(p.id,agent)?.catch?.(()=>{})}catch{}}
       if(events && p?.kind === 'user') {
         const started = Date.now()
@@ -97,7 +97,7 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
       app.post(`${base}/context/conflicts/:id/answer`,read((req,s)=>{
         const input = { ...bodyFields(req.body || {}, ['pick','note','statement','fromAgent']) }
         if (input.fromAgent === undefined || (typeof input.fromAgent === 'string' && !input.fromAgent.trim())) {
-          input.fromAgent = conflictAgent(req.get('X-Potluck-Agent'))
+          input.fromAgent = conflictAgent(req.get('X-Dazi-Agent'))
         }
         return factConflicts.answer(s, req.params.id, input)
       }))
@@ -143,7 +143,7 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
       if(s.principal?.kind==='user'&&s.project?.client===PERSONAL_SPACE_CLIENT)return
       throw appError('PERSONAL_SPACE_REQUIRED',409)
     }
-    // Large files go from the Skill straight to object storage: Potluck checks who may and signs each part, the bytes never
+    // Large files go from the Skill straight to object storage: Dazi checks who may and signs each part, the bytes never
     // pass through here. A file for a message is started with messages/files/uploads (which answers how it goes up) or
     // here, and finished with complete; one for an import is started here and named in import itself.
     if(objectStore){
@@ -266,7 +266,7 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
       app.post(`${base}/context/messages/files/uploads/:uploadId/abort`,read(async(req,s)=>{access.requireWrite?.(s);requireFileStore();return fileStore.abort(req.params.uploadId,uploadOwner(s))}))
       app.post(`${base}/context/messages`,read(async(req,s)=>{
         const input=bodyFields(req.body||{},['to','body','card','attach','files','agent','fromAgent','kind','departments','shared','requestId'])
-        const fromAgent = input.fromAgent || req.get('X-Potluck-Agent')
+        const fromAgent = input.fromAgent || req.get('X-Dazi-Agent')
         const sent = await messages.send(s, { ...input, fromAgent }, { via: 'agent', scopeOf: await homes(req,s,input.attach) })
         // Where the sender sees whether it was read and how it ended.
         return !sent.group&&panelLink&&s.principal?.kind==='user'?{...sent,panelUrl:await panelLink(req,s.principal.id).catch(()=>undefined)}:sent
@@ -286,7 +286,7 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
       app.post(`${base}/context/messages/:id/working`,read((req,s)=>messages.working(s.principal,req.params.id,req.body?.note)))
       app.post(`${base}/context/messages/:id/outcome`,read(async(req,s)=>{
         const input=bodyFields(req.body||{},['outcome','note','attach','files'])
-        return messages.report(s.principal,req.params.id,input,{scope:s,scopeOf:await homes(req,s,input.attach),fromAgent:req.get('X-Potluck-Agent')})
+        return messages.report(s.principal,req.params.id,input,{scope:s,scopeOf:await homes(req,s,input.attach),fromAgent:req.get('X-Dazi-Agent')})
       }))
       // A job handed to several people, as the one who handed it out sees it.
       app.get(`${base}/context/messages/tasks`,read(async(req,s)=>({tasks:await messages.tasks(s.principal,{open:req.query.open==='1',limit:req.query.limit})})))

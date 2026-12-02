@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Chinese and English for the Skill (docs/i18n.md): the command line (potluck.py), its hooks (potluck_hooks.py), the
-MCP server (potluck_mcp.py) and the project client (project_client.py). Standard library only.
+"""Chinese and English for the Skill (docs/i18n.md): the command line (dazi.py), its hooks (dazi_hooks.py), the
+MCP server (dazi_mcp.py) and the project client (project_client.py). Standard library only.
 
 The words are in locales/zh-CN.json and locales/en.json next to this file: flat JSON objects with the same keys
 (`cli.*`, `hooks.*`, `mcp.*`, `client.*`), `{name}` placeholders, and for a count `key.one` and `key.other`. A key
@@ -8,13 +8,13 @@ with `.agent.` in it is an instruction for the agent rather than words for a per
 permissions, the same order and the same commands, word for word where it is a command.
 
 Which language, the first that says one:
-  1. POTLUCK_LANG: zh-CN or en (any zh or en tag); auto, empty or anything else says none;
-  2. the person's setting: `potluck.py lang auto|zh-CN|en`, kept in ~/.potluck/settings.json, and kept in step with
+  1. DAZI_LANG: zh-CN or en (any zh or en tag); auto, empty or anything else says none;
+  2. the person's setting: `dazi.py lang auto|zh-CN|en`, kept in ~/.dazi/settings.json, and kept in step with
      the account's own (what /auth/me and the approved device login say, `follow_account`);
   3. the system's: LC_ALL, LC_MESSAGES, LANG, then the display language of Windows or macOS;
   4. English.
 A run keeps the language it started with, except where it learns the account's (`follow_account`) or the person
-changes it (`potluck.py lang`).
+changes it (`dazi.py lang`).
 """
 import json
 import os
@@ -26,8 +26,8 @@ LOCALES = ('zh-CN', 'en')
 DEFAULT_LOCALE = 'en'
 # What a person can choose: follow the system, or one of the languages.
 SETTINGS = ('auto', 'zh-CN', 'en')
-# The header that says which language a caller shows (sent only when POTLUCK_LANG decided).
-LANG_HEADER = 'X-Potluck-Lang'
+# The header that says which language a caller shows (sent only when DAZI_LANG decided).
+LANG_HEADER = 'X-Dazi-Lang'
 LOCALES_DIR = Path(__file__).resolve().parent / 'locales'
 PLACEHOLDER = re.compile(r'\{([A-Za-z_][A-Za-z0-9_]*)\}')
 
@@ -45,7 +45,7 @@ def normalize(value):
 # ---- the person's setting on this machine ----
 
 def settings_path():
-    return Path(os.environ.get('POTLUCK_HOME') or (Path.home() / '.potluck')) / 'settings.json'
+    return Path(os.environ.get('DAZI_HOME') or (Path.home() / '.dazi')) / 'settings.json'
 
 
 def _read_settings():
@@ -81,8 +81,8 @@ def save_setting(value):
 # ---- the language of this run ----
 
 def env_locale():
-    """The language POTLUCK_LANG names, or None."""
-    return normalize(os.environ.get('POTLUCK_LANG'))
+    """The language DAZI_LANG names, or None."""
+    return normalize(os.environ.get('DAZI_LANG'))
 
 
 def _windows_locale():
@@ -125,7 +125,7 @@ def system_locale():
 
 
 def resolve():
-    """(locale, source): source is 'env' (POTLUCK_LANG), 'setting', 'system' or 'default'."""
+    """(locale, source): source is 'env' (DAZI_LANG), 'setting', 'system' or 'default'."""
     found = env_locale()
     if found:
         return found, 'env'
@@ -158,8 +158,8 @@ def use(value):
 
 def follow_account(value, keep=True):
     """The account's own setting, as /auth/me or the approved device login says it ('auto', 'zh-CN' or 'en'): kept as
-    this machine's setting (`keep`: not when POTLUCK_TOKEN may be someone else's) and spoken for the rest of this run,
-    unless POTLUCK_LANG says otherwise. Anything else (an older server says nothing) changes nothing."""
+    this machine's setting (`keep`: not when DAZI_TOKEN may be someone else's) and spoken for the rest of this run,
+    unless DAZI_LANG says otherwise. Anything else (an older server says nothing) changes nothing."""
     if value not in SETTINGS:
         return locale()
     if keep:
@@ -173,7 +173,7 @@ def follow_account(value, keep=True):
 
 
 def request_headers(headers):
-    """What a request to Potluck says about the language (docs/i18n.md): X-Potluck-Lang when POTLUCK_LANG decided, so
+    """What a request to Dazi says about the language (docs/i18n.md): X-Dazi-Lang when DAZI_LANG decided, so
     the server answers in it whatever the person's setting; otherwise Accept-Language with this run's language, which
     the server takes after the person's own setting, the same order as here."""
     forced = env_locale()

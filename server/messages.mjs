@@ -1,5 +1,5 @@
 /**
- * Messages between colleagues: a note, a handover, a hello, with entries of Potluck attached. A message sits in the
+ * Messages between colleagues: a note, a handover, a hello, with entries of Dazi attached. A message sits in the
  * recipient's inbox until their agent tells them (once) and they open it; an attached entry is shared with them so
  * they can read it, and its original file comes through the message itself.
  * What became of it travels back: the sender's agent tells them once how it ended (handled, or declined, with a line
@@ -522,7 +522,7 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
   }
   const agentOf = name => AGENTS.includes(String(name ?? '').toLowerCase()) ? String(name).toLowerCase() : ''
   // `locale`: the language of whoever it is shown to (readerLocale), in which a card and an event are put into words and
-  // Potluck as a sender goes by its name (compared by SYSTEM.id; the stored name stays); without one (an app reading back
+  // Dazi as a sender goes by its name (compared by SYSTEM.id; the stored name stays); without one (an app reading back
   // its own message) the body is as it was kept.
   const view = (m, userId, locale = null) => ({ id: m.id, kind: kindOf(m), state: stateOf(m), from: locale && m.fromId === SYSTEM.id ? systemName(locale) : m.fromName, to: m.toName, fromId: m.fromId, toId: m.toId, body: bodyFor(m, locale), attachments: m.attachments ?? [], sentAt: m.createdAt, read: Boolean(m.readAt), mine: m.fromId === userId,
     ...(m.marks?.duty ? { marks: { duty: m.marks.duty }, replyToId: m.marks.replyToId } : {}),

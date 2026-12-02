@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { PYTHON_CHILD_TIMEOUT_MS } from './test/python-timeouts.mjs'
 
 const python = ['python3', 'python'].find(cmd => spawnSync(cmd, ['--version']).status === 0)
-const vault = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets', 'potluck.py')
+const vault = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets', 'dazi.py')
 const p1 = '11111111-2222-4333-8444-555555555555'
 const p2 = '22222222-2222-4333-8444-555555555555'
 const conflict = id => ({ id, project: { id: p2, name: '项目二' }, status: 'open', question: '哪个说法正确？', mine: 'new', new: { title: '新条目', author: { id: 'u1', name: '甲' }, quote: '新原话', time: '现状' }, existing: { uri: 'old-uri', title: '旧条目', author: { id: 'u2', name: '乙' }, stored: '2026-11-18', quote: '旧原话', time: '现状', isClaim: true }, answers: [] })
@@ -24,7 +24,7 @@ async function fakeServer(handler) {
   const dir = await mkdtemp(join(tmpdir(), 'vault-conflicts-work-'))
   const config = join(dir, 'config.json')
   await writeFile(config, JSON.stringify({ platformApiBaseUrl: `http://127.0.0.1:${server.address().port}`, credential: 'test-token', projectId: p1 }))
-  const env = { ...process.env, POTLUCK_HOME: home, POTLUCK_TOKEN: 'test-token', POTLUCK_PROJECT: '', POTLUCK_URL: 'http://127.0.0.1:' + server.address().port }
+  const env = { ...process.env, DAZI_HOME: home, DAZI_TOKEN: 'test-token', DAZI_PROJECT: '', DAZI_URL: 'http://127.0.0.1:' + server.address().port }
   const run = (args, input = '') => new Promise(resolve => { const child = spawn(python, [vault, '--config', config, ...args], { cwd: dir, env }); let stdout = '', stderr = ''; child.stdout.on('data', b => { stdout += b }); child.stderr.on('data', b => { stderr += b }); child.on('close', code => resolve({ code, stdout, stderr })) ; child.stdin.end(input) })
   return { run, requests, dir, close: async () => { await new Promise(resolve => server.close(resolve)); await rm(home, { recursive: true, force: true }); await rm(dir, { recursive: true, force: true }) } }
 }

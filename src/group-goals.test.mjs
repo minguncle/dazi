@@ -15,7 +15,7 @@ import { t } from './test/i18n.mjs'
 // They read Chinese (docs/i18n.md, Tests): what the goals say to them and their agents is asserted in Chinese below.
 const users = ['甲', '乙', '丙'].map(id => ({ kind: 'user', id, name: id, locale: 'zh-CN' }))
 const [owner, other, third] = users
-// What 搭伙 tells one person, as application.mjs keeps it: an event is put into the recipient's language.
+// What 搭子 tells one person, as application.mjs keeps it: an event is put into the recipient's language.
 const personalText = (person, body) => isEvent(body) ? renderEvent(users.find(user => user.id === person.id)?.locale ?? 'en', body) : body
 // A refusal's words as a Chinese reader is given them (an appError's own `message` is English, for logs).
 const zhSays = expected => error => typeof expected === 'string' ? errorMessage(error, 'zh-CN').includes(expected) : expected.test(errorMessage(error, 'zh-CN'))
@@ -79,16 +79,16 @@ describe('目标模式', () => {
     expect((await groups.list(owner)).groups.find(item => item.id === group.id).mentions).toBe(0)
   })
 
-  it('搭伙系统身份发的通知点名了人，也不叫醒他的席位', async () => {
+  it('搭子系统身份发的通知点名了人，也不叫醒他的席位', async () => {
     const { groups, goals } = fixture()
     const project = { id: 'p', name: '项目' }
     const opened = await groups.announce(project, { body: '项目群开了', requestId: 'system-open' })
-    // 搭伙开的群只有项目负责人；乙 由负责人拉进来。
+    // 搭子开的群只有项目负责人；乙 由负责人拉进来。
     await groups.update(owner, opened.groupId, 'members', { add: [other.id] })
     await goals.start(owner, opened.groupId, { title: '系统通知', doneWhen: '', agent: 'claude', session: 'lead', requestId: 'system-goal' })
     await goals.invite(owner, opened.groupId, { names: [other.id] })
     const joined = await goals.join(other, opened.groupId, { agent: 'codex', session: 'system-codex' })
-    const said = await groups.announce(project, { body: '搭伙请你确认一处口径冲突', mentions: [other.id], requestId: 'system-mention' })
+    const said = await groups.announce(project, { body: '搭子请你确认一处口径冲突', mentions: [other.id], requestId: 'system-mention' })
     expect(said.groupId).toBe(opened.groupId)
     const seat = await goals.wait(other, opened.groupId, { agent: 'codex', session: 'system-codex', after: joined.cursor, hold: 0 })
     expect(seat.events.some(event => event.messageId === said.messageId)).toBe(false)
@@ -2708,7 +2708,7 @@ describe('目标在中英文里', () => {
       const response = await fetch(`http://127.0.0.1:${server.address().port}/skill${path}`, { method: body ? 'POST' : 'GET', headers: { ...headers, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined })
       return { status: response.status, data: await response.json() }
     }
-    const english = { 'X-Potluck-Lang': 'en' }
+    const english = { 'X-Dazi-Lang': 'en' }
     const goal = { title: 'Route', doneWhen: '', agent: 'claude', session: 'route-1', requestId: 'route-goal', hours: 169 }
     expect(await call(`/groups/${group.id}/goal`, english, goal)).toEqual({ status: 400, data: { error: 'hours must be from 1 to 168.', code: 'GOAL_INVALID' } })
     // Nothing said by the request: the person's own choice (Chinese).

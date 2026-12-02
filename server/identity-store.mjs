@@ -211,7 +211,7 @@ export function createMemoryIdentityStore({ personalSpaceSlots = PERSONAL_SPACE_
       if (disabled !== undefined) { if (typeof disabled !== 'boolean') throw appError('ADMIN_USER_DISABLED_INVALID'); u.disabled = disabled }
       return { ...u }
     },
-    /** The language the person chose for Potluck (see LOCALE_CHOICES), or null to follow the browser. */
+    /** The language the person chose for Dazi (see LOCALE_CHOICES), or null to follow the browser. */
     async setLocale(id, locale) {
       const u = users.get(String(id)); if (!u) throw appError('USER_NOT_FOUND', 404)
       if (locale === null) delete u.locale

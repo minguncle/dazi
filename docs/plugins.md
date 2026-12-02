@@ -2,10 +2,10 @@
 
 > 中文要点见文末 [中文要点](#中文要点)。
 
-A **plugin** lets the agents of a Potluck project read data that lives in another system — an issue tracker, a weather
-service, a calendar — without importing it into Potluck. A plugin is a single JSON manifest. It names an upstream, the
+A **plugin** lets the agents of a Dazi project read data that lives in another system — an issue tracker, a weather
+service, a calendar — without importing it into Dazi. A plugin is a single JSON manifest. It names an upstream, the
 parameters each project must bind (which repository, which location, which calendar), and the tools an agent may call.
-Potluck does the rest: it validates arguments, injects the project's own parameters, keeps credentials encrypted on the
+Dazi does the rest: it validates arguments, injects the project's own parameters, keeps credentials encrypted on the
 server, calls the upstream, and trims the answer to the fields the manifest allows.
 
 Plugins are **read-only by design**: the shipped examples only use `GET`, and a manifest should never point at an
@@ -48,16 +48,16 @@ Notes on each:
 - **ics-calendar** — The subscription address of a private calendar is as good as a password, so it is a `secret`
   parameter: sealed on save, never shown again, never returned in answers or logs. By default the adapter refuses feed
   addresses that resolve to loopback, private, link-local or other reserved networks (a guard against requests into the
-  server's own network). Each connection uses the checked DNS addresses, including after a redirect. Set `POTLUCK_ICS_ALLOW_PRIVATE=1` only if you need to read a calendar on your intranet.
+  server's own network). Each connection uses the checked DNS addresses, including after a redirect. Set `DAZI_ICS_ALLOW_PRIVATE=1` only if you need to read a calendar on your intranet.
 
 ## How a call flows
 
-1. An agent (through `potluck.py call` or the MCP server) posts arguments to
+1. An agent (through `dazi.py call` or the MCP server) posts arguments to
    `POST /api/kb-projects/:projectId/skill-api/context/tools/:pluginId/:toolName`
    (the `context/tools` route in `server/knowledge-base-project-skill-routes.mjs`).
 2. The registry (`createVaultPluginRegistry` in `server/vault-plugins.mjs`, its `call`) finds the project's enabled
    binding, refuses any argument that names a project parameter (`400 PLUGIN_INPUT_INVALID`, *"Project parameters are
-   filled in by Potluck and can't be given here."*), validates the rest against the tool's `input` schema
+   filled in by Dazi and can't be given here."*), validates the rest against the tool's `input` schema
    (`validatePluginInput`), and decrypts the binding's credentials (`openSecret`).
 3. The adapter builds and sends the request (`httpAdapter`, `icsAdapter`), under `limits.timeoutMs`.
 4. `outputRows` picks `output.rows`, keeps only `output.fields`, removes `sensitive.dropFields` at every depth
@@ -94,7 +94,7 @@ server starts and `createVaultPluginRegistry` reads the folder; an invalid one i
 | `limits.timeoutMs` | yes | Positive integer: the whole call is aborted after this. | `validateManifest` |
 | `sensitive.dropFields` | yes | Field names (case-insensitive) removed at any depth of every row, even if listed in `output.fields`. May be `[]`. | `validateManifest` |
 | `autoEnable` | no | `true` turns the plugin on for every project that has not switched it off. Allowed only when every project parameter has a `default` or is `optional`. | `validateManifest` |
-| `projectKey` | no | Name of a non-secret, required `string`/`integer` parameter that identifies the upstream's own project; the system API can find a Potluck project by it. | `validateManifest` |
+| `projectKey` | no | Name of a non-secret, required `string`/`integer` parameter that identifies the upstream's own project; the system API can find a Dazi project by it. | `validateManifest` |
 | `systems` | no | Names of system API keys that may bind this plugin through the system API (the `system/projects/:projectId/plugins/:pluginId` routes in `server/identity-routes.mjs`). | `validateManifest` |
 
 String values anywhere in the manifest may use `${ENV_NAME}` (required: the plugin is listed as unavailable,
@@ -108,7 +108,7 @@ upstream address or key. Never commit a real credential into a manifest.
 | --- | --- | --- | --- |
 | `name` | yes | `/^[a-z][a-z0-9_]*$/`, unique in the manifest. | `validateManifest` |
 | `description` | yes | What the tool returns, for the agent ([words](#words-in-two-languages)). Say units, what an empty answer means, and limits. | `validateManifest` |
-| `input` | yes | A schema of `type: "object"` for the call's arguments. It may not define `scope` or `fields`: those two belong to Potluck on every call. Use `"additionalProperties": false`. | `validateManifest`, `validateSchema` |
+| `input` | yes | A schema of `type: "object"` for the call's arguments. It may not define `scope` or `fields`: those two belong to Dazi on every call. Use `"additionalProperties": false`. | `validateManifest`, `validateSchema` |
 | `request` | yes | What to send — depends on the adapter. | `validateManifest` |
 | `output.rows` | yes | Dotted path to the rows in the answer (`"items"`, `"data.records"`); `""` means the answer itself. | `validateManifest`, `outputRows` |
 | `output.fields` | yes | Allow-list of top-level fields kept in each row. Agents see this list in the tool's `fields` description. | `validateManifest` |
@@ -159,12 +159,12 @@ in, so give one per language, and keywords match either.
 
 - `{{project.<param>}}` — the project's bound value (after the chosen scope is applied).
 - `{{input.<arg>}}` — the call's validated argument.
-- `{{potluck.projectId}}`, `{{potluck.projectName}}`, `{{potluck.client}}` — the Potluck project itself; a call fails
+- `{{dazi.projectId}}`, `{{dazi.projectName}}`, `{{dazi.client}}` — the Dazi project itself; a call fails
   if the project has no such value.
 
 In an http `path`, values are URL-encoded. In `query`, a placeholder whose value is missing drops that query parameter
 (optional arguments without a default simply disappear); a placeholder inside a longer string must have a value.
-`adapter.headers` may only use `{{project.*}}` and `{{potluck.*}}` (`validateManifest`). A header that names an `optional`
+`adapter.headers` may only use `{{project.*}}` and `{{dazi.*}}` (`validateManifest`). A header that names an `optional`
 parameter the project left unset is not sent at all (`requestHeaders`) — that is how `github-issues` makes
 unauthenticated requests without a token.
 
@@ -210,11 +210,11 @@ The parser (`server/plugin-ics.mjs`) is intentionally small, with no dependencie
   Same-origin redirects preserve manifest headers. A change of origin discards them for the rest of the request.
   Subscriptions with manifest headers refuse HTTPS-to-HTTP redirects (`PLUGIN_CALENDAR_INSECURE_REDIRECT`).
 - Fetching (`fetchCalendar`): at most three redirects, the private-network guard described above
-  (`POTLUCK_ICS_ALLOW_PRIVATE`).
+  (`DAZI_ICS_ALLOW_PRIVATE`).
 
 ### Custom adapters
 
-`createVaultPluginRegistry({ adapters: { <kind>: async ({ manifest, tool, project, input, signal, potluck, env }) => payload } })`
+`createVaultPluginRegistry({ adapters: { <kind>: async ({ manifest, tool, project, input, signal, dazi, env }) => payload } })`
 replaces a built-in adapter of the same kind; the tests use it to fake upstreams. A new `kind` also needs adding to
 `ADAPTER_KINDS` and, if it has its own `request` shape, a check in `validateManifest`.
 
@@ -231,7 +231,7 @@ replaces a built-in adapter of the same kind; the tests use it to fake upstreams
   (`requiredParams`, `server/vault-plugins.mjs`).
 - **Secrets**: a `secret: true` parameter is sealed with AES-256-GCM before it is stored, as
   `{ "$secret": "<iv.tag.data>" }` (`sealSecret`, `server/plugin-secrets.mjs`). The key is a 32-byte file at
-  `POTLUCK_PLUGIN_KEY_FILE` (`defaultPluginKeyFile`; Docker: `/app/data/keys/plugin-secrets.key` in the app volume), created on first use.
+  `DAZI_PLUGIN_KEY_FILE` (`defaultPluginKeyFile`; Docker: `/app/data/keys/plugin-secrets.key` in the app volume), created on first use.
   Back it up: without it, saved credentials cannot be decrypted and must be entered again. Reads return
   `{ "$secret": true }` in place of a saved credential (`maskPluginSecrets`).
 - **Saving again** (`prepareProjectPluginParams`): new text replaces a credential; an empty value,
@@ -275,26 +275,26 @@ replaces a built-in adapter of the same kind; the tests use it to fake upstreams
 
 ## How agents discover and call plugin tools
 
-The project Skill (downloaded from the management page) contains `scripts/potluck.py` and `scripts/potluck_mcp.py`. Both
+The project Skill (downloaded from the management page) contains `scripts/dazi.py` and `scripts/dazi_mcp.py`. Both
 read `GET /api/kb-projects/:projectId/skill-api/context/capabilities` (that route in `server/knowledge-base-project-skill-routes.mjs`),
 which lists the built-in `vault-docs` tools plus every **enabled and bound** plugin: id, name, description, keywords,
 availability, and each tool's `input` schema (with `fields`, and `scope` when the binding has scopes) and `examples`.
 Upstream addresses, headers and parameter values are never included.
 
-Command line (`server/skill-assets/potluck.py`, the `tools` and `call` subcommands in `main`):
+Command line (`server/skill-assets/dazi.py`, the `tools` and `call` subcommands in `main`):
 
 ```sh
-python scripts/potluck.py tools                         # one line per tool: plugin, tool, name, available, description
-python scripts/potluck.py tools open-meteo-weather      # the plugin's tools with full input schemas, as JSON
-python scripts/potluck.py call open-meteo-weather.daily_forecast --arg days=3
-python scripts/potluck.py call github-issues.search_issues --json '{"query":"login timeout","type":"issue"}' --arg limit=5
-python scripts/potluck.py call ics-calendar.list_events --arg from=2026-12-01 --arg to=2026-12-08 --arg fields=summary,start
+python scripts/dazi.py tools                         # one line per tool: plugin, tool, name, available, description
+python scripts/dazi.py tools open-meteo-weather      # the plugin's tools with full input schemas, as JSON
+python scripts/dazi.py call open-meteo-weather.daily_forecast --arg days=3
+python scripts/dazi.py call github-issues.search_issues --json '{"query":"login timeout","type":"issue"}' --arg limit=5
+python scripts/dazi.py call ics-calendar.list_events --arg from=2026-12-01 --arg to=2026-12-08 --arg fields=summary,start
 ```
 
 `--arg k=v` values are converted by the tool's schema (`plugin_arguments`) and override the same key in
 `--json`. The answer is JSON: `{ rows, count, truncated, metadata?, fields?, source: { plugin, tool, scope?, fetchedAt } }`.
 
-MCP (`potluck_mcp.py`): each plugin tool is exposed as `<plugin_id with - as _>__<tool>` (`discover_tools`), e.g.
+MCP (`dazi_mcp.py`): each plugin tool is exposed as `<plugin_id with - as _>__<tool>` (`discover_tools`), e.g.
 `open_meteo_weather__daily_forecast`, with the same input schema. Restart the MCP client after enabling a plugin so it
 reloads the tool list.
 
@@ -305,14 +305,14 @@ When a project's document search matches a plugin's keywords or examples, the se
 
 ## 中文要点
 
-- **插件是什么**：一个 JSON 清单（`server/plugins/<id>.json`），让项目的 Agent 只读查询别的系统里的数据，数据不导入搭伙。搭伙负责校验参数、注入项目参数、加密保存凭据、调用上游、按清单裁剪字段和条数。
+- **插件是什么**：一个 JSON 清单（`server/plugins/<id>.json`），让项目的 Agent 只读查询别的系统里的数据，数据不导入搭子。搭子负责校验参数、注入项目参数、加密保存凭据、调用上游、按清单裁剪字段和条数。
 - **自带三个示例**，都不用改服务器配置，按项目在管理页「插件」页签启用、填参数：
   - `github-issues`：查绑定仓库的 issue 和 PR（列表、搜索、详情）。参数 `owner`、`repo`，令牌 `token` 选填（不填用未鉴权请求，只能查公开仓库，每个服务器 IP 每小时约 60 次）。搜索固定在绑定仓库内，不许用 `repo:` 等限定词换仓库。
   - `open-meteo-weather`：按项目经纬度查天气，无需密钥；演示参数注入和把按列返回的结果转成行（`output.columnar`）。
-  - `ics-calendar`：读项目的日历订阅地址，列出一段时间内的日程。订阅地址等同密码，按密钥加密保存；返回里去掉参会人邮箱；默认不许访问内网地址（`POTLUCK_ICS_ALLOW_PRIVATE=1` 可放开）。
+  - `ics-calendar`：读项目的日历订阅地址，列出一段时间内的日程。订阅地址等同密码，按密钥加密保存；返回里去掉参会人邮箱；默认不许访问内网地址（`DAZI_ICS_ALLOW_PRIVATE=1` 可放开）。
 - **清单字段**：逐项见上面 [Manifest reference](#manifest-reference)，以 `server/vault-plugins.mjs` 的 `validateManifest` 为准。新增的能力：参数 `optional`、字符串 `minLength`/`maxLength`/`pattern`、`output.columnar`、环境变量 `${NAME:-默认值}`。
 - **中英两版**：人看的字段（插件的 `name`、`description`、`owner`，参数的 `title`、`description`，工具和入参的 `description`）可以是一个字符串（两种语言一样），也可以分语言写 `{ "zh-CN": "…", "en": "…" }`；缺哪种语言先用英文。Agent 看到的是它主人的语言，管理页拿到请求语言的那份，同时带上 `nameIn`、`descriptionIn`、`ownerIn`、`titleIn` 这些每种语言的原文，切换语言不用重新请求。三个示例都写了两版；`examples` 和 `keywords` 照旧是普通字符串，每种语言各写几条。
 - **适配器**：`http`（JSON 接口）和 `ics`（日历订阅，`server/plugin-ics.mjs`，自写解析，支持 VEVENT 常用字段、UTC/TZID/全天、常见重复规则；展开不了的规则只列一次并标 `expanded: false`）。
-- **项目参数和密钥**：存在 `kb_project_plugins` 表；`secret` 参数用 AES-256-GCM 加密，密钥文件在 `POTLUCK_PLUGIN_KEY_FILE`（要备份）；读回时只显示「已保存」；留空保留，`null` 清除选填凭据。Agent 调用时不能自己传项目参数。
-- **本地写插件**：照示例写清单 → 用 `node -e` 看能否加载 → 照 `src/example-plugins.test.mjs` 用本地假服务器写测试 → 重启服务、在管理页启用、用 `potluck.py` 调一次。
-- **Agent 怎么用**：`potluck.py tools` 列工具，`potluck.py tools <插件>` 看参数，`potluck.py call <插件>.<工具> --arg k=v` 调用；MCP 里工具名是 `插件id（- 换成 _）__工具名`。启用插件后要重启 MCP 客户端刷新工具列表。
+- **项目参数和密钥**：存在 `kb_project_plugins` 表；`secret` 参数用 AES-256-GCM 加密，密钥文件在 `DAZI_PLUGIN_KEY_FILE`（要备份）；读回时只显示「已保存」；留空保留，`null` 清除选填凭据。Agent 调用时不能自己传项目参数。
+- **本地写插件**：照示例写清单 → 用 `node -e` 看能否加载 → 照 `src/example-plugins.test.mjs` 用本地假服务器写测试 → 重启服务、在管理页启用、用 `dazi.py` 调一次。
+- **Agent 怎么用**：`dazi.py tools` 列工具，`dazi.py tools <插件>` 看参数，`dazi.py call <插件>.<工具> --arg k=v` 调用；MCP 里工具名是 `插件id（- 换成 _）__工具名`。启用插件后要重启 MCP 客户端刷新工具列表。

@@ -4,11 +4,11 @@ import schema from './configuration.json' with { type: 'json' }
 
 export function loadEnvironment(env = process.env) {
   let file = {}
-  if (env.POTLUCK_CONFIG) {
-    const contents = readFileSync(env.POTLUCK_CONFIG, 'utf8')
-    if (env.POTLUCK_CONFIG.toLowerCase().endsWith('.json')) {
-      try { file = JSON.parse(contents) } catch { throw new Error('Invalid JSON in POTLUCK_CONFIG') }
-      if (!file || typeof file !== 'object' || Array.isArray(file)) throw new Error('POTLUCK_CONFIG must be a JSON object')
+  if (env.DAZI_CONFIG) {
+    const contents = readFileSync(env.DAZI_CONFIG, 'utf8')
+    if (env.DAZI_CONFIG.toLowerCase().endsWith('.json')) {
+      try { file = JSON.parse(contents) } catch { throw new Error('Invalid JSON in DAZI_CONFIG') }
+      if (!file || typeof file !== 'object' || Array.isArray(file)) throw new Error('DAZI_CONFIG must be a JSON object')
     } else file = parse(contents)
   }
   const missing = []

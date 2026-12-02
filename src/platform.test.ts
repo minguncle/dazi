@@ -40,8 +40,8 @@ test('binds a Skill service token to one knowledge base and resolves the public 
     referer: 'http://localhost:5173/#/ov-platform',
   })).toBe('http://localhost:5173/api/ov-platform')
   expect(resolvePlatformApiBaseUrl({
-    configuredUrl: 'https://potluck.example/api/ov-platform/',
-  })).toBe('https://potluck.example/api/ov-platform')
+    configuredUrl: 'https://dazi.example/api/ov-platform/',
+  })).toBe('https://dazi.example/api/ov-platform')
 })
 
 

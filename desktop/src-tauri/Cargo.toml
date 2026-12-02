@@ -1,12 +1,12 @@
 [package]
-name = "potluck-desktop"
+name = "dazi-desktop"
 version = "0.1.0"
-description = "Potluck Lightweight Cross-Platform Desktop Client (Tauri v2 Shell)"
+description = "Dazi Lightweight Cross-Platform Desktop Client (Tauri v2 Shell)"
 edition = "2021"
 license = "Apache-2.0"
 
 [lib]
-name = "potluck_desktop_lib"
+name = "dazi_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

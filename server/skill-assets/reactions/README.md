@@ -5,7 +5,7 @@
 - 脸、手势、物件（thumbs、love 喜欢、salute 敬礼、joy、melt 无语，以及老客户端还会发的 party、eyes、muscle、smile）：
   微软 Fluent Emoji 的 Color 版（https://github.com/microsoft/fluentui-emoji ，取自提交 1ffb34c752ec，MIT 许可，见 LICENSE-fluentui-emoji.txt），
   从矢量图直接出成 96×96 webp，没有改画。
-- 文字贴纸（ok 好的、shoudao 收到、gaoding 搞定、xiexie 谢谢、666 厉害）：搭伙自己排的字。图里只有字的形状（白字、透明底、高 64），
+- 文字贴纸（ok 好的、shoudao 收到、gaoding 搞定、xiexie 谢谢、666 厉害）：搭子自己排的字。图里只有字的形状（白字、透明底、高 64），
   颜色由面板按浅色、深色主题填（panel.html 里的 `--tag-*` 和 `[data-art]`），所以不分深浅两套图，也没有描边、白边和阴影。
   字体是思源黑体 Bold（Source Han Sans，SIL OFL 1.1），右倾 8°；仓库里只放出好的图，不放字体文件。
 - 收到、搞定、谢谢三张图里的字是中文：英文界面下面板不用这三张图，直接用 CSS 写出表情的名字（Got it、Done、Thanks），

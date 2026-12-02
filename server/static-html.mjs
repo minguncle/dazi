@@ -344,7 +344,7 @@ function extractBody(document, baseUrl, warnings, locale) {
   const cellText = cell => turndown.turndown(cell.innerHTML).replace(/\|/g, '\\|').replace(/\n+/g, '<br>')
   // A table already turned into Markdown (below) is an empty <table> carrying it; a table met inside a cell's own
   // conversion is turned here.
-  turndown.addRule('table', { filter: 'table', replacement: (_content, node) => node.hasAttribute('data-potluck-md') ? node.getAttribute('data-potluck-md') : markdownTable(node, cellText) })
+  turndown.addRule('table', { filter: 'table', replacement: (_content, node) => node.hasAttribute('data-dazi-md') ? node.getAttribute('data-dazi-md') : markdownTable(node, cellText) })
   // A picture shows nothing in text: a web address is kept as one, and otherwise what it is of, if the page says. A
   // picture that is itself a link (a logo) becomes the link's words: brackets of its own would break the link.
   turndown.addRule('image', {
@@ -387,7 +387,7 @@ function extractBody(document, baseUrl, warnings, locale) {
   // tag) holding the Markdown in an attribute, which survives Turndown copying the page.
   for (const table of [...(document.body?.querySelectorAll('table') ?? [])].filter(table => !table.parentElement?.closest('table'))) {
     const holder = document.createElement('table')
-    holder.setAttribute('data-potluck-md', markdownTable(table, cellText))
+    holder.setAttribute('data-dazi-md', markdownTable(table, cellText))
     table.replaceWith(holder)
   }
   return tidyBlankLines(turndown.turndown(document.body)).trim()
@@ -417,7 +417,7 @@ export function convertStaticHtml(html, options = {}) {
     const markdown = `# ${escapeLabel(title)}\n\n${provenance}\n\n${content}\n`
     const maxPartChars = options.maxPartChars ?? DEFAULT_PART_CHARS
     const source = { kind: sourceUrl ? 'web' : 'local-file', sourceUrl, finalUrl, name: options.filename || null }
-    // A caller that keeps the page whole (Potluck's own import) needs no parts, nor the limits that only parts have: one
+    // A caller that keeps the page whole (Dazi's own import) needs no parts, nor the limits that only parts have: one
     // very long line (a minified JSON in a <pre>) is no reason to turn the page away. The whole of it is held to what
     // the parts allowed altogether.
     if (options.split === false) {

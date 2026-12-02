@@ -1,5 +1,5 @@
 /**
- * Puts conflicts in front of the people they concern (docs/design/fact-conflicts.zh-CN.md, section 7): Potluck says each open conflict in
+ * Puts conflicts in front of the people they concern (docs/design/fact-conflicts.zh-CN.md, section 7): Dazi says each open conflict in
  * the project's group and names both authors, reminds once, asks the owner once, and says how it ended.
  *
  * Nothing here decides anything about a conflict. It only reads where each one stands and says so in the group; a
@@ -20,14 +20,14 @@ export const ESCALATE_AFTER_MS = 5 * 24 * HOUR
  * off in a local run. Taking it back to pilot or off needs the variable and a restart, not a release.
  */
 export function factPushMode({ env = process.env, runtime } = {}) {
-  const value = env.POTLUCK_FACT_PUSH || { test: 'on', production: 'on' }[runtime] || 'off'
+  const value = env.DAZI_FACT_PUSH || { test: 'on', production: 'on' }[runtime] || 'off'
   return ['off', 'pilot', 'on'].includes(value) ? value : 'off'
 }
 
 const clip = (value, size) => [...String(value ?? '')].slice(0, size).join('')
 /** MM-DD of the day an entry was stored, from its address (…/2026-11-19_标题). */
 const storedDay = uri => { try { return decodeURIComponent(String(uri).split('/').pop() ?? '').match(/^\d{4}-(\d{2}-\d{2})_/)?.[1] ?? '' } catch { return '' } }
-// What Potluck says in the group is kept as an event (system-events.mjs, facts.event.*) and said to each reader in their
+// What Dazi says in the group is kept as an event (system-events.mjs, facts.event.*) and said to each reader in their
 // language: nobody asked for it (the push runs on its own), so its body is the default's words (groups.announce).
 // People's names are a list(), joined the reader's way (张三和李四 / Zhang and Li).
 const side = (key, name, day, title, quote) => words(key, { name: name || words('facts.side.unsigned'), day: day ? words('facts.side.day', { day }) : '',

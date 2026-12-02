@@ -11,11 +11,11 @@ import { fileURLToPath } from 'node:url'
 import express from 'express'
 import { normalizePlatformPrefix, usesRouteOwnedSkillAuth } from '../server/platform-management-auth.mjs'
 import { t } from './test/i18n.mjs'
-import { isolatedPotluckEnv } from './test/potluck-env.mjs'
+import { isolatedDaziEnv } from './test/dazi-env.mjs'
 
 const python = process.platform === 'win32' ? 'python' : 'python3'
 const projectId = 'eeee0000-0000-4000-8000-000000000000'
-const root = `potluck-project-${projectId}`
+const root = `dazi-project-${projectId}`
 // The Chinese package: what these tests assert about its words is Chinese (the language is fixed, docs/i18n.md).
 const input = { projectId, name: '演示项目', credential: 'opaque-project-token', platformApiBaseUrl: 'http://127.0.0.1:8787/api/ov-platform', locale: 'zh-CN', serverOnlySecret: 'PRIVATE-FIXTURE', userApiKey: 'SECRET-OV', modelApiKey: 'SECRET-MODEL', spaceIds: ['STATIC-MEMBER'] }
 const bodies = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets', 'skill')
@@ -53,7 +53,7 @@ async function withCli(handler, work, basePath = '/api/ov-platform') {
       const target = join(directory, entry.name); await mkdir(join(target, '..'), { recursive: true }); await writeFile(target, await entry.async('nodebuffer'))
     }
     const run = (args, stdin = '') => new Promise(resolve => {
-      const child = spawn(python, [join(directory, root, 'scripts/project_client.py'), ...args], { env: isolatedPotluckEnv(directory, { OPENVIKING_URL: 'https://invalid.example' }) })
+      const child = spawn(python, [join(directory, root, 'scripts/project_client.py'), ...args], { env: isolatedDaziEnv(directory, { OPENVIKING_URL: 'https://invalid.example' }) })
       let stdout = '', stderr = ''; child.stdout.on('data', b => stdout += b); child.stderr.on('data', b => stderr += b)
       child.on('close', code => resolve({ code, stdout, stderr })); child.stdin.end(stdin)
     })
@@ -67,16 +67,16 @@ async function withCli(handler, work, basePath = '/api/ov-platform') {
 describe('project Skill archive', () => {
   it('packages only opaque project configuration with stable identity without vendored references', async () => {
     const result = await archive(); const zip = await JSZip.loadAsync(result.buffer)
-    expect(result.fileName).toBe('演示项目-搭伙-Skill.zip')
+    expect(result.fileName).toBe('演示项目-搭子-Skill.zip')
     const config = JSON.parse(await zip.file(`${root}/config.json`).async('string'))
     expect(config).toEqual({ schemaVersion: 1, projectId, platformApiBaseUrl: input.platformApiBaseUrl, credential: input.credential })
     expect(Object.values(zip.files).filter(e => !e.dir).map(e => e.name.slice(root.length + 1)).sort()).toEqual([
-      'SKILL.md', 'agents/openai.yaml', 'config.json', 'scripts/project_client.py', 'scripts/potluck.py', 'scripts/potluck_mcp.py', 'scripts/potluck_hooks.py', 'scripts/dsh_history.mjs', 'scripts/dsh-plugin/package.json', 'scripts/dsh-plugin/cordis.patch.yml', 'scripts/dsh-plugin/index.mjs',
-      'scripts/potluck_i18n.py', 'scripts/locales/zh-CN.json', 'scripts/locales/en.json',
+      'SKILL.md', 'agents/openai.yaml', 'config.json', 'scripts/project_client.py', 'scripts/dazi.py', 'scripts/dazi_mcp.py', 'scripts/dazi_hooks.py', 'scripts/dsh_history.mjs', 'scripts/dsh-plugin/package.json', 'scripts/dsh-plugin/cordis.patch.yml', 'scripts/dsh-plugin/index.mjs',
+      'scripts/dazi_i18n.py', 'scripts/locales/zh-CN.json', 'scripts/locales/en.json',
     ].sort())
     // The words module and both dictionaries come before the scripts that read them (an update writes in this order).
     const order = Object.values(zip.files).filter(e => !e.dir).map(e => e.name.slice(root.length + 1))
-    for (const file of ['scripts/potluck_i18n.py', 'scripts/locales/zh-CN.json', 'scripts/locales/en.json']) expect(order.indexOf(file)).toBeLessThan(order.indexOf('scripts/project_client.py'))
+    for (const file of ['scripts/dazi_i18n.py', 'scripts/locales/zh-CN.json', 'scripts/locales/en.json']) expect(order.indexOf(file)).toBeLessThan(order.indexOf('scripts/project_client.py'))
     const contents = (await Promise.all(Object.values(zip.files).filter(e => !e.dir).map(e => e.async('string')))).join('\n')
     for (const secret of ['PRIVATE-FIXTURE', 'SECRET-OV', 'SECRET-MODEL', 'STATIC-MEMBER']) expect(contents).not.toContain(secret)
     for (const skill of ['ov-resources', 'ov-server-operate', 'ov-skills', 'ov_dream']) expect(zip.file(`${root}/references/official-skills/${skill}/REFERENCE.md`)).toBeNull()
@@ -86,15 +86,15 @@ describe('project Skill archive', () => {
     const renamed = await JSZip.loadAsync((await archive({ name: '新名字' })).buffer)
     expect(renamed.file(`${root}/config.json`)).toBeTruthy()
     const general = await JSZip.loadAsync((await archive({ projectId: 'general' })).buffer)
-    expect(general.file('potluck-project-general/SKILL.md')).toBeTruthy()
+    expect(general.file('dazi-project-general/SKILL.md')).toBeTruthy()
   })
   // The project package in each language: its own credential note, not the generic package's; no generic rules; the
   // diagnostic section once; the title, the front matter, agents/openai.yaml and the file name in that language.
   const count = (text, words) => text.split(words).length - 1
   const firstHeading = async (locale, file) => /^## .*$/m.exec(await readFile(join(bodies, locale, file), 'utf8'))[0]
   it.each([
-    ['zh-CN', { title: '# 搭伙项目 · "演示项目"', diagnostic: '### 搭伙出问题时', fileName: '演示项目-搭伙-Skill.zip' }],
-    ['en', { title: '# Potluck project · "演示项目"', diagnostic: '### When Potluck has a problem', fileName: '演示项目-Potluck-Skill.zip' }],
+    ['zh-CN', { title: '# 搭子项目 · "演示项目"', diagnostic: '### 搭子出问题时', fileName: '演示项目-搭子-Skill.zip' }],
+    ['en', { title: '# Dazi project · "演示项目"', diagnostic: '### When Dazi has a problem', fileName: '演示项目-Dazi-Skill.zip' }],
   ])('the %s project package has its own credential note, the diagnostic section once and words in that language', async (locale, expected) => {
     const result = await archive({ locale }), zip = await JSZip.loadAsync(result.buffer)
     const skill = await zip.file(`${root}/SKILL.md`).async('string'), yaml = await zip.file(`${root}/agents/openai.yaml`).async('string')
@@ -121,8 +121,8 @@ describe('project Skill archive', () => {
     expect(Object.keys(JSON.parse(await zip.file(`${root}/config.json`).async('string'))).sort()).toEqual(['credential', 'platformApiBaseUrl', 'projectId', 'schemaVersion'])
   })
   it('a project package asked for in no language, or one it does not have, is English', async () => {
-    for (const locale of [undefined, 'fr', 'auto']) expect((await archive({ locale })).fileName).toBe('演示项目-Potluck-Skill.zip')
-    expect((await archive({ locale: 'zh-Hans' })).fileName).toBe('演示项目-搭伙-Skill.zip')
+    for (const locale of [undefined, 'fr', 'auto']) expect((await archive({ locale })).fileName).toBe('演示项目-Dazi-Skill.zip')
+    expect((await archive({ locale: 'zh-Hans' })).fileName).toBe('演示项目-搭子-Skill.zip')
   })
   it('rejects arbitrary project identities and unsafe service URLs', async () => {
     for (const projectId of ['all', '../other', '', 'bad/name']) await expect(archive({ projectId })).rejects.toThrow()

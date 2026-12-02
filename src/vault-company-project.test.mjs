@@ -1,6 +1,6 @@
 // @vitest-environment node
 // The company's shared knowledge is the company-wide project the server marks (company: true, from
-// POTLUCK_COMPANY_PROJECTS), whatever it is called: the command line names it from that mark and never by a fixed name.
+// DAZI_COMPANY_PROJECTS), whatever it is called: the command line names it from that mark and never by a fixed name.
 import { expect, test, vi } from 'vitest'
 import express from 'express'
 import { spawn, spawnSync } from 'node:child_process'
@@ -15,7 +15,7 @@ vi.setConfig({ testTimeout: PYTHON_CHILD_TIMEOUT_MS * 2 })
 
 const python = ['python3', 'python'].find(cmd => spawnSync(cmd, ['--version']).status === 0)
 const assets = join(dirname(fileURLToPath(import.meta.url)), '..', 'server', 'skill-assets')
-const vault = join(assets, 'potluck.py')
+const vault = join(assets, 'dazi.py')
 const words = locale => JSON.parse(readFileSync(join(assets, 'locales', `${locale}.json`), 'utf8'))
 const space = '11111111-2222-4333-8444-555555555555', company = '22222222-2222-4333-8444-555555555555', work = '33333333-2222-4333-8444-555555555555'
 
@@ -30,7 +30,7 @@ async function setup(projects) {
   const base = `http://127.0.0.1:${server.address().port}`
   await writeFile(config, JSON.stringify({ platformApiBaseUrl: base, credential: 'test-token', projectId: space }))
   const run = (args, lang) => new Promise(resolve => {
-    const child = spawn(python, ['-B', vault, '--config', config, ...args], { cwd: dir, env: { ...process.env, POTLUCK_HOME: home, POTLUCK_TOKEN: 'test-token', POTLUCK_URL: base, POTLUCK_LANG: lang, PYTHONIOENCODING: 'utf-8' } })
+    const child = spawn(python, ['-B', vault, '--config', config, ...args], { cwd: dir, env: { ...process.env, DAZI_HOME: home, DAZI_TOKEN: 'test-token', DAZI_URL: base, DAZI_LANG: lang, PYTHONIOENCODING: 'utf-8' } })
     let stdout = '', stderr = ''
     child.stdout.on('data', b => { stdout += b }); child.stderr.on('data', b => { stderr += b })
     child.on('close', code => resolve({ code, stdout, stderr }))

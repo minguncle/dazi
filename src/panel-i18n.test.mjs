@@ -2,7 +2,7 @@
 // The panel's language (docs/i18n.md): sent in the viewer's language, switched in 设置 › 偏好 › 语言, kept with the
 // account and in the browser, and the page drawn again in the new language without losing what the person was doing:
 // the draft being typed, the conversation that is open, where the lists are scrolled to. The real page runs in JSDOM
-// against the whole of Potluck in memory (src/panel-open-fixture.mjs). The panel's own words are moved to the
+// against the whole of Dazi in memory (src/panel-open-fixture.mjs). The panel's own words are moved to the
 // dictionaries batch by batch; what is checked here is the page's footing, which every batch builds on.
 import { expect, test, vi } from 'vitest'
 import { JSDOM, VirtualConsole } from 'jsdom'
@@ -14,7 +14,7 @@ const PEOPLE = { lin: { id: 'u-lin', name: '林晓' }, chen: { id: 'u-chen', nam
 vi.setConfig({ testTimeout: 30000 })
 
 const langOf = html => /<html lang="([^"]+)"/.exec(html)?.[1]
-const dataOf = html => JSON.parse(/<script type="application\/json" id="potluck-i18n">([\s\S]*?)<\/script>/.exec(html)[1])
+const dataOf = html => JSON.parse(/<script type="application\/json" id="dazi-i18n">([\s\S]*?)<\/script>/.exec(html)[1])
 /** How the page writes the time of a message sent today, in a language. */
 const clock = (locale, at) => new Intl.DateTimeFormat(locale, { timeStyle: 'short' }).format(new Date(at))
 
@@ -50,7 +50,7 @@ async function openPage(t_, f, { session = null, cookie = null, language = 'zh-C
     const headers = new Headers(init?.headers)
     let body
     try { body = init?.body ? JSON.parse(init.body) : undefined } catch { body = init?.body }
-    const call = { method: init?.method || 'GET', path: String(path).split('/api/').pop().split('?')[0], body, lang: headers.get('X-Potluck-Lang') }
+    const call = { method: init?.method || 'GET', path: String(path).split('/api/').pop().split('?')[0], body, lang: headers.get('X-Dazi-Lang') }
     calls.push(call)
     if (offline?.(call)) return Promise.reject(new TypeError('Failed to fetch'))
     return (async () => {
@@ -64,7 +64,7 @@ async function openPage(t_, f, { session = null, cookie = null, language = 'zh-C
   // The page's own timers that ask the server every few seconds are left out; the test asks when it wants.
   const realInterval = window.setInterval.bind(window)
   window.setInterval = (fn, ms, ...rest) => ms === 5000 ? 0 : realInterval(fn, ms, ...rest)
-  if (session) window.sessionStorage.setItem('potluck-panel-session', session)
+  if (session) window.sessionStorage.setItem('dazi-panel-session', session)
   const script = window.document.querySelector('script[nonce]').textContent
   window.eval(script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, I18N, loadMessages, openConversation, renderSettings, show } })\n  start()\n})()'))
   const doc = window.document, $ = id => doc.getElementById(id), panel = window.__panel
@@ -92,11 +92,11 @@ test('the panel is sent in the viewer\'s language: their account\'s choice when 
     expect([accept, langOf(html), dataOf(html).locale, dataOf(html).setting]).toEqual([accept, locale, locale, 'auto'])
   }
   // The language this browser saved wins over the browser's own.
-  expect(langOf(await page({ 'Accept-Language': 'en', Cookie: 'potluck_lang=zh-CN' }))).toBe('zh-CN')
+  expect(langOf(await page({ 'Accept-Language': 'en', Cookie: 'dazi_lang=zh-CN' }))).toBe('zh-CN')
   // Signed in here: the account's choice wins over both, and the page knows it is a choice.
   const cookie = await f.signedIn('lin')
   await f.identity.setLocale(PEOPLE.lin.id, 'en')
-  const signedIn = await page({ 'Accept-Language': 'zh-CN', Cookie: `${cookie}; potluck_lang=zh-CN` })
+  const signedIn = await page({ 'Accept-Language': 'zh-CN', Cookie: `${cookie}; dazi_lang=zh-CN` })
   expect([langOf(signedIn), dataOf(signedIn).locale, dataOf(signedIn).setting]).toEqual(['en', 'en', 'en'])
   // Both languages' words are in the page, so a switch needs no second load.
   const { messages } = dataOf(signedIn)
@@ -149,7 +149,7 @@ test('设置 › 语言 switches the page in place: the draft, the open conversa
   // Kept with the account, and in this browser for the next page it opens.
   expect((await f.identity.getUser(PEOPLE.lin.id)).locale).toBe('en')
   expect(page.calls.filter(call => call.path === 'preferences')).toEqual([{ method: 'PUT', path: 'preferences', body: { locale: 'en' }, lang: 'zh-CN' }])
-  expect(page.setCookies.filter(line => line.startsWith('potluck_lang='))).toEqual(['potluck_lang=en; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax'])
+  expect(page.setCookies.filter(line => line.startsWith('dazi_lang='))).toEqual(['dazi_lang=en; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax'])
   // What the person was doing is as they left it.
   expect(page.panel.state.current).toBe(`person:${PEOPLE.chen.id}`)
   expect(page.$('conversation-input').value).toBe('收到，我把议程')
@@ -180,7 +180,7 @@ test('"follow the browser" goes back to the browser\'s language and forgets the 
   expect([page.panel.I18N.locale, page.panel.I18N.setting]).toEqual(['zh-CN', 'auto'])
   expect(pressed(page.$('settings-language'))).toEqual(['auto'])
   expect((await f.identity.getUser(PEOPLE.lin.id)).locale).toBeUndefined()
-  expect(page.setCookies.filter(line => line.startsWith('potluck_lang='))).toEqual(['potluck_lang=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax'])
+  expect(page.setCookies.filter(line => line.startsWith('dazi_lang='))).toEqual(['dazi_lang=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax'])
   // Picking the language the page is already in changes nothing on screen, and is kept all the same.
   page.$('settings-language').querySelector('[data-locale="zh-CN"]').click()
   await vi.waitFor(() => expect(pressed(page.$('settings-language'))).toEqual(['zh-CN']))

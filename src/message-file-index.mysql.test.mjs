@@ -46,7 +46,7 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('keeps the files of mes
     expect(await store.save(fileId, row.claim, { uri: 'viking://resources/x', shared: ['u-1'] })).toBe(true)
     expect(await store.finish(other, older.claim, { state: 'unsupported', error: '这种文件转不出文字' }, older.wanted)).toBe(true)
     // Put off after a failure: not due until its time.
-    expect(await store.finish(fileId, row.claim, { state: 'pending', tries: 1, error: '搭伙存储暂时没响应', nextAt: new Date(Date.now() + 60_000) }, row.wanted)).toBe(true)
+    expect(await store.finish(fileId, row.claim, { state: 'pending', tries: 1, error: '搭子存储暂时没响应', nextAt: new Date(Date.now() + 60_000) }, row.wanted)).toBe(true)
     expect(await store.next()).toBeNull()
     await pool.query('UPDATE kb_message_file_index SET next_at=? WHERE file_id=?', [new Date(Date.now() - 1000), fileId])
     const again = await store.next()

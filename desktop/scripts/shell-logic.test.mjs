@@ -172,7 +172,7 @@ test('主题色: five presets, blue by default', () => {
   for (const bad of [undefined, '', 'red', 'Blue']) assert.equal(S.accentOf(bad), 'blue')
 })
 
-test('主题色: the local pages carry the same five colours as the Potluck mark', () => {
+test('主题色: the local pages carry the same five colours as the Dazi mark', () => {
   const pairs = { teal: ['#0FA596', '#2DD4BF'], violet: ['#7A4FF0', '#A78BFA'], olive: ['#64805C', '#9DB894'], graphite: ['#1B1E22', '#F2F4F3'] }
   for (const page of ['chrome.html', 'island.html']) {
     const html = read(page)

@@ -190,9 +190,9 @@ fn duty_session_name_in(language: &str) -> &'static str {
 }
 /// 值守: the commands of Dazi's command line a duty session may run without asking, and no others. The same list as
 /// `DUTY_ALLOWED_COMMANDS` in the Skill's `dazi.py`: the two are changed together.
-pub const DUTY_ALLOWED_COMMANDS: [&str; 9] = [
+pub const DUTY_ALLOWED_COMMANDS: [&str; 11] = [
     "duty-start", "duty-stop", "duty", "duty-reply", "duty-escalate", "duty-decline", "duty-skip",
-    "goal-wait", "goal",
+    "goal-wait", "goal", "search", "read",
 ];
 /// Where Claude's Dazi Skill keeps its command line, under the person's own folder.
 const DUTY_CLI: [&str; 5] = [".claude", "skills", "dazi", "scripts", "dazi.py"];
@@ -222,7 +222,7 @@ pub fn duty_cli(user: &Path) -> Option<PathBuf> {
 ///
 /// One spelling for each tool, not both in both: Claude installed with npm on Windows is `claude.cmd`, which cmd.exe
 /// runs, and cmd.exe refuses a command line of more than 8191 characters. Both spellings in both tools are 136 rules,
-/// over 11000 characters with an ordinary folder; these 36 leave room. Where even they do not, see `duty_fit`.
+/// over 11000 characters with an ordinary folder; these 44 leave room. Where even they do not, see `duty_fit`.
 fn duty_rule_tools(cli: &str) -> [(&'static str, String); 2] {
     if cfg!(windows) {
         [("PowerShell", cli.replace('/', "\\")), ("Bash", cli.replace('\\', "/"))]
@@ -416,7 +416,7 @@ pub fn duty_start_shown(which: DutyRules) -> String {
 
 // ---- 值守: whether the command fits on a Windows command line ----
 //
-// Every rule carries the full path to Dazi's command line, so a longer path makes the command line longer 36 times
+// Every rule carries the full path to Dazi's command line, so a longer path makes the command line longer 44 times
 // over. It is counted before anything is started, the way it is really put together (`windows_command_line`, the
 // very text the process is given: see `pass_args` in wake_runtime).
 
@@ -1681,7 +1681,7 @@ mod tests {
         // Started and nothing else: no text on standard input, no application opened, nobody notified.
         assert!(p.stdin.is_none() && p.open_url.is_none() && p.notify.is_none());
         // In the log the sentence and the rules are placeholders: the rules are many and name this computer's folders.
-        assert_eq!(p.display, "claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 36 条> -n \"搭子值守\" <开始值守的话>");
+        assert_eq!(p.display, "claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 44 条> -n \"搭子值守\" <开始值守的话>");
         assert_eq!(p.display, duty_start_shown(DutyRules::Both));
         assert!(!p.display.contains(duty_message()) && !p.display.contains("dazi.py") && !p.display.contains("someone"));
     }
@@ -1743,18 +1743,18 @@ mod tests {
     }
     #[test]
     fn duty_rules_are_the_full_path_and_one_allowed_command_nothing_more() {
-        assert_eq!(DUTY_ALLOWED_COMMANDS, ["duty-start", "duty-stop", "duty", "duty-reply", "duty-escalate", "duty-decline", "duty-skip", "goal-wait", "goal"]);
+        assert_eq!(DUTY_ALLOWED_COMMANDS, ["duty-start", "duty-stop", "duty", "duty-reply", "duty-escalate", "duty-decline", "duty-skip", "goal-wait", "goal", "search", "read"]);
         let rules = duty_rules(Path::new(CLI), DutyRules::Both);
-        assert_eq!((rules.len(), DutyRules::Both.count(), DutyRules::PowerShellOnly.count()), (36, 36, 18));
+        assert_eq!((rules.len(), DutyRules::Both.count(), DutyRules::PowerShellOnly.count()), (44, 44, 22));
         // Word for word, the first of each tool's: the path in full, in quotes, the command right after it.
         assert_eq!(rules[0], format!("PowerShell(python \"{CLI}\" duty-start)"));
         assert_eq!(rules[1], format!("PowerShell(python \"{CLI}\" duty-start *)"));
-        assert_eq!(rules[18], format!("Bash(python \"{CLI_BASH}\" duty-start)"));
-        assert_eq!(rules[19], format!("Bash(python \"{CLI_BASH}\" duty-start *)"));
+        assert_eq!(rules[22], format!("Bash(python \"{CLI_BASH}\" duty-start)"));
+        assert_eq!(rules[23], format!("Bash(python \"{CLI_BASH}\" duty-start *)"));
         if cfg!(windows) {
             // PowerShell takes the path with `\`, Bash with `/`.
-            assert!(rules[..18].iter().all(|r| r.contains(r"C:\Users\someone\.claude\skills\dazi\scripts\dazi.py") && !r.contains('/')));
-            assert!(rules[18..].iter().all(|r| r.contains("C:/Users/someone/.claude/skills/dazi/scripts/dazi.py") && !r.contains('\\')));
+            assert!(rules[..22].iter().all(|r| r.contains(r"C:\Users\someone\.claude\skills\dazi\scripts\dazi.py") && !r.contains('/')));
+            assert!(rules[22..].iter().all(|r| r.contains("C:/Users/someone/.claude/skills/dazi/scripts/dazi.py") && !r.contains('\\')));
         }
         let mut seen = HashSet::new();
         for rule in &rules {
@@ -2031,7 +2031,7 @@ mod tests {
     fn powershell_only_is_powershells_rules_every_one_and_none_of_bashs() {
         let all = duty_rules(Path::new(CLI), DutyRules::Both);
         let reduced = duty_rules(Path::new(CLI), DutyRules::PowerShellOnly);
-        assert_eq!(reduced.len(), 18);
+        assert_eq!(reduced.len(), 22);
         assert_eq!(reduced, all.iter().filter(|r| r.starts_with("PowerShell(")).cloned().collect::<Vec<_>>());
         assert!(!reduced.iter().any(|r| r.contains("Bash")));
         for command in DUTY_ALLOWED_COMMANDS {
@@ -2039,7 +2039,7 @@ mod tests {
         }
         // The same permissions around them, and said as such in the log.
         assert_eq!(duty_permission_args(Path::new(CLI), Path::new(SETTINGS), DutyRules::PowerShellOnly)[10..], reduced);
-        assert_eq!(duty_start_shown(DutyRules::PowerShellOnly), "claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 18 条，只有 PowerShell 的> -n \"搭子值守\" <开始值守的话>");
+        assert_eq!(duty_start_shown(DutyRules::PowerShellOnly), "claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 22 条，只有 PowerShell 的> -n \"搭子值守\" <开始值守的话>");
     }
     #[test]
     fn the_command_line_is_counted_as_it_is_put_together() {
@@ -2142,16 +2142,16 @@ mod tests {
         // All the rules: as ever.
         let (p, program, cli, settings) = plan(&name(full_up_to));
         assert_eq!(p.args, resume(&cli, &settings, DutyRules::Both));
-        assert_eq!(p.display, "claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 36 条> --resume <会话> <叫醒的话>");
+        assert_eq!(p.display, "claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 44 条> --resume <会话> <叫醒的话>");
         assert!(command_line_units(&program, &p.args).unwrap() <= 8000);
         // One letter more: PowerShell's alone, all of them; the log says so, with both lengths.
         let (p, program, cli, settings) = plan(&name(full_up_to + 1));
         assert_eq!(p.args, resume(&cli, &settings, DutyRules::PowerShellOnly));
-        assert!(!p.args.iter().any(|a| a.starts_with("Bash(")) && p.args.iter().filter(|a| a.starts_with("PowerShell(")).count() == 18);
+        assert!(!p.args.iter().any(|a| a.starts_with("Bash(")) && p.args.iter().filter(|a| a.starts_with("PowerShell(")).count() == 22);
         let used = command_line_units(&program, &p.args).unwrap();
         let all = command_line_units(&program, &resume(&cli, &settings, DutyRules::Both)).unwrap();
         assert!(used <= 8000 && all > 8000);
-        assert_eq!(p.display, format!("claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 18 条，只有 PowerShell 的> --resume <会话> <叫醒的话>（全套规则命令行 {all} 字符，超过 8000，降级为只留 PowerShell 的规则：{used} 字符）"));
+        assert_eq!(p.display, format!("claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 22 条，只有 PowerShell 的> --resume <会话> <叫醒的话>（全套规则命令行 {all} 字符，超过 8000，降级为只留 PowerShell 的规则：{used} 字符）"));
         assert!(!p.display.contains("dazi.py") && !p.display.contains("duty-settings.json"));
         // Longer than PowerShell's alone take: not continued; the person is told, and the log says how long.
         let (p, program, cli, settings) = plan(&name(reduced_up_to + 1));
@@ -2345,7 +2345,7 @@ mod tests {
         assert!(is_duty_seat(&s));
         let p = build_plan(&s, SessionGone, &c);
         assert_eq!(p.args, duty_args(&["--resume", "s", &wake_message("demo-group")]));
-        assert_eq!(p.display, "claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 36 条> --resume <会话> <叫醒的话>");
+        assert_eq!(p.display, "claude --bg --permission-mode dontAsk --setting-sources user --tools PowerShell,Bash,Skill --strict-mcp-config --settings <值守设置文件> --allowedTools <值守放行规则 44 条> --resume <会话> <叫醒的话>");
         assert_eq!((p.method, p.program.clone(), p.cwd.clone()), ("claude --bg --resume", c.claude_bin.clone(), c.claude_cwd.clone()));
         assert!(p.notify.is_none() && p.stdin.is_none());
         // On duty, and Dazi's command line not found: not continued without its permissions, nor with them. The person

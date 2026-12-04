@@ -5,11 +5,21 @@ import { localeForUser, t } from './i18n/index.mjs'
 import { readerLocale, systemEvent, words } from './system-events.mjs'
 
 // Patterns of what people type: they stay as they are, in every language.
-const credentialAssignment = /(?:密码|密钥|验证码|口令|令牌|password|passwd|token|secret|api[_ -]?key|cookie|authorization)["']?\s*(?:[=:：]|是|为)/i
-const credentialValue = /-----BEGIN .*PRIVATE KEY-----|\b(?:sk-|ghp_|github_pat_|glpat-|xox[abp]-|AKIA|LTAI)[\w-]{10,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|[a-z]+:\/\/[^\s/@:]+:[^\s/@]+@/i
-// A short code right after what names it (验证码 4821, code: 4821, otp=48210, 动态码为4821): too short for the
-// six-digit rule, never said as it is either.
-const namedCode = /((?:验证码|校验码|动态码|短信码|确认码|口令|密码|pin|otp|code)\s*(?:[:：=]\s*|(?:是|为)\s*)?)\d{4,5}(?!\d)/gi
+const credentialAssignment = /(?:密码|密钥|验证码|口令|令牌|password|passwd|token|secret|api[_ -]?key|cookie|authorization)["']?\s*(?:[=:：]|是(?!否)|为)/i
+const credentialValue = /-----BEGIN .*PRIVATE KEY-----|\b(?:sk-|ghp_|github_pat_|glpat-|xox[abp]-|zy[usildp]_|AKIA|LTAI)[\w-]{10,}|\bBearer\s+[\w.~+/-]{16,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|[a-z]+:\/\/[^\s/@:]+:[^\s/@]+@/i
+// Four digits or more right after what names them (验证码 4821, code: 4821, otp=48210, 动态码为4821, 动态码是：4821),
+// also in groups (验证码 123 456, 动态码：123－456): a field with one looks like a credential, and what is left of them
+// after the six-digit rule is never said as it is either. Groups count only here, after the name: alone, 2026-12-03
+// is a date. The English names are whole words (Barcode 123456 names no code).
+const namedCode = /((?:验证码|校验码|动态码|短信码|确认码|口令|密码|\b(?:pin|otp|code))\s*(?:[:：=]\s*|(?:是|为)\s*[:：]?\s*)?)\d(?:[ \-－]?\d){3,}/gi
+// Six digits or more in a row, also when written in groups of them (123 456): a code or a number never said as it is.
+const longDigits = /\d(?: ?\d){5,}/g
+// Digits written in another width or style (１２３４, 𝟙𝟚𝟛) as plain ones, so the rules above see them; the rest of a field,
+// its own punctuation included, stays as it was written.
+const plainDigits = value => String(value ?? '').replace(/\p{Nd}/gu, digit => {
+  const plain = digit.normalize('NFKC')
+  return /^\d$/.test(plain) ? plain : digit
+})
 // After the notice that a duty reached its hourly limit, what it kept since is told at most this often.
 const CAP_AGAIN_MS = 60 * 60_000
 // A time as the notices have always said it, Beijing time, in the reader's language (2026/11/30 08:00:00;
@@ -28,11 +38,26 @@ const titled = (title, duty) => !ungated(duty) ? title : words('duty.notice.unga
 // One field as a notice may carry it: on one line, a field that looks like a credential omitted whole (including what
 // was on several lines, said in the reader's words), and any run of six digits or more (a code, a number) never said
 // as it is. What is left of it is what someone wrote, kept as written.
+function credentialLike(value) {
+  const text = checkable(value)
+  if (!text) return false
+  namedCode.lastIndex = 0
+  const coded = namedCode.test(text)
+  namedCode.lastIndex = 0
+  return credentialAssignment.test(text) || credentialValue.test(text) || redactDiagnostics(text) !== text || coded
+}
+
+// A field as the credential rules look at it: full-width letters, digits and signs as their plain forms (密码＝…,
+// １２３４, ｓｋ－…), on one line. Only looked at, never said this way.
+function checkable(value) {
+  return plainDigits(value).normalize('NFKC').replace(/\s+/g, ' ').trim()
+}
+
 function masked(value, locale) {
-  const text = String(value ?? '').replace(/\s+/g, ' ').trim()
+  const text = plainDigits(value).replace(/\s+/g, ' ').trim()
   if (!text) return ''
-  if (credentialAssignment.test(text) || credentialValue.test(text)) return words('duty.notice.credentialHidden')
-  return redactDiagnostics(text, t(locale, 'health.redacted')).replace(/\d{6,}/g, '••••••').replace(namedCode, '$1••••')
+  if (credentialAssignment.test(checkable(text)) || credentialValue.test(checkable(text))) return words('duty.notice.credentialHidden')
+  return redactDiagnostics(text, t(locale, 'health.redacted')).replace(longDigits, '••••••').replace(namedCode, '$1••••')
 }
 // A field cut to `max` characters; words of our own are never cut.
 const fit = (text, max) => {
@@ -43,11 +68,22 @@ const fit = (text, max) => {
 const length = (text, locale) => [...(typeof text === 'string' ? text : t(locale, text.key, text.params))].length
 // The agent's question and suggestion, the question first, within SAID_MAX characters between them. An ask the system
 // wrote (an item kept by the hourly limit, a follow-up let go) is said in the reader's words.
-function agentWords(ask, suggest, locale) {
+// This many characters in a row of the colleague's own words (the item's preview), spaces aside: the agent retold the
+// original instead of saying what is to be decided.
+const COPIED_RUN = 15
+function copies(said, original) {
+  const words = [...String(said ?? '').replace(/\s+/g, '')], from = String(original ?? '').replace(/\s+/g, '')
+  if (words.length < COPIED_RUN || [...from].length < COPIED_RUN) return false
+  for (let i = 0; i + COPIED_RUN <= words.length; i++) if (from.includes(words.slice(i, i + COPIED_RUN).join(''))) return true
+  return false
+}
+function agentWords({ ask, suggest, preview }, locale) {
+  const noticeField = value => credentialLike(value) || copies(value, preview)
+    ? words('duty.notice.recordOnly') : masked(value, locale)
   const own = dutySaidKey(ask)
-  const question = own ? words(own) : fit(masked(ask, locale), SAID_MAX)
+  const question = own ? words(own) : fit(noticeField(ask), SAID_MAX)
   const left = SAID_MAX - length(question, locale)
-  return { question, suggestion: left > 1 ? fit(masked(suggest, locale), left) : '' }
+  return { question, suggestion: left > 1 ? fit(noticeField(suggest), left) : '' }
 }
 
 /**
@@ -116,7 +152,7 @@ export function createDutyNotifier({ store, notifyPersonal, panelLink, visible =
   // Waiting on the person: what the agent asks and suggests, never anything of what the colleague wrote.
   async function decision(kind, type, title, item, owner) {
     const locale = await languageOf(owner)
-    const { question, suggestion } = agentWords(item.ask, item.suggest, locale)
+    const { question, suggestion } = agentWords(item, locale)
     return deliver(kind, item, owner, systemEvent(type, {
       title: titled(item.urgent ? words('duty.notice.urgent', { title: words(title) }) : words(title), await dutyOf(item)),
       sender: sender(item, locale), question: question || words('duty.notice.noQuestion'),

@@ -13,7 +13,7 @@ const principal = person => ({ kind: 'user', id: person.id, name: person.name, l
 const PHRASE = '开始搭子值守'
 // 复制前的说明卡：标题，和正文固定的第二句。
 const COPY_TITLE = '这样开，值守没有命令限制'
-const COPY_RISK = '你可以把一句话粘到自己的 AI 会话里开值守，但那个会话有它自己的全部权限，值守的命令限制管不到它。那个会话要是开了自动允许，同事消息里藏了诱导的话，它可能在你电脑上做别的事。'
+const COPY_RISK = '值守可以检索你有权查看的所有项目。你可以把一句话粘到自己的 AI 会话里开值守，但那个会话有它自己的全部权限，值守的命令限制管不到它。那个会话要是开了自动允许，同事消息里藏了诱导的话，它可能在你电脑上做别的事。'
 const COPIED_NOTE = '已复制。粘到你的 AI 里发出去，值守就开始。'
 /** 卡片上的标题和正文各段。 */
 const cardSays = card => [card.querySelector('strong').textContent, ...[...card.querySelectorAll('p')].map(node => node.textContent)]

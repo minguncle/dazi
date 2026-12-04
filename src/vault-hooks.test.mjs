@@ -1431,11 +1431,28 @@ print(json.dumps({'rows': rows, 'captured': captured, 'jobs': sorted(jobs), 'mar
     expect(out.captured).toEqual([])
     expect(out.marks).toBe(2)
     // 值守席位没在等：Stop 照样让它把 goal-wait 补挂上；在等的放行。
+    expect(row('duty-idle', 'PreCompact').printed).toEqual({})
     expect(row('duty-idle', 'Stop').printed.decision).toBe('block')
     expect(row('duty-idle', 'Stop').printed.reason).toMatch(/goal-wait g-duty$/)
     expect(row('duty-c', 'Stop').printed).toEqual({})
     // 普通目标席位和没有席位的会话：一字不变，每个钩子排一个沉淀任务。
     for (const session of ['goal-c', 'plain-c']) for (const event of ['Stop', 'PreCompact']) expect(row(session, event)).toMatchObject({ workers: 1, printed: {} })
+  })
+
+  it('PreCompact 保留目标和值守席位的轮次，随后 Stop 或缺省事件仍提醒等待', () => {
+    const rows = JSON.parse(run(`${quietHooks}
+rows = []
+for extra in ({}, {'duty': 'd-1'}):
+    path = seat('compact', waitPid=0, turn='active', turnAt=123, **extra)
+    payload = {'session_id': 'compact'}
+    printed = turn(h.hook_capture, {**payload, 'hook_event_name': 'PreCompact'})
+    state = h.read_json(path, {})
+    rows.append([printed, state['turn'], state['turnAt'],
+                 turn(h.hook_capture, {**payload, 'hook_event_name': 'Stop'}),
+                 turn(h.hook_capture, payload)])
+print(json.dumps(rows))`))
+    for (const row of rows) expect(row).toEqual([{}, 'active', 123,
+      expect.objectContaining({ decision: 'block' }), expect.objectContaining({ decision: 'block' })])
   })
 
   it('当过值守的会话停了值守接着用：之后的沉淀从值守最后一轮之后算起，值守时的话不会晚一步进记忆', () => {

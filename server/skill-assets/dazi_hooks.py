@@ -1251,6 +1251,10 @@ def hook_capture(agent):
                           '--agent', agent, '--job', str(job)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          close_fds=True, **flags)
+    # Compaction preserves the current turn; only Stop may ask it to continue.
+    if payload.get('hook_event_name') == 'PreCompact':
+        print('{}')
+        return 0
     if goal:
         if agent in ('claude', 'workbuddy') and not payload.get('stop_hook_active') and not process_alive(goal.get('waitPid')):
             print(json.dumps({'decision': 'block',

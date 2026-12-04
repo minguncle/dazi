@@ -1562,3 +1562,198 @@ for status,detail in [(403,json.dumps({'code':'GROUP_DISSOLVE_NOT_OWNER','error'
   expect(upper).toEqual(again)
   expect([denied,html,json,dissolved]).toEqual(['只有群主能解散群',upgrade,upgrade,'这个群已解散'])
 })
+
+it('桌面长回合仍执行时不积压唤醒，活动记录按原会话增量读取', () => {
+  const result = JSON.parse(run(String.raw`import os, time
+v=h.dazi
+root=v.Path(os.environ['CODEX_HOME'])/'sessions'/'today'; root.mkdir(parents=True)
+log=root/'rollout-today-live.jsonl'
+def event(kind, turn='one', age=0):
+    return json.dumps({'type':'event_msg','timestamp':v.datetime.fromtimestamp(time.time()-age,v.timezone.utc).isoformat(),'payload':{'type':kind,'turn_id':turn}})+'\n'
+log.write_text(event('task_started'))
+state={'session':'live','turn':'idle','turnAt':time.time()}
+seen=[v._goal_turn_active(state)]
+with log.open('a') as out: out.write(event('task_complete','other'))
+seen.append(v._goal_turn_active(state))
+ending=event('task_complete')
+with log.open('a') as out: out.write(ending[:-1])
+seen.append(v._goal_turn_active(state))
+with log.open('a') as out: out.write('\n')
+seen.append(v._goal_turn_active(state))
+with log.open('a') as out: out.write(event('task_started','two'))
+seen.append(v._goal_turn_active(state))
+log.write_text(event('task_started','old',age=8000))
+seen.append(v._codex_record_active('live'))
+print(json.dumps(seen))`).trim())
+  expect(result).toEqual([true, true, true, false, true, null])
+})
+
+it('同一个待领取通知合并多批事件，重启看门程序也只投递一次', () => {
+  const result = JSON.parse(run(String.raw`import os, time
+v=h.dazi
+v.sending_agent=lambda:'codex'; v.time.sleep=lambda _:None
+p=v.goal_state_path('codex','coalesced')
+v.write_json(p,{'group':'g','goal':'goal','session':'coalesced','pid':os.getpid(),'codex':'fake','cursor':1,'notified':1})
+queues=[]; rounds=[0]
+v.subprocess.run=lambda cmd,**kw:queues.append(cmd)
+def wait(*args,**kwargs):
+    rounds[0]+=1
+    if rounds[0]==1: return 'event',{'events':[{'type':'mention'}],'cursor':4}
+    if rounds[0]==2: return 'event',{'events':[{'type':'mention'}],'cursor':8}
+    if rounds[0]==3: raise KeyboardInterrupt()
+try:
+    v.wait_goal_events=wait; v.goal_watch(None,'g','coalesced')
+except KeyboardInterrupt: pass
+first=v.read_json(p)
+rounds[0]=0
+def restarted(*args,**kwargs):
+    rounds[0]+=1
+    if rounds[0]==1: return 'event',{'events':[{'type':'mention'}],'cursor':9}
+    if rounds[0]==2:
+        v.update_goal_state(p,{'cursor':9,'takenAt':1})
+        return 'timeout',{}
+    return 'ended',{'goal':{'state':'closed'}}
+v.wait_goal_events=restarted; v.goal_watch(None,'g','coalesced')
+print(json.dumps({'count':len(queues),'notified':first['notified'],'announced':first['fallbackNotified']}))`).trim())
+  expect(result).toEqual({ count: 1, notified: 8, announced: 8 })
+})
+
+it('执行中的桌面回合继续心跳，回合自己领取后不投递旧提示，空闲后只唤醒新事', () => {
+  const result = JSON.parse(run(String.raw`import os,time
+v=h.dazi
+v.sending_agent=lambda:'codex'; v.time.sleep=lambda _:None
+p=v.goal_state_path('codex','busy-poll')
+v.write_json(p,{'group':'g','goal':'goal','session':'busy-poll','pid':os.getpid(),'codex':'fake','cursor':1,'notified':1,'turn':'active','turnAt':time.time()})
+queues=[]; rounds=[0]
+v.subprocess.run=lambda cmd,**kw:queues.append(v.read_json(p)['cursor'])
+def wait(*args,**kwargs):
+    rounds[0]+=1
+    if rounds[0]==1: return 'event',{'events':[{'type':'mention'}],'cursor':4}
+    if rounds[0]==2:
+        assert not queues
+        v.update_goal_state(p,{'cursor':4,'takenAt':1,'turn':'idle'})
+        return 'timeout',{}
+    if rounds[0]==3: return 'event',{'events':[{'type':'mention'}],'cursor':8}
+    return 'ended',{'goal':{'state':'closed'}}
+v.wait_goal_events=wait; v.goal_watch(None,'g','busy-poll')
+print(json.dumps({'queues':queues,'polls':rounds[0]}))`).trim())
+  expect(result).toEqual({ queues: [4], polls: 4 })
+})
+
+it('新一轮 hook 活动不被旧转录结束覆盖，后台明确忙碌不耗尽叫醒次数', () => {
+  const result = JSON.parse(run(String.raw`import os,time
+v=h.dazi
+root=v.Path(os.environ['CODEX_HOME'])/'sessions'; root.mkdir(parents=True)
+record=root/'rollout-today-stale-idle.jsonl'
+def event(kind,at):
+    return json.dumps({'type':'event_msg','timestamp':v.datetime.fromtimestamp(at,v.timezone.utc).isoformat(),'payload':{'type':kind,'turn_id':'old'}})+'\n'
+now=time.time()
+record.write_text(event('task_started',now-30)+event('task_complete',now-20))
+active=v._goal_turn_active({'session':'stale-idle','turn':'active','turnAt':now-10})
+v.sending_agent=lambda:'codex'; v.time.sleep=lambda _:None
+p=v.goal_state_path('codex','busy-writer')
+v.write_json(p,{'group':'g','goal':'goal','session':'busy-writer','pid':os.getpid(),'codex':'fake','cursor':1,'notified':4,'fallbackNotified':4,'resumeAttempts':2,'resumeAfter':0})
+class Busy:
+    returncode=1
+    zy_tail=[b'Error: thread/resume failed: thread busy-writer already has an active writer (code -32600)']
+    def poll(self): return 1
+    def wait(self,timeout=None): return 1
+starts=[]; rounds=[0]; checked=[]
+v._start_codex_resume=lambda *a:(starts.append(1) or Busy())
+def wait(*args,**kwargs):
+    rounds[0]+=1
+    if rounds[0]==1: return 'timeout',{}
+    state=v.read_json(p)
+    checked.append([state['resumeAttempts'],state['resumeAfter']>time.time(),bool(state.get('wakeFailed'))])
+    return 'ended',{'goal':{'state':'closed'}}
+v.wait_goal_events=wait; v.goal_watch(None,'g','busy-writer')
+print(json.dumps({'active':active,'starts':len(starts),'checked':checked}))`).trim())
+  expect(result).toEqual({ active: true, starts: 1, checked: [[2, true, false]] })
+})
+
+it.each([false, true])('忙碌时窥见正式任务后，空闲要重新查询已通知未领取的任务（重启 %s）', restart => {
+  const result = JSON.parse(run(String.raw`import os,time
+v=h.dazi
+v.sending_agent=lambda:'codex'; v.time.sleep=lambda _:None
+p=v.goal_state_path('codex','deferred-task')
+v.write_json(p,{'group':'g','goal':'goal','session':'deferred-task','pid':os.getpid(),'codex':'fake','cursor':1,'notified':1,'turn':'active','turnAt':time.time()})
+queues=[]; polls=[]; announced=[False]; restarting=[os.environ.get('RESTART') == '1']
+v.subprocess.run=lambda cmd,**kw:queues.append(1)
+def wait(*args,**kwargs):
+    fresh=kwargs.get('fresh'); polls.append(fresh)
+    if len(polls)>5: raise AssertionError('task was lost')
+    if queues: return 'ended',{'goal':{'state':'closed'}}
+    if not announced[0] or fresh:
+        announced[0]=True
+        return 'event',{'events':[{'type':'task','messageId':'task1'}],'cursor':4}
+    v.update_goal_state(p,{'turn':'idle','turnAt':time.time()})
+    if restarting[0]:
+        restarting[0]=False
+        assert v.read_json(p).get('wakeDeferred')
+        raise KeyboardInterrupt()
+    return 'timeout',{'events':[],'cursor':4,'goal':{'state':'running'}}
+v.wait_goal_events=wait
+try: v.goal_watch(None,'g','deferred-task')
+except KeyboardInterrupt: v.goal_watch(None,'g','deferred-task')
+print(json.dumps({'queues':len(queues),'fresh':polls}))`, { RESTART: restart ? '1' : '0' }).trim())
+  expect(result).toEqual({ queues: 1, fresh: [true, false, true, false] })
+})
+
+it('同游标的个人值守合并事项键，重复事件不重复写盘，领取后才允许再叫', () => {
+  const result = JSON.parse(run(String.raw`import os,time
+v=h.dazi
+v.sending_agent=lambda:'codex'; v.time.sleep=lambda _:None
+p=v.goal_state_path('codex','duty-merge')
+v.write_json(p,{'group':'g','goal':'goal','duty':'d1','session':'duty-merge','pid':os.getpid(),'codex':'fake','cursor':4,'notified':4,'takenAt':1,'fallbackNotified':4,'wakeAtCursor':True,'wakeTakenAt':1,'resumeAfter':time.time()+1000,'dutyWoken':{'keys':['duty:a'],'takenAt':1,'at':time.time()}})
+queues=[]; writes=[]; rounds=[0]; snapshots=[]
+v.subprocess.run=lambda cmd,**kw:queues.append(1)
+write=v._write_json_unlocked
+def writing(path,data,*a,**kw):
+    writes.append(1); return write(path,data,*a,**kw)
+v._write_json_unlocked=writing
+def wait(*args,**kwargs):
+    rounds[0]+=1
+    if rounds[0]==3:
+        snapshots.append(v.read_json(p)['dutyWoken']['keys'])
+        snapshots.append(len(writes))
+        v.update_goal_state(p,{'takenAt':2})
+        return 'timeout',{}
+    if rounds[0]==5: return 'ended',{'goal':{'state':'closed'}}
+    return 'event',{'events':[{'type':'duty','itemId':'b'}],'cursor':4}
+v.wait_goal_events=wait; v.goal_watch(None,'g','duty-merge')
+print(json.dumps({'snapshots':snapshots,'queues':len(queues)}))`).trim())
+  expect(result).toEqual({ snapshots: [['duty:a', 'duty:b'], 1], queues: 1 })
+})
+
+it('合并旧提示前前景恰好领取时，重新查询被窥见的新任务', () => {
+  const result = JSON.parse(run(String.raw`import os,time
+from contextlib import contextmanager
+v=h.dazi
+v.sending_agent=lambda:'codex'; v.time.sleep=lambda _:None
+p=v.goal_state_path('codex','merge-take-race')
+v.write_json(p,{'group':'g','goal':'goal','session':'merge-take-race','pid':os.getpid(),'codex':'fake','cursor':1,'notified':4,'takenAt':1,'fallbackNotified':4,'wakeTakenAt':1,'resumeAfter':time.time()+1000})
+lock=v._goal_state_lock; race=[False]; announced=[False]; queues=[]; polls=[]
+@contextmanager
+def locked(path,*a,**kw):
+    with lock(path,*a,**kw):
+        if race[0]:
+            race[0]=False
+            state=v._read_json_unlocked(path)
+            state.update(cursor=4,takenAt=2,fallbackNotified=None)
+            v._write_json_unlocked(path,state)
+        yield
+v._goal_state_lock=locked
+v.subprocess.run=lambda cmd,**kw:queues.append(1)
+def wait(*args,**kwargs):
+    fresh=kwargs.get('fresh'); polls.append(fresh)
+    if len(polls)>4: raise AssertionError('new task lost after foreground take')
+    if queues: return 'ended',{'goal':{'state':'closed'}}
+    if not announced[0]:
+        announced[0]=True; race[0]=True
+        return 'event',{'events':[{'type':'task','messageId':'new'}],'cursor':8}
+    assert fresh, 'announced task needs fresh verification'
+    return 'event',{'events':[{'type':'task','messageId':'new'}],'cursor':8}
+v.wait_goal_events=wait; v.goal_watch(None,'g','merge-take-race')
+print(json.dumps({'queues':len(queues),'polls':polls}))`).trim())
+  expect(result).toEqual({ queues: 1, polls: [true, true, false] })
+})

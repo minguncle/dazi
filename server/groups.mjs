@@ -73,6 +73,8 @@ export const GOAL_SPEECH_ROUND_LIMIT = 3
 export const GOAL_SPEECH_PER_HOUR_LIMIT = 20
 export const GOAL_SPEECH_WINDOW_MS = 60 * 60_000
 const GOAL_SPEECH_BLOCKED_LIMIT = 200
+// Conversations whose rounds a goal keeps count of.
+const GOAL_SPEECH_THREAD_LIMIT = 200
 const AVATAR_MAX = 150 * 1024
 // Messages kept at the top of a group, for everyone in it. Few on purpose: the bar stays one line high.
 export const PIN_LIMIT = 3
@@ -1611,6 +1613,7 @@ export function createGroups({
   const emptyGoalSpeech = goal => ({
     goalId: goal.id,
     epoch: 0,
+    tick: 0,
     threads: {},
     blocked: [],
     quotaNotices: {},
@@ -1623,6 +1626,8 @@ export function createGroups({
     const goalSpeech = stored?.goalId === goal.id ? {
       goalId: goal.id,
       epoch: Number(stored.epoch || 0),
+      // Never behind a conversation's own `last`: a ledger written without tick (an older build) carries on from there.
+      tick: Math.max(Number(stored.tick || 0), ...Object.values(stored.threads || {}).map(entry => Number(entry?.last || 0))),
       threads: stored.threads || {},
       blocked: stored.blocked || [],
       quotaNotices: stored.quotaNotices || {},
@@ -1656,11 +1661,22 @@ export function createGroups({
     current.threads = {}
     d.group.meta_json = { ...metaOf(d.group), goalSpeech: current }
   }
+  // Past the limit, the conversation just spoken in stays, then those spoken (or refused) in most recently. One dropped has
+  // been quiet while that many others went on; if it comes back its rounds start again. (Keeping those with the most
+  // rounds instead dropped a new conversation the moment it was written once the limit was full, so its rounds never
+  // added up; with no hourly limit there is nothing else to stop two seats going round in it.) "Recently" is `last`, the
+  // goal's own count of speech (goalSpeech.tick), not the clock, so a clock set back changes nothing. Entries kept before
+  // `last` was written count as the oldest.
+  const touchThread = (goalSpeech, entry) => {
+    goalSpeech.tick = Number(goalSpeech.tick || 0) + 1
+    entry.last = goalSpeech.tick
+  }
   function rememberThread(meta, thread, entry) {
     const threads = { ...(meta.goalSpeech.threads || {}), [thread]: entry }
     const keys = Object.keys(threads)
-    if (keys.length > 200) {
-      const keep = keys.sort((a, b) => Number(threads[b].count || 0) - Number(threads[a].count || 0)).slice(0, 200)
+    if (keys.length > GOAL_SPEECH_THREAD_LIMIT) {
+      const others = keys.filter(key => key !== thread).sort((a, b) => Number(threads[b].last || 0) - Number(threads[a].last || 0))
+      const keep = [thread, ...others.slice(0, GOAL_SPEECH_THREAD_LIMIT - 1)]
       meta.goalSpeech.threads = Object.fromEntries(keep.map(key => [key, threads[key]]))
       return
     }
@@ -1766,8 +1782,9 @@ export function createGroups({
       const entry = {
         count: Number(previous.count || 0) + 1,
         seats: participants,
-        noticed: Boolean(previous.noticed)
+        noticed: Boolean(previous.noticed),
       }
+      touchThread(meta.goalSpeech, entry)
       rememberThread(meta, key, entry)
       if (!preview) persistGoalSpeech(d, meta)
     }
@@ -2608,6 +2625,8 @@ export function createGroups({
             const entry = current.threads?.[incoming.round.thread]
             if (entry && Number(current.epoch || 0) === Number(incoming.round.epoch)) {
               if (incoming.round.noticeSent) entry.noticed = true
+              // Still being tried: as recent as the conversations spoken in, so it is not the one dropped next.
+              touchThread(current, entry)
             }
           }
           if (incoming.quota && Number(current.epoch || 0) === Number(incoming.quota.epoch)) {

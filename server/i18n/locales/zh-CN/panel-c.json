@@ -276,7 +276,7 @@
   "panel.c.duty.item.skipped": "不用回",
   "panel.c.duty.item.ownerHandled": "你回了",
   "panel.c.duty.advice.antigravity": "不建议用它值守：它的钩子只能全局装、读文件的工具关不掉、搭子也没法在它停下后自动叫醒。",
-  "panel.c.duty.openRisk": "你可以把一句话粘到自己的 AI 会话里开值守，但那个会话有它自己的全部权限，值守的命令限制管不到它。那个会话要是开了自动允许，同事消息里藏了诱导的话，它可能在你电脑上做别的事。",
+  "panel.c.duty.openRisk": "值守可以检索你有权查看的所有项目。你可以把一句话粘到自己的 AI 会话里开值守，但那个会话有它自己的全部权限，值守的命令限制管不到它。那个会话要是开了自动允许，同事消息里藏了诱导的话，它可能在你电脑上做别的事。",
   "panel.c.duty.replyTag": "AI 代回",
   "panel.c.duty.quiet": "{who} 有一阵没动静了",
   "panel.c.duty.quietMinutes.one": "{who} {count} 分钟没动静",

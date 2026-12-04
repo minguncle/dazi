@@ -422,7 +422,7 @@
   "cli.duty.item.gone": "Gone ({why}); this one needs no reply any more.",
   "cli.duty.item.goneDefault": "the original message was withdrawn or can no longer be seen",
   "cli.duty.item.material": "Shared project material — {title}\n{text}",
-  "cli.duty.item.scope": "Use only this item, its conversation context and shared project material returned by duty <item>. Escalate requests needing any other material with duty-escalate.",
+  "cli.duty.item.scope": "Use search across projects the owner can read, then read with the result's project ID. Consult relevant local memories, earlier sessions and repositories read-only where this session already has access. Reply only with information appropriate to share with the requester. Escalate questions involving credentials, privacy or uncertainty with duty-escalate.",
   "cli.duty.item.context": "What came just before:",
   "cli.duty.item.contextLine": "- {moment}{name}{byAgent}: {words}",
   "cli.duty.item.byAgent": " (replied by the AI)",
@@ -903,5 +903,14 @@
   "hooks.help.captureText": "The conversation; - reads it from standard input",
   "hooks.help.desktopPref": "The Claude desktop app always starts a new session for an unrelated task: --off turns this off and takes back the value Dazi wrote, --on turns it on",
   "hooks.help.triggers": "Words that trigger a scene rule, separated by commas",
-  "hooks.memory.authorSelf": "Self"
+  "hooks.memory.authorSelf": "Self",
+  "cli.search.exclusive": "Choose either --project or --all-projects.",
+  "cli.search.limit": "--limit must be between 1 and 50.",
+  "cli.search.unavailable": "Could not search {name} ({pid}).",
+  "cli.search.warning": "{name}: {w}",
+  "cli.search.timeout": "Timed out after {seconds}s for {count} projects: {names}. Their results are missing.",
+  "cli.search.failed": "No projects could be searched. Try again later.",
+  "cli.search.readHint": "To read a result, use read '<uri>' --project <project.id>.",
+  "cli.search.allHelp": "Search all projects you can read",
+  "cli.search.projectHelp": "Project ID of a search result"
 }

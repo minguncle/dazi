@@ -74,6 +74,13 @@ describe('值守通知', () => {
     expect(key).toMatch(/^[a-f0-9]{48}$/)
     expect(key).toBe(first)
   })
+  it('通知隐藏抄入建议的同事原话和带全角数字的验证码', async () => {
+    const { n, sent } = await setup()
+    const preview = '会议记录里的这段原话只给项目成员查阅'
+    await n.escalated({ ...item, preview, ask: '验证码为：１２３－４５６', suggest: preview }, owner)
+    expect(sent()[0].text).toContain('去值守记录页看')
+    expect(sent()[0].text).not.toMatch(/项目成员|验证码|１２３|４５６/)
+  })
   it('截取前 200 字并隐藏凭证，不读取附件', async () => {
     const { n, sent } = await setup()
     await n.escalated({ ...item, ask: '甲'.repeat(200) + '末尾', suggest: 'password=private', attachments: ['文件内容'] }, owner)
@@ -174,10 +181,10 @@ describe('评审第一轮回归', () => {
   it('P0-9 等你定和提醒：只带 Agent 的 ask、suggest，不带原消息；数字码打码；合计不超过 200 字', async () => {
     const cases = [
       // 无标签的数字、自然语言里的码
-      [{ ask: '本次动态码为 000000，要不要转', suggest: '' }, '本次动态码为 ••••••，要不要转'],
-      [{ ask: '他说验证码 12345678 是他的', suggest: '别给' }, '他说验证码 •••••• 是他的别给'],
+      [{ ask: '本次动态码为 000000，要不要转', suggest: '' }, '去值守记录页看'],
+      [{ ask: '他说验证码 12345678 是他的', suggest: '别给' }, '去值守记录页看别给'],
       // 多行文本：凭证跨了行也认得出来，整个字段不带
-      [{ ask: '要不要给他\n密码\n是 hunter2', suggest: '建议\n不给' }, '（涉及凭证，已隐藏）建议 不给'],
+      [{ ask: '要不要给他\n密码\n是 hunter2', suggest: '建议\n不给' }, '去值守记录页看建议 不给'],
       // 两个长字段：先 ask 后 suggest，合计 200 字，超了截断加省略号
       [{ ask: '问'.repeat(150), suggest: '议'.repeat(150) }, '问'.repeat(150) + '议'.repeat(49) + '…'],
       [{ ask: '问'.repeat(300), suggest: '议'.repeat(10) }, '问'.repeat(199) + '…'],
@@ -251,9 +258,8 @@ describe('第二轮复审回归', () => {
     await n.escalated({ ...item, ask: '他要验证码 4821，给不给', suggest: '口令98765 也别给；会议室 302 可以' }, owner)
     const text = sent()[0].text
     expect(text).not.toMatch(/4821|98765/)
-    expect(text).toContain('他要验证码 ••••，给不给')
-    expect(text).toContain('口令••••')
-    expect(text).toContain('会议室 302 可以')
+    expect(text).toContain('去值守记录页看')
+    expect(text).not.toContain('会议室 302')
   })
 
   it('P2 补发和提醒遇到不该再说的事项（原消息没了、人不在了）：不发，但标成处理过，下一分钟不再查它', async () => {
@@ -293,7 +299,8 @@ describe('第三轮复审回归', () => {
     await n.escalated({ ...item, ask: '他发来 code: 4821 和 pin:4822，还有 otp=48210', suggest: '校验码：4823，动态码为4824，房间 302 照常' }, owner)
     const text = sent()[0].text
     expect(text).not.toMatch(/482[0-4]|48210/)
-    for (const said of ['code: ••••', 'pin:••••', 'otp=••••', '校验码：••••', '动态码为••••', '房间 302 照常']) expect(text).toContain(said)
+    expect(text).toContain('去值守记录页看')
+    expect(text).not.toContain('房间 302')
   })
 
   it('P1-2 到上限的通知：到上限那一刻发一次（带当时等你定的条数）；之后每小时最多汇总一次、有新增才发；没发出去下一分钟再发；新的一次到上限又发一次', async () => {
@@ -527,6 +534,6 @@ describe('通知按收件人的语言', () => {
     expect(broken).toMatch(/^Duty is down \(this duty runs without command limits\)\ncodex has been silent since Nov 30, 2026, 8:00:00\sAM Beijing time, and 1 message that came in since then hasn't been picked up\.\nOpen Dazi › Settings › Duty to see it\.$/)
     expect(stopped).toMatch(/^Duty was turned off from your AI's side\nIt was turned off at Nov 30, 2026, 8:00:00\sAM Beijing time, when 2 messages hadn't been picked up\.\nIf you didn't ask for that, turn it on again in Dazi\.\nOpen Dazi › Settings › Duty to see it\.$/)
     expect(declined).toBe('Someone asked for something sensitive\n乙 asked you in the group “项目群” for something only you can handle. The AI didn\'t do it.\nSee it in Dazi under “Settings › Duty”.')
-    expect(escalated).toBe('Urgent · Waiting for you\n乙: (hidden: it looks like a credential)\nOpen Dazi › Settings › Duty to see it.')
+    expect(escalated).toBe('Urgent · Waiting for you\n乙: See the duty record\nOpen Dazi › Settings › Duty to see it.')
   })
 })

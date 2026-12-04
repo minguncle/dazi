@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { expect, test } from 'vitest'
+import { describe, expect, test } from 'vitest'
 import express from 'express'
 import { execFile, spawn } from 'node:child_process'
 import { spawnSync } from 'node:child_process'
@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { COMPANY_ROOT, createProjectContext, projectContextRoot, resolveStandardNames } from '../server/context-api.mjs'
+import { COMPANY_ROOT, createProjectContext, projectContextRoot, projectOfUri, resolveStandardNames } from '../server/context-api.mjs'
 import { registerProjectSkillRoutes } from '../server/knowledge-base-project-skill-routes.mjs'
 import { createMemoryContextImportStore } from '../server/context-imports.mjs'
 import { createMemoryContextFileStore } from '../server/context-files.mjs'
@@ -27,6 +27,55 @@ async function refusal(promise, locale = 'zh-CN') {
   const error = await promise.then(() => { throw new Error('expected a refusal') }, e => e)
   return Object.assign({ ...error }, { message: errorMessage(error, locale) })
 }
+
+describe('projectOfUri', () => {
+  const projects = [
+    { id: 'p-lantu', name: '岚图', client: '' },
+    { id: 'p-test1', name: '测试项目1', client: '' },
+    { id: 'p-demo', name: '演示项目·咖啡新品上市', client: '演示客户' },
+  ]
+  const uri = 'viking://resources/客户/演示客户/演示项目·咖啡新品上市/沉淀/2026-12-01_客户偏好与禁忌_品牌部何经理/2026-12-01_客户偏好与禁忌品牌部何经理.md'
+
+  test('finds an entry after projects without clients', () => {
+    expect(projectOfUri(projects, uri)).toBe(projects[2])
+  })
+
+  test('skips a project whose name contains a slash', () => {
+    expect(projectOfUri([{ name: 'a/b', client: '演示客户' }, projects[2]], uri)).toBe(projects[2])
+  })
+
+  test('returns null for company content even with unmapped projects', () => {
+    expect(projectOfUri(projects, 'viking://resources/公司/制度/x')).toBeNull()
+  })
+
+  test('finds a department space without a client', () => {
+    const space = { name: '策划部', departmentId: 'd1', client: '' }
+    expect(projectOfUri([space], 'viking://resources/部门空间/策划部/x')).toBe(space)
+  })
+
+  test('finds a moved personal space by its old directory', () => {
+    const space = { id: 'p1', name: '新名字', client: '个人空间', storageName: 'p1', storageAlias: '旧名字' }
+    expect(projectOfUri([space], 'viking://resources/客户/个人空间/旧名字/x')).toBe(space)
+  })
+
+  test('returns null for a valid address when there are no projects', () => {
+    expect(projectOfUri([], uri)).toBeNull()
+  })
+
+  test('rejects an invalid address even when there are no projects', () => {
+    expect(() => projectOfUri([], 'viking://resources/../x')).toThrow(expect.objectContaining({ statusCode: 403 }))
+  })
+
+  test('propagates an unexpected error before a matching project', () => {
+    const error = new TypeError('cannot read project name')
+    const broken = { get name() { throw error } }
+    expect(() => projectOfUri([broken, projects[2]], uri)).toThrow(expect.toBeOneOf([error]))
+  })
+
+  test.each(['viking://resources/../x', 42])('rejects an invalid address %s', uri => {
+    expect(() => projectOfUri(projects, uri)).toThrow(expect.objectContaining({ statusCode: 403 }))
+  })
+})
 
 function fakeViking() {
   const calls = []

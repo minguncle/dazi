@@ -308,7 +308,7 @@ def http_json(opener, url, method='GET', body=None, token=None, timeout=60, secr
         raise RuntimeError(t('cli.core.unreachable', reason=getattr(error, 'reason', error))) from None
 
 
-def resolve_access(config_path=None, project=None, opener=None):
+def resolve_access(config_path=None, project=None, opener=None, search_scope=None):
     """Returns (platform, credential, projectId, mode) from the env, the personal login or the package."""
     opener = opener or build_opener(NoRedirect())
     package = load_package_config(config_path)
@@ -328,6 +328,8 @@ def resolve_access(config_path=None, project=None, opener=None):
         # The person's language setting lives with the account: kept here too, and spoken from now on.
         dazi_i18n.follow_account(me.get('locale'), keep=not env_token)
         projects = me.get('projects') or []
+        if projects and (search_scope in ('all', 'duty') or (search_scope == 'auto' and not wanted and len(projects) > 1)):
+            return platform, token, projects, 'personal'
         if wanted:
             match = [p for p in projects if p.get('id') == wanted] or [p for p in projects if p.get('name') == wanted]
             if not match:
@@ -678,11 +680,73 @@ def _start_codex_resume(binary, session, message):
     return process
 
 
+_codex_turn_records = {}
+
+
+def _codex_record_active(session):
+    """Read only lifecycle records in this session's transcript, incrementally. Hook turn flags can be stale
+    when a desktop turn is still running; the transcript's matching completion is the authoritative boundary."""
+    if not isinstance(session, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', session):
+        return None
+    root = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'sessions'
+    key = (str(root), session)
+    record = _codex_turn_records.get(key)
+    try:
+        if record is None or not record['path'].exists():
+            path = next(root.glob(f'**/rollout-*-{session}.jsonl'), None)
+            if path is None:
+                return None
+            record = {'path': path, 'offset': 0, 'turn': None, 'active': None, 'at': 0, 'inode': path.stat().st_ino}
+            _codex_turn_records[key] = record
+        stat = record['path'].stat()
+        if stat.st_size < record['offset'] or stat.st_ino != record['inode']:
+            record.update(offset=0, turn=None, active=None, at=0, inode=stat.st_ino)
+        with record['path'].open('rb') as stream:
+            stream.seek(record['offset'])
+            while True:
+                start = stream.tell()
+                line = stream.readline()
+                if not line or not line.endswith(b'\n'):
+                    record['offset'] = start
+                    break
+                record['offset'] = stream.tell()
+                if not any(marker in line for marker in (b'"task_started"', b'"task_complete"', b'"turn_aborted"')):
+                    continue
+                try:
+                    item = json.loads(line)
+                    payload = item.get('payload') or {}
+                    kind = payload.get('type')
+                    turn = payload.get('turn_id')
+                    if item.get('type') != 'event_msg' or not turn:
+                        continue
+                    if kind == 'task_started':
+                        at = datetime.fromisoformat(item['timestamp'].replace('Z', '+00:00')).timestamp()
+                        record.update(turn=turn, active=True, at=at)
+                    elif kind in ('task_complete', 'turn_aborted') and turn == record['turn']:
+                        record.update(active=False, at=datetime.fromisoformat(item['timestamp'].replace('Z', '+00:00')).timestamp())
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+        if not 0 <= time.time() - record['at'] < 2 * 60 * 60:
+            return None
+        return record['active']
+    except OSError:
+        return None
+
+
 def _goal_turn_active(state):
+    recorded = _codex_record_active(state.get('session'))
+    if recorded is True:
+        return True
     if state.get('turn') != 'active':
         return False
     try:
-        return 0 <= time.time() - float(state.get('turnAt')) < 2 * 60 * 60
+        at = float(state.get('turnAt'))
+        if recorded is False:
+            root = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'sessions'
+            record = _codex_turn_records.get((str(root), state.get('session')), {})
+            if record.get('at', 0) >= at:
+                return False
+        return 0 <= time.time() - at < 2 * 60 * 60
     except (TypeError, ValueError):
         return False
 
@@ -934,9 +998,9 @@ DUTY_KEY_HEADER = 'X-Dazi-Duty-Key'
 DUTY_KEY_MISSING = t('cli.duty.keyMissing')
 # A duty seat may act on its items and inspect or wait on its own goal.
 DUTY_ALLOWED_COMMANDS = ('duty-start', 'duty-stop', 'duty', 'duty-reply', 'duty-escalate', 'duty-decline', 'duty-skip',
-                         'goal-wait', 'goal')
+                         'goal-wait', 'goal', 'search', 'read')
 # Older Skills may still attempt these. They can receive a stop/ended notice, never lookup results.
-DUTY_FORMER_LOOKUPS = ('search', 'browse', 'read', 'taxonomy', 'resolve', 'directory', 'agents', 'projects')
+DUTY_FORMER_LOOKUPS = ('browse', 'taxonomy', 'resolve', 'directory', 'agents', 'projects')
 # Run by the client's own hooks and by the watcher goal-wait keeps for a Codex seat, never typed by the agent. The duty
 # seat needs them as any seat does; the client's allow rules for a duty session do not name them.
 DUTY_MACHINE_COMMANDS = ('hook', 'goal-watch')
@@ -1675,6 +1739,7 @@ def duty_usage_lines(vault, windows, background=True):
         t('cli.duty.agent.usage.item', here=here),
         t('cli.duty.agent.usage.stop', here=here),
         t('cli.duty.agent.usage.duty', here=here),
+        t('cli.duty.item.scope'),
         '',
     ]
     # The gate (hook duty-gate) lets an argument through in two spellings only: a bare word without spaces or symbols,
@@ -2557,7 +2622,13 @@ def goal_watch(client, target, session):
                         if returncode is not None:
                             reason = _codex_last_line(fallback_process) if returncode else ''
                             goal_log('目标等待 exec resume 已退出：' + str(returncode) + (f'（{reason}）' if reason else ''))
-                            if returncode and attempts >= GOAL_CODEX_RESUME_ATTEMPTS:
+                            if returncode and 'already has an active writer' in reason:
+                                # Another real turn owns this thread. This is a busy reply, not a failed wake;
+                                # keep the existing desktop notification and heartbeat until it can be taken.
+                                attempts = max(0, attempts - 1)
+                                state = update_goal_state(path, {'resumeAttempts': attempts,
+                                                                'resumeAfter': now + GOAL_CODEX_RESUME_AFTER_SECONDS})
+                            elif returncode and attempts >= GOAL_CODEX_RESUME_ATTEMPTS:
                                 state = update_goal_state(path, {'resumeAfter': now})
                             _stop_codex_resume(fallback_process, '进程已退出')
                             fallback_process = None
@@ -2625,6 +2696,45 @@ def goal_watch(client, target, session):
                     if ended:
                         return {'next': GOAL_ENDING_HINT}
                     continue
+                if not ended and _goal_turn_active(current):
+                    # Keep polling (and heartbeating) while the existing turn can take these events itself.
+                    # A peek marks formal tasks announced at the server. Remember to recheck them with fresh=1
+                    # after this turn, even if ordinary heartbeat polls no longer include the task.
+                    if not current.get('wakeDeferred'):
+                        _update_watched_seat(path, current.get('goal'), wakeDeferred=True)
+                    pending = None
+                    time.sleep(GOAL_WAIT_STEP_SECONDS)
+                    continue
+                announced = current.get('fallbackNotified')
+                if not ended and announced is not None and not _wake_taken(current, announced):
+                    # One queued wake takes all available events. A later batch extends its watermark without
+                    # adding another desktop message or restarting its retry deadline.
+                    with _goal_state_lock(path, strict=True):
+                        latest = _read_json_unlocked(path) or {}
+                        if (latest.get('pid') == os.getpid() and latest.get('goal') == current.get('goal')
+                                and latest.get('fallbackNotified') == announced and not _wake_taken(latest, announced)
+                                and latest.get('takenAt') == taken_at_peek):
+                            updates = dict(notified=max(next_cursor, int(latest.get('notified') or 0)),
+                                           fallbackNotified=max(next_cursor, int(announced)),
+                                           wakeAtCursor=bool(latest.get('wakeAtCursor')) and next_cursor <= int(latest.get('cursor') or 0))
+                            if latest.get('duty') and pending_woken:
+                                previous = latest.get('dutyWoken') or {}
+                                new = pending_woken['dutyWoken']
+                                if previous.get('takenAt') == taken_at_peek:
+                                    new = {**previous, 'keys': sorted(set(previous.get('keys') or []) | set(new['keys']))}
+                                updates['dutyWoken'] = new
+                            if any(latest.get(key) != value for key, value in updates.items()):
+                                latest.update(updates)
+                                _write_json_unlocked(path, latest)
+                        elif (latest.get('pid') == os.getpid() and latest.get('goal') == current.get('goal')
+                              and not latest.get('wakeDeferred')):
+                            # The foreground took the old wake between our read and this lock. The new task
+                            # may already be marked announced by peek; fresh must verify whether it was taken.
+                            latest['wakeDeferred'] = True
+                            _write_json_unlocked(path, latest)
+                    pending = None
+                    time.sleep(GOAL_WAIT_STEP_SECONDS)
+                    continue
                 direct = current.get('wake') == 'resume'
                 queued_at = time.time()
                 wake = {'notified': next_cursor, 'fallbackNotified': next_cursor, 'fallbackStarted': queued_at,
@@ -2682,9 +2792,12 @@ def goal_watch(client, target, session):
                     else:
                         time.sleep(min(GOAL_WAIT_MAX_BACKOFF_SECONDS, 3 * failures))
                 continue
-            status, result = wait_goal_events(client, 'codex', session, path, max_seconds=min(25, GOAL_WAIT_MAX_SECONDS), client_factory=goal_client, fresh=fresh)
+            recheck_deferred = bool(state.get('wakeDeferred')) and not _goal_turn_active(state)
+            status, result = wait_goal_events(client, 'codex', session, path, max_seconds=min(25, GOAL_WAIT_MAX_SECONDS), client_factory=goal_client, fresh=fresh or recheck_deferred)
             if result is not None and not result.get('draining') and not result.get('retryMissing'):
                 fresh = False
+                if recheck_deferred:
+                    _update_watched_seat(path, state.get('goal'), wakeDeferred=False)
             if not (result or {}).get('seatMissing') and (result or {}).get('status') != 404 and (read_json(path, {}) or {}).get('pid') != os.getpid():
                 return {}
             if (result or {}).get('superseded'):
@@ -3038,9 +3151,9 @@ def goal_command(client, args):
 
 
 class ContextClient:
-    def __init__(self, config_path=None, project=None):
+    def __init__(self, config_path=None, project=None, *, access=None):
         self.opener = build_opener(NoRedirect())
-        platform, self.credential, self.project_id, self.mode = resolve_access(config_path, project, self.opener)
+        platform, self.credential, self.project_id, self.mode = access or resolve_access(config_path, project, self.opener)
         self.platform = platform
         self.base = platform + '/kb-projects/' + self.project_id + '/skill-api/context'
 
@@ -3857,6 +3970,72 @@ def parse_role(value):
     if not role:
         raise ValueError(t('cli.role.invalid'))
     return role
+
+
+# A search across all of a person's projects asks this many at once, and gives back what it has by this deadline:
+# the projects not heard from by then are named, so «found nothing» and «did not finish» are told apart.
+SEARCH_PROJECTS_AT_ONCE = 4
+SEARCH_ALL_DEADLINE_SECONDS = 60
+
+
+def search_command(args):
+    if args.project and args.all_projects:
+        raise ValueError(t('cli.search.exclusive'))
+    # What every project would refuse alike is said once, before any is asked (the server takes 1 to 50).
+    if not 1 <= args.limit <= 50:
+        raise ValueError(t('cli.search.limit'))
+    scope = 'all' if args.all_projects else 'auto'
+    if scope == 'auto' and args._duty_entry and not args.project:
+        scope = 'duty'
+    access = resolve_access(args.config, args.project, search_scope=scope)
+    platform, credential, projects, mode = access
+    options = (args.query, args.tag, args.limit, not args.no_company, not args.no_parent)
+    if not isinstance(projects, list):
+        result = ContextClient(access=access).search(*options)
+        lent = [r for r in (result.get('resources') or []) if (r.get('from') or {}).get('kind') == 'parent']
+        if lent:
+            print(t('cli.main.parentResults', count=len(lent), name=lent[0]['from'].get('name', '')), file=sys.stderr)
+        return result
+
+    import concurrent.futures
+
+    def ask(project):
+        return ContextClient(access=(platform, credential, project['id'], mode)).search(*options)
+
+    # One document is one uri, however many projects it is found through (its own, or another where it was shared or
+    # promoted): it takes one place in the results, the best score, with a project it can be read in.
+    hits, warnings = {}, []
+    successful = 0
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=SEARCH_PROJECTS_AT_ONCE)
+    asked = {pool.submit(ask, project): project for project in projects}
+    done, late = concurrent.futures.wait(asked, timeout=SEARCH_ALL_DEADLINE_SECONDS)
+    pool.shutdown(wait=False, cancel_futures=True)
+    for future in [f for f in asked if f in done]:
+        project = asked[future]
+        pid, name = project['id'], project['name']
+        try:
+            result = future.result()
+        except (RuntimeError, OSError, json.JSONDecodeError, UnicodeDecodeError):
+            warning = t('cli.search.unavailable', name=name, pid=pid)
+            print(warning, file=sys.stderr)
+            warnings.append(warning)
+            continue
+        successful += 1
+        warnings.extend(t('cli.search.warning', name=name, w=w) for w in result.get('warnings', []))
+        for hit in result.get('resources', []):
+            key = hit['uri']
+            if key not in hits or hit.get('score', 0) > hits[key].get('score', 0):
+                hits[key] = {**hit, 'project': {'name': name, 'id': pid}}
+    if late:
+        names = '、'.join(f"「{asked[f]['name']}」" for f in late)
+        warning = t('cli.search.timeout', count=len(late), seconds=SEARCH_ALL_DEADLINE_SECONDS, names=names)
+        print(warning, file=sys.stderr)
+        warnings.append(warning)
+    if not successful:
+        raise RuntimeError(t('cli.search.failed'))
+    resources = sorted(hits.values(), key=lambda hit: hit.get('score', 0), reverse=True)
+    print(t('cli.search.readHint'), file=sys.stderr)
+    return {'resources': resources[:args.limit], 'warnings': warnings}
 
 
 def personal_project(me, saved, wanted=None):
@@ -5265,11 +5444,13 @@ def main(argv=None):
     for name, text in (('approve', t('cli.help.approve')), ('reject', t('cli.help.reject')), ('revoke', t('cli.help.revoke'))):
         cmd = sub.add_parser(name, help=text); cmd.add_argument('promotion_id'); cmd.add_argument('--note')
     s = sub.add_parser('search', help=t('cli.help.search'))
+    s.add_argument('--all-projects', action='store_true', help=t('cli.search.allHelp'))
     s.add_argument('query'); s.add_argument('--tag', action='append', default=[], help=t('cli.help.searchTag'))
     s.add_argument('--limit', type=int, default=10); s.add_argument('--no-company', action='store_true', help=t('cli.help.noCompany'))
     s.add_argument('--no-parent', action='store_true', help=t('cli.help.noParent'))
     b = sub.add_parser('browse', help=t('cli.help.browse')); b.add_argument('uri', nargs='?')
     r = sub.add_parser('read', help=t('cli.help.read')); r.add_argument('uri'); r.add_argument('--offset', type=int, default=0); r.add_argument('--limit', type=int, default=-1)
+    r.add_argument('--project', default=argparse.SUPPRESS, help=t('cli.search.projectHelp'))
     cl = sub.add_parser('classify', help=t('cli.help.classify')); cl.add_argument('uri'); cl.add_argument('--kind', required=True)
     sub.add_parser('mine', help=t('cli.help.mine'))
     de = sub.add_parser('delete', help=t('cli.help.delete')); de.add_argument('uri'); de.add_argument('--yes', action='store_true', help=t('cli.help.deleteYes'))
@@ -5423,6 +5604,9 @@ def main(argv=None):
                 project = next((p['id'] for p in (personal_session()[3].get('projects') or []) if p.get('personalSpace')), None)
             except Exception:
                 project = None
+        if args.command == 'search':
+            print(json.dumps(search_command(args), ensure_ascii=False, indent=2))
+            return 0
         client = ContextClient(args.config, project)
         if args.command == 'conflicts':
             return conflicts_command(client, args)
@@ -5452,11 +5636,6 @@ def main(argv=None):
             result = client.decision_close(args.decision_id, args.conclusion)
         elif args.command == 'decision-nudge':
             result = client.decision_nudge(args.decision_id)
-        elif args.command == 'search':
-            result = client.search(args.query, args.tag, args.limit, not args.no_company, not args.no_parent)
-            lent = [r for r in (result.get('resources') or []) if (r.get('from') or {}).get('kind') == 'parent']
-            if lent:
-                print(t('cli.main.parentResults', count=len(lent), name=lent[0]['from'].get('name', '')), file=sys.stderr)
         elif args.command == 'browse':
             result = client.browse(args.uri)
         elif args.command == 'read':

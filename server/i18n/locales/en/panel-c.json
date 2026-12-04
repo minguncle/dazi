@@ -276,7 +276,7 @@
   "panel.c.duty.item.skipped": "No reply needed",
   "panel.c.duty.item.ownerHandled": "You replied",
   "panel.c.duty.advice.antigravity": "It isn't a good choice for duty: its hooks can only be installed globally, its file-reading tools can't be turned off, and Dazi can't wake it automatically after it stops.",
-  "panel.c.duty.openRisk": "You can start duty by pasting a sentence into an AI session of your own, but that session keeps all of its own permissions and duty's limits on commands don't reach it. If that session allows actions automatically, a colleague's message with hidden instructions could get it to do other things on your computer.",
+  "panel.c.duty.openRisk": "Duty can search all projects you can read. You can start duty by pasting a sentence into an AI session of your own, but that session keeps all of its own permissions and duty's limits on commands don't reach it. If that session allows actions automatically, a colleague's message with hidden instructions could get it to do other things on your computer.",
   "panel.c.duty.replyTag": "AI replied",
   "panel.c.duty.quiet": "{who} has gone quiet",
   "panel.c.duty.quietMinutes.one": "{who} silent for {count} minute",

@@ -9,6 +9,8 @@ import { tabIcons } from './brand.mjs'
 import { firstAdminCheck, sendHomePage } from './home-page.mjs'
 import { LOCALE_SETTINGS, adoptUserLocale, appError, cookieLocale, createPageLocalizer, errorMessage, isAppError, languageAnswer, localeOf, publicCode, sendLangCookie, t, userSetting } from './i18n/index.mjs'
 import { registerClientReleaseRoutes } from './client-releases.mjs'
+import { promisify } from 'node:util'
+import { gzip } from 'node:zlib'
 import express from 'express'
 import multer from 'multer'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -183,7 +185,25 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     const code = isAppError(error) ? publicCode(error) : ['MESSAGE_LIGHT_LIMIT', 'NOTE_CHANGED', 'NOTE_LOCKED', 'FACT_CONFLICT_CLOSED', 'CLIENT_UPGRADE_REQUIRED', 'UPLOAD_INCOMPLETE', 'PANEL_SIGN_IN_NEEDED'].includes(error?.code) ? error.code : null
     res.status(status).json({ error: error?.statusCode ? errorMessage(error, locale) : t(locale, 'api.error.SERVER_ERROR'), ...(error?.offset !== undefined ? { offset: error.offset } : {}), ...(Array.isArray(error?.missing) ? { missing: error.missing } : {}), ...(code ? { code } : {}) })
   }
-  const route = handler => async (req, res) => {
+  const gzipAsync = promisify(gzip)
+  async function sendJson(req, res, value) {
+    if (res.headersSent) return
+    res.vary('Accept-Encoding')
+    const accepts = req.get('Accept-Encoding') || ''
+    if (res.hasHeader('Content-Encoding') || !accepts.split(',').some(token => /^gzip(?:\s*;|$)/i.test(token.trim())) || !req.acceptsEncodings('gzip')) return res.json(value)
+    const json = JSON.stringify(value)
+    if (json === undefined || Buffer.byteLength(json) < 1024) return res.json(value)
+    let compressed
+    try {
+      compressed = await gzipAsync(json, { level: 4 })
+    } catch (error) {
+      log(`panel gzip: ${error.message}`)
+      return res.json(value)
+    }
+    res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip', 'Content-Length': String(compressed.length) })
+    res.end(compressed)
+  }
+  const route = (handler, compress = false) => async (req, res) => {
     res.set({ 'Cache-Control': 'no-store', Vary: 'Authorization, Cookie' })
     const started = Date.now()
     let person = null
@@ -191,7 +211,12 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
       try { person = await viewer(req); req._panelViewer = person } catch { /* the handler keeps the normal error */ }
       if (person) res.on('finish', () => events.note({ at: new Date(), userId: person.id, source: 'panel', method: req.method, path: req.path, status: res.statusCode, ms: Date.now() - started }))
     }
-    try { res.json(await handler(req, res)) } catch (error) { fail(res, error) }
+    try {
+      const value = await handler(req, res)
+      if (res.headersSent) return
+      if (compress) await sendJson(req, res, value)
+      else res.json(value)
+    } catch (error) { fail(res, error) }
   }
   // The page is sent in the viewer's language when the browser's sign-in says who it is; a tab or the desktop client
   // that holds a panel session of its own is known only once the page asks /api/me, which then says the person's choice.
@@ -272,6 +297,20 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
   }
   // A principal carries the language to speak to its person in (system-events.mjs): here the one this request came to.
   const principalOf = (user, role = 'member', inherited = false) => ({ kind: 'user', id: user.id, name: user.name, role, ...(inherited ? { inherited: true } : {}), ...personLanguage(user, viewLocales.get(user)) })
+  // Group routes also serve the CLI. Negotiate only the panel detail response here.
+  app.get(`${base}/api/groups/:gid`, (req, res, next) => {
+    const plainJson = res.json
+    res.json = function (value) {
+      res.json = plainJson
+      if (res.statusCode >= 400) return res.json(value)
+      res.vary('Authorization'); res.vary('Cookie')
+      return sendJson(req, res, value).catch(error => {
+        if (res.headersSent) log(`panel group detail: ${error.message}`)
+        else fail(res, error)
+      })
+    }
+    next()
+  })
   registerGroupRoutes(app, base+'/api', groups, async req => principalOf(await viewer(req)), via, goals)
   // Answering what a duty handed the person is their own decision: an agent holding their personal token must not.
   // Nor may it read an item in full there (the whole of a colleague's message and what came before it).
@@ -541,7 +580,7 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     const cards = await agents.cards([...people].filter(([id]) => !/^(?:app|bot):/.test(id)).map(([id, name]) => ({ id, name })), { locale: localeOf(req) }).catch(() => new Map())
     const dutyStates = duty ? await duty.onDutyFor([...people].map(([id]) => id)) : new Map()
     return { inbox, sent, ...faces, agents: Object.fromEntries([...cards].map(([id, card]) => [id, { name: card.name, avatar: card.avatar, bio: card.bio, clients: card.clients, ...(typeof card.named === 'boolean' ? { named: card.named } : {}), ...(dutyStates.has(id) ? { onDuty: dutyStates.get(id) } : {}) }])) }
-  }))
+  }, true))
   // A reply, a new message, or one job for several people or whole departments; a task or only a message. What is
   // attached goes out from the project it lives in, with the rights this person has there; uploaded files from their
   // own space, where they were kept.
@@ -628,7 +667,7 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     return { people: people.map(u => ({ id: u.id, name: u.name, ...(states.has(u.id) ? { onDuty: states.get(u.id) } : {}) })) }
   }))
   // Jobs this person handed to several people, each with where everyone stands.
-  app.get(`${base}/api/tasks`, route(async req => ({ tasks: await messages.tasks(principalOf(await viewer(req)), { limit: 30 }) })))
+  app.get(`${base}/api/tasks`, route(async req => ({ tasks: await messages.tasks(principalOf(await viewer(req)), { limit: 30 }) }), true))
   // The open page waits here until something changes in its person's messages (or ~25 s pass, within every proxy's
   // timeout), so a new message, a read receipt or a reply shows up within seconds without hammering the server.
   app.get(`${base}/api/changes`, route(async (req, res) => {

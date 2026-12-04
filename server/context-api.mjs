@@ -73,6 +73,20 @@ export function currentProjectUri(project, uri) {
   return uri === old || uri.startsWith(`${old}/`) ? root + uri.slice(old.length) : uri
 }
 
+/** Projects without a usable directory cannot hold entries and are skipped, while other errors propagate. */
+export function projectOfUri(projects, uri) {
+  const address = canonicalProjectUri(uri)
+  for (const project of projects) {
+    let root, current
+    try {
+      root = projectContextRoot(project)
+      current = currentProjectUri(project, address)
+    } catch (error) { if (error?.code === 'PROJECT_CONTEXT_UNMAPPED') continue; throw error }
+    if (isProjectUriWithin(current, root)) return project
+  }
+  return null
+}
+
 const tag = value => ({ op: 'must', field: 'search_tags', conds: [value.toLowerCase()] })
 const and = conds => conds.length === 1 ? conds[0] : { op: 'and', conds }
 const notExcluded = { op: 'must_not', field: 'search_tags', conds: EXCLUDED_STATES.map(v => v.toLowerCase()) }

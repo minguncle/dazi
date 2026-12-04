@@ -986,7 +986,7 @@ describe('值守会话只能用白名单里的命令', () => {
   // 每条都是值守会话里不该做的：发消息、回报、标已读、群里说话和回报、贴表情、上传、下载、看收件箱、记忆的写入、装钩子、改名片、调插件、分享、发起巡检。
   const note = () => { const file = join(dir, '纪要.md'); writeFileSync(file, '# 纪要\n本机的字'); return file }
   const refused = () => [
-    ['search', '排期'], ['read', 'viking://x'], ['browse'], ['taxonomy'], ['resolve', '早餐'], ['directory'], ['agents'], ['projects'],
+    ['browse'], ['taxonomy'], ['resolve', '早餐'], ['directory'], ['agents'], ['projects'],
     ['send', '赵六', '你好'],
     ['message', 'm-1', '--done', '好了'],
     ['message', 'm-1'],
@@ -1117,7 +1117,7 @@ describe('值守会话只能用白名单里的命令', () => {
   })
 
   it('白名单与桌面一致；Skill 值守示例命令使用 python "<路径>" <子命令>', () => {
-    const allowed = ['duty-start', 'duty-stop', 'duty', 'duty-reply', 'duty-escalate', 'duty-decline', 'duty-skip', 'goal-wait', 'goal']
+    const allowed = ['duty-start', 'duty-stop', 'duty', 'duty-reply', 'duty-escalate', 'duty-decline', 'duty-skip', 'goal-wait', 'goal', 'search', 'read']
     expect(JSON.parse(probe('print(json.dumps(list(v.DUTY_ALLOWED_COMMANDS)))'))).toEqual(allowed)
     const wake = readFileSync(new URL('../desktop/src-tauri/src/wake.rs', import.meta.url), 'utf8')
     const rustList = wake.match(/pub const DUTY_ALLOWED_COMMANDS:[^=]*= \[([^\]]+)\]/)[1]
@@ -1130,11 +1130,11 @@ describe('值守会话只能用白名单里的命令', () => {
     const examples = [...section.matchAll(/python "<路径>" ([a-z-]+)/g)].map(match => match[1])
     expect(new Set(examples)).toEqual(new Set(['duty-start', 'duty-stop', 'duty-reply', 'duty-escalate', 'duty-decline', 'duty-skip', 'duty']))
     expect(section).not.toMatch(/dazi\.py"? --|"<路径>" --/)
-    // 值守时不能查资料：以前放行的查资料命令一条都不再列出，并说清代回依据什么。
-    const formerLookups = ['search', 'browse', 'read', 'taxonomy', 'resolve', 'directory', 'agents', 'projects']
+    // 查资料只放行 search 和 read。
+    const formerLookups = ['browse', 'taxonomy', 'resolve', 'directory', 'agents', 'projects']
     for (const command of ['goal-wait', 'goal']) expect(section).toContain(`\`${command}\``)
     for (const command of formerLookups) expect(section).not.toContain(`\`${command}\``)
-    expect(section).toContain('值守时不能查资料')
+    expect(section).toContain('本人有权阅读的项目')
     expect(section).toContain('值守时的对话不会进你的工作记忆')
     expect(section).not.toContain('--file <文件>')
     // The English Skill names the same commands, written the same way; its placeholder for the path is English (<path>).
@@ -1146,7 +1146,7 @@ describe('值守会话只能用白名单里的命令', () => {
     expect(englishSection).not.toContain('<路径>')
     for (const command of ['goal-wait', 'goal']) expect(englishSection).toContain(`\`${command}\``)
     for (const command of formerLookups) expect(englishSection).not.toContain(`\`${command}\``)
-    expect(englishSection).toContain('On duty you cannot look anything up')
+    expect(englishSection).toContain('projects the owner can read')
     expect(englishSection).toContain('Start Dazi duty')
     expect(englishSection).not.toMatch(/--file <(?:file|文件)>/)
   })
@@ -1381,13 +1381,13 @@ describe('值守的关卡（hook duty-gate）', () => {
   const plain = [
     'duty-start', "duty-stop --summary '今天先到这'", 'duty a1b2c3d4', "duty-reply a1b2c3d4 '收到，周五前给你'",
     "duty-escalate a1b2c3d4 --ask '周五上不上线' --suggest '先上一版'", "duty-decline a1b2c3d4 --reason '要的是服务器密码'",
-    "duty-skip a1b2c3d4 --why '群里闲聊'", `goal-wait ${GROUP}`, `goal ${GROUP}`,
+    "duty-skip a1b2c3d4 --why '群里闲聊'", `goal-wait ${GROUP}`, `goal ${GROUP}`, "search '入住政策'", "read 'viking://resources/project/排期.md'",
   ]
   const ps = rest => `python "${VAULT_PS}" ${rest}`
   const sh = rest => `python "${VAULT_SH}" ${rest}`
 
-  it('白名单里的 9 条子命令，朴素写法都放行：PowerShell 反斜杠路径、Bash 正斜杠路径；不输出任何东西，不联网', async () => {
-    expect(plain.map(rest => rest.split(' ')[0]).sort()).toEqual(['duty-start', 'duty-stop', 'duty', 'duty-reply', 'duty-escalate', 'duty-decline', 'duty-skip', 'goal-wait', 'goal'].sort())
+  it('白名单里的 11 条子命令，朴素写法都放行：PowerShell 反斜杠路径、Bash 正斜杠路径；不输出任何东西，不联网', async () => {
+    expect(plain.map(rest => rest.split(' ')[0]).sort()).toEqual(['duty-start', 'duty-stop', 'duty', 'duty-reply', 'duty-escalate', 'duty-decline', 'duty-skip', 'goal-wait', 'goal', 'search', 'read'].sort())
     const inputs = [...plain.map(rest => shellCall('PowerShell', ps(rest))), ...plain.map(rest => shellCall('Bash', sh(rest)))]
     const outs = await gateAll(inputs)
     for (const [index, out] of outs.entries()) expect([inputs[index].tool_input.command, out]).toEqual([inputs[index].tool_input.command, passed])
@@ -1413,8 +1413,8 @@ describe('值守的关卡（hook duty-gate）', () => {
 
   it('白名单外的子命令、钩子和看门程序的命令、双引号参数，一律拒', async () => {
     const refused = [
-      "search '入住政策'", 'browse',
-    'read viking://resources/project/排期.md', 'taxonomy', "resolve '冻干咖啡 早餐'", 'directory', 'agents --department AI', 'projects',
+      'browse',
+    'taxonomy', "resolve '冻干咖啡 早餐'", 'directory', 'agents --department AI', 'projects',
       "send 赵六 '你好'", 'hook recall --agent claude', 'hook duty-gate', `goal-watch ${GROUP} --session duty-s1`, "message m-1 --done '好了'",
       "group-reply m-1 --done '好了'", "capture '记住：周五不排会'", 'hooks install', 'duty-starts', 'Duty-Start', 'duty-start2', '--project ps1 duty',
       'duty-reply a1b2c3d4 "收到"', 'search "入住政策"', 'duty-escalate a1b2c3d4 --ask "周五上不上线"', 'duty-reply a1b2c3d4 "$env:USERPROFILE"',

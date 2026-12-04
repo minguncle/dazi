@@ -24,14 +24,14 @@ import { createDiagnosticStore, createDiagnostics, createRecentEvents, migrateDi
 import { createResourceChecker } from './resource-check.mjs'
 import { createResourceChat } from './resource-chat.mjs'
 import { registerPlatformApiRoutes } from './platform-api.mjs'
-import { createProjectContext, currentProjectUri, fileMime, oneHitPerEntry, projectContextRoot } from './context-api.mjs'
+import { createProjectContext, projectOfUri, fileMime, oneHitPerEntry, projectContextRoot } from './context-api.mjs'
 import { createPersonalSpaceStorage, createStorageReferences, personalSpaceMoveScope, PERSONAL_SPACE_MOVE_SETTING } from './personal-space-storage.mjs'
 import { createVaultPluginRegistry } from './vault-plugins.mjs'
 import { createPluginKeyProvider } from './plugin-secrets.mjs'
 import { resolvePlatformApiBaseUrl } from './skill-service-auth.mjs'
 import { createKnowledgeBaseProjectStore, migrateKnowledgeBaseProjects, listProjectPlugins, setProjectPlugin, findProjectPluginsByKey, parentExclusion } from './knowledge-base-project-store.mjs'
 import { createKnowledgeBaseProjectService, createNoteCounts, registerKnowledgeBaseProjectRoutes } from './knowledge-base-projects.mjs'
-import { createKnowledgeBaseProjectAccess, canonicalProjectUri, isProjectUriWithin } from './knowledge-base-project-access.mjs'
+import { createKnowledgeBaseProjectAccess } from './knowledge-base-project-access.mjs'
 import { writeRosterEntry } from './roster.mjs'
 import { createIdentityStore, migrateIdentity } from './identity-store.mjs'
 import { registerIdentityRoutes } from './identity-routes.mjs'
@@ -635,7 +635,7 @@ scheduleBackground(() => { void drain.track(memory.backfillTiers().then(done => 
   scheduleBackground(() => { drain.after(30_000, movePersonalSpaces); drain.every(600_000, movePersonalSpaces) })
 }
 // Which project an entry lives in, by its address.
-const locateProject = async uri => (await liveProjects()).find(project => isProjectUriWithin(currentProjectUri(project, canonicalProjectUri(uri)), projectContextRoot(project))) ?? null
+const locateProject = async uri => projectOfUri(await liveProjects(), uri)
 // Dazi's panel: each person's own messages and files, opened from their machine with a one-time link (dazi.py panel).
 await migratePanel(pool)
 await migrateApps(pool)

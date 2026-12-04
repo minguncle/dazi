@@ -2026,7 +2026,9 @@ pub fn run() {
                         refresh_bridge_labels(&webview);
                         configure_panel_webview(&webview);
                         if panel::same_server(panel_url(), payload.url()) && THEME_SEED.swap(false, Ordering::SeqCst) {
-                            if let Ok(settings) = panel_app.state::<SharedSettings>().lock() { push_theme_to_page(&panel_app, &settings.theme); }
+                            // Pushing the theme refreshes the icon and takes the settings lock again.
+                            let theme = panel_app.state::<SharedSettings>().lock().ok().map(|settings| settings.theme.clone());
+                            if let Some(theme) = theme { push_theme_to_page(&panel_app, &theme); }
                         }
                         main_view_loaded(&panel_app, payload.url());
                     }

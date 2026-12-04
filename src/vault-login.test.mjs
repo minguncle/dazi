@@ -90,8 +90,8 @@ test.skipIf(!python)('dazi.py login → projects → --project search → logout
   await (await import('node:fs/promises')).writeFile(config, JSON.stringify({ schemaVersion: 2, platformApiBaseUrl: base }))
   const run = async (...args) => (await promisify(execFile)(python, [vault, '--config', config, ...args], { env, encoding: 'utf8' })).stdout
   expect(await run('projects')).toContain('北山酒店')
-  // Two projects and no default: the person must choose.
-  await expect(run('search', 'x')).rejects.toMatchObject({ stderr: expect.stringContaining('多个项目') })
+  // Without a default, search both projects.
+  expect(JSON.parse(await run('search', 'x')).resources.map(hit => hit.project.name).sort()).toEqual(['北山酒店', '示例咖啡'].sort())
   expect(JSON.parse(await run('--project', '北山酒店', 'search', 'x')).resources[0].uri).toContain('22222222')
   await run('use', '示例咖啡')
   expect(JSON.parse(await run('search', 'x')).resources[0].uri).toContain('11111111')

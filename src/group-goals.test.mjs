@@ -2226,6 +2226,110 @@ describe('目标模式', () => {
     const result = await goals.read(owner, group.id)
     expect(result.activity).toEqual([expect.objectContaining({ userId: owner.id, agent: 'claude', speechCount: 1, blockedCount: 0 })])
   })
+  it('已经记着 200 个对话时，新起的第 201 个对话照样到三轮就拦（满了挤掉最久没动静的，不挤刚说话的）', async () => {
+    const { groups, goals } = fixture({ speechPerHourLimit: Infinity })
+    const group = (await groups.create(owner, { name: '两百个对话', purpose: '', memberIds: [other.id] })).group
+    await goals.start(owner, group.id, { title: '两百个对话', doneWhen: '', agent: 'claude', session: 'many-lead', requestId: 'many-goal' })
+    await goals.invite(owner, group.id, { names: [other.id] })
+    await goals.join(other, group.id, { agent: 'codex', session: 'many-seat' })
+    const ask = async (n, body) => (await groups.send(owner, group.id, { kind: 'message', body, fromAgent: 'claude', requestId: `many-ask-${n}` })).message
+    // 200 个各自独立的问题，各被回了一次：每个都是一个对话，记一次
+    for (let n = 0; n < 200; n++) {
+      const root = await ask(n, `独立问题 ${n}`)
+      await groups.send(other, group.id, { kind: 'message', body: `回 ${n}`, replyToId: root.id, fromAgent: 'codex', requestId: `many-reply-${n}` })
+    }
+    // 第 201 个问题上两个席位你来我往：来回 3 轮后第 7 次拦下
+    let last = { message: await ask(200, '第 201 个问题') }
+    for (let n = 1; n <= 6; n++) {
+      const person = n % 2 ? other : owner
+      last = await groups.send(person, group.id, { kind: 'message', body: `第 201 个 · ${n}`, replyToId: last.message.id,
+        fromAgent: person === owner ? 'claude' : 'codex', requestId: `many-201-${n}` })
+    }
+    await expect(groups.send(other, group.id, { kind: 'message', body: '第 201 个 · 7', replyToId: last.message.id, fromAgent: 'codex',
+      requestId: 'many-201-7' })).rejects.toMatchObject({ code: 'GOAL_SPEECH_ROUNDS' })
+  })
+  it('已经记着 200 个对话时，被拦下还在重试的对话不会被当成最久没动静的挤掉', async () => {
+    const { groups, goals } = fixture({ speechPerHourLimit: Infinity })
+    const group = (await groups.create(owner, { name: '重试不挤', purpose: '', memberIds: [other.id] })).group
+    await goals.start(owner, group.id, { title: '重试不挤', doneWhen: '', agent: 'claude', session: 'retry-lead', requestId: 'retry-goal' })
+    await goals.invite(owner, group.id, { names: [other.id] })
+    await goals.join(other, group.id, { agent: 'codex', session: 'retry-seat' })
+    const ask = async (key, body) => (await groups.send(owner, group.id, { kind: 'message', body, fromAgent: 'claude', requestId: `retry-ask-${key}` })).message
+    const once = async n => {
+      const root = await ask(n, `独立问题 ${n}`)
+      await groups.send(other, group.id, { kind: 'message', body: `回 ${n}`, replyToId: root.id, fromAgent: 'codex', requestId: `retry-reply-${n}` })
+    }
+    // 对话 A 来回满 3 轮，第 7 次拦下
+    let last = { message: await ask('a', '问题 A') }
+    for (let n = 1; n <= 6; n++) {
+      const person = n % 2 ? other : owner
+      last = await groups.send(person, group.id, { kind: 'message', body: `A · ${n}`, replyToId: last.message.id,
+        fromAgent: person === owner ? 'claude' : 'codex', requestId: `retry-a-${n}` })
+    }
+    const retry = key => groups.send(other, group.id, { kind: 'message', body: 'A 再问', replyToId: last.message.id, fromAgent: 'codex', requestId: `retry-a-again-${key}` })
+    await expect(retry(1)).rejects.toMatchObject({ code: 'GOAL_SPEECH_ROUNDS' })
+    // 又起 199 个对话，记满 200 个；A 再被拦一次（还在重试），然后第 201 个对话进来
+    for (let n = 0; n < 199; n++) await once(n)
+    await expect(retry(2)).rejects.toMatchObject({ code: 'GOAL_SPEECH_ROUNDS' })
+    await once(199)
+    // 挤掉的是最久没动静的那个独立问题，不是还在重试的 A
+    await expect(retry(3)).rejects.toMatchObject({ code: 'GOAL_SPEECH_ROUNDS' })
+  })
+  it('已经记着 200 个对话后服务器时钟往回拨：两个新对话你来我往也照样到三轮就拦', async () => {
+    const { groups, goals } = fixture({ speechPerHourLimit: Infinity })
+    const group = (await groups.create(owner, { name: '回拨两百', purpose: '', memberIds: [other.id] })).group
+    await goals.start(owner, group.id, { title: '回拨两百', doneWhen: '', agent: 'claude', session: 'back-lead', requestId: 'back-goal' })
+    await goals.invite(owner, group.id, { names: [other.id] })
+    await goals.join(other, group.id, { agent: 'codex', session: 'back-seat' })
+    const ask = async (key, body) => (await groups.send(owner, group.id, { kind: 'message', body, fromAgent: 'claude', requestId: `back-ask-${key}` })).message
+    for (let n = 0; n < 200; n++) {
+      const root = await ask(n, `独立问题 ${n}`)
+      await groups.send(other, group.id, { kind: 'message', body: `回 ${n}`, replyToId: root.id, fromAgent: 'codex', requestId: `back-reply-${n}` })
+    }
+    vi.useFakeTimers({ now: Date.now() - 30 * 60_000, toFake: ['Date'] })
+    try {
+      let a = { message: await ask('a', '问题 A') }, b = { message: await ask('b', '问题 B') }
+      for (let n = 1; n <= 6; n++) {
+        const person = n % 2 ? other : owner, agent = person === owner ? 'claude' : 'codex'
+        a = await groups.send(person, group.id, { kind: 'message', body: `A · ${n}`, replyToId: a.message.id, fromAgent: agent, requestId: `back-a-${n}` })
+        b = await groups.send(person, group.id, { kind: 'message', body: `B · ${n}`, replyToId: b.message.id, fromAgent: agent, requestId: `back-b-${n}` })
+      }
+      await expect(groups.send(other, group.id, { kind: 'message', body: 'A · 7', replyToId: a.message.id, fromAgent: 'codex', requestId: 'back-a-7' }))
+        .rejects.toMatchObject({ code: 'GOAL_SPEECH_ROUNDS' })
+      await expect(groups.send(other, group.id, { kind: 'message', body: 'B · 7', replyToId: b.message.id, fromAgent: 'codex', requestId: 'back-b-7' }))
+        .rejects.toMatchObject({ code: 'GOAL_SPEECH_ROUNDS' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('已经记着 200 个对话、记账里的次序号丢了（旧版本写过）：两个新对话你来我往也照样到三轮就拦', async () => {
+    const { groups, goals } = fixture({ speechPerHourLimit: Infinity })
+    const group = (await groups.create(owner, { name: '次序丢失', purpose: '', memberIds: [other.id] })).group
+    await goals.start(owner, group.id, { title: '次序丢失', doneWhen: '', agent: 'claude', session: 'tick-lead', requestId: 'tick-goal' })
+    await goals.invite(owner, group.id, { names: [other.id] })
+    await goals.join(other, group.id, { agent: 'codex', session: 'tick-seat' })
+    const ask = async (key, body) => (await groups.send(owner, group.id, { kind: 'message', body, fromAgent: 'claude', requestId: `tick-ask-${key}` })).message
+    for (let n = 0; n < 200; n++) {
+      const root = await ask(n, `独立问题 ${n}`)
+      await groups.send(other, group.id, { kind: 'message', body: `回 ${n}`, replyToId: root.id, fromAgent: 'codex', requestId: `tick-reply-${n}` })
+    }
+    await groups.goalTransaction(owner, group.id, ctx => {
+      const meta = structuredClone(ctx.d.group.meta_json || {})
+      delete meta.goalSpeech.tick
+      ctx.d.group.meta_json = meta
+      ctx.changed()
+    })
+    let a = { message: await ask('a', '问题 A') }, b = { message: await ask('b', '问题 B') }
+    for (let n = 1; n <= 6; n++) {
+      const person = n % 2 ? other : owner, agent = person === owner ? 'claude' : 'codex'
+      a = await groups.send(person, group.id, { kind: 'message', body: `A · ${n}`, replyToId: a.message.id, fromAgent: agent, requestId: `tick-a-${n}` })
+      b = await groups.send(person, group.id, { kind: 'message', body: `B · ${n}`, replyToId: b.message.id, fromAgent: agent, requestId: `tick-b-${n}` })
+    }
+    await expect(groups.send(other, group.id, { kind: 'message', body: 'A · 7', replyToId: a.message.id, fromAgent: 'codex', requestId: 'tick-a-7' }))
+      .rejects.toMatchObject({ code: 'GOAL_SPEECH_ROUNDS' })
+    await expect(groups.send(other, group.id, { kind: 'message', body: 'B · 7', replyToId: b.message.id, fromAgent: 'codex', requestId: 'tick-b-7' }))
+      .rejects.toMatchObject({ code: 'GOAL_SPEECH_ROUNDS' })
+  })
   it('回复链跨三个席位仍按根消息累计三轮并通知所有参与者', async () => {
     const { groups, goals, personalMessages } = fixture()
     const group = (await groups.create(owner, { name: '三席位回复链', purpose: '', memberIds: [other.id, third.id] })).group

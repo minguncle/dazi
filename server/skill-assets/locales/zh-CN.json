@@ -422,7 +422,7 @@
   "cli.duty.item.gone": "没有了（{why}），这件不用再回。",
   "cli.duty.item.goneDefault": "原消息已撤回或看不到",
   "cli.duty.item.material": "共同项目资料《{title}》\n{text}",
-  "cli.duty.item.scope": "只用当前事项、该事项的对话上下文和 duty <事项> 返回的共同项目资料。其他资料一律用 duty-escalate 转本人确认。",
+  "cli.duty.item.scope": "可用 search 检索本人有权阅读的项目，read 按结果的项目编号读原文。当前会话已有权读取的本机记忆、以往对话和代码仓库也可只读参考。只回复与事项相关且可以告诉对方的内容，涉及凭证、隐私或拿不准时用 duty-escalate。",
   "cli.duty.item.context": "之前的几句：",
   "cli.duty.item.contextLine": "- {moment}{name}{byAgent}：{words}",
   "cli.duty.item.byAgent": "（AI 代回）",
@@ -903,5 +903,14 @@
   "hooks.help.captureText": "对话内容，- 表示标准输入",
   "hooks.help.desktopPref": "Claude 桌面端「无关任务」默认始终新建会话：--off 关掉并撤回搭子写的值，--on 打开",
   "hooks.help.triggers": "场景规则的触发词，逗号分隔",
-  "hooks.memory.authorSelf": "本人"
+  "hooks.memory.authorSelf": "本人",
+  "cli.search.exclusive": "--project 和 --all-projects 不能同时使用",
+  "cli.search.limit": "--limit 只能是 1 到 50",
+  "cli.search.unavailable": "项目「{name}」（{pid}）没查到",
+  "cli.search.warning": "项目「{name}」：{w}",
+  "cli.search.timeout": "{count} 个项目 {seconds} 秒内没查完：{names}，结果里没有它们",
+  "cli.search.failed": "所有项目都没查到，请稍后重试",
+  "cli.search.readHint": "读取原文：用和这条一样的写法运行 read '<uri>' --project <结果中的 project.id>",
+  "cli.search.allHelp": "检索本人有权阅读的所有项目",
+  "cli.search.projectHelp": "搜索结果里的项目编号"
 }

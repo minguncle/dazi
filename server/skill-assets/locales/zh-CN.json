@@ -1,4 +1,8 @@
 {
+  "cli.duty.dispatch.verify": "核实桌面端的值守事项",
+  "cli.duty.dispatch.rules": "值守规则：",
+  "cli.duty.dispatch.missing": "这件事不是分给这个会话的。",
+  "cli.duty.dispatch.switch": "这个会话只处理一件值守事项，开关值守请本人在搭子面板上操作。",
   "cli.lang.name.zh-CN": "简体中文",
   "cli.lang.name.en": "English",
   "cli.lang.invalid": "语言只能是 auto（跟随系统）、zh-CN 或 en：{value}",

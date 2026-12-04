@@ -104,7 +104,7 @@ function captured(row, locale) {
   // duty: said by someone's duty (a reply or one of its fixed answers). Such a message is nobody's duty item.
   // task: a task handed to the person, never put with anything else of the conversation.
   return { source: 'dm', id: row.id, from: row.fromId, name: row.fromName, to: row.toId, body: bodyFor(row, locale),
-    agent: row.fromAgent, urgent: row.marks?.urgent, duty: Boolean(row.marks?.duty), task: Boolean(row.taskId), at: row.createdAt }
+    agent: row.fromAgent, urgent: row.marks?.urgent, duty: Boolean(row.marks?.duty), task: Boolean(row.taskId), taskId: row.taskId ?? null, at: row.createdAt }
 }
 export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage } = {}) {
   const rows = [], touches = new Map()

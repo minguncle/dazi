@@ -67,7 +67,7 @@ beforeEach(async () => {
     const call = { method: req.method, path: url.pathname.replace(/^\/api\/kb-projects\/ps1\/skill-api\/context/, ''), query: Object.fromEntries(url.searchParams), body: raw ? JSON.parse(raw) : null, agent: req.headers['x-dazi-agent'] ?? null }
     const reply = (status, data) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)) }
     // 每个请求带没带首脑钥匙另记一份，seen 里的请求形状不变。
-    keys.push({ method: req.method, path: call.path, key: req.headers['x-dazi-duty-key'] ?? null })
+    keys.push({ method: req.method, path: call.path, key: req.headers['x-dazi-duty-key'] ?? null, itemKey: req.headers['x-dazi-duty-item-key'] ?? null })
     if (url.pathname === '/api/auth/me') {
       auth += 1
       return reply(200, { user: { id: 'wang', name: '王小明' }, projects: [{ id: 'ps1', name: '王小明的个人空间', personalSpace: true, role: 'owner' }] })
@@ -1052,13 +1052,32 @@ describe('值守会话只能用白名单里的命令', () => {
     }
   })
 
+  it.skipIf(process.platform !== 'win32')('空锁文件已被另一句柄锁住时等待，不写入锁文件', async () => {
+    const output = await probeAsync(`
+import msvcrt
+path = v.home() / 'seat'
+with open(str(path) + '.lock', 'a+b') as holder:
+    msvcrt.locking(holder.fileno(), msvcrt.LK_NBLCK, 1)
+    try:
+        with v._goal_state_lock(path, strict=True, wait=0.05):
+            raise AssertionError('unexpected concurrent lock')
+    except TimeoutError:
+        pass
+    finally:
+        holder.seek(0)
+        msvcrt.locking(holder.fileno(), msvcrt.LK_UNLCK, 1)
+with v._goal_state_lock(path, strict=True):
+    print('ok')`)
+    expect(output.trim()).toBe('ok')
+  })
+
   it('白名单里的只读命令：看目标、看值守', async () => {
     dutySeat()
     answer = readOnly
     const allowed = [['goal'], ['duty']]
     const runs = await Promise.all(allowed.map(args => vault(args)))
     for (const [index, out] of runs.entries()) {
-      expect([allowed[index][0], out.code, out.stdout]).toEqual([allowed[index][0], 0, expect.any(String)])
+      expect([allowed[index][0], out.code, out.stdout], out.stderr).toEqual([allowed[index][0], 0, expect.any(String)])
       expect(out.stdout).not.toContain(DUTY_REFUSAL)
     }
     expect(seen.map(call => `${call.method} ${call.path}`)).toEqual(expect.arrayContaining([`GET /groups/${GROUP}/goal`, 'GET /duty', 'GET /duty/items']))
@@ -2695,4 +2714,93 @@ describe('第七轮回归：有关卡的值守会话不是客户端为这次值�
     expect(out.stdout).not.toContain(UNGUARDED)
     expect(dutyCalls().map(call => call.path)).not.toContain('/duty/stop')
   })
+})
+
+it('事项会话没有席位也能读和处理这件事，拒绝开关值守和白名单之外的命令', async () => {
+  const session = { agent: 'claude', session: 'duty-s1' }
+  const ITEM_KEY = 'ab'.repeat(32)
+  const env = { ...claude, DAZI_DUTY_ITEM: ITEM, DAZI_DUTY_ITEM_KEY: ITEM_KEY }
+  const path = `/duty/items/${ITEM}`
+  const how = '看完全文后按值守规则处理这件事。'
+  answer = call => call.method === 'GET' && call.path === path ? [200, { item: { ...FULL_ITEM }, how, rules: RULES }] : null
+  expect(existsSync(seatPath())).toBe(false)
+
+  const detail = await vault(['duty'], env)
+  expect(detail).toMatchObject({ code: 0, stderr: '' })
+  const { text } = split(detail.stdout)
+  expect(text).toContain(FULL_TEXT)
+  expect(text).toMatch(/之前的几句：/)
+  expect(text.endsWith(`\n\n${how}\n\n值守规则：\n${RULES}`)).toBe(true)
+
+  const reply = await vault(['duty-reply', ITEM.slice(0, 8), '收到，周五前给你'], env)
+  expect(reply).toMatchObject({ code: 0, stderr: '' })
+  expect(dutyCalls()).toEqual([
+    { method: 'GET', path, query: session, agent: 'claude', body: null },
+    { method: 'POST', path: `${path}/reply`, query: {}, agent: 'claude', body: { text: '收到，周五前给你', ...session } },
+  ])
+  expect(keysFor(path)).toEqual([null])
+  expect(keysFor(`${path}/reply`)).toEqual([null])
+  // 事项钥匙随这件事的请求带上，不打印。
+  expect(keys.filter(row => row.path.startsWith(path)).map(row => row.itemKey)).toEqual([ITEM_KEY, ITEM_KEY])
+  expect(detail.stdout + reply.stdout).not.toContain(ITEM_KEY)
+  expect(existsSync(seatPath())).toBe(false)
+
+  // 没拿到事项钥匙的会话：说一句人话，不发值守请求。
+  const before = keys.length
+  const noKey = { ...claude, DAZI_DUTY_ITEM: ITEM }
+  for (const argv of [['duty'], ['duty-reply', ITEM, '回一句']]) {
+    const out = await vault(argv, noKey)
+    expect(out.code).toBe(0)
+    expect(out.stdout).toContain('这件事不是分给这个会话的。')
+  }
+  expect(keys.slice(before).filter(row => row.path.includes('/duty'))).toEqual([])
+
+  const requestCount = keys.length
+  const switchRefusal = '这个会话只处理一件值守事项，开关值守请本人在搭子面板上操作。'
+  for (const command of ['duty-start', 'duty-stop']) {
+    expect(await vault([command], env)).toEqual({ code: 1, stdout: `${switchRefusal}\n`, stderr: '' })
+  }
+  for (const command of ['whoami', 'projects']) {
+    expect(await vault([command], env)).toEqual({ code: 1, stdout: `${DUTY_REFUSAL}\n`, stderr: '' })
+  }
+  expect(keys).toHaveLength(requestCount)
+})
+
+it('duty-item-check：桌面客户端起会话前核实事项钥匙，一行 JSON，通过才退出 0；没登录、老服务端各有说法，钥匙不打印', async () => {
+  const KEY = 'cd'.repeat(32)
+  // 服务端回的四样原样放进那一行；服务端多给的别的字段不往外带。
+  let verdict = { ok: true, threadKey: 'dm:zhao', messageId: 'm-1', agent: 'claude', session: null, preview: '不该带出去' }
+  answer = call => call.method === 'POST' && call.path === `/duty/items/${ITEM}/check` ? [200, verdict] : null
+  const check = (env = { DAZI_DUTY_ITEM_KEY: KEY }) => vault(['duty-item-check', ITEM], env)
+  const GRANTED = '{"ok":true,"threadKey":"dm:zhao","messageId":"m-1","agent":"claude","session":null}\n'
+  expect(await check()).toEqual({ code: 0, stdout: GRANTED, stderr: '' })
+  expect(keys.filter(row => row.path === `/duty/items/${ITEM}/check`).map(row => row.itemKey)).toEqual([KEY])
+  for (const reason of ['bad_key', 'settled', 'dispatch_off']) {
+    verdict = { ok: false, reason }
+    const out = await check()
+    expect(out.code).not.toBe(0)
+    expect(out.stdout).toBe(`{"ok":false,"reason":"${reason}"}\n`)
+  }
+  // 只回 ok、不带这四样的老服务端：不当成通过。
+  verdict = { ok: true }
+  expect((await check()).stdout).toBe('{"ok":false,"reason":"old_server"}\n')
+  // 老服务端没有这个接口。
+  answer = null
+  expect((await check()).stdout).toBe('{"ok":false,"reason":"old_server"}\n')
+  // 本机没登录：不发核实请求。
+  const before = keys.length
+  const signedOut = await check({ DAZI_DUTY_ITEM_KEY: KEY, DAZI_TOKEN: '' })
+  expect(signedOut.code).not.toBe(0)
+  expect(signedOut.stdout).toBe('{"ok":false,"reason":"not_signed_in"}\n')
+  expect(keys.slice(before).filter(row => row.path.includes('/check'))).toEqual([])
+  // 在事项会话的环境里跑也只回 JSON，不被值守命令关卡拦下。
+  verdict = { ok: true, threadKey: 'dm:zhao', messageId: 'm-1', agent: 'claude', session: null }
+  answer = call => call.method === 'POST' && call.path === `/duty/items/${ITEM}/check` ? [200, verdict] : null
+  expect(await check({ ...claude, DAZI_DUTY_ITEM: ITEM, DAZI_DUTY_ITEM_KEY: KEY })).toEqual({ code: 0, stdout: GRANTED, stderr: '' })
+  // 搭子连不上：不是没登录。
+  const down = await check({ DAZI_DUTY_ITEM_KEY: KEY, DAZI_URL: 'http://127.0.0.1:9/api' })
+  expect(down.stdout).toBe('{"ok":false,"reason":"error"}\n')
+  // 没给钥匙：当场说钥匙不对。
+  expect((await check({})).stdout).toBe('{"ok":false,"reason":"bad_key"}\n')
+  for (const row of [signedOut]) expect(row.stdout + row.stderr).not.toContain(KEY)
 })

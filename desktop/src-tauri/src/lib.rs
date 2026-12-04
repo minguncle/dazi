@@ -1,3 +1,5 @@
+mod dispatch;
+use dispatch::{DispatchItem, DispatchResult};
 mod i18n;
 mod appearance;
 mod boot;
@@ -923,7 +925,7 @@ fn is_supported_agent_scheme(scheme: &str) -> bool {
 }
 
 fn bridge_labels() -> serde_json::Value {
-    serde_json::json!({ "message": i18n::t("bridge.message"), "login": i18n::t("bridge.login") })
+    serde_json::json!({ "message": i18n::t("bridge.message"), "login": i18n::t("bridge.login"), "dispatchUnavailable": i18n::t("dispatch.unavailable") })
 }
 fn refresh_bridge_labels(view: &Webview) {
     let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('dazi-bridge-labels', {{detail:{}}}))", bridge_labels()));
@@ -1930,6 +1932,113 @@ async fn panel_duty_start(webview: Webview, app: AppHandle, agent: String, accep
 
 
 #[tauri::command]
+async fn panel_duty_pick(
+    webview: Webview,
+    app: AppHandle,
+    thread_key: String,
+) -> Result<DispatchResult, String> {
+    ensure_panel(&webview)?;
+    let signed_out = || DispatchResult::refused("not_signed_in", None);
+    let Ok(page) = webview.url() else {
+        return Ok(signed_out());
+    };
+    if duty_refused_on(panel_url(), &page).is_some() {
+        return Ok(signed_out());
+    }
+    let Ok(user) = app.path().home_dir() else {
+        return Ok(signed_out());
+    };
+    let host = panel_url().origin().ascii_serialization();
+    let Some(instance) = server::instance(&app) else { return Ok(signed_out()); };
+    let settings = app.state::<SharedSettings>();
+    let Ok(preferred) = settings.lock().map(|settings| settings.handoff_agent.clone()) else {
+        return Ok(DispatchResult::refused("failed", None));
+    };
+    let answer = tauri::async_runtime::spawn_blocking(move || {
+        let Ok(home) = wake::duty_home(&instance, &host) else {
+            return signed_out();
+        };
+        wake_runtime::pick_dispatch_agent(&home, &user, &thread_key, &preferred)
+    })
+    .await;
+    Ok(answer.unwrap_or_else(|_| DispatchResult::refused("failed", None)))
+}
+
+#[tauri::command]
+async fn panel_duty_confirm_wide(webview: Webview, app: AppHandle) -> Result<DispatchResult, String> {
+    ensure_panel(&webview)?;
+    let signed_out = || DispatchResult::refused("not_signed_in", None);
+    let Ok(page) = webview.url() else {
+        return Ok(signed_out());
+    };
+    if duty_refused_on(panel_url(), &page).is_some() {
+        return Ok(signed_out());
+    }
+    let Ok(user) = app.path().home_dir() else {
+        return Ok(signed_out());
+    };
+    let host = panel_url().origin().ascii_serialization();
+    let Some(instance) = server::instance(&app) else { return Ok(signed_out()); };
+    let answer = tauri::async_runtime::spawn_blocking(move || {
+        let Ok(home) = wake::duty_home(&instance, &host) else {
+            return signed_out();
+        };
+        let Some(owner) = dispatch::signed_in_owner(&home) else {
+            return signed_out();
+        };
+        if let Some(rule) = wake::wide_allow(&user) {
+            if !app.state::<Runtime>().accept_dispatch_rule(&home, &owner, &rule) {
+                return DispatchResult::refused("wide_allow_unconfirmed", Some("claude"));
+            }
+            if dispatch::mark_wide_confirmed(
+                &home.join(dispatch::WIDE_CONFIRM_FILE), &owner, &rule, wake_runtime::ts(),
+            ).is_err() {
+                return DispatchResult::refused("failed", None);
+            }
+        }
+        DispatchResult { ok: true, ..DispatchResult::default() }
+    })
+    .await;
+    Ok(answer.unwrap_or_else(|_| DispatchResult::refused("failed", None)))
+}
+
+/// The server already routed the item to the supplied agent, so the worker keeps that choice when it sends it.
+#[tauri::command]
+async fn panel_duty_dispatch(
+    webview: Webview,
+    app: AppHandle,
+    item: DispatchItem,
+) -> Result<DispatchResult, String> {
+    ensure_panel(&webview)?;
+    let signed_out = || DispatchResult::refused("not_signed_in", None);
+    let Ok(page) = webview.url() else {
+        return Ok(signed_out());
+    };
+    if duty_refused_on(panel_url(), &page).is_some() {
+        return Ok(signed_out());
+    }
+    let Ok(user) = app.path().home_dir() else {
+        return Ok(signed_out());
+    };
+    let host = panel_url().origin().ascii_serialization();
+    let Some(instance) = server::instance(&app) else { return Ok(signed_out()); };
+    let answer = tauri::async_runtime::spawn_blocking(move || {
+        let Ok(home) = wake::duty_home(&instance, &host) else {
+            return signed_out();
+        };
+        let Some(owner) = dispatch::signed_in_owner(&home) else {
+            return signed_out();
+        };
+        if let Err(reason) = dispatch::check_item(&item) {
+            return DispatchResult::refused(reason, None);
+        }
+        app.state::<Runtime>().dispatch(item, home, user, host, owner)
+    })
+    .await;
+    Ok(answer.unwrap_or_else(|_| DispatchResult::refused("failed", None)))
+}
+
+#[tauri::command]
 fn get_wake_status(webview: Webview, state: tauri::State<'_,Runtime>) -> Result<WakeStatus,String> {
     ensure_chrome(&webview).or_else(|_| ensure_island(&webview))?;
     Ok(state.status())
@@ -2113,7 +2222,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![ui_language, set_ui_language, server::open_server_settings, server::current_server, server::switch_server, get_update_state, update_check_now, update_install, set_update_bar, panel_report_inbox, panel_report_theme, panel_report_accent, panel_handoff, panel_duty_start, get_island_state, island_hit, island_placed, island_open, island_handoff, island_ack, island_set_dnd, island_set_sound, island_open_settings, island_quit, get_wake_status, wake_check_now, get_settings, set_setting, open_settings, settings_ready, window_action, toggle_island, panel_ready, boot_state, splash_done, boot_retry, sign_out, panel_sign_out, panel_forget_sign_in, panel_open_sign_in, panel_sign_in_with_browser, panel_diagnostics, panel_client_settings, panel_set_client_setting, panel_update_check, panel_update_install, panel_wake_status, panel_wake_check_now, panel_settings_ready])
+        .invoke_handler(tauri::generate_handler![ui_language, set_ui_language, server::open_server_settings, server::current_server, server::switch_server, get_update_state, update_check_now, update_install, set_update_bar, panel_report_inbox, panel_report_theme, panel_report_accent, panel_handoff, panel_duty_start, panel_duty_pick, panel_duty_dispatch, panel_duty_confirm_wide, get_island_state, island_hit, island_placed, island_open, island_handoff, island_ack, island_set_dnd, island_set_sound, island_open_settings, island_quit, get_wake_status, wake_check_now, get_settings, set_setting, open_settings, settings_ready, window_action, toggle_island, panel_ready, boot_state, splash_done, boot_retry, sign_out, panel_sign_out, panel_forget_sign_in, panel_open_sign_in, panel_sign_in_with_browser, panel_diagnostics, panel_client_settings, panel_set_client_setting, panel_update_check, panel_update_install, panel_wake_status, panel_wake_check_now, panel_settings_ready])
         .build(context)
         .expect("error while running dazi desktop application")
         .run(|_app, _event| {

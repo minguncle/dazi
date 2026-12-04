@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createHash, randomUUID } from 'node:crypto'
 import mysql from 'mysql2/promise'
 import { createDuty, createDutyStore } from '../server/duty.mjs'
-import { DUTY_FOLLOW_ASK, DUTY_HELD_ASK, DUTY_RELEASED_ASK, createSqlDutyItems } from '../server/duty-items.mjs'
+import { DUTY_FOLLOW_ASK, DUTY_HELD_ASK, DUTY_RELEASED_ASK, migrateDutyRoutes, createSqlDutyItems } from '../server/duty-items.mjs'
 import { createDutyNotifier } from '../server/duty-notify.mjs'
 import { createGroupStore, createGroups, migrateGroups } from '../server/groups.mjs'
 import { createGroupGoals } from '../server/group-goals.mjs'
@@ -33,6 +33,7 @@ async function database(fn) {
   try {
     await admin.query('CREATE DATABASE ' + name + ' CHARACTER SET utf8mb4')
     await migrateGroups(pool)
+    await migrateDutyRoutes(pool)
     await migrateMessages(pool)
     await fn(pool)
   } finally {
@@ -68,6 +69,41 @@ const started = async (svc, input) => {
 }
 
 describe('值守事项 MySQL', () => {
+  dbTest('分发式私聊可交给指定会话了结，心跳不进入事件', () => database(async pool => {
+    const dispatcher = services(pool), worker = services(pool)
+    const { duty } = await dispatcher.duty.dispatchStart(me)
+    const message = await dispatcher.messages.send({ principal: peer }, { to: me.id, body: '请确认分发事项' })
+    const { events, cursor } = await dispatcher.duty.dispatchEvents(me, { wait: 0 })
+    expect(events).toHaveLength(1)
+    const [event] = events
+    expect(event).toMatchObject({ type: 'duty', messageId: message.id, threadKey: 'dm:' + peer.id })
+    const [[heartbeat]] = await pool.query('SELECT thread_key FROM kb_duty_routes WHERE item_id=?', [duty.id])
+    expect(heartbeat).toEqual({ thread_key: 'heartbeat' })
+
+    const assigned = { agent: 'codex', session: 'assigned' }
+    const reply = { ...assigned, text: '已确认' }
+    const { itemKey } = await dispatcher.duty.items.route(me, event.itemId, assigned)
+    const [[stored]] = await pool.query('SELECT key_hash FROM kb_duty_routes WHERE item_id=?', [event.itemId])
+    expect(stored.key_hash).toMatch(/^[0-9a-f]{64}$/)
+    expect(stored.key_hash).not.toBe(itemKey)
+    expect((await dispatcher.duty.dispatchEvents(me, { since: cursor, wait: 0 })).events).toEqual([])
+    await expect(worker.duty.items.act(me, event.itemId, 'reply', { ...reply, session: 'other' }, { itemKey }))
+      .rejects.toMatchObject({ statusCode: 409 })
+    await expect(worker.duty.items.act(me, event.itemId, 'reply', reply)).rejects.toMatchObject({ statusCode: 409 })
+    expect((await worker.duty.items.act(me, event.itemId, 'reply', reply, { itemKey })).item.state).toBe('replied')
+    expect((await worker.messages.sent(me)).map(m => m.replyToId)).toEqual([message.id])
+
+    // 不带会话记账：第一个带对钥匙的会话认领，之后别的会话 409。
+    await dispatcher.messages.send({ principal: peer }, { to: me.id, body: '等会话认领' })
+    const [later] = (await dispatcher.duty.dispatchEvents(me, { wait: 0 })).events.filter(e => e.type === 'duty')
+    const { itemKey: open } = await dispatcher.duty.items.route(me, later.itemId, { agent: 'codex' })
+    const tries = await Promise.allSettled(['s-a', 's-b'].map(session =>
+      worker.duty.items.detail(me, later.itemId, { lead: true, agent: 'codex', session, itemKey: open })))
+    expect(tries.filter(x => x.status === 'fulfilled')).toHaveLength(1)
+    const [[bound]] = await pool.query('SELECT session FROM kb_duty_routes WHERE item_id=?', [later.itemId])
+    expect(['s-a', 's-b']).toContain(bound.session)
+  }), 120000)
+
   dbTest('唯一事项、跨实例并发领取和代回；原任务、消息标记和小结一致', () => database(async pool => {
     const a = services(pool), b = services(pool)
     const start = await started(a, { ...lead, requestId: 'sql-start' })
@@ -75,6 +111,7 @@ describe('值守事项 MySQL', () => {
     const again = { id: m.id, to: me.id, from: peer.id, name: peer.name, source: 'dm', at: new Date(m.sentAt), body: m.body }
     await Promise.all([a.duty.items.capture(again), b.duty.items.capture(again)])
     await migrateGroups(pool)
+    await migrateDutyRoutes(pool)
     const [rows] = await pool.query('SELECT * FROM kb_duty_items WHERE source_id=?', [m.id])
     expect(rows).toHaveLength(1)
     expect((await a.wait(start, 1)).events.filter(e => e.type === 'duty')).toHaveLength(1)

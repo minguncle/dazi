@@ -44,7 +44,7 @@ import { createShareNotices, migrateShareNotices } from './share-notices.mjs'
 import { createGroupStore, migrateGroups, createGroups } from './groups.mjs'
 import { createGroupGoals } from './group-goals.mjs'
 import { createDuty, createDutyStore, dutySwitch } from './duty.mjs'
-import { createSqlDutyItems } from './duty-items.mjs'
+import { createSqlDutyItems, migrateDutyRoutes } from './duty-items.mjs'
 import { createDutyNotifier, dutyPanelLink } from './duty-notify.mjs'
 import { isGroupPilot, pilotUserIds } from './group-pilot.mjs'
 import { createMessages, createMessageStore, migrateMessages } from './messages.mjs'
@@ -295,7 +295,10 @@ async function groupPilot(person) {
   groupPilots.set(person.id, { value, until: Date.now() + 60_000 })
   return value
 }
-if (groupsEnabled) await migrateGroups(pool)
+if (groupsEnabled) {
+  await migrateGroups(pool)
+  await migrateDutyRoutes(pool)
+}
 // After the messages and the groups: it adds an index to each of their tables.
 await migrateMessageFileIndex(pool)
 async function groupProjects(principal) {

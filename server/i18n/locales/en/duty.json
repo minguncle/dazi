@@ -1,4 +1,13 @@
 {
+  "duty.dispatch.keyRemoved": "This text contained the item key and was removed.",
+  "duty.dispatch.wrongSession": "Handle this item in the session assigned to it.",
+  "duty.invalid.assignment": "Choose a supported client and optionally a session ID of 1 to 255 characters.",
+  "duty.dispatch.takenOver": "Duty is now active on another computer. Restart duty here to take it back.",
+  "duty.invalid.dispatchCursor": "Use the cursor from the previous dispatch poll.",
+  "duty.invalid.dispatchWait": "Use a whole number of seconds from 0 to 30.",
+  "duty.invalid.device": "The device ID must be 1 to 128 printable ASCII characters.",
+  "duty.error.DUTY_DISPATCH_PANEL_ONLY": "Only the signed-in owner can stop dispatch duty in the panel.",
+  "duty.error.DUTY_MODE_CONFLICT": "Turn off the current duty in the panel before switching modes.",
   "duty.error.DUTY_SKILL_UPDATE_REQUIRED": "Update the Dazi Skill to version 1.37.0 or later before starting duty.",
   "duty.error.DUTY_GROUP_BUSY": "Another goal is running in your duty group. End it before you start duty.",
   "duty.error.DUTY_UNAVAILABLE": "Duty mode is off. It's an experimental feature that an administrator has to enable on the server.",

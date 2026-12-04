@@ -414,10 +414,7 @@ def _goal_state_lock(path, strict=False, wait=5):
     try:
         if os.name == 'nt':
             import msvcrt
-            handle.seek(0, os.SEEK_END)
-            if handle.tell() == 0:
-                handle.write(b'0')
-                handle.flush()
+            # Windows can lock a byte beyond EOF. Writing it first races another process acquiring the lock.
         deadline = time.monotonic() + wait
         while True:
             try:
@@ -1005,6 +1002,11 @@ DUTY_FORMER_LOOKUPS = ('browse', 'taxonomy', 'resolve', 'directory', 'agents', '
 # seat needs them as any seat does; the client's allow rules for a duty session do not name them.
 DUTY_MACHINE_COMMANDS = ('hook', 'goal-watch')
 DUTY_REFUSAL = t('cli.duty.agent.refusal')
+DUTY_ITEM_SWITCH_REFUSAL = t('cli.duty.dispatch.switch')
+# The key a dispatched item's session proves itself with (handed to it by the 搭子 client in DAZI_DUTY_ITEM_KEY,
+# from POST duty/items/:id/route). Sent on its item's requests only, never printed.
+DUTY_ITEM_KEY_HEADER = 'X-Dazi-Duty-Item-Key'
+DUTY_ITEM_KEY_MISSING = t('cli.duty.dispatch.missing')
 # Every variable a client names its session by. A duty session is told by all of them, not only by the one this client
 # would go by: a variable put in front of a command does not make a duty session pass for another.
 DUTY_SESSION_VARIABLES = ('CLAUDE_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CONVERSATION_ID', 'CODEX_THREAD_ID',
@@ -1487,11 +1489,73 @@ def duty_ended_clear(agent, session, person=False):
             return
 
 
+def duty_item_check(args):
+    """For the desktop client, before it starts a session for a dispatched item: asks 搭子 whether the key in
+    DAZI_DUTY_ITEM_KEY is the one handed out for this item of the person signed in here, the item is not settled,
+    and their dispatch duty is on. One line of JSON; exit 0 only when it is. Never prints the key."""
+    def out(reason=None, granted=None):
+        print(json.dumps({'ok': True, **(granted or {})} if reason is None else {'ok': False, 'reason': reason}, ensure_ascii=False, separators=(',', ':')))
+        return 0 if reason is None else 1
+    key = os.environ.get('DAZI_DUTY_ITEM_KEY', '')
+    if not duty_key_valid(key):
+        return out('bad_key')
+    # Who is signed in here, asked without touching anything kept on this machine (personal_session would refresh the
+    # saved name and follow a moved platform): no token, or one 搭子 refuses, is not_signed_in; no answer is error.
+    saved = load_credentials()
+    env_token = os.environ.get('DAZI_TOKEN')
+    token = env_token or saved.get('token')
+    if not token:
+        return out('not_signed_in')
+    try:
+        platform = platform_url((os.environ.get('DAZI_URL') if env_token else None) or (None if env_token else saved.get('platformApiBaseUrl')) or load_package_config().get('platformApiBaseUrl'), t('cli.core.hint.relogin'))
+        status, me = http_json(build_opener(NoRedirect()), platform + '/auth/me', token=token, timeout=30)
+    except Exception:
+        return out('error')
+    if status in (401, 403):
+        return out('not_signed_in')
+    if status != 200 or not isinstance(me, dict):
+        return out('error')
+    project = next((p['id'] for p in (me.get('projects') or []) if p.get('personalSpace')), None)
+    try:
+        result = ContextClient(getattr(args, 'config', None), project).call('duty/items/' + quote(str(args.item).strip(), safe='') + '/check', 'POST', {},
+                                                          extra_headers={DUTY_ITEM_KEY_HEADER: key})
+    except DaziHTTPError as error:
+        if error.status == 404 and not error.code:
+            return out('old_server')
+        if error.status in (401, 403) and error.code not in ('DUTY_UNAVAILABLE',):
+            return out('not_signed_in')
+        if error.code == 'DUTY_UNAVAILABLE':
+            return out('dispatch_off')
+        return out('error')
+    except Exception:
+        return out('error')
+    if isinstance(result, dict) and result.get('ok') is True:
+        # Only what the service itself holds for the item, passed on as it is: the client goes by these, not the page.
+        # A service that answers ok without them is one from before they were given: what it says is not enough to act on.
+        granted = {field: result.get(field) for field in ('threadKey', 'messageId', 'agent', 'session')}
+        complete = all(isinstance(granted[field], str) and granted[field] for field in ('threadKey', 'messageId', 'agent')) and \
+            'session' in result and (granted['session'] is None or isinstance(granted['session'], str))
+        return out(granted=granted) if complete else out('old_server')
+    reason = result.get('reason') if isinstance(result, dict) else None
+    return out(reason if reason in ('bad_key', 'settled', 'dispatch_off') else 'error')
+
+
+def duty_session_item():
+    value = os.environ.get('DAZI_DUTY_ITEM', '')
+    return value if re.fullmatch(r'[0-9a-fA-F-]{8,64}', value) else None
+
+
+def duty_item_key_headers():
+    """The item key header of an item session, or None when the session was handed no usable key."""
+    key = os.environ.get('DAZI_DUTY_ITEM_KEY', '')
+    return {DUTY_ITEM_KEY_HEADER: key} if duty_key_valid(key) else None
+
+
 def in_duty_session(*, include_ended=True):
-    """Whether this process runs in a duty session, read from the seat file itself: a seat of any client that may lead a
-    duty (DUTY_AGENTS) that carries duty, under any session number the environment names; or such a session whose
-    duty has ended since its person last spoke (duty_ended). Nothing named, nothing readable: not a duty session (the client's allow rules would not
-    have let such a command through in a duty session either). Reads only."""
+    """Whether this process runs for one duty item, holds a duty seat under any session number in the environment,
+    or has ended its duty since its person last spoke (duty_ended). Reads only."""
+    if duty_session_item():
+        return True
     sessions = sorted({os.environ.get(key) for key in DUTY_SESSION_VARIABLES} - {None, ''})
     goals = home() / 'goals'
     for agent in DUTY_AGENTS:
@@ -1552,10 +1616,11 @@ def duty_remember_items(path, item_ids, generation=None):
         _write_json_unlocked(path, state)
 
 
-def duty_item_id(value, seat):
-    """The whole number of an item named by its first characters, when exactly one of those remembered starts with
-    them. Anything else goes to the service as it was written."""
+def duty_item_id(value, seat, session_item=None):
+    """Expand a prefix that identifies the session's item or exactly one remembered by the duty seat."""
     value = str(value or '').strip()
+    if session_item:
+        return session_item if value and session_item.lower().startswith(value.lower()) else value
     if len(value) >= 8:
         matches = [str(item) for item in seat.get('dutyItems') or [] if str(item).startswith(value)]
         if len(matches) == 1:
@@ -1988,18 +2053,19 @@ def duty_start_locked(client, agent, session, path, entry=None):
 
 def duty_command(client, args):
     command = args.command
+    session_item = getattr(args, '_duty_session_item', None)
     # Asked once more now that the service has been reached: the seat may have gone in between (the duty ended). The
     # command is then this ended duty's, and nothing of a duty begun since is looked up or done in its place.
-    ended = duty_ended_here(command) if command != 'duty-start' else None
+    ended = duty_ended_here(command) if not session_item and command != 'duty-start' else None
     if ended:
         return {'_dutyOnly': True, '_dutyOutput': [ended]}
     try:
         agent, session = agent_session()
     except ValueError:
-        if command not in ('duty', 'duty-stop'):
+        if session_item or command not in ('duty', 'duty-stop'):
             raise ValueError(t('cli.duty.noSession')) from None
         agent = session = None
-    path = goal_state_path(agent, session) if session else None
+    path = goal_state_path(agent, session) if session and not session_item else None
     seat = (read_json(path, {}) or {}) if path else {}
     entry = getattr(args, '_duty_entry', None)
     if entry and command != 'duty-start' and duty_generation(seat) != tuple(entry):
@@ -2053,16 +2119,30 @@ def duty_command(client, args):
                 result['next'] = sentences(later or t('cli.duty.agent.stopped'),
                                             t('cli.duty.agent.stillLimited') if path and seat.get('duty') else '')
         return result
-    if command == 'duty' and getattr(args, 'item', None):
-        # One item in full: for a leader that has taken over, or one that has only the beginning of it. Shown to this
-        # duty's leader alone (the key goes with it). Nothing is changed by looking.
-        key = duty_key_headers(seat)
-        result = client.call('duty/items/' + quote(duty_item_id(args.item, seat), safe=''), **({'extra_headers': key} if key else {}))
+    item_number = getattr(args, 'item', None) or session_item
+    if command == 'duty' and item_number:
+        # The designated item session identifies itself by agent and session. A duty leader uses its seat key.
+        if session_item:
+            item_key = duty_item_key_headers()
+            if not item_key:
+                return {'_dutyOnly': True, '_dutyOutput': [DUTY_ITEM_KEY_MISSING]}
+            options = {'query': {'agent': agent, 'session': session}, 'extra_headers': item_key}
+        else:
+            key = duty_key_headers(seat)
+            options = {'extra_headers': key} if key else {}
+        result = client.call('duty/items/' + quote(duty_item_id(item_number, seat, session_item), safe=''), **options)
         result = result if isinstance(result, dict) else {}
         item = result.get('item') if isinstance(result.get('item'), dict) else result
         result.pop('leadKey', None)
         item.pop('leadKey', None)
         said = duty_item_lines(item)
+        if session_item:
+            how = result.pop('how', None)
+            rules = result.pop('rules', None)
+            if how:
+                said += ['', how]
+            if rules:
+                said += ['', t('cli.duty.dispatch.rules'), rules]
         # The JSON keeps the item without the words already printed above, as goal-wait does.
         for words in ('text', 'preview', 'ownerAnswer', 'materials'):
             item.pop(words, None)
@@ -2125,8 +2205,12 @@ def duty_command(client, args):
         body = {'why': args.why, **body}
     # The leader's key goes with these four from this session's duty seat; a session without one sends none.
     key = duty_key_headers(seat)
+    if session_item:
+        key = duty_item_key_headers()
+        if not key:
+            return {'_dutyOnly': True, '_dutyOutput': [DUTY_ITEM_KEY_MISSING]}
     try:
-        return client.call('duty/items/' + quote(duty_item_id(args.item, seat), safe='') + '/' + DUTY_ITEM_ACTIONS[command], 'POST', body,
+        return client.call('duty/items/' + quote(duty_item_id(args.item, seat, session_item), safe='') + '/' + DUTY_ITEM_ACTIONS[command], 'POST', body,
                            **({'extra_headers': key} if key else {}))
     except DaziHTTPError as error:
         # Both are an answer, not a failure: the agent is to stop here, not to try again.
@@ -5313,6 +5397,8 @@ def main(argv=None):
             gp.add_argument('target', nargs='?'); ending=gp.add_mutually_exclusive_group(required=False); ending.add_argument('--file'); ending.add_argument('--text'); gp.add_argument('--hours', type=goal_hours, help=t('cli.help.goalPlanHours'))
         else:
             gp.add_argument('target')
+    dic = sub.add_parser('duty-item-check', help=t('cli.duty.dispatch.verify'))
+    dic.add_argument('item')
     sub.add_parser('duty-start', help=t('cli.help.dutyStart'))
     ds = sub.add_parser('duty-stop', help=t('cli.help.dutyStop')); ds.add_argument('--summary', default='', help=t('cli.help.dutySummary'))
     dv = sub.add_parser('duty', help=t('cli.help.duty'))
@@ -5471,21 +5557,30 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if reply_text is not None:
         args.text = reply_text
-    # Preserve the stop/ended notice for lookups from older duty guides, without running the lookup.
-    ended = duty_ended_here(args.command)
-    if ended:
-        print(ended)
-        return 0
-    unguarded = duty_unguarded(args.command)
-    if unguarded:
-        print(duty_unguarded_stop(None if args.command in DUTY_FORMER_LOOKUPS else getattr(args, 'config', None), *unguarded))
-        return 0
+    if args.command == 'duty-item-check':
+        return duty_item_check(args)
+    session_item = duty_session_item()
+    args._duty_session_item = session_item
+    args._duty_entry = None
+    if session_item and args.command in ('duty-start', 'duty-stop'):
+        LAST_CLI_ERROR = DUTY_ITEM_SWITCH_REFUSAL
+        print(DUTY_ITEM_SWITCH_REFUSAL)
+        return 1
+    if not session_item:
+        # Preserve the stop/ended notice for lookups from older duty guides, without running the lookup.
+        ended = duty_ended_here(args.command)
+        if ended:
+            print(ended)
+            return 0
+        unguarded = duty_unguarded(args.command)
+        if unguarded:
+            print(duty_unguarded_stop(None if args.command in DUTY_FORMER_LOOKUPS else getattr(args, 'config', None), *unguarded))
+            return 0
+        args._duty_entry = duty_entry(args.command)
     if args.command not in DUTY_ALLOWED_COMMANDS and args.command not in DUTY_MACHINE_COMMANDS and in_duty_session():
         LAST_CLI_ERROR = DUTY_REFUSAL
         print(DUTY_REFUSAL)
         return 1
-    # The duty this session leads as the command comes in, before anything is asked of the service (duty_entry).
-    args._duty_entry = duty_entry(args.command)
     if args.command == 'message' and sum([bool(args.delete), bool(args.close), bool(args.dismiss), args.done is not None, args.declined is not None, args.working is not None]) > 1:
         parser.error(t('cli.main.messageOneAction'))
     try:

@@ -674,6 +674,8 @@ pub struct WakePlan {
     /// 值守: a duty session started or continued, or the gate's self-test. What the client itself was started with
     /// that names a Dazi login or a duty (`DUTY_ENV_CLEARED`) is not passed on to it (see `Worker::spawn`).
     pub duty: bool,
+    pub capture_stdout: bool,
+    pub dispatch: bool,
 }
 fn identifier(id: &str) -> bool {
     !id.is_empty()

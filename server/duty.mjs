@@ -37,6 +37,14 @@ const closedSummary = locale => t(locale, 'duty.summary.closed')
 // session, Antigravity waits in its Stop hook). One list with the goals' (group-goals.mjs DUTY_LEADS) and the command
 // line's (dazi.py DUTY_AGENTS): Codex, Antigravity and the like too, not Claude alone.
 export const DUTY_LEAD_AGENTS = DUTY_LEADS
+export const DUTY_DISPATCH_AGENT = 'dispatch'
+// What a computer is told once the dispatch duty was turned on from another one (dispatchEvents, state 'taken_over').
+export const dutyTakenOver = locale => t(locale, 'duty.dispatch.takenOver')
+export const isDispatch = row => row?.agent === DUTY_DISPATCH_AGENT
+export const dutyModeConflict = () => appError('DUTY_MODE_CONFLICT', 409)
+function checkMode(row, dispatch) {
+  if (row && row.state !== 'off' && isDispatch(row) !== dispatch) throw dutyModeConflict()
+}
 const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', workbuddy: 'WorkBuddy' }
 const agentRefused = locale => appError('DUTY_AGENT_UNSUPPORTED', 400, {
   agents: [...DUTY_LEAD_AGENTS].map(agent => AGENT_NAMES[agent] || agent).join(t(locale, 'duty.list.separator')),
@@ -99,12 +107,13 @@ function parseJson(value, fallback) {
 // leader proves itself with the key it was handed, and nothing read from here stands in for that. `gated`: whether
 // the leader's session said it runs held to the duty's commands (the Dazi client started it so); as the last
 // session that started or took the duty over said it.
-function dutyView(row) {
+function dutyView(row, dispatchAvailable) {
   if (!row) return null
   return {
     id: row.id,
     userId: row.user_id,
     state: row.state,
+    ...(dispatchAvailable ? { mode: isDispatch(row) ? 'dispatch' : 'lead' } : {}),
     agent: row.agent,
     gated: Boolean(Number(row.gated ?? 0)),
     goalId: row.goal_id,
@@ -233,6 +242,7 @@ export function createMemoryDutyStore({ items = [] } = {}) {
     // noted, so that its coming back is told.
     async activate(id, fields) {
       const row = find(id)
+      if (isDispatch(fields) && row?.state !== 'starting') return false
       if (!row || row.state === 'off' || !newerLead(row, fields)) return false
       Object.assign(row, {
         state: 'on', agent: fields.agent, session: fields.session, request_id: fields.request_id, goal_id: fields.goal_id,
@@ -407,7 +417,7 @@ export function createDutyStore(pool) {
           request_ids=IF(? IS NULL OR JSON_CONTAINS(COALESCE(request_ids, JSON_ARRAY()), JSON_QUOTE(?)), request_ids,
             JSON_ARRAY_APPEND(COALESCE(request_ids, JSON_ARRAY()), '$', ?)),
           lead_seq=?, lead_key_hash=?, gated=?, goal_id=?, group_id=?, started_at=COALESCE(started_at, ?), broken_since=NULL
-          WHERE id=? AND state<>'off' AND (goal_id IS NULL OR goal_id<>? OR lead_seq IS NULL OR lead_seq<?)`,
+          WHERE id=? AND ${isDispatch(fields) ? "state='starting'" : "state<>'off'"} AND (goal_id IS NULL OR goal_id<>? OR lead_seq IS NULL OR lead_seq<?)`,
         [fields.agent, fields.session, request, request, request, request, seq, fields.lead_key_hash ?? null, fields.gated ? 1 : 0,
           fields.goal_id, fields.group_id, new Date(fields.started_at), id, fields.goal_id, seq]))
     },
@@ -438,8 +448,8 @@ export function createDutyStore(pool) {
     async markStopNotice(id) {
       await pool.query('UPDATE kb_duty_sessions SET stop_notice_pending=NULL WHERE id=? AND stop_notice_pending IS NOT NULL', [id])
     },
-    async setBroken(id, since) {
-      return applied(await pool.query(
+    async setBroken(id, since, connection = pool) {
+      return applied(await connection.query(
         "UPDATE kb_duty_sessions SET broken_since=? WHERE id=? AND state='on'", [since ? new Date(since) : null, id]))
     },
     async pendingSince(dutyId, since) {
@@ -529,8 +539,9 @@ export function createDuty({
   commandUsage = dutyCommandUsage, log = line => console.info(line),
   personOf = async id => ({ kind: 'user', id, name: id }),
 } = {}) {
+  const viewDuty = row => dutyView(row, Boolean(itemStore))
   const items = itemStore && createDutyItemService({ ledger: itemStore, sessions: store, must, availableFor, enabled, now, log, notifier, personOf,
-    original: originals, context: contextOf, ownGoal,
+    rules: async me => agentRules(me, normalizeSettings(await store.settings(me.id))), original: originals, context: contextOf, ownGoal,
     deliver: (me, row, input, c) => (row.source === 'dm' ? messages() : groups).dutyReply(me, row, input, c, items.capture),
   })
   // The language a duty's own words are said in: its person's, from the request when there is one (`me`), otherwise
@@ -609,6 +620,15 @@ export function createDuty({
       await store.close(row.id, { ended_at: new Date(at), end_reason: 'not_started', summary: '' }, 'starting')
       return { row: await store.byId(row.id) }
     }
+    if (isDispatch(row)) {
+      return itemStore.locked(row.id, async (db, current, connection) => {
+        if (current?.state !== 'on') return { row: current }
+        const seen = await db.lastHeartbeat(row.id) ?? current.started_at
+        const since = at - +new Date(seen) >= 10 * 60_000 ? seen : null
+        if (!sameMoment(since, current.broken_since)) await store.setBroken(row.id, since, connection)
+        return { row: { ...current, broken_since: since } }
+      })
+    }
     let lead
     try {
       // Whether the leader is there is the goal's own reading of it, and only a reading (group-goals.mjs leadState).
@@ -636,7 +656,7 @@ export function createDuty({
     const { row } = await reconcile(await store.latest(me.id), me)
     return {
       state: stateOf(row),
-      duty: dutyView(row),
+      duty: viewDuty(row),
       counts: items ? await items.counts(row?.id) : { replied: 0, escalated: 0, declined: 0, skipped: 0, pending: 0 },
     }
   }
@@ -646,8 +666,93 @@ export function createDuty({
     onlyFields(input, ['agent'])
     if (!DUTY_LEAD_AGENTS.has(input.agent)) throw agentRefused(readerLocale(me))
     // One that nobody took in time is ended first, so asking again starts anew.
-    await reconcile(await store.latest(me.id), me)
-    return { duty: dutyView(await store.request(me.id, input.agent, new Date(now()))) }
+    const latest = await store.latest(me.id)
+    checkMode(latest, false)
+    await reconcile(latest, me)
+    const row = await store.request(me.id, input.agent, new Date(now()))
+    checkMode(row, false)
+    return { duty: viewDuty(row) }
+  }
+
+  // device (optional): which computer turned it on, as the panel names it. Only the computer that turned it on last takes
+  // items (dispatchEvents): turned on again from another one, that one takes over.
+  const deviceOf = input => {
+    onlyFields(input ?? {}, ['device'])
+    const device = input?.device
+    if (device === undefined || device === null) return null
+    if (typeof device !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(device)) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.device' })
+    return device
+  }
+  async function dispatchStart(me, input = {}) {
+    await must(me)
+    const device = deviceOf(input)
+    const latest = await store.latest(me.id)
+    checkMode(latest, true)
+    if (latest?.state === 'on') {
+      // A page that names no computer (an older one) neither takes over nor clears which computer holds it.
+      if (device !== null) await itemStore.locked(latest.id, db => db.setDevice(latest, device))
+      return { duty: viewDuty(latest) }
+    }
+    const row = await store.request(me.id, DUTY_DISPATCH_AGENT, new Date(now()))
+    // A simultaneous lead start may have won the unique active_user_id.
+    checkMode(row, true)
+    if (row.state === 'starting') {
+      await store.activate(row.id, { agent: DUTY_DISPATCH_AGENT, session: null, request_id: 'dispatch:' + randomUUID(),
+        goal_id: null, group_id: null, lead_seq: null, lead_key_hash: null, gated: false, started_at: new Date(now()) })
+    }
+    const started = await store.byId(row.id)
+    if (started?.state === 'on') await itemStore.locked(started.id, db => db.setDevice(started, device))
+    return { duty: viewDuty(started) }
+  }
+
+  async function dispatchStop(me) {
+    await must(me)
+    const row = await store.latest(me.id)
+    checkMode(row, true)
+    if (!row || row.state === 'off') return { duty: viewDuty(row) }
+    await closeWithSummary(row.id, 'owner')
+    return { duty: viewDuty(await store.byId(row.id)) }
+  }
+
+  async function dispatchEvents(me, { since, wait = 25, device = null } = {}) {
+    await must(me)
+    if (device !== null && device !== undefined && (typeof device !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(device))) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.device' })
+    const seconds = typeof wait === 'string' && /^\d+$/.test(wait) ? Number(wait) : wait
+    if (!Number.isInteger(seconds) || seconds < 0 || seconds > 30) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.dispatchWait' })
+    let after = null
+    if (since !== undefined) {
+      const date = typeof since === 'string' && /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.exec(since)
+      // Date.parse normalizes dates such as February 30. The calendar day must exist as written.
+      if (!date || !Number.isFinite(Date.parse(since)) || new Date(date[1]).toISOString().slice(0, 10) !== date[1]) {
+        throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.dispatchCursor' })
+      }
+      after = new Date(since)
+    }
+    const deadline = performance.now() + seconds * 1000
+    const off = { on: false, dutyId: null, events: [], cursor: new Date(now()).toISOString() }
+    const row = await store.latest(me.id)
+    if (!isDispatch(row) || row.state !== 'on') return off
+    const on = await itemStore.locked(row.id, async (db, current, connection) => {
+      if (current?.state !== 'on') return false
+      // Turned on since from another computer: this one takes nothing more, and is no heartbeat either.
+      const owner = await db.deviceOf(current.id)
+      if (owner !== null && owner !== (device ?? null)) return 'taken_over'
+      await db.heartbeat(current, new Date(now()))
+      if (current.broken_since) await store.setBroken(current.id, null, connection)
+      return true
+    })
+    if (on === 'taken_over') return { ...off, dutyId: row.id, state: 'taken_over', message: dutyTakenOver(readerLocale(me)) }
+    if (!on) return off
+    for (;;) {
+      // A long poll may read several times. Resume from the start of the read that returned these events.
+      const cursor = new Date(now()).toISOString()
+      const events = await items.dispatchEvents(me, row, after, device ?? null)
+      if (events === 'taken_over') return { ...off, dutyId: row.id, cursor, state: 'taken_over', message: dutyTakenOver(readerLocale(me)) }
+      if (!events) return { ...off, cursor }
+      const remaining = deadline - performance.now()
+      if (events.length || remaining <= 0) return { on: true, dutyId: row.id, events, cursor }
+      await new Promise(resolve => setTimeout(resolve, Math.min(1000, remaining)))
+    }
   }
 
   // The person's duty group: found by its fixed request id, made if there is none that can be used. An archived one
@@ -725,7 +830,7 @@ export function createDuty({
       store.settings(me.id).then(normalizeSettings),
     ])
     return {
-      duty: dutyView(row),
+      duty: viewDuty(row),
       goal,
       group: { id: row.group_id, name: dutyGroupName(readerLocale(me)), duty: true },
       // Where the leader's seat came in: what its goal-wait reads on from.
@@ -750,14 +855,17 @@ export function createDuty({
     const dutyId = input.dutyId === undefined ? null : line(input.dutyId, 64, 'duty.invalid.dutyId')
     const ended = () => appError('DUTY_ENDED', 409, null, { key: 'duty.ended.thisDuty' })
     const bound = await store.byRequest(me.id, requestId)
+    const latest = await store.latest(me.id)
+    checkMode(latest, false)
+    if (isDispatch(bound)) throw dutyModeConflict()
     // An ordinary replay also returns a closed duty. A seat asking to continue can only use its own live duty.
     if (bound && !dutyId) return started(me, bound)
-    const latest = await store.latest(me.id)
     if (dutyId && (latest?.id !== dutyId || (bound && bound.id !== dutyId))) throw ended()
     let { row } = await reconcile(latest, me)
     if (!row || row.state === 'off') {
       if (dutyId) throw ended()
       row = await store.request(me.id, input.agent, new Date(now()))
+      checkMode(row, false)
     }
     const taking = bound ? started(me, row) : activateLead(me, row, { agent: input.agent, session, requestId, gated: input.gated })
     if (!dutyId) return taking
@@ -806,7 +914,7 @@ export function createDuty({
   // dutyId (optional): the duty the caller means (the panel's duty.id, the seat's duty). Only that one is turned off,
   // checked under its lock; once another duty has begun since, nothing is done, and the answer is what is there now
   // with `stale: true`. Without it, whatever duty is there now.
-  async function stop(me, input = {}, source = 'owner') {
+  async function stop(me, input = {}, source = 'owner', confirmDispatch = null) {
     await must(me)
     onlyFields(input, ['summary', 'dutyId'])
     if (input.summary !== undefined && (typeof input.summary !== 'string' || [...input.summary.trim()].length > STOP_SUMMARY_MAX)) {
@@ -814,15 +922,19 @@ export function createDuty({
     }
     const meant = input.dutyId
     if (meant !== undefined && (typeof meant !== 'string' || !meant || meant.length > 64)) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.dutyId' })
-    const stale = async () => ({ duty: dutyView(await store.latest(me.id)), stale: true })
+    const stale = async () => ({ duty: viewDuty(await store.latest(me.id)), stale: true })
     const row = meant === undefined ? await store.latest(me.id) : await store.byId(meant)
     // Somebody else's, or none at all, is never this person's current duty.
     if (meant !== undefined && row?.user_id !== me.id) return stale()
     if (!row || row.state === 'off') {
-      return meant !== undefined && (await store.latest(me.id))?.id !== row.id ? stale() : { duty: dutyView(row) }
+      return meant !== undefined && (await store.latest(me.id))?.id !== row.id ? stale() : { duty: viewDuty(row) }
     }
     const added = String(input.summary || '').trim()
     const reason = source === 'agent' ? 'agent' : 'owner'
+    if (isDispatch(row)) {
+      if (source === 'agent') throw appError('DUTY_DISPATCH_PANEL_ONLY', 409)
+      if (confirmDispatch && (await confirmDispatch())?.id !== me.id) throw notInPerson()
+    }
     const { summary, closed, counts: { pending = 0 } = {} } = await closeWithSummary(row.id, reason, added, null, readerLocale(me))
     // Turned off by another way meanwhile, and another duty begun since: that one is what is there now.
     if (!closed && meant !== undefined && (await store.latest(me.id))?.id !== row.id) return stale()
@@ -837,7 +949,7 @@ export function createDuty({
         log('[duty] 值守被关掉的通知发送失败')
       }
     }
-    return { duty: dutyView(after) }
+    return { duty: viewDuty(after) }
   }
 
   // The groups this person may have watched in full: the ones they are in that are not dissolved, never the duty's own.
@@ -930,7 +1042,8 @@ export function createDuty({
     const wanted = [...new Set((ids || []).filter(id => typeof id === 'string' && id))]
     if (!enabled || !wanted.length) return new Map()
     try {
-      return new Map((await store.onDutyAmong(wanted)).map(row => [row.user_id, { agent: row.agent }]))
+      // A dispatch duty has no one agent: it shows as on duty, without the placeholder it is kept under.
+      return new Map((await store.onDutyAmong(wanted)).map(row => [row.user_id, isDispatch(row) ? {} : { agent: row.agent }]))
     } catch (error) {
       log(`[duty] 没读到值守状态：${error?.code || 'ERROR'}`)
       return new Map()
@@ -972,11 +1085,13 @@ export function createDuty({
     return count
   }
 
-  return { items, availableFor, get, request, start, stop, settings, saveSettings, resetSettings, onDutyFor, goalClosed, tick }
+  return { items, availableFor, get, request, start, stop, ...(items ? { dispatchStart, dispatchStop, dispatchEvents } : {}), settings, saveSettings, resetSettings, onDutyFor, goalClosed, tick }
 }
 
 // The header a duty's leader proves itself with: the key duty/start handed it.
 export const DUTY_KEY_HEADER = 'x-dazi-duty-key'
+// The header the session a dispatched item was routed to proves itself with: the key POST duty/items/:id/route handed out.
+export const DUTY_ITEM_KEY_HEADER = 'x-dazi-duty-item-key'
 const notInPerson = () => appError('PANEL_SIGN_IN_NEEDED', 403, null, { key: 'auth.inPerson.dutyAnswer' })
 
 // The panel resolves attribution from the authenticated request. The Skill is the person's
@@ -1010,17 +1125,30 @@ export function registerDutyRoutes(app, { base, principal, owner = null, reader 
   if (via === 'agent') route('post', '/duty/start', starting(duty.start))
   route('post', '/duty/stop', (me, body, req) => {
     const source = typeof via === 'function' ? via(req) : via
-    return duty.stop(me, body, source === 'agent' ? 'agent' : 'owner')
+    return duty.stop(me, body, source === 'agent' ? 'agent' : 'owner', async () => {
+      if (!owner) throw notInPerson()
+      return owner(req)
+    })
   })
   if (duty.items) {
-    route('get', '/duty/items', (me, _body, req) => duty.items.list(me, req.query))
     const inPersonOnly = async () => { throw notInPerson() }
+    if (via !== 'agent') {
+      route('post', '/duty/dispatch/start', (me, body) => duty.dispatchStart(me, body), owner || inPersonOnly)
+      route('post', '/duty/dispatch/stop', me => duty.dispatchStop(me), owner || inPersonOnly)
+      route('get', '/duty/dispatch/events', (me, _, req) => duty.dispatchEvents(me, req.query), owner || inPersonOnly)
+      route('post', '/duty/items/:id/route', (me, body, req) => duty.items.route(me, req.params.id, body), owner || inPersonOnly)
+    }
+    // The desktop client asks through the command line, with the person's token, before it starts a session for an item.
+    if (via === 'agent') {
+      route('post', '/duty/items/:id/check', (me, _body, req) => duty.items.check(me, req.params.id, req.get(DUTY_ITEM_KEY_HEADER) || null))
+    }
+    route('get', '/duty/items', (me, _body, req) => duty.items.list(me, req.query))
     route('get', '/duty/items/:id', (me, _body, req) => duty.items.detail(me, req.params.id, via === 'agent'
-      ? { lead: true, key: req.get(DUTY_KEY_HEADER) || null, agent: req.query.agent, session: req.query.session }
+      ? { lead: true, key: req.get(DUTY_KEY_HEADER) || null, itemKey: req.get(DUTY_ITEM_KEY_HEADER) || null, agent: req.query.agent, session: req.query.session }
       : {}), via === 'agent' ? principal : reader || owner || inPersonOnly)
     for (const action of via === 'agent' ? ['reply', 'escalate', 'decline', 'skip'] : ['answer']) {
       route('post', '/duty/items/:id/' + action,
-        (me, body, req) => duty.items.act(me, req.params.id, action, body, { key: req.get(DUTY_KEY_HEADER) || null }),
+        (me, body, req) => duty.items.act(me, req.params.id, action, body, { key: req.get(DUTY_KEY_HEADER) || null, itemKey: req.get(DUTY_ITEM_KEY_HEADER) || null }),
         action === 'answer' ? owner || inPersonOnly : principal)
     }
   }

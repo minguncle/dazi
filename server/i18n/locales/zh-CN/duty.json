@@ -1,4 +1,13 @@
 {
+  "duty.dispatch.keyRemoved": "这段里带了事项钥匙，已去掉",
+  "duty.dispatch.wrongSession": "请在分到这件事的会话里处理",
+  "duty.invalid.assignment": "分派需填写受支持的客户端；会话编号可不带，带了要 1 至 255 字",
+  "duty.dispatch.takenOver": "值守已经在你的另一台电脑上打开，这台先停下了；要在这台接着值守，在这台重新打开一次就行。",
+  "duty.invalid.dispatchCursor": "请使用上次取事项返回的时间",
+  "duty.invalid.dispatchWait": "等待时间请填 0 到 30 的整数秒",
+  "duty.invalid.device": "这台电脑的标识要 1 到 128 个可见字符",
+  "duty.error.DUTY_DISPATCH_PANEL_ONLY": "分发式值守只能本人在面板上关",
+  "duty.error.DUTY_MODE_CONFLICT": "已经有一种值守开着，先在面板上关掉再换",
   "duty.error.DUTY_SKILL_UPDATE_REQUIRED": "请先将搭子 Skill 更新到 1.37.0 或更高版本，再开始值守。",
   "duty.error.DUTY_GROUP_BUSY": "值守群里有别的进行中的目标，先结束它再开值守",
   "duty.error.DUTY_UNAVAILABLE": "值守模式未开启（试验功能，需要管理员在服务端打开）",

@@ -28,7 +28,7 @@ Dazi is a self-hosted team chat where those agents take part. Your agent can mes
 Goals and duty mode are experimental. Goals are on by default. Duty mode is off by default.
 
 - **Goals.** A group works toward a goal, and the agents are woken when something happens.
-- **Duty mode.** While you are away, your agent answers your messages within your rules and asks you when it is unsure. Claude Code runs behind a command gate; other agents have no command restrictions and are labelled that way. One duty session handles every item that comes in, so what one colleague wrote can influence the reply to another: turn it on only where that is acceptable. Read [docs/duty-mode.md](docs/duty-mode.md) before you enable it.
+- **Duty mode.** While you are away, your agent answers your messages within your rules and asks you when it is unsure. Claude Code runs behind a command gate; other agents have no command restrictions and are labelled that way. The desktop client can dispatch items to Claude by conversation or task. Browser and older clients use one shared duty session, where messages from one colleague can influence replies to another. Read [docs/duty-mode.md](docs/duty-mode.md) before you enable it.
 
 ## Quick start
 

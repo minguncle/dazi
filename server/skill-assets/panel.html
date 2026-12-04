@@ -10870,6 +10870,401 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     : [...(state.directory?.departments || []).flatMap(d => d.members || []), ...(state.directory?.ungrouped || [])].find(p => p.id === id)?.onDuty) || null
   // On a message the AI on duty sent in its person's name.
   const dutyReplyTag = m => m?.marks?.duty ? el('span', { class: 'duty-tag ai', text: t('panel.c.duty.replyTag') }) : null
+  const DUTY_DISPATCH_WAIT_S = 25
+  const DUTY_DISPATCH_LEASE_MS = 20000
+  const DUTY_DISPATCH_RENEW_MS = 5000
+  const DUTY_DISPATCH_BACKOFF_MS = [1000, 2000, 5000, 15000, 30000]
+  const DUTY_DISPATCH_FALLBACK = () => t('panel.c.duty.dispatch.fallback')
+  const DUTY_DISPATCH_WIDE_REASON = 'wide_allow_unconfirmed'
+  const DUTY_DISPATCH_WIDE_QUESTION = () => t('panel.c.duty.dispatch.wide')
+  const DUTY_DISPATCH_WIDE_CONFIRM_FAILED = () => t('panel.c.duty.dispatch.confirmFailed')
+  // Words shown for dispatch states, kept here alone: the duty display is being restyled elsewhere and will replace them.
+  // The taken-over sentence is the server's own (duty/dispatch/events message); only the tag on an item left here is ours.
+  const DUTY_DISPATCH_LEFT_TAG = () => t('panel.c.duty.dispatch.left')
+  const DUTY_DISPATCH_EVENT_ORDER = { 'duty-unclaimed': 1, duty: 2, 'duty-answer': 3, 'duty-cancel': 4 }
+  const DUTY_DISPATCH_DEVICE_KEY = 'dazi-duty-device'
+  const DUTY_DISPATCH_TAKEN_OVER_PREFIX = 'taken_over:'
+  let dutyDispatchRun = null, dutyDispatchUnsupported = false, dutyDispatchStopping = false
+  let dutyDispatchDenied = '', dutyDispatchPageHidden = false, dutyDispatchSaved = null
+  let dutyDispatchLocalOwner = null, dutyDispatchDeviceId = ''
+  const isDispatchDuty = () => state.duty?.duty?.mode === 'dispatch'
+  const dutyDispatchBridge = () => {
+    const duty = window.__zhiyuanShell?.duty
+    return typeof duty?.pick === 'function' && typeof duty?.dispatch === 'function' ? duty : null
+  }
+  const canDispatchDuty = () => !dutyDispatchUnsupported && Boolean(dutyDispatchBridge())
+  const dutyDispatchLockName = userId => `dazi-duty-dispatch:${userId}`
+  const dutyDispatchOwnerKey = userId => `dazi-duty-dispatch-owner:${encodeURIComponent(userId)}`
+  const dutyDispatchRecordKey = (userId, dutyId) => `dazi-duty-dispatch:${encodeURIComponent(userId)}:${dutyId}`
+  const shownDutyDispatchKey = () => isDispatchDuty() && state.me?.id ? dutyDispatchRecordKey(state.me.id, state.duty.duty.id) : ''
+  function dutyDispatchDevice() {
+    if (dutyDispatchDeviceId) return dutyDispatchDeviceId
+    try {
+      const stored = localStorage.getItem(DUTY_DISPATCH_DEVICE_KEY)
+      if (stored && /^[\x21-\x7e]{1,128}$/.test(stored)) return dutyDispatchDeviceId = stored
+    } catch { /* use this page's copy */ }
+    dutyDispatchDeviceId = crypto.randomUUID?.() || String(crypto.getRandomValues(new Uint32Array(4)))
+    try { localStorage.setItem(DUTY_DISPATCH_DEVICE_KEY, dutyDispatchDeviceId) } catch { /* use this page's copy */ }
+    return dutyDispatchDeviceId
+  }
+  function readDutyDispatchOwner(userId) {
+    if (!userId) return ''
+    if (dutyDispatchLocalOwner?.userId === userId) return dutyDispatchLocalOwner.value
+    try { return localStorage.getItem(dutyDispatchOwnerKey(userId)) || '' } catch { return '' }
+  }
+  const ownsDutyDispatch = (userId, dutyId) => Boolean(dutyId) && readDutyDispatchOwner(userId) === dutyId
+  function writeDutyDispatchOwner(userId, value) {
+    dutyDispatchLocalOwner = null
+    try { localStorage.setItem(dutyDispatchOwnerKey(userId), value) } catch { dutyDispatchLocalOwner = { userId, value } }
+  }
+  const rememberDutyDispatchOwner = (userId, id) => writeDutyDispatchOwner(userId, id)
+  function dutyDispatchTakeoverMessage() {
+    const st = dutyState()
+    if (!isDispatchDuty() || (st !== 'on' && st !== 'broken')) return ''
+    const prefix = `${DUTY_DISPATCH_TAKEN_OVER_PREFIX}${state.duty.duty.id}:`
+    const owner = readDutyDispatchOwner(state.me?.id)
+    return owner.startsWith(prefix) ? owner.slice(prefix.length) : ''
+  }
+  function readDutyDispatchRecords(key) {
+    const stored = loadJson(key, null)
+    if (!stored && dutyDispatchSaved?.key === key) return dutyDispatchSaved.records
+    return new Map(Object.entries(stored || {}))
+  }
+  function writeDutyDispatchRecords(run, itemId, entry) {
+    const { key, records } = run
+    records.delete(itemId)
+    records.set(itemId, entry)
+    if (records.size > 500) records.delete(records.keys().next().value)
+    try { localStorage.setItem(key, JSON.stringify(Object.fromEntries(records))) } catch { /* keep this page's copy */ }
+    const row = document.querySelector(`.duty-log [data-duty-item="${CSS.escape(itemId)}"]`)
+    if (row) renderDutyDispatchFailure(row, entry.message)
+  }
+  function renderDutyDispatchFailure(row, message) {
+    if (!row.hasAttribute('data-duty-dispatch-open')) return
+    const note = row.querySelector('.duty-dispatch-failure')
+    const tag = row.querySelector('.duty-tag')
+    tag.dataset.dutyClass ??= tag.className
+    if (message) { tag.textContent = DUTY_DISPATCH_LEFT_TAG(); tag.className = 'duty-tag no' }
+    else if (note) { tag.textContent = tag.dataset.dutyLabel; tag.className = tag.dataset.dutyClass }
+    if (!message) {
+      if (!note) return
+      const more = note.parentElement
+      note.remove()
+      if (!more.childElementCount) more.remove()
+      return
+    }
+    if (note) { note.textContent = message; return }
+    const more = row.querySelector('.duty-item-more') || row.appendChild(el('div', { class: 'duty-item-more' }))
+    more.append(el('div', { class: 'duty-dispatch-failure', text: message }))
+  }
+  function paintDutyDispatchFailures(records) {
+    for (const row of document.querySelectorAll('.duty-log [data-duty-item]')) {
+      renderDutyDispatchFailure(row, records?.get(row.dataset.dutyItem)?.message)
+    }
+  }
+  window.addEventListener('storage', event => {
+    if (live && state.me?.id && canDispatchDuty() && event.key === dutyDispatchOwnerKey(state.me.id)) {
+      if (dutyDispatchLocalOwner?.userId === state.me.id) dutyDispatchLocalOwner = null
+      syncDutyDispatch()
+      renderDuty()
+      if (!dutyDispatchRun && event.newValue) refreshDuty()
+    }
+    if (event.key && event.key === shownDutyDispatchKey()) paintDutyDispatchFailures(readDutyDispatchRecords(event.key))
+  })
+
+  // Each run owns a generation. A late bridge or HTTP answer cannot act on the next duty, even with the same id.
+  const dutyDispatchCurrent = run => dutyDispatchRun === run && live && state.me?.id === run.userId
+    && shownDutyDispatchKey() === run.key && ownsDutyDispatch(run.userId, run.id)
+    && ['on', 'broken'].includes(dutyState()) && (!run.ownsLease || run.ownsLease())
+  function haltDutyDispatch() {
+    const run = dutyDispatchRun
+    dutyDispatchRun = null
+    if (run?.wideNote && run.wideNote === dutyNote) closeDutyNote()
+    run?.controller.abort()
+  }
+  function askDutyDispatchWide(run, bridge) {
+    if (typeof bridge?.confirmWide !== 'function' || run.confirmingWide || run.resendWide
+      || (run.wideNote && run.wideNote === dutyNote)) return
+    const action = el('button', { type: 'button', text: t('panel.c.duty.dispatch.continue'), onclick: async () => {
+      if (!dutyDispatchCurrent(run) || run.confirmingWide || run.wideNote !== dutyNote) return
+      run.confirmingWide = true
+      action.disabled = true
+      let result
+      try { result = await bridge.confirmWide() } catch { /* show the fallback below */ }
+      run.confirmingWide = false
+      if (!dutyDispatchCurrent(run)) return
+      if (result?.reason === DUTY_DISPATCH_WIDE_REASON) {
+        // A reload or a rule change invalidated the original prompt. Ask the client for a fresh one.
+        closeDutyNote()
+        run.resendWide = true
+        run.interruptPoll?.()
+        return
+      }
+      if (result?.ok !== true) {
+        const message = typeof result?.message === 'string' && result.message.trim()
+        showDutyNote(message ? result.message : DUTY_DISPATCH_WIDE_CONFIRM_FAILED(), null, null)
+        return
+      }
+      if (run.wideNote === dutyNote) closeDutyNote()
+      run.resendWide = true
+      run.interruptPoll?.()
+    } })
+    showDutyNote(DUTY_DISPATCH_WIDE_QUESTION(), action, null)
+    run.wideNote = dutyNote
+  }
+  function waitForDutyDispatch(ms, signal) {
+    if (signal.aborted || ms <= 0) return Promise.resolve()
+    return new Promise(resolve => {
+      const finish = () => { clearTimeout(timer); signal.removeEventListener('abort', finish); resolve() }
+      const timer = setTimeout(finish, ms)
+      signal.addEventListener('abort', finish, { once: true })
+    })
+  }
+  // Dispatch requests can be cancelled and their payloads stay out of diagnostics, including failed replies.
+  async function dutyDispatchRequest(path, signal, body) {
+    const response = await fetch(`${base}/api/${path}`, {
+      method: body ? 'POST' : 'GET', signal, cache: 'no-store', credentials: 'same-origin',
+      headers: { ...auth(), 'X-Dazi-Lang': I18N.locale, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    if (!response.ok) throw Object.assign(new Error(t('panel.c.duty.dispatch.retry')), { status: response.status })
+    return response.json()
+  }
+  async function pollDutyDispatch(cursor, run) {
+    const { signal } = run.controller
+    const query = new URLSearchParams({ wait: String(DUTY_DISPATCH_WAIT_S), device: dutyDispatchDevice() })
+    if (cursor) query.set('since', cursor)
+    const poll = new AbortController()
+    const abort = () => poll.abort()
+    run.interruptPoll = abort
+    signal.addEventListener('abort', abort, { once: true })
+    const timeout = setTimeout(abort, 40000)
+    try { return await dutyDispatchRequest(`duty/dispatch/events?${query}`, poll.signal) } finally {
+      run.interruptPoll = null
+      clearTimeout(timeout)
+      signal.removeEventListener('abort', abort)
+    }
+  }
+  async function deliverDutyDispatchEvent(run, event, since, resend = false) {
+    const { type, itemId, threadKey } = event
+    const previous = run.records.get(itemId)
+    const entry = { stage: type, retries: previous?.retries || 0, routedAt: previous?.routedAt || null, message: null }
+    if (type === 'duty-cancel') {
+      if (previous?.stage !== type) writeDutyDispatchRecords(run, itemId, entry)
+      return
+    }
+    if (previous?.message || previous?.stage === 'duty-cancel' || previous?.retry?.at > Date.now()) return
+    if (!resend && type === 'duty-unclaimed') {
+      if (!event.stale || !event.routedAt || (entry.routedAt && +new Date(event.routedAt) <= +new Date(entry.routedAt))) return
+      entry.stage = previous?.stage || type
+      entry.routedAt = event.routedAt
+      if (entry.retries >= 3) {
+        entry.message = DUTY_DISPATCH_FALLBACK()
+        writeDutyDispatchRecords(run, itemId, entry)
+        return
+      }
+      entry.retries++
+    } else if (type === 'duty' ? previous?.stage : previous?.stage === type) return
+
+    const fail = (message, details) => {
+      if (!dutyDispatchCurrent(run)) return
+      entry.message = typeof message === 'string' && message.trim() ? message : DUTY_DISPATCH_FALLBACK()
+      writeDutyDispatchRecords(run, itemId, { ...entry, ...details })
+    }
+    const retry = () => {
+      if (!dutyDispatchCurrent(run)) return
+      const attempts = (previous?.retry?.attempts || 0) + 1
+      const delay = DUTY_DISPATCH_BACKOFF_MS[Math.min(attempts - 1, DUTY_DISPATCH_BACKOFF_MS.length - 1)]
+      writeDutyDispatchRecords(run, itemId, { ...previous, retry: { at: Date.now() + delay, attempts, since } })
+    }
+    const bridge = dutyDispatchBridge()
+    let pick
+    try { pick = await bridge.pick(threadKey) } catch { return retry() }
+    if (!dutyDispatchCurrent(run)) return
+    if (pick?.ok === false) return fail(pick.message)
+    if (!pick?.ok || !pick.agent) return retry()
+    const { agent } = pick
+    // Only the bridge receives the key. Answer and retry events carry less context than the route's item record.
+    let routed
+    try {
+      routed = await dutyDispatchRequest(`duty/items/${encodeURIComponent(itemId)}/route`, run.controller.signal, { agent })
+    } catch (error) {
+      if (!error.status || error.status >= 500) return retry()
+      if (dutyDispatchCurrent(run)) writeDutyDispatchRecords(run, itemId, entry)
+      return
+    }
+    if (!dutyDispatchCurrent(run)) return
+    const { itemKey, item } = routed || {}
+    if (typeof itemKey !== 'string' || !itemKey) return retry()
+    writeDutyDispatchRecords(run, itemId, entry)
+    const messageId = event.messageId ?? item?.messageId
+    const from = event.from?.name ?? item?.fromName
+    try {
+      const delivered = await bridge.dispatch({ itemId, itemKey, threadKey, agent, messageId, from, preview: event.preview ?? item?.preview })
+      if (delivered?.ok === false) {
+        if (!dutyDispatchCurrent(run)) return
+        const message = delivered?.message
+        const reason = delivered.reason
+        const needsConfirmation = reason === DUTY_DISPATCH_WIDE_REASON
+        fail(typeof message === 'string' && !message.includes(itemKey) ? message : null,
+          needsConfirmation ? { reason, threadKey, messageId, from } : undefined)
+        if (needsConfirmation) askDutyDispatchWide(run, bridge)
+      }
+    } catch { /* An unclaimed item can be tried again once the server marks it stale. */ }
+  }
+  async function runDutyDispatch(run) {
+    const { signal } = run.controller
+    let cursor = '', failures = 0, loaded = false
+    while (dutyDispatchCurrent(run)) {
+      const started = performance.now()
+      if (run.resendWide) {
+        // Resend in the polling loop so an item can't be routed by both paths at once.
+        for (const [itemId, record] of [...run.records]) {
+          if (!dutyDispatchCurrent(run)) return
+          if (record.reason !== DUTY_DISPATCH_WIDE_REASON) continue
+          const { stage, threadKey, messageId, from, retries, routedAt } = record
+          writeDutyDispatchRecords(run, itemId, { retries, routedAt })
+          await deliverDutyDispatchEvent(run, { type: stage, itemId, threadKey, messageId, from: { name: from } }, cursor, true)
+        }
+        run.resendWide = false
+        if (!dutyDispatchCurrent(run)) return
+        if ([...run.records.values()].some(record => record.reason === DUTY_DISPATCH_WIDE_REASON)) {
+          askDutyDispatchWide(run, dutyDispatchBridge())
+        }
+      }
+      // Keep the original cursor for an answer that may stop appearing in newer polls after a failed route.
+      const retrying = [...(run.records || [])].filter(([, record]) => record.retry)
+      let since = cursor
+      for (const [, { retry }] of retrying) if (retry.since < since) since = retry.since
+      let data
+      try {
+        data = await pollDutyDispatch(since, run)
+        if (data?.on !== false && (data?.on !== true || !Array.isArray(data.events) || typeof data.cursor !== 'string')) throw new Error()
+      } catch (error) {
+        if (!dutyDispatchCurrent(run)) return
+        if (error.status === 403) {
+          dutyDispatchDenied = run.key
+          haltDutyDispatch()
+          showDutyNote(t('panel.c.duty.dispatch.signIn'), null, null)
+          return
+        }
+        if (error.status === 401) { haltDutyDispatch(); gate(t('panel.c.common.sessionExpired')); return }
+        if (run.resendWide) continue
+        await waitForDutyDispatch(DUTY_DISPATCH_BACKOFF_MS[Math.min(failures++, DUTY_DISPATCH_BACKOFF_MS.length - 1)], signal)
+        continue
+      }
+      if (!dutyDispatchCurrent(run)) return
+      if (data.on === false && data.state === 'taken_over') {
+        // Clear ownership before releasing the lock so waiting pages on this computer stop as well.
+        writeDutyDispatchOwner(run.userId, `${DUTY_DISPATCH_TAKEN_OVER_PREFIX}${data.dutyId}:${data.message}`)
+        haltDutyDispatch()
+        if (data.dutyId === run.id) renderDuty()
+        else await refreshDuty()
+        return
+      }
+      if (data.on === false || data.dutyId !== run.id) {
+        if (data.state === 'taken_over') {
+          dutyDispatchDenied = run.key
+          state.dutyTaken = { message: data.message }
+          renderDuty()
+        }
+        haltDutyDispatch()
+        await refreshDuty()
+        return
+      }
+      failures = 0
+      if (!loaded) {
+        // Only the owner of the lock, after the server confirms this duty, removes earlier duties' records.
+        const prefix = dutyDispatchRecordKey(run.userId, '')
+        run.records = readDutyDispatchRecords(run.key)
+        dutyDispatchSaved = { key: run.key, records: run.records }
+        try {
+          for (const key of Object.keys(localStorage)) if (key.startsWith(prefix) && key !== run.key) localStorage.removeItem(key)
+        } catch { /* storage unavailable */ }
+        loaded = true
+        if ([...run.records.values()].some(record => record.reason === DUTY_DISPATCH_WIDE_REASON)) {
+          askDutyDispatchWide(run, dutyDispatchBridge())
+        }
+      }
+      const next = new Map()
+      for (const event of data.events) {
+        const rank = DUTY_DISPATCH_EVENT_ORDER[event.type] || 0
+        if (event.itemId && rank > (DUTY_DISPATCH_EVENT_ORDER[next.get(event.itemId)?.type] || 0)) next.set(event.itemId, event)
+      }
+      for (const [itemId, { retry, ...record }] of retrying) {
+        if (!next.has(itemId)) writeDutyDispatchRecords(run, itemId, record)
+      }
+      for (const event of next.values()) {
+        if (!dutyDispatchCurrent(run)) return
+        await deliverDutyDispatchEvent(run, event, since)
+      }
+      cursor = data.cursor
+      if (run.resendWide) continue
+      // The server can immediately repeat an unclaimed item or one left in the panel.
+      await waitForDutyDispatch(1000 - (performance.now() - started), signal)
+    }
+  }
+  async function withDutyDispatchLock(run, work) {
+    const { signal } = run.controller
+    const name = dutyDispatchLockName(run.userId)
+    if (typeof navigator.locks?.request === 'function') return navigator.locks.request(name, { signal }, work)
+    if (dutyDispatchLocalOwner?.userId === run.userId) return work()
+
+    const key = `dazi-duty-dispatch-lease:${run.userId}`
+    const owner = crypto.randomUUID?.() || String(crypto.getRandomValues(new Uint32Array(4)))
+    const read = () => loadJson(key, null)
+    const owns = lease => lease?.owner === owner && lease.expires > Date.now()
+    const renew = () => {
+      try { localStorage.setItem(key, JSON.stringify({ owner, expires: Date.now() + DUTY_DISPATCH_LEASE_MS })) } catch { return false }
+      return owns(read())
+    }
+    while (dutyDispatchCurrent(run)) {
+      const lease = read()
+      if (!(lease?.expires > Date.now()) && renew()) {
+        run.ownsLease = () => owns(read())
+        const release = () => {
+          clearInterval(timer)
+          try { if (read()?.owner === owner) localStorage.removeItem(key) } catch { /* expires on its own */ }
+        }
+        const timer = setInterval(() => {
+          if (dutyDispatchCurrent(run) && renew()) return
+          if (dutyDispatchRun === run) { haltDutyDispatch(); syncDutyDispatch() }
+        }, DUTY_DISPATCH_RENEW_MS)
+        signal.addEventListener('abort', release, { once: true })
+        try {
+          // Let a simultaneous claimant's write land before making the first request.
+          await waitForDutyDispatch(1, signal)
+          await work()
+          if (dutyDispatchRun === run && !run.ownsLease()) { haltDutyDispatch(); syncDutyDispatch() }
+        } finally { signal.removeEventListener('abort', release); release() }
+        return
+      }
+      await waitForDutyDispatch(DUTY_DISPATCH_RENEW_MS, signal)
+    }
+  }
+  function syncDutyDispatch() {
+    if (dutyDispatchRun && !dutyDispatchCurrent(dutyDispatchRun)) haltDutyDispatch()
+    if (dutyDispatchRun || dutyDispatchPageHidden || dutyDispatchStopping || !canDispatchDuty() || !live || dutyState() !== 'on') return
+    const key = shownDutyDispatchKey()
+    if (!key || dutyDispatchDenied === key || !ownsDutyDispatch(state.me.id, state.duty.duty.id)) return
+    dutyDispatchDenied = ''
+    const run = dutyDispatchRun = { key, id: state.duty.duty.id, userId: state.me.id, controller: new AbortController() }
+    const { signal } = run.controller
+    withDutyDispatchLock(run, async () => {
+      if (!dutyDispatchCurrent(run)) return
+      // Release promptly even if the client's pick or dispatch has not answered yet.
+      const stopped = new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+      await Promise.race([runDutyDispatch(run), stopped])
+    }).catch(() => { /* a cancelled lock request or an unavailable lock */ }).finally(() => {
+      if (dutyDispatchRun === run) haltDutyDispatch()
+    })
+  }
+  window.addEventListener('pagehide', () => { dutyDispatchPageHidden = true; haltDutyDispatch() })
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return
+    dutyDispatchPageHidden = false
+    if (canDispatchDuty()) refreshDuty()
+  })
   function dutyQuietWords(who, since) {
     const minutes = Math.floor((Date.now() - new Date(since)) / 60000)
     if (!(minutes >= 1)) return t('panel.c.duty.quiet', { who })
@@ -10890,13 +11285,13 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     clearTimeout(dutyNote.timer); dutyNote.node.remove(); dutyNote = null
   }
   // A word about the sentence that starts a duty: stays longer than a toast, with one thing to do about it.
-  function showDutyNote(text, action) {
+  function showDutyNote(text, action, phrase = dutyPhrase(), duration = 45000) {
     closeDutyNote()
     const node = el('div', { class: 'toast duty-toast', role: 'status' },
-      el('span', { text }), el('code', { text: dutyPhrase() }),
+      el('span', { text }), phrase ? el('code', { text: phrase }) : null,
       el('div', { class: 'row' }, action, el('button', { type: 'button', text: t('panel.c.common.gotIt'), onclick: closeDutyNote })))
     $('toast-host')?.append(node)
-    dutyNote = { node, timer: setTimeout(closeDutyNote, 45000) }
+    dutyNote = { node, timer: setTimeout(closeDutyNote, duration) }
   }
   // The sentence is copied, for the person to paste into their AI, and they are told so. Only ever after they chose to
   // on a card that says what that way of starting leaves open (copyDutyPhrase). `copying`: the copy already begun.
@@ -10935,7 +11330,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     // No limit on the AI's commands (gated false: it was not started by the Dazi client, or the limit did not hold):
     // said right after who is on duty, before the counts. A server from before gated says nothing of it. Such a line
     // may take two rows: the second starts under the words, not under the dot.
-    const open = state.duty.duty?.gated === false
+    const open = !isDispatchDuty() && state.duty.duty?.gated === false
     line.className = `duty-line${st === 'broken' ? ' is-broken' : ''}${open ? ' is-open' : ''}`
     const waiting = Number(state.duty.counts.escalated) || 0, replied = Number(state.duty.counts.replied) || 0
     const dot = () => el('span', { class: 'quiet sep', text: '·' })
@@ -10945,8 +11340,9 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
         : open ? [el('span', { text: t('panel.c.duty.onDuty', { who }) }), ...unheld, el('span', { class: 'quiet', 'data-replied': '', text: t('panel.c.duty.repliedCount', { count: replied }) }),
           ...(waiting ? [dot(), el('span', { class: 'wait', text: t('panel.c.duty.waitingCount', { count: waiting }) })] : [])]
         : [el('span', { text: t('panel.c.duty.onDuty', { who }) }), el('span', { class: 'quiet', text: `${t('panel.c.duty.repliedCount', { count: replied })}${waiting ? ' ·' : ''}` }), waiting ? el('span', { class: 'wait', text: t('panel.c.duty.waitingCount', { count: waiting }) }) : null]))
-    line.replaceChildren(main,
-      ...(st === 'broken' ? [el('button', { type: 'button', class: 'duty-line-act', text: t('panel.c.duty.restart'), disabled: dutyBusy, onclick: guard(() => wakeDuty()) })] : []))
+    const takeover = dutyDispatchTakeoverMessage()
+    line.replaceChildren(takeover ? el('span', { text: takeover }) : main,
+      ...((st === 'broken' || takeover) && (!isDispatchDuty() || canDispatchDuty()) ? [el('button', { type: 'button', class: 'duty-line-act', text: t('panel.c.duty.restart'), disabled: dutyBusy, onclick: guard(() => isDispatchDuty() ? startDutyDispatch(false, Boolean(takeover)) : wakeDuty()) })] : []))
     if (open) fitDutyLine(main)
   }
   // The line is one row where it fits. Where it does not, 没有命令限制 and what waits for me stay and what was answered
@@ -10994,6 +11390,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       showDutyNote(t('panel.c.duty.notStarted'), el('button', { type: 'button', text: t('panel.c.duty.copyPhrase'), onclick: () => { closeDutyNote(); showDutyCopyCard(() => t('panel.c.duty.couldNotStart', { who: dutyAgentName(agent) }), agent) } }))
     }
     renderDuty()
+    syncDutyDispatch()
     scheduleDuty()
   }
   // An answer asked earlier that comes back after a later one is set aside, as with the messages.
@@ -11167,6 +11564,87 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     $('duty-card').setAttribute('aria-label', t('panel.c.duty.card.title'))
     $('duty-card').hidden = false
   }
+  function showDutyDispatchUndo(text, undo) {
+    showDutyNote(text, el('button', { type: 'button', text: t('panel.c.duty.dispatch.undo'), onclick: guard(() => {
+      closeDutyNote()
+      return undo()
+    }) }), null, 8000)
+  }
+  async function startDutyDispatch(fromPill = false, reclaim = false) {
+    closeDutyPops()
+    dutyBusy = true; renderDuty()
+    try {
+      const userId = state.me.id
+      const before = await api('duty')
+      if (state.me?.id !== userId) return true
+      // A stale panel can still show the switch as off. The start endpoint also returns an already active duty.
+      if (!reclaim && before.duty?.mode === 'dispatch' && before.state !== 'off' &&
+          (before.state !== 'broken' || !ownsDutyDispatch(userId, before.duty.id))) {
+        dutyTaken = ++dutyAsked
+        applyDuty(before)
+        return true
+      }
+      const { duty } = await api('duty/dispatch/start', { method: 'POST', body: { device: dutyDispatchDevice() } })
+      if (state.me?.id !== userId) return true
+      if (duty?.mode === 'dispatch' && duty.state === 'on') {
+        rememberDutyDispatchOwner(userId, duty.id)
+        state.dutyTaken = null
+      }
+      dutyDispatchDenied = ''
+      if (dutyState() === 'broken') haltDutyDispatch()
+      // A refresh sent before this write may still have the former duty.
+      dutyTaken = ++dutyAsked
+      const counts = state.duty?.duty?.id === duty?.id ? state.duty.counts : {}
+      applyDuty({ state: duty?.state, duty, counts })
+      if (fromPill) showDutyDispatchUndo(t('panel.c.duty.dispatch.started'), () => {
+        if (isDispatchDuty() && state.duty.duty.id === duty.id && dutyState() !== 'off') return stopDutyDispatch(duty.id, false)
+      })
+    } catch (error) {
+      if ([404, 405, 501].includes(error?.status)) {
+        dutyDispatchUnsupported = true
+        if (fromPill) return false
+      }
+      if (error?.status === 403 && error.code === 'PANEL_SIGN_IN_NEEDED') gate(t('panel.c.duty.dispatch.signIn'))
+      else if (error?.status === 409 && error.code === 'DUTY_MODE_CONFLICT') {
+        await refreshDuty()
+        toast(error.message, 'warn')
+      } else toast(t('panel.c.duty.dispatch.startFailed'), 'warn')
+    } finally { dutyBusy = false; renderDuty() }
+    return true
+  }
+  async function stopDutyDispatch(id, undo = true) {
+    if (!id || dutyDispatchStopping) return
+    dutyDispatchStopping = true
+    closeDutyNote()
+    haltDutyDispatch()
+    try {
+      const { duty, stale } = await api('duty/stop', { method: 'POST', body: { dutyId: id } })
+      dutyTaken = ++dutyAsked
+      dutyFastUntil = 0
+      if (stale) {
+        await refreshDuty()
+        if (dutyLogIdle()) renderSettings('duty')
+        return
+      }
+      applyDuty({ state: 'off', duty })
+      if (undo && canDispatchDuty()) showDutyDispatchUndo(t('panel.c.duty.dispatch.stopped'), () => {
+        if (dutyState() === 'off' && !dutyBusy) return startDutyDispatch()
+      })
+      else toast(t('panel.c.duty.dispatch.stopped'))
+      if (dutyLogIdle()) renderSettings('duty')
+    } catch (error) {
+      if (error?.status === 403 && error.code === 'PANEL_SIGN_IN_NEEDED') {
+        dutyDispatchDenied = shownDutyDispatchKey()
+        gate(t('panel.c.duty.dispatch.signIn'))
+      } else {
+        toast(error?.code === 'DUTY_MODE_CONFLICT' ? error.message : t('panel.c.duty.dispatch.stopFailed'), 'warn')
+        await refreshDuty()
+      }
+    } finally {
+      dutyDispatchStopping = false
+      syncDutyDispatch()
+    }
+  }
   const onDutyPill = guard(async () => {
     const st = dutyState()
     if (st === 'on' || st === 'broken') {
@@ -11178,6 +11656,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     }
     if (st !== 'off' || dutyBusy) return
     if (!$('duty-card').hidden) return closeDutyPops()
+    if (canDispatchDuty() && await startDutyDispatch(true)) return
     dutyBusy = true; renderDuty()
     let settings, agent
     try { [settings, agent] = await Promise.all([api('duty/settings'), dutyAgentChoice()]) } finally { dutyBusy = false; renderDuty() }
@@ -11193,6 +11672,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
   // The duty shown is turned off. Where another had begun meanwhile, nothing is said: the page shows what is there now.
   const stopDuty = guard(async () => {
     closeDutyPops()
+    if (isDispatchDuty()) return stopDutyDispatch(state.duty.duty.id)
     const stopped = await stopShownDuty(state.duty?.duty?.id)
     dutyFastUntil = 0; closeDutyNote()
     if (stopped) toast(t('panel.c.duty.stopped'))
@@ -11316,12 +11796,12 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
         box.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send.click() } })
         more.push(el('div', { class: 'settings-inline-form' }, box, send))
       }
-      return el('div', { class: `duty-item${under(item) ? ' is-follow' : ''}`, 'data-duty-item': item.id },
+      return el('div', { class: `duty-item${under(item) ? ' is-follow' : ''}`, 'data-duty-item': item.id, ...(isDispatchDuty() && ['pending', 'claimed'].includes(item.state) ? { 'data-duty-dispatch-open': '' } : {}) },
         el('div', { class: 'duty-item-head' },
           el('time', { text: when(item.createdAt) }),
           el('button', { type: 'button', class: 'duty-item-what', title: t('panel.c.duty.item.open'), onclick: () => openSource(item) },
             el('strong', { text: from }), dutyItemWhat(item)),
-          el('span', { class: `duty-tag${tone ? ` ${tone}` : ''}`, text: label })),
+          el('span', { class: `duty-tag${tone ? ` ${tone}` : ''}`, 'data-duty-label': label, text: label })),
         more.length ? el('div', { class: 'duty-item-more' }, ...more) : null)
     }
     // Off, with a duty behind it: what that one came to, said first.
@@ -11332,13 +11812,14 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     const dated = [...items.map(item => item.createdAt), summary ? ended.endedAt : null].some(at => at && new Date(at).toDateString() !== today)
     // A duty running with no limit on its commands says so right under that, and how to have one (the status line says
     // it too).
-    const open = (st === 'on' || st === 'broken') && ended?.gated === false
+    const open = (st === 'on' || st === 'broken') && !isDispatchDuty() && ended?.gated === false
     host.replaceChildren(
       dutyBetaNote(),
       el('div', { class: 'settings-lead' }, el('span', { text: { on: t('panel.c.duty.page.on', { who }), broken: t('panel.c.duty.page.broken', { who }), starting: t('panel.c.duty.page.starting', { who }), off: t('panel.c.duty.page.off') }[st] }), pick),
       ...(open ? [el('p', { class: 'duty-open-note' }, ...dutySentence('panel.c.duty.page.open', el('span', { text: t('panel.c.duty.page.openTitle') })))] : []),
       el('div', { class: `duty-log${dated ? ' has-dates' : ''}` }, summary, ...items.map(row)),
       ...(items.length ? [] : [el('p', { class: 'settings-note', text: t('panel.c.duty.page.empty') })]))
+    if (isDispatchDuty()) paintDutyDispatchFailures(readDutyDispatchRecords(shownDutyDispatchKey()))
   }
 
   async function renderDutyRules(host, stale, pick) {

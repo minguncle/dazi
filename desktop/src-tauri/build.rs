@@ -32,7 +32,7 @@ const COMMANDS: &[&str] = &[
     "panel_report_theme",
     "panel_report_accent",
     "panel_handoff",
-    "panel_duty_start",
+    "panel_duty_start", "panel_duty_pick", "panel_duty_dispatch", "panel_duty_confirm_wide",
     "panel_ready",
     "boot_state",
     "splash_done",

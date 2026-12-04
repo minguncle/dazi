@@ -110,6 +110,12 @@ A duty leader's seat file has two more fields: `duty` (the duty ID) and `gated` 
 - The command line must be installed at the fixed Skill path above, and typed by the agent exactly as the rules spell it.
 - macOS behaviour and an end-to-end run against real Claude Code have not been verified for this client build.
 
+### Per-item dispatch
+
+A signed-in panel with both `duty.pick(threadKey)` and `duty.dispatch(item)` can start dispatch duty on this computer. The panel selects an agent, obtains a fresh item key from its server and passes it to the desktop client in memory. The client checks the assignment with the signed-in instance before starting or resuming a session. Claude handles dispatch in this version. The Codex dispatcher is disabled.
+
+When Claude is configured to skip permission prompts, the client returns `wide_allow_unconfirmed`. After the person confirms in the panel, `duty.confirmWide()` acknowledges the reported rule for the current instance and account for up to 24 hours. The panel can then retry the item. A changed rule requires a new confirmation.
+
 ## Handoff notes and historical names
 
 The existing handoff POST accepts a JSON body such as `{"agent":"codex","note":"Review the attachment"}`. The UUID comes from the request path. After a successful response the bridge sends `{messageId, agent, note}` to the native shell. Both agent and note are optional. The shell trims the note, removes control characters except newlines and limits it to 500 characters. A nonempty structured note takes priority. A subsequent agent link can identify its pending handoff with a `messageId=<UUID>` query parameter, regardless of prompt language. Without that parameter the shell recognizes the link by its prompt, which must start with `处理搭子消息 <UUID>` or `Handle Dazi message <UUID>` (or the pre-rename `处理知源消息 <UUID>`); any other prompt is treated as an unrelated link and opened as usual. Panels that do not send a structured note may append it to that prompt as `（补充说明：<note>）` or ` (Additional instructions: <note>)`. This fallback is independent of the client's UI language.

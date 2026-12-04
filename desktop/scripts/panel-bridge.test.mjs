@@ -70,7 +70,7 @@ function boot({ updatesEnabled = true, origin = 'https://' + panelHost, host = p
     clearInterval: id => { if (intervals[id - 1]) intervals[id - 1].live = false },
   })
   context.AbortSignal = AbortSignal
-  vm.runInContext(source.replace('__DAZI_BRIDGE_LABELS__', JSON.stringify({ message: '有新消息', login: '请在面板页中登录' })).replace('__UPDATES_ENABLED__', String(updatesEnabled)).replace('__CONFIGURED_ORIGIN__', JSON.stringify(origin)), context)
+  vm.runInContext(source.replace('__DAZI_BRIDGE_LABELS__', JSON.stringify({ message: '有新消息', login: '请在面板页中登录', dispatchUnavailable: '搭子客户端没接上，这件事先留在面板里。' })).replace('__UPDATES_ENABLED__', String(updatesEnabled)).replace('__CONFIGURED_ORIGIN__', JSON.stringify(origin)), context)
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)) }
   // Runs the timers that are due (the debounce), like the page would after a moment.
   const runTimers = async () => { await settle(); for (const t of timers.splice(0)) if (t.live) t.fn(); await settle() }
@@ -138,7 +138,7 @@ test('值守: duty.start names the agent to the shell and hands its answer back 
   // The agent's name is all that goes to the shell: no words of the page's own, whatever it passes along.
   const page = boot({ invokeResults: { panel_duty_start: { ok: false, reason: 'unsupported' } } })
   const { duty } = page.window.__zhiyuanShell
-  assert.deepEqual(Object.keys(duty), ['start'])
+  assert.deepEqual(Object.keys(duty), ['start', 'pick', 'dispatch', 'confirmWide'])
   assert.ok(Object.isFrozen(duty) && Object.isFrozen(page.window.__zhiyuanShell))
   assert.deepEqual(await duty.start('codex', '开始别的事', { prompt: 'x' }), { ok: false, reason: 'unsupported' })
   await duty.start()
@@ -726,4 +726,64 @@ test('a build without the updater public key exposes no update controls', () => 
   assert.equal(settings.checkUpdate, undefined)
   assert.equal(settings.installUpdate, undefined)
   assert.equal(typeof settings.read, 'function')
+})
+
+test('值守分发: duty.pick 只把归并键交给客户端，答复原样交回；客户端问不到时是同一个形状的失败', async () => {
+  const answer = { ok: true, agent: 'codex' }
+  const page = boot({ invokeResults: { panel_duty_pick: answer } })
+  const { duty } = page.window.__zhiyuanShell
+  assert.equal(await duty.pick('dm:u2'), answer)
+  await duty.pick({ threadKey: 'dm:u2', prompt: 'x' })
+  assert.deepEqual(page.calls, [
+    { cmd: 'panel_duty_pick', args: { threadKey: 'dm:u2' } },
+    { cmd: 'panel_duty_pick', args: { threadKey: '[object Object]' } },
+  ])
+  const refused = JSON.parse(JSON.stringify(await boot({ invokeFails: true }).window.__zhiyuanShell.duty.pick('dm:u2')))
+  assert.deepEqual(Object.keys(refused).sort(), ['message', 'ok', 'reason'])
+  assert.equal(refused.ok, false)
+  assert.equal(refused.reason, 'failed')
+  assert.match(refused.message, /留在面板/)
+  assert.ok(!refused.message.includes('refused'), '报错原文不给页面')
+})
+
+test('值守分发: duty.dispatch 只交事项编号、钥匙、归并键、来源消息、哪家、发件人和前 40 字，别的一概不交', async () => {
+  const answer = { ok: true, agent: 'claude', how: 'new' }
+  const key = 'a'.repeat(64)
+  const page = boot({ invokeResults: { panel_duty_dispatch: answer } })
+  const { duty } = page.window.__zhiyuanShell
+  const event = { type: 'duty', itemId: 'it-1', threadKey: 'dm:u2', messageId: ID(1), from: { id: 'u2', name: '阿青' }, preview: '周报模板在哪', source: 'dm', why: 'dm' }
+  assert.equal(await duty.dispatch({ ...event, itemKey: key, agent: 'claude', prompt: '别的话', command: 'rm -rf ~' }), answer)
+  assert.deepEqual(page.calls, [{ cmd: 'panel_duty_dispatch', args: { item: { itemId: 'it-1', itemKey: key, threadKey: 'dm:u2', messageId: ID(1), agent: 'claude', from: '阿青', preview: '周报模板在哪' } } }])
+  // 发件人可以直接给名字；名字和前 40 字最多 40 个字；没有来源消息、没有发件人就不带这两样。
+  const long = boot({ invokeResults: { panel_duty_dispatch: answer } })
+  await long.window.__zhiyuanShell.duty.dispatch({ itemId: 'it-2', itemKey: key, threadKey: 'task:t1', agent: 'codex', from: '名'.repeat(60), preview: '字'.repeat(90) })
+  await long.window.__zhiyuanShell.duty.dispatch({ itemId: 'it-3', itemKey: key, threadKey: 'task:t1', agent: 'codex' })
+  assert.deepEqual(long.calls, [
+    { cmd: 'panel_duty_dispatch', args: { item: { itemId: 'it-2', itemKey: key, threadKey: 'task:t1', agent: 'codex', from: '名'.repeat(40), preview: '字'.repeat(40) } } },
+    { cmd: 'panel_duty_dispatch', args: { item: { itemId: 'it-3', itemKey: key, threadKey: 'task:t1', agent: 'codex' } } },
+  ])
+})
+
+test('值守分发: 客户端问不到时 dispatch 也是同一个形状的失败，一句人话，不带报错原文', async () => {
+  const page = boot({ invokeFails: true })
+  const failed = JSON.parse(JSON.stringify(await page.window.__zhiyuanShell.duty.dispatch({ itemId: 'it-1', itemKey: 'a'.repeat(64), threadKey: 'dm:u2', agent: 'claude' })))
+  assert.deepEqual(Object.keys(failed).sort(), ['message', 'ok', 'reason'])
+  assert.equal(failed.ok, false)
+  assert.equal(failed.reason, 'failed')
+  assert.match(failed.message, /留在面板/)
+  assert.ok(!JSON.stringify(failed).includes('refused'), '报错原文不给页面')
+  assert.ok(!JSON.stringify(failed).includes('a'.repeat(64)), '钥匙不回到页面')
+})
+
+test('值守分发: duty.confirmWide 只告诉客户端本人确认过「照样开」，什么都不多带，答复原样交回', async () => {
+  const answer = { ok: true }
+  const page = boot({ invokeResults: { panel_duty_confirm_wide: answer } })
+  const { duty } = page.window.__zhiyuanShell
+  assert.equal(await duty.confirmWide({ rule: 'Bash(*)', prompt: 'x' }), answer)
+  assert.deepEqual(page.calls, [{ cmd: 'panel_duty_confirm_wide', args: {} }])
+  const refused = JSON.parse(JSON.stringify(await boot({ invokeFails: true }).window.__zhiyuanShell.duty.confirmWide()))
+  assert.deepEqual(Object.keys(refused).sort(), ['message', 'ok', 'reason'])
+  assert.equal(refused.ok, false)
+  assert.equal(refused.reason, 'failed')
+  assert.match(refused.message, /留在面板/)
 })

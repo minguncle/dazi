@@ -1,4 +1,8 @@
 {
+  "cli.duty.dispatch.verify": "Verify a duty item for the desktop client",
+  "cli.duty.dispatch.rules": "Duty rules",
+  "cli.duty.dispatch.missing": "This item was not assigned to this session.",
+  "cli.duty.dispatch.switch": "This session handles one duty item. Use the panel to turn duty on or off.",
   "cli.lang.name.zh-CN": "简体中文",
   "cli.lang.name.en": "English",
   "cli.lang.invalid": "The language must be auto (follow the system), zh-CN or en: {value}",

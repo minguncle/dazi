@@ -273,6 +273,9 @@
   ])
 
   const nativeFetch = window.fetch
+  const dispatchUnavailable = () => ({ ok: false, reason: 'failed', message: labels.dispatchUnavailable })
+  const brief = text => typeof text === 'string' && text ? Array.from(text).slice(0, 40).join('') : ''
+
   window.fetch = function (input, init) {
     const answer = nativeFetch.apply(this, arguments)
     let handoff = null
@@ -386,6 +389,26 @@
       ...(opts && typeof opts.dutyId === 'string' ? { dutyId: opts.dutyId } : {}),
     })
       .catch(error => ({ ok: false, reason: 'failed', detail: String((error && error.message) || error).slice(0, 200) })),
+    // Choose an installed agent for this threadKey before routing the item. Answers { ok: true, agent }.
+    pick: threadKey => invoke('panel_duty_pick', { threadKey: String(threadKey) }).catch(dispatchUnavailable),
+    // Send the routed item with its itemKey. Only these fields cross the bridge.
+    // Answers { ok: true, agent, how } (resumed, new, queued) or { ok: false, reason, message, agent? }.
+    dispatch: item => {
+      const from = brief(typeof item?.from === 'string' ? item.from : item?.from?.name)
+      const preview = brief(item?.preview)
+      return invoke('panel_duty_dispatch', {
+        item: {
+          itemId: String(item?.itemId),
+          itemKey: String(item?.itemKey),
+          threadKey: String(item?.threadKey),
+          agent: String(item?.agent),
+          ...(typeof item?.messageId === 'string' ? { messageId: item.messageId } : {}),
+          ...(from ? { from } : {}),
+          ...(preview ? { preview } : {}),
+        },
+      }).catch(dispatchUnavailable)
+    },
+    confirmWide: () => invoke('panel_duty_confirm_wide', {}).catch(dispatchUnavailable),
   })
   const signOut = () => invoke('panel_sign_out')
   const forgetSignIn = () => invoke('panel_forget_sign_in')

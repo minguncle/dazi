@@ -243,7 +243,7 @@ export function createScheduledMessages({ store, messages, identity, notify, now
     const names = [...new Set((typeof to === 'string' ? to : '').split(/[,，、;；\n]+/).map(s => s.trim()).filter(Boolean))]
     if (!names.length) throw appError('SCHEDULED_INVALID', 400, undefined, { key: 'scheduled.recipient' })
     // Several people at once would go out as separate jobs, not the group an immediate send makes: not in the first version.
-    if (names.length > 1) throw appError('SCHEDULED_INVALID', 400, undefined, { key: 'scheduled.one' })
+    if (names.length > 1) throw appError('SCHEDULED_INVALID', 400, undefined, { key: 'scheduled.singleRecipient' })
     const [name] = names
     if (/^(?:app|bot):/.test(name)) throw appError('SCHEDULED_INVALID', 400, undefined, { key: 'scheduled.app' })
     if (SELF.has(name.toLowerCase()) || name === me.id || (name === me.name && agent)) {

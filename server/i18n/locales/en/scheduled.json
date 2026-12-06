@@ -12,7 +12,7 @@
   "scheduled.length": "Message content is limited to 4000 characters.",
   "scheduled.kind": "Use task or message for kind.",
   "scheduled.recipient": "Specify a recipient.",
-  "scheduled.one": "Schedule a message for one person at a time.",
+  "scheduled.singleRecipient": "Schedule a message for one person at a time.",
   "scheduled.app": "Apps cannot receive scheduled messages.",
   "scheduled.self": "Specify an Agent when scheduling a message to yourself, for example --agent codex.",
   "scheduled.finished": "Only pending messages can be changed.",

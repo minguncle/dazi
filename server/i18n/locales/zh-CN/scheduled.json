@@ -12,7 +12,7 @@
   "scheduled.length": "消息内容最多 4000 字",
   "scheduled.kind": "kind 只能是 task（任务）或 message（消息）",
   "scheduled.recipient": "请说明发给谁（姓名）",
-  "scheduled.one": "定时发送一次只发给一个人，要发给几个人请分别排",
+  "scheduled.singleRecipient": "定时发送一次只发给一个人，要发给几个人请分别排",
   "scheduled.app": "应用不收定时消息",
   "scheduled.self": "给自己发消息要指明派给哪个 Agent，例如 --agent codex",
   "scheduled.finished": "已经发出／已取消，不能再改",

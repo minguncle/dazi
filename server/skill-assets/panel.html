@@ -177,7 +177,7 @@ textarea::placeholder,input::placeholder{color:var(--ink-3);white-space:nowrap;o
 .view-enter{animation:rise .18s cubic-bezier(.2,1,.3,1) both}
 
 /* ---- Sculptural Inset Frame Layout ---- */
-.app{height:100%;display:grid;grid-template-columns:256px minmax(0,1fr);padding:8px;gap:4px;overflow:hidden;background:var(--frame)}
+.app{height:100%;display:grid;grid-template-columns:var(--side-width,256px) minmax(0,1fr);padding:8px;gap:4px;overflow:hidden;background:var(--frame)}
 html.sidebar-collapsed .app{grid-template-columns:0px minmax(0,1fr);gap:0}
 html.sidebar-collapsed .sidebar{opacity:0;pointer-events:none;overflow:hidden}
 .sidebar{display:flex;flex-direction:column;min-height:0;padding:8px 6px 6px;-webkit-user-select:none;user-select:none;transition:opacity .16s ease}
@@ -1600,6 +1600,10 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
 #global-results h3{font-size:13px;margin:14px 0 4px}
 #global-results button{display:block;width:100%;padding:8px;text-align:start;color:inherit;background:transparent;border:0;overflow-wrap:anywhere}
 #global-results button:hover,#global-results button:focus-visible{background:var(--hover)}
+#side-resizer{position:fixed;z-index:4;inset-block:8px;inset-inline-start:calc(var(--side-width,256px) + 6px);width:7px;cursor:col-resize;touch-action:none}
+#side-resizer:focus-visible{outline:2px solid var(--accent)}
+html.sidebar-collapsed #side-resizer{display:none}
+@media(max-width:860px){#side-resizer{display:none}}
 </style>
 </head>
 <body>
@@ -1689,6 +1693,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     </div>
   </aside>
 
+  <div id="side-resizer" role="separator" aria-orientation="vertical" aria-controls="sidebar" aria-valuemin="220" aria-valuemax="420" aria-valuenow="256" tabindex="0" data-i18n-aria-label="panel.a.resizeSidebar" data-i18n-title="panel.a.resizeSidebar"></div>
   <main class="main" id="main">
     <section class="view on" id="messages" role="tabpanel" aria-labelledby="tab-messages">
       <div class="chat-workspace" id="chat-workspace">
@@ -16626,6 +16631,40 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     closeImageLightbox()
   })
 
+  const sideResizer = $('side-resizer')
+  const sideWidthKey = 'dazi.sidebar.width'
+  function applySideWidth(width, persist = false) {
+    const value = Math.max(220, Math.min(420, Math.round(width)))
+    document.documentElement.style.setProperty('--side-width', value + 'px')
+    sideResizer.setAttribute('aria-valuenow', String(value))
+    if (persist) { try { localStorage.setItem(sideWidthKey, String(value)) } catch {} }
+  }
+  try {
+    const saved = Number(localStorage.getItem(sideWidthKey))
+    if (saved >= 220 && saved <= 420) applySideWidth(saved)
+  } catch {}
+  let resizeStart = null
+  sideResizer.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !event.isPrimary) return
+    resizeStart = { id: event.pointerId, x: event.clientX, width: Number(sideResizer.getAttribute('aria-valuenow')) }
+    sideResizer.setPointerCapture(event.pointerId)
+  })
+  sideResizer.addEventListener('pointermove', event => {
+    if (resizeStart?.id === event.pointerId) applySideWidth(resizeStart.width + event.clientX - resizeStart.x)
+  })
+  sideResizer.addEventListener('lostpointercapture', event => {
+    if (resizeStart?.id !== event.pointerId) return
+    resizeStart = null
+    applySideWidth(Number(sideResizer.getAttribute('aria-valuenow')), true)
+  })
+  sideResizer.addEventListener('dblclick', () => applySideWidth(256, true))
+  sideResizer.addEventListener('keydown', event => {
+    const width = Number(sideResizer.getAttribute('aria-valuenow'))
+    const next = { ArrowLeft: width - 8, ArrowRight: width + 8, Home: 220, End: 420, Enter: 256 }[event.key]
+    if (next === undefined) return
+    event.preventDefault()
+    applySideWidth(next, true)
+  })
   $('collapse-sidebar').addEventListener('click', () => document.documentElement.classList.add('sidebar-collapsed'))
   $('expand-sidebar').addEventListener('click', () => document.documentElement.classList.remove('sidebar-collapsed'))
   $('theme-cycle').addEventListener('click', () => { $('profile-menu').hidden = true; toggleTheme() })

@@ -5,6 +5,8 @@ mod appearance;
 mod boot;
 mod island;
 mod panel;
+#[cfg(target_os = "macos")]
+mod mac_relaunch;
 mod update;
 mod wake;
 mod wake_runtime;
@@ -236,6 +238,10 @@ fn install_update(app: &AppHandle) -> Result<(), String> {
     // Run from where nothing can be replaced (a Mac that opened it straight from the download): said at once, in
     // words that say what to do, instead of trying and failing.
     if let Some(say) = std::env::current_exe().ok().as_deref().and_then(update::install_trouble) { update_log(app, crate::i18n::t("update.moveFromDownloads")); return Err(say.into()) }
+    #[cfg(target_os = "macos")]
+    let bundle = if selftest() { None } else {
+        Some(mac_relaunch::current_app_bundle(app).ok_or(crate::i18n::t("update.appBundleRequired"))?)
+    };
     set_update(app, before.step("installing"));
     let app = app.clone();
     std::thread::spawn(move || {
@@ -245,7 +251,15 @@ fn install_update(app: &AppHandle) -> Result<(), String> {
         ALLOW_EXIT.store(true, Ordering::SeqCst);
         match offer.install(bytes) {
             Err(why) => { ALLOW_EXIT.store(false, Ordering::SeqCst); update_log(&app, &crate::i18n::render("update.installFailed", &[("why", &why)])); set_update(&app, update_view(&app).failed(crate::i18n::t("update.failure"), update::install_failure_words(&why.to_string()))) }
-            Ok(()) => app.restart(),
+            Ok(()) => {
+                #[cfg(target_os = "macos")]
+                if let Some(bundle) = bundle.as_deref() {
+                    let log_file = server::instance(&app).map(|dir| dir.join("update-log.txt"));
+                    mac_relaunch::restart_after_update(&app, bundle, log_file.as_deref());
+                    return;
+                }
+                app.restart();
+            }
         }
     });
     Ok(())
@@ -1732,6 +1746,7 @@ impl From<&Settings> for PanelClientValues {
 }
 #[derive(Serialize)]
 struct PanelClientSettings {
+    installed_agents: Vec<&'static str>,
     handoff_agents: &'static [&'static str],
     values: PanelClientValues,
     platform: &'static str,
@@ -1741,10 +1756,14 @@ struct PanelClientSettings {
 }
 
 #[tauri::command]
-fn panel_client_settings(webview: Webview, app: AppHandle, state: tauri::State<'_, SharedSettings>) -> Result<PanelClientSettings, String> {
+async fn panel_client_settings(webview: Webview, app: AppHandle, state: tauri::State<'_, SharedSettings>) -> Result<PanelClientSettings, String> {
     ensure_panel(&webview)?;
+    let installed_agents = match app.path().home_dir() {
+        Ok(home) => tauri::async_runtime::spawn_blocking(move || wake::cached_installed_agents(home)).await.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
     let values = PanelClientValues::from(&*state.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?);
-    Ok(PanelClientSettings { handoff_agents: &wake::HANDOFF_AGENTS, values, platform: std::env::consts::OS, version: env!("CARGO_PKG_VERSION"), update: update::channel().map(|_| update_view(&app)) })
+    Ok(PanelClientSettings { installed_agents, handoff_agents: &wake::HANDOFF_AGENTS, values, platform: std::env::consts::OS, version: env!("CARGO_PKG_VERSION"), update: update::channel().map(|_| update_view(&app)) })
 }
 
 /// Whether the panel page may change this setting.

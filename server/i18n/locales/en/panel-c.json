@@ -248,6 +248,7 @@
   "panel.c.client.shortcutHint": "Works in other apps too: {keys}",
   "panel.c.client.shortcutNone": "Works in other apps too: not set",
   "panel.c.client.handoff": "Default AI for “Hand to AI”",
+  "panel.c.client.installedAgent": "{name} (installed)",
   "panel.c.client.handoffHint": "Used for “Hand to AI” unless you pick another one at the time",
   "panel.c.client.notifyLabel": "Message alerts",
   "panel.c.client.notifyConfirm": "Needs my confirmation",

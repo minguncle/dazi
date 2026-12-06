@@ -248,6 +248,7 @@
   "panel.c.client.shortcutHint": "在别的软件里也能按：{keys}",
   "panel.c.client.shortcutNone": "在别的软件里也能按：没有设",
   "panel.c.client.handoff": "转给 AI 时默认用谁",
+  "panel.c.client.installedAgent": "{name}（已安装）",
   "panel.c.client.handoffHint": "点「转给 AI」后由它接手；当次另选了，就按当次选的",
   "panel.c.client.notifyLabel": "消息提醒",
   "panel.c.client.notifyConfirm": "要我确认的",

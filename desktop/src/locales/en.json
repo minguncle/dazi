@@ -235,6 +235,7 @@
   "link.noHandler": "No app can open {scheme}:// links",
   "update.installFailed": "Installation failed: {why}",
   "update.installVersion": "Installing version {version}",
+  "update.appBundleRequired": "Open Dazi from the installed application bundle to update.",
   "update.testSkip": "Test mode: skipping installation of {version}",
   "update.cacheVerified": "Cached version {version} verified. Ready to install.",
   "update.downloadVerified": "Version {version} downloaded and verified. Ready to install.",

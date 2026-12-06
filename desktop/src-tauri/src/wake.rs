@@ -1527,6 +1527,178 @@ pub fn search_path(path_var: &str, home: &Path, add_usual_dirs: bool) -> String 
     }
     dirs.join(":")
 }
+/// Detects which of `HANDOFF_AGENTS` are actually installed on this machine, checking both CLI binaries on
+/// `search_path` and standard macOS `.app` bundles / Windows install paths. Pure helper for unit tests.
+fn split_win_path_entries(raw: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    for ch in raw.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            ';' if !in_quotes => {
+                let s = cur.trim();
+                if !s.is_empty() {
+                    out.push(PathBuf::from(s));
+                }
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    let s = cur.trim();
+    if !s.is_empty() {
+        out.push(PathBuf::from(s));
+    }
+    out
+}
+
+pub fn detect_installed_agents_with(
+    path_var: &str,
+    home: &Path,
+    is_mac: bool,
+    is_win: bool,
+    local_app_data: Option<&Path>,
+    program_files: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+) -> Vec<&'static str> {
+    let search = search_path(path_var, home, !is_win);
+    let path_dirs: Vec<PathBuf> = if is_win {
+        split_win_path_entries(&search)
+    } else {
+        search.split(':').filter(|d| !d.is_empty()).map(PathBuf::from).collect()
+    };
+    let win_exts: Vec<String> = if is_win {
+        let mut exts = vec![".exe".to_owned(), ".cmd".to_owned(), ".bat".to_owned()];
+        if let Ok(pe) = std::env::var("PATHEXT") {
+            for ext in pe.split(';').filter(|e| e.starts_with('.')).map(str::to_lowercase) {
+                if !exts.contains(&ext) {
+                    exts.push(ext);
+                }
+            }
+        }
+        exts
+    } else {
+        Vec::new()
+    };
+    let has_bin = |names: &[&str]| -> bool {
+        path_dirs.iter().any(|dir| {
+            names.iter().any(|n| {
+                if exists(&dir.join(n)) {
+                    return true;
+                }
+                is_win && !n.contains('.') && win_exts.iter().any(|ext| exists(&dir.join(format!("{n}{ext}"))))
+            })
+        })
+    };
+    let has_mac_app = |apps: &[&str]| -> bool {
+        if !is_mac {
+            return false;
+        }
+        let user_apps = home.join("Applications");
+        apps.iter().any(|app| exists(&Path::new("/Applications").join(app)) || exists(&user_apps.join(app)))
+    };
+    let has_win_app = |rels: &[&str]| -> bool {
+        if !is_win {
+            return false;
+        }
+        [local_app_data, program_files].into_iter().flatten().any(|root| rels.iter().any(|rel| exists(&root.join(rel))))
+    };
+    let mut found = Vec::new();
+    for &agent in &HANDOFF_AGENTS {
+        let installed = match agent {
+            "claude" => has_bin(&["claude"])
+                || has_mac_app(&["Claude.app"])
+                || has_win_app(&["AnthropicClaude\\claude.exe", "Programs\\Claude\\Claude.exe", "Claude\\Claude.exe"]),
+            "codex" => has_bin(&["codex"])
+                || has_mac_app(&["Codex.app"])
+                || has_win_app(&["Microsoft\\WindowsApps\\codex.exe", "Programs\\Codex\\Codex.exe", "Codex\\Codex.exe"]),
+            "antigravity" => has_bin(if is_win { &["agy", "antigravity", "Antigravity.exe"] } else { &["agy", "antigravity"] })
+                || has_mac_app(&["Antigravity.app"])
+                || has_win_app(&["Programs\\Antigravity\\Antigravity.exe", "Antigravity\\Antigravity.exe"]),
+            "workbuddy" => has_bin(if is_win { &["workbuddy", "WorkBuddy.exe"] } else { &["workbuddy"] })
+                || has_mac_app(&["WorkBuddy.app"])
+                || has_win_app(&["Programs\\WorkBuddy\\WorkBuddy.exe", "WorkBuddy\\WorkBuddy.exe"]),
+            "dsh" => has_bin(if is_win { &["dsh", "DeepSeek Harness.exe"] } else { &["dsh"] })
+                || has_mac_app(&["DeepSeek Harness.app"])
+                || has_win_app(&["Programs\\DeepSeek Harness\\DeepSeek Harness.exe", "DeepSeek Harness\\DeepSeek Harness.exe"]),
+            _ => false,
+        };
+        if installed {
+            found.push(agent);
+        }
+    }
+    found
+}
+pub fn detect_installed_agents(home: &Path) -> Vec<&'static str> {
+    let path_var = std::env::var("PATH").unwrap_or_default();
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut found = detect_installed_agents_with(
+        &path_var,
+        home,
+        cfg!(target_os = "macos"),
+        cfg!(windows),
+        local_app_data.as_deref(),
+        program_files.as_deref(),
+        |p| p.exists(),
+    );
+    #[cfg(windows)]
+    if !found.contains(&"codex") {
+        if let Some(ref lad) = local_app_data {
+            if let Ok(entries) = fs::read_dir(lad.join("Packages")) {
+                let has_store_codex = entries.flatten().any(|e| {
+                    e.file_name().to_string_lossy().starts_with("OpenAI.Codex_")
+                });
+                if has_store_codex {
+                    found.push("codex");
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Non-blocking cache for `installed_agents` so `panel_client_settings` never stalls on slow network drives.
+pub fn cached_installed_agents(home: PathBuf) -> Vec<&'static str> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<&'static str>)>>> = OnceLock::new();
+    static REFRESHING: AtomicBool = AtomicBool::new(false);
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    let (cached, needs_refresh) = match cell.lock() {
+        Ok(guard) => match &*guard {
+            Some((at, list)) => (Some(list.clone()), at.elapsed() >= Duration::from_secs(60)),
+            None => (None, true),
+        },
+        Err(_) => (None, false),
+    };
+    if needs_refresh && !REFRESHING.swap(true, Ordering::SeqCst) {
+        let h = home.clone();
+        std::thread::spawn(move || {
+            let list = detect_installed_agents(&h);
+            if let Ok(mut guard) = cell.lock() {
+                *guard = Some((Instant::now(), list));
+            }
+            REFRESHING.store(false, Ordering::SeqCst);
+        });
+    }
+    if let Some(list) = cached {
+        return list;
+    }
+    // First call before warm-up completes: wait briefly (<= 180ms) so fast local disks get real results immediately.
+    for _ in 0..9 {
+        std::thread::sleep(Duration::from_millis(20));
+        if let Ok(guard) = cell.lock() {
+            if let Some((_, ref list)) = *guard {
+                return list.clone();
+            }
+        }
+    }
+    Vec::new()
+}
 pub fn claude_cwd_from_transcript(projects: &Path, session: &str) -> Option<PathBuf> {
     if !identifier(session) {
         return None;
@@ -1758,6 +1930,45 @@ mod tests {
         assert!(fits("*", "") && !fits("a*a", "a"));
         // A rule with wildcards around the file's name lets anything through that names a dazi.py anywhere.
         assert!(fits("python *dazi.py*", "python -c \"print(1)\" dazi.py"));
+    }
+    #[test]
+    fn detect_installed_agents_finds_mac_apps_cli_and_windows_paths() {
+        let home = Path::new("/Users/tester");
+        let mac_targets = [
+            PathBuf::from("/Users/tester/.local/bin").join("claude"),
+            Path::new("/Applications").join("Antigravity.app"),
+            home.join("Applications").join("WorkBuddy.app"),
+            Path::new("/Applications").join("DeepSeek Harness.app"),
+        ];
+        let mac_found = detect_installed_agents_with(
+            "/usr/bin",
+            home,
+            true,
+            false,
+            None,
+            None,
+            |p| mac_targets.iter().any(|t| t == p),
+        );
+        assert_eq!(mac_found, vec!["claude", "antigravity", "workbuddy", "dsh"]);
+
+        let win_lad = Path::new("C:\\Users\\tester\\AppData\\Local");
+        let win_targets = [
+            Path::new("C:\\Tools;Archive").join("codex.bat"),
+            win_lad.join("Programs\\Antigravity\\Antigravity.exe"),
+        ];
+        let win_found = detect_installed_agents_with(
+            "\"C:\\Tools;Archive\"",
+            Path::new("C:\\Users\\tester"),
+            false,
+            true,
+            Some(win_lad),
+            Some(Path::new("C:\\Program Files")),
+            |p| win_targets.iter().any(|t| t == p),
+        );
+        assert_eq!(win_found, vec!["codex", "antigravity"]);
+
+        let empty = detect_installed_agents_with("", home, true, false, None, None, |_| false);
+        assert!(empty.is_empty());
     }
     #[test]
     fn duty_rules_are_the_full_path_and_one_allowed_command_nothing_more() {

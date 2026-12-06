@@ -96,7 +96,7 @@ databaseTest('concurrent creation deduplicates exactly and enforces the sender p
   for (let i = 0; i < 45; i++) await stores[i % 2].add(input({ body: '消息' + i }))
   const final = await Promise.allSettled(stores.map((store, i) => store.add(input({ body: '最后' + i }))))
   expect(final.filter(r => r.status === 'fulfilled')).toHaveLength(1)
-  expect(final.find(r => r.status === 'rejected').reason.message).toBe('还没发的定时消息已经有 50 条，先取消一些')
+  expect(final.find(r => r.status === 'rejected').reason).toMatchObject({ statusCode: 429, i18nKey: 'scheduled.quota' })
   expect(await stores[0].list('li')).toHaveLength(50)
   expect((await stores[1].add(input())).id).toBe(duplicate[0].id)
   expect(await stores[1].list('other')).toEqual([])

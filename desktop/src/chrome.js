@@ -8,6 +8,20 @@
   let values = null
   const S = window.ShellLogic
 
+  let receivedWindowState = false
+  function showWindowState(maximized) {
+    const button = $('maxButton')
+    const key = maximized ? 'restoreWindow' : 'maximize'
+    button.dataset.title = button.dataset.label = key
+    button.title = t(key)
+    button.setAttribute('aria-label', button.title)
+    button.querySelector('.glyph').textContent = maximized ? '❐' : '□'
+  }
+  window.addEventListener('shell-maximized', event => {
+    receivedWindowState = true
+    showWindowState(event.detail === true)
+  })
+
   function applyTheme() {
     const theme = values?.theme || 'system'
     const dark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
@@ -134,5 +148,5 @@
   // On a Mac the top bar is dragged through Tauri's own drag region (which also does the double click); the CSS
   // way used on Windows does nothing there.
   const macDrag = (v) => { if (v.platform === 'macos') { $('drag').setAttribute('data-tauri-drag-region', ''); $('drag').ondblclick = null } }
-  invoke('get_settings').then((v) => { values = v; macDrag(v); applyTheme(); showIsland() }).catch(() => {})
+  invoke('get_settings').then((v) => { values = v; if (!receivedWindowState) showWindowState(v.maximized); macDrag(v); applyTheme(); showIsland() }).catch(() => {})
 })()

@@ -251,6 +251,16 @@ python scripts/dazi.py message <task-id> --done "What was done"      # the task 
 python scripts/dazi.py message <message-id> --delete             # delete it on my side; a sender deleting a message the other side hasn't read withdraws it
 ```
 
+Use a task thread when several people need one place for updates. The creator can add participants and close the thread. Use the returned thread ID in subsequent commands.
+
+```sh
+python scripts/dazi.py task-new "Review the draft" --to "Alex" --done-when "The revised draft is ready"
+python scripts/dazi.py tasks --mine
+python scripts/dazi.py task-reply <id> "The revised draft is ready"
+python scripts/dazi.py task-close <id> --done "Draft approved"
+```
+
+
 - When the user says "tell so-and-so", "hand this over to so-and-so" or "send it to so-and-so", use `send`. Before sending, read the recipients, the content and the attachments back to the user to confirm, and send once they agree.
 - **Before reading a message you drafted back to the user, rewrite it so that the recipient understands it at a glance** (the method comes from the skill "大白话" (plain language); this is the short version for messages, nothing to install). Only bodies longer than 60 characters, ones that ask the recipient to do or decide something, or ones with attachments go through this; what the user typed themselves or dictated for you to send as it is stays word for word, and so do short notices and the receipts of `--done` and `--declined`.
   - The first sentence carries the one thing they most need to know: what will go wrong if they don't act comes first, then what they need to answer, with the background in half a sentence. What they need to decide is written so that they can answer it directly, with the options laid out; when there are two or more things to decide or to do, one per line.

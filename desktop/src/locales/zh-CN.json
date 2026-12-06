@@ -31,6 +31,7 @@
   "server.short": "服务器",
   "settings": "设置",
   "minimize": "最小化",
+  "restoreWindow": "还原窗口",
   "maximize": "最大化",
   "close": "关闭",
   "update.install": "重启更新",

@@ -36,7 +36,7 @@ mod server;
 static PANEL_URL: OnceLock<url::Url> = OnceLock::new();
 fn panel_url() -> &'static url::Url { PANEL_URL.get().expect("panel initialized in setup") }
 
-const CHROME_HEIGHT: f64 = 34.0;
+const CHROME_HEIGHT: f64 = 32.0;
 /// The strip under the top bar that says a new version is ready; the page moves down by as much while it shows.
 const UPDATE_BAR_HEIGHT: f64 = 40.0;
 static UPDATE_BAR_UP: AtomicBool = AtomicBool::new(false);
@@ -388,6 +388,7 @@ type SharedPanel = Mutex<PanelState>;
 
 #[derive(Debug, Serialize)]
 struct SettingsView {
+    maximized: bool,
     #[serde(flatten)]
     settings: Settings,
     panel_url: String,
@@ -967,7 +968,7 @@ fn set_ui_language(webview: Webview, app: AppHandle, language: String) -> Result
 #[tauri::command]
 fn get_settings(webview: Webview, state: tauri::State<'_, SharedSettings>) -> Result<SettingsView, String> {
     ensure_chrome(&webview)?;
-    Ok(SettingsView { settings: state.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?.clone(), panel_url: panel::shown(panel_url()), platform: std::env::consts::OS })
+    Ok(SettingsView { maximized: webview.window().is_maximized().unwrap_or(false), settings: state.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?.clone(), panel_url: panel::shown(panel_url()), platform: std::env::consts::OS })
 }
 
 #[tauri::command]
@@ -2143,7 +2144,7 @@ pub fn run() {
                         main_view_loaded(&panel_app, payload.url());
                     }
                 });
-            main.add_child(panel, tauri::LogicalPosition::new(0.0, CHROME_HEIGHT), tauri::LogicalSize::new(1120.0, 726.0))?;
+            main.add_child(panel, tauri::LogicalPosition::new(0.0, CHROME_HEIGHT), tauri::LogicalSize::new(1120.0, 760.0 - CHROME_HEIGHT))?;
             let chrome = WebviewBuilder::new("chrome", WebviewUrl::App("chrome.html".into())).zoom_hotkeys_enabled(false).background_color(initial_bg)
                 .initialization_script(boot::theme_script(dark));
             main.add_child(chrome, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(1120.0, CHROME_HEIGHT))?;
@@ -2217,7 +2218,12 @@ pub fn run() {
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 match event {
-                    WindowEvent::Resized(_) => { let _ = layout_webviews(&window.app_handle()); }
+                    WindowEvent::Resized(_) => {
+                        let _ = layout_webviews(window.app_handle());
+                        if let (Some(chrome), Ok(maximized)) = (window.app_handle().get_webview("chrome"), window.is_maximized()) {
+                            let _ = chrome.eval(format!("window.dispatchEvent(new CustomEvent('shell-maximized',{{detail:{maximized}}}))"));
+                        }
+                    }
                     WindowEvent::CloseRequested { api, .. } if !ALLOW_EXIT.load(Ordering::SeqCst) => { api.prevent_close(); let _ = window.hide(); }
                     _ => {}
                 }

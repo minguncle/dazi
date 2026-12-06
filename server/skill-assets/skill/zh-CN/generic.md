@@ -251,6 +251,16 @@ python scripts/dazi.py message <任务编号> --done "做了什么"      # 同�
 python scripts/dazi.py message <消息编号> --delete             # 从我这边删除；发件人删除对方还没读的消息等于撤回
 ```
 
+多人协作时可以新建任务讨论区，后续回复使用创建时返回的任务编号。创建人可以追加成员、完成或取消任务。
+
+```sh
+python scripts/dazi.py task-new "核对初稿" --to "小安" --done-when "修订稿已就绪"
+python scripts/dazi.py tasks --mine
+python scripts/dazi.py task-reply <id> "修订稿已就绪"
+python scripts/dazi.py task-close <id> --done "初稿已确认"
+```
+
+
 - 用户说"跟某某说一声""把这个交接给某某""发给某某"时用 `send`。发之前把收件人、内容和附件念给用户确认一遍，用户点头再发。
 - **你起草的消息，念给用户之前先改成对方一眼能看懂的**（办法出自技能「大白话」，这里是发消息用的短版，不用另装）。正文超过 60 个字、要对方做事或拍板、或带了附件时才过这一道；用户自己打的、口述让你原样发的一个字不动，短告知和 `--done`、`--declined` 的回执也不过。
   - 第一句放对方最该知道的那一件：不照做会出错的排最前，其次是要他回的，来由半句带过。要他定的写成能直接回的话，把选项摆出来；要他定、要他做的有两件以上就一件一行。

@@ -78,15 +78,21 @@
   // something unread. (When each comes by itself is the pool's business, below.)
   // Leafing through conversations needs something unread. The snake needs there to be nothing unread: it goes
   // round the edge of the pill, and with the count there it cuts across in front of it.
-  function actFits(name, hasUnread) { return ACT_NAMES.indexOf(name) >= 0 && (hasUnread || name !== 'hands') && (!hasUnread || name !== 'snake'); }
+  // 融岛合体态下中间为物理摄像头孔，跳过 5 个会横跨或飞入摄像头留空区的动画，保留其余 18 个右翼动画。
+  var NOTCH_SKIP_ACTS = { pingpong: true, plane: true, paw: true, snake: true, fly: true };
+  function actFits(name, hasUnread, docked) {
+    if (ACT_NAMES.indexOf(name) < 0) return false;
+    if (docked && NOTCH_SKIP_ACTS[name]) return false;
+    return (hasUnread || name !== 'hands') && (!hasUnread || name !== 'snake');
+  }
   // Which ones there are to choose from now: never the last one again, and never two of a newer kind running.
-  // `s` is { minutes, now, played }: minutes since midnight on the person's own clock, the time in milliseconds,
-  // and when each newer one was last shown today ({ name: time }). Without the minutes the ones by the clock stay out.
+  // `s` is { minutes, now, played, docked }: minutes since midnight on the person's own clock, the time in milliseconds,
+  // when each newer one was last shown today ({ name: time }), and whether docked in the top cutout.
   function actPool(hasUnread, last, s) {
-    var when = s || {}, played = when.played || {}, lastKind = actKind(last);
+    var when = s || {}, played = when.played || {}, lastKind = actKind(last), docked = Boolean(when.docked);
     return ACT_NAMES.filter(function (name) {
       var rule = ACT_RULES[name], at = played[name] || 0;
-      if (name === last || !actFits(name, hasUnread)) return false;
+      if (name === last || !actFits(name, hasUnread, docked)) return false;
       if (!rule) return true;
       if (rule.kind === lastKind) return false;
       if (rule.to && !(when.minutes >= rule.from && when.minutes < rule.to)) return false;
@@ -179,12 +185,19 @@
   function canSayUpdate(s) { return Boolean(s.version) && s.version !== s.said && !s.dnd && !s.urgent && (s.state === 'idle' || s.state === 'hover'); }
   // The line in the bar's menu.
   function updateMenuText(version) { return version ? t('update.ready', { version }) : ''; }
+  // 顶部固定态右键菜单项文案：已固定统一显示「解锁位置（自由拖动）」，未固定按当前 Mac 屏幕形态显示对应固定文案。
+  function notchMenuText(docked, style) {
+    if (docked) return t('island.dock.unlock');
+    if (style === 'notch') return t('island.dock.notch');
+    if (style === 'menubar') return t('island.dock.menubar');
+    return t('island.dock.dynamic');
+  }
 
   root.IslandLogic = {
     greeting: greeting, idleLine: idleLine, eyeOffset: eyeOffset, shouldSleep: shouldSleep, comesNear: comesNear, clickAction: clickAction,
     nextLine: nextLine, clockDue: clockDue, clockWords: clockWords, sleptBetween: sleptBetween, dayKey: dayKey, handledToday: handledToday,
     handledPlusOne: handledPlusOne, canAct: canAct, actKind: actKind, actFits: actFits, actPool: actPool, pickAct: pickAct, actLog: actLog, actLogPlus: actLogPlus, sproutStage: sproutStage, actDelayMs: actDelayMs, rowTime: rowTime, canHandOff: canHandOff, resultWords: resultWords,
-    updateWords: updateWords, canSayUpdate: canSayUpdate, updateMenuText: updateMenuText, UPDATE_PEEK_MS: UPDATE_PEEK_MS,
+    updateWords: updateWords, canSayUpdate: canSayUpdate, updateMenuText: updateMenuText, notchMenuText: notchMenuText, UPDATE_PEEK_MS: UPDATE_PEEK_MS,
     LINES: LINES, ACT_NAMES: ACT_NAMES, ACT_AGAIN_MS: ACT_AGAIN_MS, SLEEP_AFTER_MS: SLEEP_AFTER_MS, NEAR_PX: NEAR_PX, CLICK_DELAY_MS: CLICK_DELAY_MS, CLOCK_WINDOW_MIN: CLOCK_WINDOW_MIN, RESUME_QUIET_MS: RESUME_QUIET_MS,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

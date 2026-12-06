@@ -7,6 +7,8 @@ mod island;
 mod panel;
 #[cfg(target_os = "macos")]
 mod mac_relaunch;
+#[cfg(target_os = "macos")]
+mod mac_island;
 mod update;
 mod wake;
 mod wake_runtime;
@@ -14,7 +16,7 @@ use wake_runtime::{Awaited, DutyResult, Handoff, Runtime, WakeStatus};
 use std::{
     fs,
     process::Command,
-    sync::{atomic::{AtomicBool, AtomicU32, Ordering}, Mutex, OnceLock},
+    sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}, Mutex, OnceLock},
     time::Instant,
 };
 
@@ -49,7 +51,25 @@ static PANEL_SETTINGS: AtomicBool = AtomicBool::new(false);
 static WIPING: AtomicBool = AtomicBool::new(false);
 static THEME_SEED: AtomicBool = AtomicBool::new(false);
 static BLANK_LOADED: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
+static FLIGHT_GEN: AtomicU64 = AtomicU64::new(1);
+fn bump_flight_gen() -> u64 { FLIGHT_GEN.fetch_add(1, Ordering::SeqCst) + 1 }
+fn current_flight_gen() -> u64 { FLIGHT_GEN.load(Ordering::SeqCst) }
+
 /// The floating bar's window as the shell keeps track of it. The window never changes size; the bar changes shape
+struct IslandFlight {
+    id: u64,
+    pos_pt: (f64, f64),
+    vel_pt: (f64, f64),
+    target_pt: (f64, f64),
+    target_key: Option<String>,
+    target_slot: Option<island::TopCutout>,
+    clamp_min_y: Option<f64>,
+    dock_on_arrive: bool,
+    land_notified: bool,
+    started_at: Instant,
+    last_step: Instant,
+}
+
 /// inside it, and only the bar takes the mouse.
 struct IslandRt {
     /// Where the bar is inside the window, as its page last said (logical pixels).
@@ -65,8 +85,30 @@ struct IslandRt {
     moved_at: Option<Instant>,
     /// A change of direction waiting for the page to hide the bar for the moment the window jumps.
     pending: Option<((i32, i32), bool)>,
+    /// 当前是否处于顶部固定态（全系 Mac 默认 true；仅右键解锁后为 false）。
+    docked: bool,
+    /// 锁定态下被鼠标临时拖离顶部或飞回途中（尚未着陆展开）时为 true，供前端收窄成小机器人。
+    drag_away: bool,
+    /// 当前机器是否存在可用的顶部停靠槽（所有 Mac 为 true，Windows 为 false）。
+    notch_available: bool,
+    /// 顶部物理挖孔逻辑宽度（pt；无挖孔屏为 0）。
+    notch_width: f64,
+    /// 顶部停靠样式："" | "island" | "notch" | "menubar"。
+    notch_style: &'static str,
+    /// 顶部安全区逻辑高度（pt；无挖孔屏为 0）。
+    notch_safe_top: f64,
+    /// 所在屏幕菜单栏逻辑高度（pt）。
+    notch_menu_bar: f64,
+    /// 菜单栏左右可用半宽上限（pt）。
+    notch_max_half_w: f64,
+    /// 最近一次收到前端显式发起拖拽的时间，用于区分用户手动拖拽与系统搬窗。
+    user_drag_at: Option<Instant>,
+    /// 当前正在进行的 120Hz 原生窗口弹簧飞行状态（松手回吸 / 右键飞回 / 解锁滑落）。
+    flight: Option<IslandFlight>,
+    /// 从下半屏（up=true）起飞前等待页面隐身翻转完成再同步搬窗起飞的待执行飞行。
+    pending_fly: Option<IslandFlight>,
 }
-static ISLAND: Mutex<IslandRt> = Mutex::new(IslandRt { hit: (0., 0., 0., 0.), over: false, idle: false, told_cursor: (i32::MIN, i32::MIN), up: false, last_pos: (i32::MIN, i32::MIN), moved_at: None, pending: None });
+static ISLAND: Mutex<IslandRt> = Mutex::new(IslandRt { hit: (0., 0., 0., 0.), over: false, idle: false, told_cursor: (i32::MIN, i32::MIN), up: false, last_pos: (i32::MIN, i32::MIN), moved_at: None, pending: None, docked: false, drag_away: false, notch_available: false, notch_width: 0., notch_style: "", notch_safe_top: 0., notch_menu_bar: 0., notch_max_half_w: 0., user_drag_at: None, flight: None, pending_fly: None });
 /// `DAZI_SELFTEST=1`: a copy started only to be checked by a script. Its windows are kept off the screen, it
 /// never takes the focus, and it shows no system notification and asks for no attention (it writes a line to its
 /// log instead), so it does not get in the way of whoever is using the computer.
@@ -300,6 +342,18 @@ struct Settings {
     /// Where the floating bar was left: the top-centre point of its small pill, in physical pixels. None: top
     /// centre of the main screen.
     island_at: Option<(i32, i32)>,
+    /// 记住自由悬浮条所在显示器标识（display:<id> 或显示器名），避免混合缩放双屏工作区重叠或双屏换位时落回错误屏幕。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    island_monitor: Option<String>,
+    /// 自由悬浮条相对所在显示器工作区左上角的屏内坐标（物理像素），双屏互换排列后仍能恢复原屏相对位置。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    island_rel_at: Option<(i32, i32)>,
+    /// 旧版 0.5.36/0.5.37 遗留字段，仅保留反序列化兼容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    island_notch_docked: Option<bool>,
+    /// macOS 全系顶部固定偏好：None 默认全系 Mac 固定在顶部（true），仅右键解锁/固定时写入 Some(false/true)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    island_top_pinned: Option<bool>,
     /// 勿扰 until then (seconds since 1970); 0 when off.
     dnd_until: u64,
     /// The two short notes of a strong reminder.
@@ -353,6 +407,10 @@ impl Default for Settings {
             shortcut: "Alt+Shift+KeyZ".into(),
             island_enabled: true,
             island_at: None,
+            island_monitor: None,
+            island_rel_at: None,
+            island_notch_docked: None,
+            island_top_pinned: None,
             dnd_until: 0,
             notify_sound: true,
             island_fun: true,
@@ -466,7 +524,17 @@ fn read_settings_file(path: &std::path::Path) -> Settings {
 
 fn write_settings_file(path: &std::path::Path, settings: &Settings) -> Result<(), String> {
     if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
-    fs::write(path, serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    let payload = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    if let Err(err) = fs::write(&tmp, payload) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    Ok(())
 }
 
 fn update_autostart(identifier: &str, enabled: bool) -> Result<(), String> {
@@ -687,7 +755,14 @@ fn set_island_enabled(app: &AppHandle, on: bool) -> Result<(), String> {
         }
     }
     if let Some(window) = app.get_webview_window("island") {
-        if on { let _ = window.show(); let _ = window.set_always_on_top(true); } else { let _ = window.hide(); }
+        if on {
+            let _ = window.show();
+            let _ = window.set_always_on_top(true);
+            let docked = ISLAND.lock().map(|rt| rt.docked).unwrap_or(false);
+            sync_island_level(app, docked);
+        } else {
+            let _ = window.hide();
+        }
     }
     if let Some(frame) = app.get_webview("chrome") { let _ = frame.eval(format!("window.dispatchEvent(new CustomEvent('shell-setting',{{detail:['island_enabled',{on}]}}))")); }
     Ok(())
@@ -1390,6 +1465,22 @@ struct IslandState {
     urgent: Option<String>,
     /// Small acts to show one after another: only ever said by a copy under test (`selftest_acts`).
     acts: Option<String>,
+    /// 当前机器是否有可用的顶部停靠槽（全系 Mac 为 true，Windows 为 false）。
+    notch_available: bool,
+    /// 当前悬浮条是否处于顶部固定态。
+    notch_docked: bool,
+    /// 锁定态下被临时拖离顶部或飞回途中时为 true。
+    notch_drag_away: bool,
+    /// 顶部物理挖孔逻辑宽度（pt；无挖孔屏为 0）。
+    notch_width: f64,
+    /// 顶部停靠样式："" | "island" | "notch" | "menubar"。
+    notch_style: String,
+    /// 顶部安全区逻辑高度（pt；无挖孔屏为 0）。
+    notch_safe_top: f64,
+    /// 所在屏幕菜单栏逻辑高度（pt）。
+    notch_menu_bar: f64,
+    /// 菜单栏左右可用半宽上限（pt）。
+    notch_max_half_w: f64,
 }
 
 #[tauri::command]
@@ -1398,7 +1489,10 @@ fn get_island_state(webview: Webview, app: AppHandle, settings: tauri::State<'_,
     let update = Some(update_view(&app)).filter(|u| u.ready && !u.version.is_empty()).map(|u| u.version);
     let (theme, accent, dnd_until, sound, fun, clock) = { let s = settings.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?; (s.theme.clone(), appearance::accent_or_default(&s.accent).to_string(), s.dnd_until, s.notify_sound, s.island_fun, s.clock_reminders) };
     let status = runtime.status();
-    let up = ISLAND.lock().map(|rt| rt.up).unwrap_or(false);
+    let (up, notch_available, notch_docked, notch_drag_away, notch_width, notch_style, notch_safe_top, notch_menu_bar, notch_max_half_w) = ISLAND
+        .lock()
+        .map(|rt| (rt.up, rt.notch_available, rt.docked, rt.drag_away, rt.notch_width, rt.notch_style.to_string(), rt.notch_safe_top, rt.notch_menu_bar, rt.notch_max_half_w))
+        .unwrap_or((false, false, false, false, 0., String::new(), 0., 0., 0.));
     let st = state.lock().map_err(|_| crate::i18n::t("panel.stateMissing").to_string())?;
     Ok(IslandState {
         theme,
@@ -1417,6 +1511,14 @@ fn get_island_state(webview: Webview, app: AppHandle, settings: tauri::State<'_,
         alert: st.alert.clone(),
         urgent: st.urgent.clone(),
         acts: selftest_acts(),
+        notch_available,
+        notch_docked,
+        notch_drag_away,
+        notch_width,
+        notch_style,
+        notch_safe_top,
+        notch_menu_bar,
+        notch_max_half_w,
     })
 }
 
@@ -1550,96 +1652,712 @@ fn island_quit(webview: Webview, app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Puts the floating bar where it was left (if that screen is still there), else at the top centre of the main
-/// screen, and starts the watch that lets the mouse through everywhere but on the bar and remembers where the bar
-/// is dragged to.
-fn start_island(app: &AppHandle, saved: Option<(i32, i32)>) {
+fn effective_top_pinned(s: &Settings) -> Option<bool> {
+    s.island_top_pinned.or(s.island_notch_docked)
+}
+
+fn current_top_cutout(preferred_monitor: Option<&str>, screen_pos: Option<(i32, i32)>) -> Option<island::TopCutout> {
+    #[cfg(target_os = "macos")]
+    { mac_island::cached_top_cutout_for(preferred_monitor, screen_pos) }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = (preferred_monitor, screen_pos); None }
+}
+
+fn screen_key_for_pos(screen_pos: (i32, i32)) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    { mac_island::screen_key_for_pos(screen_pos) }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = screen_pos; None }
+}
+
+fn resolve_live_slot(slot: &island::TopCutout) -> Option<island::TopCutout> {
+    #[cfg(target_os = "macos")]
+    { mac_island::resolve_live_slot(slot) }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = slot; None }
+}
+
+fn slot_for_key(key: &str) -> Option<island::TopCutout> {
+    #[cfg(target_os = "macos")]
+    { mac_island::slot_for_key(key) }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = key; None }
+}
+
+fn refresh_top_cutout(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    { mac_island::refresh_top_cutout_sync_if_main(app); }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = app; }
+}
+
+fn sync_island_level(app: &AppHandle, docked: bool) {
+    sync_island_level_guarded(app, docked, None);
+}
+
+fn sync_island_level_guarded(app: &AppHandle, docked: bool, flight_id: Option<u64>) {
+    #[cfg(target_os = "macos")]
+    {
+        let guard = flight_id.map(|id| (&FLIGHT_GEN, id));
+        mac_island::sync_island_window_level_guarded(app, docked, guard);
+    }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = (app, docked, flight_id); }
+}
+
+fn set_island_origin_pt(app: &AppHandle, window: &tauri::WebviewWindow, pt: (f64, f64), force: bool, flight_id: Option<u64>) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = window;
+        let guard = flight_id.map(|id| (&FLIGHT_GEN, id));
+        mac_island::set_island_window_origin_pt(app, pt.0, pt.1, force, guard);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, force);
+        if flight_id.is_some_and(|id| current_flight_gen() != id) {
+            return;
+        }
+        let _ = window.set_position(tauri::LogicalPosition::new(pt.0, pt.1));
+    }
+}
+
+/// 将悬浮条按目标显示器的缩放比例精确移动到目标物理原点（macOS 经全局逻辑坐标避免跨缩放落偏），返回移动后的实际物理坐标。
+fn move_island_to_monitor_physical(window: &tauri::WebviewWindow, to: (i32, i32), target_scale: f64) -> (i32, i32) {
+    #[cfg(target_os = "macos")]
+    {
+        let s = target_scale.max(0.5);
+        let _ = window.set_position(tauri::LogicalPosition::new(to.0 as f64 / s, to.1 as f64 / s));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = target_scale;
+        let _ = window.set_position(PhysicalPosition::new(to.0, to.1));
+    }
+    window.outer_position().map(|p| (p.x, p.y)).unwrap_or(to)
+}
+
+fn apply_slot_to_rt(rt: &mut IslandRt, slot: Option<&island::TopCutout>) {
+    rt.notch_available = slot.is_some();
+    if let Some(c) = slot {
+        rt.notch_width = c.width_pt;
+        rt.notch_style = island::notch_style(c);
+        rt.notch_safe_top = c.safe_top_pt;
+        rt.notch_menu_bar = c.menu_bar_pt;
+        rt.notch_max_half_w = c.max_half_w_pt;
+    } else {
+        rt.notch_width = 0.;
+        rt.notch_style = "";
+        rt.notch_safe_top = 0.;
+        rt.notch_menu_bar = 0.;
+        rt.notch_max_half_w = 0.;
+    }
+}
+
+fn monitor_scale_for_cutout(app: &AppHandle, cutout: &island::TopCutout, fallback: f64) -> f64 {
+    app.available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|m| m.position().x == cutout.screen.x && m.position().y == cutout.screen.y)
+        .map(|m| m.scale_factor())
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(fallback)
+}
+
+fn place_island_at_notch(app: &AppHandle, window: &tauri::WebviewWindow, cutout: &island::TopCutout) -> (i32, i32) {
+    place_island_at_notch_guarded(app, window, cutout, None)
+}
+
+fn place_island_at_notch_guarded(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    cutout: &island::TopCutout,
+    flight_id: Option<u64>,
+) -> (i32, i32) {
+    if flight_id.is_some_and(|id| current_flight_gen() != id) {
+        return window.outer_position().map(|p| (p.x, p.y)).unwrap_or((0, 0));
+    }
+    sync_island_level_guarded(app, true, flight_id);
+    let (ox_pt, oy_pt) = island::notch_window_origin_pt(cutout);
+    if flight_id.is_some() {
+        set_island_origin_pt(app, window, (ox_pt, oy_pt), true, flight_id);
+    } else {
+        let _ = window.set_position(tauri::LogicalPosition::new(ox_pt, oy_pt));
+    }
+    if let Ok(actual) = window.outer_position() {
+        return (actual.x, actual.y);
+    }
+    let scale = monitor_scale_for_cutout(app, cutout, window.scale_factor().unwrap_or(1.));
+    island::origin(island::notch_anchor(cutout, scale), false, scale)
+}
+
+fn pick_monitor_index(monitors: &[(Option<&str>, island::Rect)], at: (i32, i32), saved_monitor: Option<&str>) -> Option<usize> {
+    if let Some(target) = saved_monitor.filter(|s| !s.is_empty()) {
+        if let Some(idx) = monitors.iter().position(|(name, work)| *name == Some(target) && work.contains(at.0, at.1)) {
+            return Some(idx);
+        }
+        if target.starts_with("display:") {
+            if let Some(idx) = monitors.iter().position(|(name, _)| *name == Some(target)) {
+                return Some(idx);
+            }
+        }
+    }
+    monitors.iter().position(|(_, work)| work.contains(at.0, at.1))
+}
+
+fn find_monitor_for_anchor(app: &AppHandle, at: (i32, i32), saved_monitor: Option<&str>) -> Option<tauri::Monitor> {
+    let monitors = app.available_monitors().unwrap_or_default();
+    let use_display_key = saved_monitor.is_some_and(|s| s.starts_with("display:"));
+    let names: Vec<Option<String>> = monitors
+        .iter()
+        .map(|m| {
+            if use_display_key {
+                screen_key_for_pos((m.position().x, m.position().y)).or_else(|| m.name().cloned())
+            } else {
+                m.name().cloned()
+            }
+        })
+        .collect();
+    let views: Vec<(Option<&str>, island::Rect)> = monitors.iter().zip(names.iter()).map(|(m, name)| {
+        let a = m.work_area();
+        (name.as_deref(), island::Rect { x: a.position.x, y: a.position.y, w: a.size.width as i32, h: a.size.height as i32 })
+    }).collect();
+    let idx = pick_monitor_index(&views, at, saved_monitor)?;
+    monitors.into_iter().nth(idx)
+}
+
+fn mouse_left_down() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac_island::mouse_left_down()
+    }
+    #[cfg(windows)]
+    {
+        unsafe {
+            #[link(name = "user32")]
+            extern "system" {
+                fn GetAsyncKeyState(vkey: i32) -> i16;
+                fn GetSystemMetrics(nindex: i32) -> i32;
+            }
+            let vk = if GetSystemMetrics(23) != 0 { 0x02 } else { 0x01 };
+            (GetAsyncKeyState(vk) as u16 & 0x8000) != 0
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        false
+    }
+}
+
+/// 标记用户显式拖拽并直接启动原生窗口拖拽；如正在执行弹簧回飞则立即无缝打断。
+#[tauri::command]
+fn island_begin_drag(webview: Webview, app: AppHandle) -> Result<(), String> {
+    ensure_island(&webview)?;
+    let window = app.get_webview_window("island").ok_or_else(|| crate::i18n::t("island.unavailable").to_string())?;
+    let _ = bump_flight_gen();
+    if let Ok(mut rt) = ISLAND.lock() {
+        rt.flight = None;
+        rt.pending_fly = None;
+        rt.user_drag_at = Some(Instant::now());
+    }
+    if let Err(err) = window.start_dragging() {
+        if let Ok(mut rt) = ISLAND.lock() {
+            rt.user_drag_at = None;
+        }
+        return Err(format!("{}: {err}", crate::i18n::t("island.dock.dragFailed")));
+    }
+    Ok(())
+}
+
+/// 下半屏（up=true）右键固定回顶部时，页面隐身翻转完成后的回执：同步完成原点补偿并正式起飞。
+#[tauri::command]
+fn island_commit_fly_top(webview: Webview, app: AppHandle) -> Result<(), String> {
+    ensure_island(&webview)?;
+    let window = app.get_webview_window("island").ok_or_else(|| crate::i18n::t("island.unavailable").to_string())?;
+    let start_pt = {
+        let mut rt = ISLAND.lock().map_err(|_| crate::i18n::t("island.stateMissing").to_string())?;
+        if let Some(mut f) = rt.pending_fly.take() {
+            let now = Instant::now();
+            f.started_at = now;
+            f.last_step = now;
+            let pt = f.pos_pt;
+            rt.up = false;
+            rt.flight = Some(f);
+            Some(pt)
+        } else {
+            None
+        }
+    };
+    if let Some((x, y)) = start_pt {
+        let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+    }
+    Ok(())
+}
+
+/// 悬浮条右键菜单：一键固定回顶部（120Hz 弹簧斜飞归位）或解锁位置（柔和滑落至菜单栏下方自由拖动）。
+#[tauri::command]
+fn island_set_notch_docked(webview: Webview, app: AppHandle, settings: tauri::State<'_, SharedSettings>, on: bool) -> Result<(), String> {
+    ensure_island(&webview)?;
+    refresh_top_cutout(&app);
+    let window = app.get_webview_window("island").ok_or_else(|| crate::i18n::t("island.unavailable").to_string())?;
+    let cur_mon = window.current_monitor().ok().flatten();
+    let cur_mon_pos = cur_mon.as_ref().map(|m| (m.position().x, m.position().y));
+    let cur_mon_name = cur_mon.as_ref().and_then(|m| m.name().cloned());
+    let cur_mon_key = cur_mon_pos.and_then(screen_key_for_pos).or_else(|| cur_mon_name.clone());
+
+    if on {
+        let saved_mon = settings.lock().ok().and_then(|s| s.island_monitor.clone());
+        let cutout = current_top_cutout(cur_mon_key.as_deref().or(saved_mon.as_deref()), cur_mon_pos)
+            .ok_or_else(|| crate::i18n::t("island.dock.unsupported").to_string())?;
+        {
+            let mut s = settings.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?;
+            let mut next = s.clone();
+            next.island_top_pinned = Some(true);
+            if cur_mon_key.is_some() {
+                next.island_monitor = cur_mon_key.clone();
+            }
+            save_settings(&app, &next)?;
+            *s = next;
+        }
+        let scale = window.scale_factor().unwrap_or(1.).max(0.5);
+        let raw_pt = window
+            .outer_position()
+            .map(|p| (p.x as f64 / scale, p.y as f64 / scale))
+            .unwrap_or_else(|_| island::notch_window_origin_pt(&cutout));
+        let was_up = ISLAND.lock().map(|rt| rt.up).unwrap_or(false);
+        let start_pt = island::normalize_up_origin_pt(raw_pt, was_up);
+        let target_pt = island::notch_window_origin_pt(&cutout);
+        let dist = (start_pt.0 - target_pt.0).hypot(start_pt.1 - target_pt.1);
+
+        let flight_id = bump_flight_gen();
+        sync_island_level(&app, true);
+        if dist <= 2.0 {
+            let to = place_island_at_notch(&app, &window, &cutout);
+            if let Ok(mut rt) = ISLAND.lock() {
+                rt.docked = true;
+                rt.drag_away = false;
+                rt.up = false;
+                rt.pending = None;
+                rt.flight = None;
+                rt.pending_fly = None;
+                rt.last_pos = to;
+                rt.moved_at = None;
+                rt.user_drag_at = None;
+                apply_slot_to_rt(&mut rt, Some(&cutout));
+            }
+            let _ = window.eval("window.__islandLandTop&&window.__islandLandTop()");
+        } else {
+            let now = Instant::now();
+            let target_key = cur_mon_key.clone().or_else(|| screen_key_for_pos((cutout.screen.x, cutout.screen.y)));
+            let flight = IslandFlight {
+                id: flight_id,
+                pos_pt: start_pt,
+                vel_pt: (0., 0.),
+                target_pt,
+                target_key,
+                target_slot: Some(cutout),
+                clamp_min_y: Some(target_pt.1),
+                dock_on_arrive: true,
+                land_notified: false,
+                started_at: now,
+                last_step: now,
+            };
+            if let Ok(mut rt) = ISLAND.lock() {
+                rt.docked = true;
+                rt.drag_away = true;
+                rt.pending = None;
+                rt.moved_at = None;
+                rt.user_drag_at = None;
+                apply_slot_to_rt(&mut rt, Some(&cutout));
+                if was_up {
+                    rt.flight = None;
+                    rt.pending_fly = Some(flight);
+                } else {
+                    rt.up = false;
+                    rt.pending_fly = None;
+                    rt.flight = Some(flight);
+                }
+            }
+            let _ = window.eval(format!("window.__islandPrepareFlyTop&&window.__islandPrepareFlyTop({was_up})"));
+        }
+    } else {
+        let saved_mon = {
+            let mut s = settings.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?;
+            let mut next = s.clone();
+            next.island_top_pinned = Some(false);
+            save_settings(&app, &next)?;
+            let mon = next.island_monitor.clone();
+            *s = next;
+            mon
+        };
+        let cutout = current_top_cutout(cur_mon_key.as_deref().or(saved_mon.as_deref()), cur_mon_pos);
+        let flight_id = bump_flight_gen();
+        sync_island_level(&app, false);
+        if let Some(c) = cutout {
+            let scale = window.scale_factor().unwrap_or(1.).max(0.5);
+            let start_pt = window
+                .outer_position()
+                .map(|p| (p.x as f64 / scale, p.y as f64 / scale))
+                .unwrap_or_else(|_| island::notch_window_origin_pt(&c));
+            let drop_pt = island::unlocked_drop_origin_pt(&c);
+            let now = Instant::now();
+            if let Ok(mut rt) = ISLAND.lock() {
+                rt.docked = false;
+                rt.drag_away = false;
+                rt.up = false;
+                rt.pending = None;
+                rt.pending_fly = None;
+                rt.moved_at = None;
+                rt.user_drag_at = None;
+                apply_slot_to_rt(&mut rt, Some(&c));
+                rt.flight = Some(IslandFlight {
+                    id: flight_id,
+                    pos_pt: start_pt,
+                    vel_pt: (0., 0.),
+                    target_pt: drop_pt,
+                    target_key: None,
+                    target_slot: None,
+                    clamp_min_y: None,
+                    dock_on_arrive: false,
+                    land_notified: false,
+                    started_at: now,
+                    last_step: now,
+                });
+            }
+        } else if let Ok(mut rt) = ISLAND.lock() {
+            rt.docked = false;
+            rt.drag_away = false;
+            rt.flight = None;
+            rt.pending_fly = None;
+            apply_slot_to_rt(&mut rt, None);
+        }
+        let _ = window.eval("window.__islandRefresh&&window.__islandRefresh()");
+    }
+    Ok(())
+}
+
+/// Puts the floating bar where it was left (if unlocked and that screen is still there), or pins it to the top
+/// of the Mac screen (default on all Macs), and runs the 30Hz/120Hz cursor, drag, and spring-flight loop.
+fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i32, i32)>, saved_monitor: Option<String>, saved_pinned: Option<bool>) {
     let Some(window) = app.get_webview_window("island") else { return };
     let rect = |m: &tauri::Monitor| { let a = m.work_area(); island::Rect { x: a.position.x, y: a.position.y, w: a.size.width as i32, h: a.size.height as i32 } };
-    let screens: Vec<island::Rect> = app.available_monitors().unwrap_or_default().iter().map(rect).collect();
     if selftest() {
-        // Where the script wants it (off the screen unless it says otherwise); never moved from there.
         let scale = window.scale_factor().unwrap_or(1.);
         let (at, up) = selftest_island();
         let to = island::origin(at, up, scale);
         let _ = window.set_position(PhysicalPosition::new(to.0, to.1));
         if let Ok(mut rt) = ISLAND.lock() { rt.last_pos = to; rt.up = up; }
-    }
-    let kept = saved.filter(|at| island::on_a_screen(*at, &screens));
-    let monitor = kept.and_then(|at| app.monitor_from_point(at.0 as f64, at.1 as f64).ok().flatten()).or_else(|| app.primary_monitor().ok().flatten()).or_else(|| window.current_monitor().ok().flatten());
-    if let Some(monitor) = monitor.filter(|_| !selftest()) {
-        let (work, scale) = (rect(&monitor), monitor.scale_factor());
-        let anchor = island::clamp_anchor(kept.unwrap_or_else(|| island::default_anchor(work, scale)), work, scale);
-        let up = island::grows_up(anchor, work, scale);
-        let to = island::origin(anchor, up, scale);
-        let _ = window.set_position(PhysicalPosition::new(to.0, to.1));
-        if let Ok(mut rt) = ISLAND.lock() { rt.up = up; rt.last_pos = to; }
+    } else {
+        refresh_top_cutout(app);
+        let cutout = current_top_cutout(saved_monitor.as_deref(), None);
+        let want_docked = island::default_notch_docked(saved_pinned, cutout.as_ref());
+        if want_docked {
+            if let Some(c) = cutout {
+                let to = place_island_at_notch(app, &window, &c);
+                if let Ok(mut rt) = ISLAND.lock() {
+                    rt.up = false;
+                    rt.last_pos = to;
+                    rt.docked = true;
+                    rt.drag_away = false;
+                    apply_slot_to_rt(&mut rt, Some(&c));
+                }
+            }
+        } else {
+            let matched = saved.and_then(|at| find_monitor_for_anchor(app, at, saved_monitor.as_deref()).map(|m| (at, m)));
+            let (kept, monitor) = match matched {
+                Some((at, m)) => (Some(at), Some(m)),
+                None => (None, app.primary_monitor().ok().flatten().or_else(|| window.current_monitor().ok().flatten())),
+            };
+            if let Some(monitor) = monitor {
+                let (work, scale) = (rect(&monitor), monitor.scale_factor());
+                let raw_anchor = match kept {
+                    Some(at) if work.contains(at.0, at.1) => at,
+                    Some(at) => saved_rel.map(|(rx, ry)| (work.x + rx, work.y + ry)).unwrap_or(at),
+                    None => island::default_anchor(work, scale),
+                };
+                let anchor = island::clamp_anchor(raw_anchor, work, scale);
+                let up = island::grows_up(anchor, work, scale);
+                let to = island::origin(anchor, up, scale);
+                let actual = move_island_to_monitor_physical(&window, to, scale);
+                if let Ok(mut rt) = ISLAND.lock() {
+                    rt.up = up;
+                    rt.last_pos = actual;
+                    rt.docked = false;
+                    rt.drag_away = false;
+                    apply_slot_to_rt(&mut rt, cutout.as_ref());
+                }
+                sync_island_level(app, false);
+            }
+        }
     }
     let _ = window.set_ignore_cursor_events(true);
     let app = app.clone();
     let mut tick = 0u32;
+    let mut last_slot_refresh = Instant::now();
     #[cfg(target_os = "macos")]
     let mut main_scale = 0f64;
     std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_millis(33));
+        let fast_mode = ISLAND
+            .lock()
+            .map(|rt| rt.flight.is_some() || rt.user_drag_at.is_some() || rt.moved_at.is_some())
+            .unwrap_or(false);
+        std::thread::sleep(std::time::Duration::from_millis(if fast_mode { 8 } else { 33 }));
         tick = tick.wrapping_add(1);
         let Some(window) = app.get_webview_window("island") else { return };
         if !window.is_visible().unwrap_or(false) { continue }
         let (Ok(at), Ok(scale)) = (window.outer_position(), window.scale_factor()) else { continue };
         let pos = (at.x, at.y);
-        // What has to be done to the window is decided with the bar's state locked, and done after the lock is let
-        // go: everything done to a window is carried out by the main thread, and the main thread itself asks for
-        // this lock when the bar's page calls in. Holding it across a call to the window stops both for good.
+        let scale = scale.max(0.5);
+
+        // 1) 推进正在进行的 120Hz 原生窗口弹簧飞行（松手回吸 / 右键飞回 / 解锁滑落）。
+        let flight_action = {
+            let Ok(mut rt) = ISLAND.lock() else { return };
+            if let Some(mut f) = rt.flight.take() {
+                let now = Instant::now();
+                let dt = now.duration_since(f.last_step).as_secs_f64();
+                f.last_step = now;
+                let (next_pt, next_vel, mut done) = island::step_spring_2d(f.pos_pt, f.vel_pt, f.target_pt, dt, f.clamp_min_y);
+                if f.started_at.elapsed().as_millis() >= 650 {
+                    done = true;
+                }
+                let dist = (next_pt.0 - f.target_pt.0).hypot(next_pt.1 - f.target_pt.1);
+                let mut trigger_land = false;
+                if f.dock_on_arrive && !f.land_notified && (done || dist < 22.0) {
+                    f.land_notified = true;
+                    rt.drag_away = false;
+                    trigger_land = true;
+                }
+                let flight_id = f.id;
+                let dock_on_arrive = f.dock_on_arrive;
+                let target_key = f.target_key.clone();
+                let target_slot = f.target_slot;
+                let final_pt = if done { f.target_pt } else { next_pt };
+                if done {
+                    rt.moved_at = None;
+                    rt.user_drag_at = None;
+                    rt.drag_away = false;
+                } else {
+                    f.pos_pt = next_pt;
+                    f.vel_pt = next_vel;
+                    rt.flight = Some(f);
+                }
+                Some((flight_id, final_pt, done, dock_on_arrive, trigger_land, target_key, target_slot))
+            } else {
+                None
+            }
+        };
+        if let Some((flight_id, pt, done, dock_on_arrive, trigger_land, target_key, target_slot)) = flight_action {
+            if current_flight_gen() != flight_id {
+                continue;
+            }
+            set_island_origin_pt(&app, &window, pt, done, Some(flight_id));
+            if trigger_land && current_flight_gen() == flight_id {
+                let _ = window.eval("window.__islandLandTop&&window.__islandLandTop()");
+            }
+            if done && current_flight_gen() == flight_id {
+                if dock_on_arrive {
+                    refresh_top_cutout(&app);
+                    let saved_mon = app.state::<SharedSettings>().lock().ok().and_then(|s| s.island_monitor.clone());
+                    let live_slot = target_key
+                        .as_deref()
+                        .and_then(slot_for_key)
+                        .or_else(|| target_slot.as_ref().and_then(resolve_live_slot))
+                        .or_else(|| current_top_cutout(saved_mon.as_deref(), None));
+                    if let Some(c) = live_slot {
+                        if current_flight_gen() == flight_id {
+                            let exact = place_island_at_notch_guarded(&app, &window, &c, Some(flight_id));
+                            if let Ok(mut rt) = ISLAND.lock() {
+                                if current_flight_gen() == flight_id {
+                                    rt.last_pos = exact;
+                                    rt.moved_at = None;
+                                    apply_slot_to_rt(&mut rt, Some(&c));
+                                }
+                            }
+                        }
+                    }
+                } else if let Ok(actual) = window.outer_position() {
+                    if let Ok(mut rt) = ISLAND.lock() {
+                        if current_flight_gen() == flight_id {
+                            rt.last_pos = (actual.x, actual.y);
+                            rt.moved_at = None;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        // 2) 低频刷新屏幕拓扑（约每秒一次），处理外接屏插拔、合盖/开盖或分辨率缩放变更。
+        if !selftest() && last_slot_refresh.elapsed().as_millis() >= 1000 {
+            last_slot_refresh = Instant::now();
+            refresh_top_cutout(&app);
+            let (pref, saved_mon) = app
+                .state::<SharedSettings>()
+                .lock()
+                .map(|s| (effective_top_pinned(&s), s.island_monitor.clone()))
+                .unwrap_or((None, None));
+            let cur_mon_pos = window.current_monitor().ok().flatten().map(|m| (m.position().x, m.position().y));
+            let cutout = current_top_cutout(saved_mon.as_deref(), if pref == Some(false) { cur_mon_pos } else { None });
+            let (was_docked, busy_now, prev_style, prev_w, prev_mb) = ISLAND
+                .lock()
+                .map(|rt| (rt.docked, rt.moved_at.is_some() || rt.user_drag_at.is_some() || rt.flight.is_some() || rt.pending_fly.is_some(), rt.notch_style, rt.notch_width, rt.notch_menu_bar))
+                .unwrap_or((false, false, "", 0., 0.));
+            if !busy_now {
+                if let Some(c) = cutout {
+                    if was_docked {
+                        let target = island::notch_window_origin_pt(&c);
+                        let cur_pt = (pos.0 as f64 / scale, pos.1 as f64 / scale);
+                        let style_changed = island::notch_style(&c) != prev_style
+                            || (c.width_pt - prev_w).abs() > 0.5
+                            || (c.menu_bar_pt - prev_mb).abs() > 0.5;
+                        let drifted = (cur_pt.0 - target.0).hypot(cur_pt.1 - target.1) > 2.0;
+                        if style_changed || drifted {
+                            let to = place_island_at_notch(&app, &window, &c);
+                            if let Ok(mut rt) = ISLAND.lock() {
+                                rt.last_pos = to;
+                                rt.up = false;
+                                apply_slot_to_rt(&mut rt, Some(&c));
+                            }
+                            let _ = window.eval("window.__islandRefresh&&window.__islandRefresh()");
+                        } else if let Ok(mut rt) = ISLAND.lock() {
+                            apply_slot_to_rt(&mut rt, Some(&c));
+                        }
+                    } else if let Ok(mut rt) = ISLAND.lock() {
+                        apply_slot_to_rt(&mut rt, Some(&c));
+                    }
+                } else if was_docked {
+                    if let Some(monitor) = app.primary_monitor().ok().flatten().or_else(|| window.current_monitor().ok().flatten()) {
+                        let a = monitor.work_area();
+                        let work = island::Rect { x: a.position.x, y: a.position.y, w: a.size.width as i32, h: a.size.height as i32 };
+                        let mscale = monitor.scale_factor();
+                        let anchor = island::default_anchor(work, mscale);
+                        let to = island::origin(anchor, false, mscale);
+                        sync_island_level(&app, false);
+                        let actual = move_island_to_monitor_physical(&window, to, mscale);
+                        if let Ok(mut rt) = ISLAND.lock() {
+                            rt.docked = false;
+                            rt.drag_away = false;
+                            rt.up = false;
+                            rt.last_pos = actual;
+                            apply_slot_to_rt(&mut rt, None);
+                        }
+                        let _ = window.eval("window.__islandRefresh&&window.__islandRefresh()");
+                    }
+                } else if let Ok(mut rt) = ISLAND.lock() {
+                    apply_slot_to_rt(&mut rt, None);
+                }
+            }
+        }
+
+        // 3) 鼠标穿透命中与眼睛跟随。
         let cursor = app.cursor_position().ok();
-        // macOS, two screens of different sharpness (a Retina laptop and an ordinary monitor): the system gives the
-        // mouse's place in points, and it is turned into pixels by the MAIN screen's factor, while the window's
-        // place is turned by the factor of the screen the window is on. On the other screen the two no longer
-        // agreed, the mouse was never found to be over the bar, and every click went through it. Both are put on
-        // the window's own factor here. (Asked of the system once a second, not thirty times.)
         #[cfg(target_os = "macos")]
         let cursor = {
             if tick % 30 == 1 || main_scale <= 0. { main_scale = app.primary_monitor().ok().flatten().map(|m| m.scale_factor()).unwrap_or(scale); }
             cursor.map(|c| tauri::PhysicalPosition::new(c.x / main_scale * scale, c.y / main_scale * scale))
         };
-        let (mut let_through, mut tell, mut settle) = (None, Vec::new(), None);
+        let (mut let_through, mut tell, mut settle, mut start_snap_back) = (None, Vec::new(), None, false);
+        let held = mouse_left_down();
+        let saved_mon = if fast_mode {
+            app.state::<SharedSettings>().lock().ok().and_then(|s| s.island_monitor.clone())
+        } else {
+            None
+        };
         {
             let Ok(mut rt) = ISLAND.lock() else { return };
             if let Some(cursor) = cursor {
-                // Only the bar takes the mouse; the see-through rest of the window lets it through.
                 let over = island::on_bar((cursor.x, cursor.y), pos, rt.hit, scale);
                 if over != rt.over {
                     rt.over = over;
                     let_through = Some(!over);
                     tell.push(format!("window.__islandPointer&&window.__islandPointer({over})"));
                 }
-                // For the bar's eyes: where the mouse is, in the window's own (logical) pixels. Only while the bar
-                // is idle, only when the mouse has moved, and about seven times a second at most.
-                let at = (cursor.x.round() as i32, cursor.y.round() as i32);
-                if rt.idle && tick % 4 == 0 && at != rt.told_cursor {
-                    rt.told_cursor = at;
+                let at_px = (cursor.x.round() as i32, cursor.y.round() as i32);
+                if rt.idle && tick % 4 == 0 && at_px != rt.told_cursor {
+                    rt.told_cursor = at_px;
                     let (x, y) = island::cursor_in_window((cursor.x, cursor.y), pos, scale);
                     tell.push(format!("window.__islandCursor&&window.__islandCursor({x},{y})"));
                 }
             }
-            // Dragged somewhere and left there for half a second: kept on the screen, remembered, and turned to
-            // grow upwards in the lower half of the screen. (A copy under test stays where the script put it.)
             if !selftest() {
                 if pos != rt.last_pos {
                     rt.last_pos = pos;
                     rt.moved_at = Some(Instant::now());
-                } else if rt.moved_at.is_some_and(|since| since.elapsed().as_millis() >= 500) {
+                }
+                if rt.docked {
+                    // 锁定态：按住鼠标左键拖离顶部 10pt 即收窄成小机器人；一旦松开左键，0ms 等待立刻起飞回吸！
+                    if held && (rt.moved_at.is_some() || rt.user_drag_at.is_some()) {
+                        if let Some(c) = current_top_cutout(saved_mon.as_deref(), None) {
+                            let target = island::notch_window_origin_pt(&c);
+                            let cur_pt = (pos.0 as f64 / scale, pos.1 as f64 / scale);
+                            let dist = (cur_pt.0 - target.0).hypot(cur_pt.1 - target.1);
+                            if dist > 10.0 && !rt.drag_away {
+                                rt.drag_away = true;
+                                tell.push("window.__islandSetDragAway&&window.__islandSetDragAway(true)".into());
+                            } else if dist <= 8.0 && rt.drag_away {
+                                rt.drag_away = false;
+                                tell.push("window.__islandSetDragAway&&window.__islandSetDragAway(false)".into());
+                            }
+                        }
+                    } else if !held && (rt.moved_at.is_some() || rt.user_drag_at.is_some()) {
+                        rt.moved_at = None;
+                        rt.user_drag_at = None;
+                        start_snap_back = true;
+                    }
+                } else if !held && rt.moved_at.is_some_and(|since| since.elapsed().as_millis() >= 220) {
                     rt.moved_at = None;
-                    settle = Some(rt.up);
+                    let was_user_drag = rt.user_drag_at.take().is_some_and(|t| t.elapsed().as_secs() <= 60);
+                    settle = Some((rt.up, was_user_drag));
+                } else if !held && rt.moved_at.is_none() && rt.user_drag_at.is_some_and(|t| t.elapsed().as_millis() >= 300) {
+                    rt.user_drag_at = None;
                 }
             }
         }
         if let Some(through) = let_through { let _ = window.set_ignore_cursor_events(through); }
         for script in tell { let _ = window.eval(script); }
-        let Some(was_up) = settle else { continue };
+
+        if start_snap_back {
+            let mon_pref = app.state::<SharedSettings>().lock().ok().and_then(|s| s.island_monitor.clone());
+            if let Some(c) = current_top_cutout(mon_pref.as_deref(), None) {
+                let target_pt = island::notch_window_origin_pt(&c);
+                let cur_pt = (pos.0 as f64 / scale, pos.1 as f64 / scale);
+                let dist = (cur_pt.0 - target_pt.0).hypot(cur_pt.1 - target_pt.1);
+                sync_island_level(&app, true);
+                if dist <= 1.5 {
+                    let exact = place_island_at_notch(&app, &window, &c);
+                    if let Ok(mut rt) = ISLAND.lock() {
+                        rt.last_pos = exact;
+                        rt.drag_away = false;
+                    }
+                    let _ = window.eval("window.__islandSetDragAway&&window.__islandSetDragAway(false)");
+                } else {
+                    let flight_id = bump_flight_gen();
+                    let now = Instant::now();
+                    let target_key = screen_key_for_pos((c.screen.x, c.screen.y)).or(mon_pref);
+                    if let Ok(mut rt) = ISLAND.lock() {
+                        rt.flight = Some(IslandFlight {
+                            id: flight_id,
+                            pos_pt: cur_pt,
+                            vel_pt: (0., 0.),
+                            target_pt,
+                            target_key,
+                            target_slot: Some(c),
+                            clamp_min_y: Some(target_pt.1),
+                            dock_on_arrive: true,
+                            land_notified: false,
+                            started_at: now,
+                            last_step: now,
+                        });
+                    }
+                }
+            }
+            continue;
+        }
+
+        // 4) 已解锁自由态拖拽落位结算（完全尊重自由位置，绝不自动锁回顶部）。
+        let Some((was_up, was_user_drag)) = settle else { continue };
         let was = island::anchor_of(pos, was_up, scale);
-        // (On a Mac the screen the window says it is on comes first: looking a point up goes wrong between screens
-        // of different sharpness, for the same reason as above.)
-        let by_point = || app.monitor_from_point(was.0 as f64, was.1 as f64).ok().flatten();
+        let by_point = || find_monitor_for_anchor(&app, was, None);
         let by_window = || window.current_monitor().ok().flatten();
         let Some(monitor) = (if cfg!(target_os = "macos") { by_window().or_else(by_point) } else { by_point().or_else(by_window) }) else { continue };
         let area = monitor.work_area();
@@ -1654,12 +2372,31 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>) {
             if let Ok(mut rt) = ISLAND.lock() { rt.last_pos = to; }
             let _ = window.set_position(PhysicalPosition::new(to.0, to.1));
         }
-        let settings = app.state::<SharedSettings>();
-        let Ok(mut s) = settings.lock() else { continue };
-        if s.island_at != Some(anchor) {
-            let mut next = s.clone();
-            next.island_at = Some(anchor);
-            if save_settings(&app, &next).is_ok() { *s = next; }
+        if was_user_drag {
+            let mon_pos = (monitor.position().x, monitor.position().y);
+            let mon_key = screen_key_for_pos(mon_pos).or_else(|| monitor.name().cloned());
+            let rel_at = Some((anchor.0 - work.x, anchor.1 - work.y));
+            let save_err = {
+                let settings = app.state::<SharedSettings>();
+                let Ok(mut s) = settings.lock() else { continue };
+                if s.island_at != Some(anchor) || s.island_monitor != mon_key || s.island_rel_at != rel_at {
+                    let mut next = s.clone();
+                    next.island_at = Some(anchor);
+                    next.island_monitor = mon_key;
+                    next.island_rel_at = rel_at;
+                    match save_settings(&app, &next) {
+                        Ok(()) => { *s = next; None }
+                        Err(err) => Some(err),
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(err) = save_err {
+                eprintln!("[dazi-desktop] 保存悬浮条位置失败：{err}");
+                let msg = serde_json::to_string(&err).unwrap_or_else(|_| "\"写入配置失败\"".into());
+                let _ = window.eval(format!("window.__islandSaveError&&window.__islandSaveError({msg})"));
+            }
         }
     });
 }
@@ -2176,8 +2913,14 @@ pub fn run() {
             let notify_app = app.handle().clone();
             let _ = app.notification().on_action(move |_action| { show_main_at_unread(&notify_app, true); });
             if let Some(island) = app.get_webview_window("island") {
-                start_island(&app.handle(), loaded.island_at);
-                if loaded.island_enabled { let _ = island.set_always_on_top(true); } else { let _ = island.hide(); }
+                start_island(&app.handle(), loaded.island_at, loaded.island_rel_at, loaded.island_monitor.clone(), effective_top_pinned(&loaded));
+                if loaded.island_enabled {
+                    let _ = island.set_always_on_top(true);
+                    let docked = ISLAND.lock().map(|rt| rt.docked).unwrap_or(false);
+                    sync_island_level(&app.handle(), docked);
+                } else {
+                    let _ = island.hide();
+                }
             }
             if let Some(w) = app.get_window("island") { w.set_title(i18n::t("island.title"))?; }
             let toggle_main_item = MenuItem::with_id(app, "toggle_main", i18n::t("tray.show"), true, None::<&str>)?;
@@ -2248,7 +2991,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![ui_language, set_ui_language, server::open_server_settings, server::current_server, server::switch_server, get_update_state, update_check_now, update_install, set_update_bar, panel_report_inbox, panel_report_theme, panel_report_accent, panel_handoff, panel_duty_start, panel_duty_pick, panel_duty_dispatch, panel_duty_confirm_wide, get_island_state, island_hit, island_placed, island_open, island_handoff, island_ack, island_set_dnd, island_set_sound, island_open_settings, island_quit, get_wake_status, wake_check_now, get_settings, set_setting, open_settings, settings_ready, window_action, toggle_island, panel_ready, boot_state, splash_done, boot_retry, sign_out, panel_sign_out, panel_forget_sign_in, panel_open_sign_in, panel_sign_in_with_browser, panel_diagnostics, panel_client_settings, panel_set_client_setting, panel_update_check, panel_update_install, panel_wake_status, panel_wake_check_now, panel_settings_ready])
+        .invoke_handler(tauri::generate_handler![ui_language, set_ui_language, server::open_server_settings, server::current_server, server::switch_server, get_update_state, update_check_now, update_install, set_update_bar, panel_report_inbox, panel_report_theme, panel_report_accent, panel_handoff, panel_duty_start, panel_duty_pick, panel_duty_dispatch, panel_duty_confirm_wide, get_island_state, island_hit, island_placed, island_open, island_handoff, island_ack, island_set_dnd, island_set_sound, island_set_notch_docked, island_begin_drag, island_commit_fly_top, island_open_settings, island_quit, get_wake_status, wake_check_now, get_settings, set_setting, open_settings, settings_ready, window_action, toggle_island, panel_ready, boot_state, splash_done, boot_retry, sign_out, panel_sign_out, panel_forget_sign_in, panel_open_sign_in, panel_sign_in_with_browser, panel_diagnostics, panel_client_settings, panel_set_client_setting, panel_update_check, panel_update_install, panel_wake_status, panel_wake_check_now, panel_settings_ready])
         .build(context)
         .expect("error while running dazi desktop application")
         .run(|_app, _event| {
@@ -2514,6 +3257,19 @@ mod tests {
         assert!(odd.contains("<string>/Users/a&amp;b/&lt;x&gt;/搭子</string>") && !odd.contains("<x>"));
     }
     #[test]
+    fn effective_top_pinned_migrates_legacy_unlock_without_overriding_new_setting() {
+        let mut s = Settings::default();
+        assert_eq!(effective_top_pinned(&s), None);
+        s.island_notch_docked = Some(false);
+        assert_eq!(effective_top_pinned(&s), Some(false));
+        s.island_top_pinned = Some(true);
+        assert_eq!(effective_top_pinned(&s), Some(true));
+        s.island_top_pinned = Some(false);
+        s.island_notch_docked = Some(true);
+        assert_eq!(effective_top_pinned(&s), Some(false));
+    }
+
+    #[test]
     fn asking_for_the_system_theme_starts_no_program() {
         // It is asked on the main thread, before the main window is made and whenever the page reports its theme.
         let started = Instant::now();
@@ -2556,5 +3312,53 @@ mod tests {
             assert_eq!(settable_shortcut(refused).unwrap_err(), "这个组合是打开设置用的，换一个", "{refused}");
         }
         for ok in ["Ctrl+Alt+Comma", "Alt+Comma", "Alt+Shift+KeyZ", "Ctrl+KeyA"] { assert!(settable_shortcut(ok).is_ok(), "{ok}"); }
+    }
+
+    #[test]
+    fn write_settings_file_atomically_overwrites_without_leaving_temp_files() {
+        let dir = std::env::temp_dir().join(format!("dazi-settings-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("settings.json");
+        let mut first = Settings::default();
+        first.island_at = Some((100, 200));
+        write_settings_file(&path, &first).unwrap();
+        let mut second = Settings::default();
+        second.island_at = Some((300, 400));
+        second.island_monitor = Some("DELL".into());
+        write_settings_file(&path, &second).unwrap();
+        let loaded = read_settings_file(&path);
+        assert_eq!(loaded.island_at, Some((300, 400)));
+        assert_eq!(loaded.island_monitor.as_deref(), Some("DELL"));
+        let names: Vec<String> = fs::read_dir(&dir).unwrap()
+            .filter_map(|e| e.ok().and_then(|e| e.file_name().into_string().ok()))
+            .collect();
+        assert_eq!(names, vec!["settings.json".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pick_monitor_index_distinguishes_overlapping_mixed_dpi_monitors_by_name() {
+        let monitors = vec![
+            (Some("Built-in"), island::Rect { x: 0, y: 0, w: 3024, h: 1752 }),
+            (Some("DELL"), island::Rect { x: 1512, y: 0, w: 1920, h: 1080 }),
+        ];
+        // 混合缩放下 (2300, 300) 同时落入两屏物理工作区，记住显示器名称时必须选中外屏而非先枚举的内屏。
+        assert_eq!(pick_monitor_index(&monitors, (2300, 300), Some("DELL")), Some(1));
+        assert_eq!(pick_monitor_index(&monitors, (2300, 300), Some("Built-in")), Some(0));
+        // 兼容旧配置（无显示器名称）时回退按坐标包含匹配。
+        assert_eq!(pick_monitor_index(&monitors, (2300, 300), None), Some(0));
+        assert_eq!(pick_monitor_index(&monitors, (3200, 300), None), Some(1));
+    }
+
+    #[test]
+    fn pick_monitor_index_tracks_display_id_across_monitor_swap() {
+        // 两台同型号屏左右互换：原来在右侧 (1920, 0) 的 display:200 现在被换到左侧 (0, 0)，
+        // 旧全局坐标 (2300, 300) 落入 display:100，但唯一标识 display:200 必须仍命中索引 0（原物理屏）。
+        let swapped = vec![
+            (Some("display:200"), island::Rect { x: 0, y: 0, w: 1920, h: 1080 }),
+            (Some("display:100"), island::Rect { x: 1920, y: 0, w: 1920, h: 1080 }),
+        ];
+        assert_eq!(pick_monitor_index(&swapped, (2300, 300), Some("display:200")), Some(0));
+        assert_eq!(pick_monitor_index(&swapped, (2300, 300), Some("display:100")), Some(1));
     }
 }

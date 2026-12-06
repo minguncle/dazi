@@ -269,3 +269,22 @@ test('a new version that is ready is said once, like an ordinary message', () =>
   assert.equal(L.updateMenuText(''), '')
   assert.equal(L.updateMenuText(null), '')
 })
+
+test('top cutout docked mode skips cross-pill acts and picks right menu wording', () => {
+  for (const name of ['pingpong', 'plane', 'paw', 'snake', 'fly']) {
+    assert.equal(L.actFits(name, false, true), false, `${name} skipped when docked`)
+    assert.equal(L.actFits(name, true, true), false, `${name} skipped when docked with unread`)
+  }
+  for (const name of ['coffee', 'code', 'noodle', 'sprout', 'stretch', 'sneeze', 'hide']) {
+    assert.equal(L.actFits(name, false, true), true, `${name} allowed when docked`)
+  }
+  const poolDocked = L.actPool(false, '', { docked: true })
+  assert.ok(!poolDocked.includes('pingpong') && !poolDocked.includes('plane') && !poolDocked.includes('paw') && !poolDocked.includes('snake') && !poolDocked.includes('fly'))
+  assert.ok(poolDocked.includes('coffee') && poolDocked.includes('sprout'))
+  assert.equal(L.notchMenuText(true, 'island'), '解锁位置（自由拖动）')
+  assert.equal(L.notchMenuText(false, 'island'), '固定回顶部灵动岛')
+  assert.equal(L.notchMenuText(true, 'notch'), '解锁位置（自由拖动）')
+  assert.equal(L.notchMenuText(false, 'notch'), '固定回顶部刘海栏')
+  assert.equal(L.notchMenuText(true, 'menubar'), '解锁位置（自由拖动）')
+  assert.equal(L.notchMenuText(false, 'menubar'), '固定回屏幕顶部')
+})

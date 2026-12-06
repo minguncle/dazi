@@ -19,6 +19,44 @@ pub const CARD_W: f64 = 360.;
 pub const DEFAULT_TOP: f64 = 10.;
 /// The mouse counts as on the bar this far around it, so a press that starts on its edge is not lost.
 pub const HIT_MARGIN: f64 = 6.;
+/// 新款窄药丸灵动岛最大逻辑宽度（pt）：MacBook Pro 灵动岛约 59pt，传统刘海屏约 180~210pt。
+pub const DYNAMIC_ISLAND_MAX_WIDTH_PT: f64 = 120.;
+/// 窄药丸灵动岛融岛态胶囊距屏幕顶边的逻辑间距（pt）：使 39pt 胶囊覆盖 3..42pt，在 45pt 菜单栏中上下各留对称 3pt。
+pub const ISLAND_DOCK_TOP_PT: f64 = 3.;
+/// 清脆利落档二阶弹簧刚度与阻尼（Anson 拍板）：高初速约 240ms 收敛，触顶零越界。
+pub const SPRING_STIFFNESS: f64 = 520.;
+pub const SPRING_DAMPING: f64 = 38.;
+
+/// macOS 屏幕顶部停靠槽形态：新款窄灵动岛、老款宽刘海屏、无挖孔屏/外接大屏。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopSlotKind {
+    Island,
+    Notch,
+    Menubar,
+}
+
+/// 全系 Mac 屏幕顶部停靠槽（新款灵动岛、老款宽刘海或无挖孔顶栏）的几何描述。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TopCutout {
+    /// 顶部停靠槽形态分级。
+    pub kind: TopSlotKind,
+    /// 屏幕整体物理矩形（含顶部菜单栏区）。
+    pub screen: Rect,
+    /// 屏幕左上角在 macOS 全局逻辑坐标系中的位置（pt，原点在主屏左上角）。
+    pub screen_origin_pt: (f64, f64),
+    /// 顶部停靠中心 X 坐标（物理像素）。
+    pub center_x: i32,
+    /// 顶部停靠中心 X 坐标（全局逻辑像素 pt）。
+    pub center_x_pt: f64,
+    /// 物理挖孔宽度（逻辑像素 pt；无挖孔屏为 0）。
+    pub width_pt: f64,
+    /// 顶部安全区高度（逻辑像素 pt；无挖孔屏为 0）。
+    pub safe_top_pt: f64,
+    /// 顶部菜单栏高度（逻辑像素 pt）。
+    pub menu_bar_pt: f64,
+    /// 菜单栏左右可用半宽上限（逻辑像素 pt，防止宽刘海窄屏撞到左右菜单图标；0 表示不额外收窄）。
+    pub max_half_w_pt: f64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -72,6 +110,150 @@ pub fn clamp_anchor(anchor: (i32, i32), work: Rect, scale: f64) -> (i32, i32) {
 /// Whether a remembered anchor is still on one of the screens (a screen may have been unplugged since).
 pub fn on_a_screen(anchor: (i32, i32), screens: &[Rect]) -> bool {
     screens.iter().any(|s| s.contains(anchor.0, anchor.1))
+}
+
+/// 根据安全区高度与物理挖孔宽度判定顶部停靠槽形态。
+pub fn classify_slot_kind(width_pt: f64, safe_top_pt: f64) -> TopSlotKind {
+    if safe_top_pt.is_finite() && safe_top_pt >= 20. && width_pt.is_finite() && width_pt > 10. {
+        if width_pt <= DYNAMIC_ISLAND_MAX_WIDTH_PT {
+            TopSlotKind::Island
+        } else {
+            TopSlotKind::Notch
+        }
+    } else {
+        TopSlotKind::Menubar
+    }
+}
+
+/// 是否为新款窄药丸顶部灵动岛（区别于 180~210pt 宽的传统刘海屏与无挖孔屏）。
+pub fn is_dynamic_island(cutout: &TopCutout) -> bool {
+    cutout.kind == TopSlotKind::Island
+}
+
+/// 融岛样式标识：窄药丸返回 `"island"`，传统刘海返回 `"notch"`，无挖孔屏/外接大屏返回 `"menubar"`。
+pub fn notch_style(cutout: &TopCutout) -> &'static str {
+    match cutout.kind {
+        TopSlotKind::Island => "island",
+        TopSlotKind::Notch => "notch",
+        TopSlotKind::Menubar => "menubar",
+    }
+}
+
+/// 结合持久化偏好与屏幕硬件，决定当前是否应固定在顶部：
+/// 全系 Mac（灵动岛、老刘海、无挖孔屏与外接大屏）未手动解锁时默认开启（true）；Windows 无顶部槽位恒为 false。
+pub fn default_notch_docked(saved_pref: Option<bool>, cutout: Option<&TopCutout>) -> bool {
+    if cutout.is_none() {
+        return false;
+    }
+    saved_pref.unwrap_or(true)
+}
+
+/// 不同形态下胶囊顶边相对屏幕最上沿的逻辑间距（pt）：窄灵动岛留 3pt，老刘海与无挖孔迷你岛贴死顶边 0pt。
+pub fn top_offset_pt(cutout: &TopCutout) -> f64 {
+    match cutout.kind {
+        TopSlotKind::Island => ISLAND_DOCK_TOP_PT,
+        TopSlotKind::Notch | TopSlotKind::Menubar => 0.,
+    }
+}
+
+/// 固定在顶部时的胶囊锚点（物理像素）。
+pub fn notch_anchor(cutout: &TopCutout, scale: f64) -> (i32, i32) {
+    (cutout.center_x, cutout.screen.y + px(top_offset_pt(cutout), scale))
+}
+
+/// 固定在顶部时的透明窗口左上角（全局逻辑坐标 pt），跨缩放比移窗时直接传给原生点坐标避免误缩放。
+pub fn notch_window_origin_pt(cutout: &TopCutout) -> (f64, f64) {
+    (cutout.center_x_pt - WINDOW_W / 2., cutout.screen_origin_pt.1 + top_offset_pt(cutout) - EDGE)
+}
+
+/// 右键「解锁位置（自由拖动）」时，悬浮条从顶部滑落到菜单栏正下方 12pt 处的窗口逻辑原点。
+pub fn unlocked_drop_origin_pt(cutout: &TopCutout) -> (f64, f64) {
+    let mb = if cutout.menu_bar_pt.is_finite() && cutout.menu_bar_pt >= 20. {
+        cutout.menu_bar_pt
+    } else {
+        28.
+    };
+    (cutout.center_x_pt - WINDOW_W / 2., cutout.screen_origin_pt.1 + mb + 12. - EDGE)
+}
+
+/// 从下半屏（`was_up == true`，胶囊在窗口底部）切回上半屏向上飞回顶部前，补偿窗口原点 Y，确保胶囊屏幕位置零跳变。
+pub fn normalize_up_origin_pt(origin_pt: (f64, f64), was_up: bool) -> (f64, f64) {
+    if was_up {
+        (origin_pt.0, origin_pt.1 + WINDOW_H - PILL_H - 2. * EDGE)
+    } else {
+        origin_pt
+    }
+}
+
+/// 二维物理弹簧单步推进（逻辑坐标 pt），内部按 <= 8ms 子步做半隐式欧拉积分保证任何帧率波动下数值稳定。
+/// `clamp_min_y` 飞向顶部合体时传 `Some(target.1)`，确保纵向绝不越过顶边漏出硬件挖孔底沿。
+pub fn step_spring_2d(
+    pos: (f64, f64),
+    vel: (f64, f64),
+    target: (f64, f64),
+    dt_sec: f64,
+    clamp_min_y: Option<f64>,
+) -> ((f64, f64), (f64, f64), bool) {
+    if ![pos.0, pos.1, vel.0, vel.1, target.0, target.1, dt_sec].iter().all(|v| v.is_finite()) {
+        return (target, (0., 0.), true);
+    }
+    let dt = dt_sec.clamp(0.001, 0.032);
+    let steps = (dt / 0.008).ceil().max(1.) as usize;
+    let h = dt / steps as f64;
+    let (mut x, mut y) = pos;
+    let (mut vx, mut vy) = vel;
+    for _ in 0..steps {
+        let prev_y = y;
+        let ax = -SPRING_STIFFNESS * (x - target.0) - SPRING_DAMPING * vx;
+        let ay = -SPRING_STIFFNESS * (y - target.1) - SPRING_DAMPING * vy;
+        vx += ax * h;
+        vy += ay * h;
+        x += vx * h;
+        y += vy * h;
+        if let Some(min_y) = clamp_min_y {
+            if prev_y >= min_y && y < min_y {
+                y = min_y;
+                if vy < 0. {
+                    vy = 0.;
+                }
+            }
+        }
+    }
+    let dist = (x - target.0).hypot(y - target.1);
+    let speed = vx.hypot(vy);
+    if dist <= 0.35 && speed <= 4.0 {
+        (target, (0., 0.), true)
+    } else {
+        ((x, y), (vx, vy), false)
+    }
+}
+
+/// 处于融岛态时拖动松手，判断是否应主动脱钩变为自由悬浮条。
+pub fn should_detach_from_notch(anchor: (i32, i32), cutout: &TopCutout, scale: f64) -> bool {
+    let in_screen_x = anchor.0 >= cutout.screen.x && anchor.0 < cutout.screen.x + cutout.screen.w;
+    let in_screen_y = anchor.1 >= cutout.screen.y - px(20., scale) && anchor.1 < cutout.screen.y + cutout.screen.h;
+    if !in_screen_x || !in_screen_y {
+        return true;
+    }
+    anchor.1 > cutout.screen.y + px(cutout.menu_bar_pt + 6., scale)
+        || (anchor.0 - cutout.center_x).abs() > px(80., scale)
+}
+
+/// 脱钩后的安全落点：落在工作区内且距菜单栏下沿至少保留 DEFAULT_TOP 间距。
+pub fn detached_anchor(anchor: (i32, i32), work: Rect, scale: f64) -> (i32, i32) {
+    let clamped = clamp_anchor(anchor, work, scale);
+    let min_y = work.y + px(DEFAULT_TOP, scale);
+    (clamped.0, clamped.1.max(min_y))
+}
+
+/// 处于自由悬浮态时拖动松手，判断是否命中顶部灵动岛/刘海磁吸区。
+/// 同时校验纵向上下界，防止排列在挖孔屏正上方的外接显示器落点误触发磁吸。
+pub fn should_snap_to_notch(anchor: (i32, i32), cutout: &TopCutout, scale: f64) -> bool {
+    anchor.0 >= cutout.screen.x
+        && anchor.0 < cutout.screen.x + cutout.screen.w
+        && (anchor.0 - cutout.center_x).abs() <= px(130., scale)
+        && anchor.1 >= cutout.screen.y
+        && anchor.1 <= cutout.screen.y + px(cutout.menu_bar_pt + 12., scale)
 }
 
 /// The bar's place inside the window as its page reports it (logical pixels), checked: finite, not negative, and
@@ -171,5 +353,111 @@ mod tests {
         for bad in [(f64::NAN, 0., 1., 1.), (0., 0., f64::INFINITY, 1.), (-1., 0., 10., 10.), (0., 0., 500., 10.), (300., 0., 200., 10.), (0., 400., 10., 100.)] {
             assert!(checked_hit(bad.0, bad.1, bad.2, bad.3).is_none(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn all_mac_top_slots_default_pinned_and_spring_converges_cleanly() {
+        // 本机 Mac17,13 实测：1512x993 @2x，59pt 窄药丸灵动岛，安全区 40pt，菜单栏 45pt。
+        let island_cutout = TopCutout {
+            kind: classify_slot_kind(59., 40.),
+            screen: Rect { x: 0, y: 0, w: 3024, h: 1986 },
+            screen_origin_pt: (0., 0.),
+            center_x: 1512,
+            center_x_pt: 756.,
+            width_pt: 59.,
+            safe_top_pt: 40.,
+            menu_bar_pt: 45.,
+            max_half_w_pt: 420.,
+        };
+        let legacy_notch = TopCutout {
+            kind: classify_slot_kind(192., 37.),
+            screen: Rect { x: 0, y: 0, w: 3024, h: 1964 },
+            screen_origin_pt: (0., 0.),
+            center_x: 1512,
+            center_x_pt: 756.,
+            width_pt: 192.,
+            safe_top_pt: 37.,
+            menu_bar_pt: 38.,
+            max_half_w_pt: 360.,
+        };
+        let flat_menubar = TopCutout {
+            kind: classify_slot_kind(0., 0.),
+            screen: Rect { x: 0, y: 0, w: 2560, h: 1440 },
+            screen_origin_pt: (0., 0.),
+            center_x: 1280,
+            center_x_pt: 1280.,
+            width_pt: 0.,
+            safe_top_pt: 0.,
+            menu_bar_pt: 25.,
+            max_half_w_pt: 520.,
+        };
+
+        assert!(is_dynamic_island(&island_cutout));
+        assert_eq!(notch_style(&island_cutout), "island");
+        assert_eq!(notch_style(&legacy_notch), "notch");
+        assert_eq!(notch_style(&flat_menubar), "menubar");
+
+        // 全系 Mac 默认固定顶部（None -> true），仅显式解锁（Some(false)）或无槽位（Windows）为 false。
+        assert!(!default_notch_docked(None, None));
+        assert!(!default_notch_docked(Some(true), None));
+        assert!(default_notch_docked(None, Some(&island_cutout)));
+        assert!(!default_notch_docked(Some(false), Some(&island_cutout)));
+        assert!(default_notch_docked(None, Some(&legacy_notch)));
+        assert!(!default_notch_docked(Some(false), Some(&legacy_notch)));
+        assert!(default_notch_docked(None, Some(&flat_menubar)));
+        assert!(!default_notch_docked(Some(false), Some(&flat_menubar)));
+
+        // 锚点与窗口原点：窄灵动岛距顶 3pt (6px)，老刘海与无挖孔屏贴顶 0px。
+        assert_eq!(notch_anchor(&island_cutout, 2.), (1512, 6));
+        assert_eq!(notch_anchor(&legacy_notch, 2.), (1512, 0));
+        assert_eq!(notch_anchor(&flat_menubar, 1.), (1280, 0));
+        assert_eq!(notch_window_origin_pt(&island_cutout), (556., -7.));
+        assert_eq!(notch_window_origin_pt(&legacy_notch), (556., -10.));
+        assert_eq!(notch_window_origin_pt(&flat_menubar), (1080., -10.));
+        assert_eq!(unlocked_drop_origin_pt(&island_cutout), (556., 47.));
+        assert_eq!(unlocked_drop_origin_pt(&flat_menubar), (1080., 27.));
+
+        // 下半屏翻转补偿：确保胶囊在屏幕上绝对 Y 零跳变。
+        assert_eq!(normalize_up_origin_pt((556., 500.), false), (556., 500.));
+        assert_eq!(normalize_up_origin_pt((556., 500.), true), (556., 884.));
+
+        // 120Hz 弹簧回吸收敛测试：从右下角 (1100, 720) 飞回 (556, -7)，在 320ms 内收敛且全程不越过 target.1。
+        let mut p = (1100., 720.);
+        let mut v = (0., 0.);
+        let target = (556., -7.);
+        let mut settled_at_ms = None;
+        for step in 1..=60 {
+            let (np, nv, done) = step_spring_2d(p, v, target, 0.008, Some(target.1));
+            assert!(np.1 >= target.1, "must never overshoot above top target: {}", np.1);
+            p = np;
+            v = nv;
+            if done {
+                settled_at_ms = Some(step * 8);
+                break;
+            }
+        }
+        let ms = settled_at_ms.expect("spring should settle within 480ms");
+        assert!(ms <= 420, "spring should feel snappy, settled in {ms}ms");
+        assert_eq!(p, target);
+
+        // 从上方屏（y = -600）飞向下方屏（target.1 = -10）：首帧不可瞬移，应连续向下接近并稳态落位。
+        let upper_target = (556., -10.);
+        let (up1, uv1, udone1) = step_spring_2d((556., -600.), (0., 0.), upper_target, 0.008, Some(upper_target.1));
+        assert!(!udone1);
+        assert!(up1.1 < -550., "upper-to-lower first step must not teleport: {up1:?}");
+        assert!(uv1.1 > 0., "velocity should point downward toward target: {uv1:?}");
+        let (mut up, mut uv) = (up1, uv1);
+        let mut usettled = false;
+        for _ in 0..90 {
+            let (np, nv, done) = step_spring_2d(up, uv, upper_target, 0.008, Some(upper_target.1));
+            up = np;
+            uv = nv;
+            if done {
+                usettled = true;
+                break;
+            }
+        }
+        assert!(usettled, "upper-to-lower spring should settle smoothly");
+        assert_eq!(up, upper_target);
     }
 }

@@ -1,4 +1,13 @@
 {
+  "island.dock.unsupported": "This screen does not support top docking.",
+  "island.dock.retry": "Try again",
+  "island.dock.topFailed": "Could not dock the floating bar",
+  "island.dock.dragFailed": "Cannot drag the floating bar",
+  "island.dock.switchFailed": "Could not change docking mode",
+  "island.dock.dynamic": "Dock at the top cutout",
+  "island.dock.menubar": "Dock at the top of the screen",
+  "island.dock.notch": "Dock at the notch",
+  "island.dock.unlock": "Unlock position (drag freely)",
   "dispatch.unavailable": "Could not reach the desktop client. The item is still in the panel.",
   "dispatch.queued": "The AI is busy. This item is queued.",
   "dispatch.failed": "Could not send this item to {name}. It is still in the panel.",

@@ -34,6 +34,9 @@
     "allow-island-ack",
     "allow-island-set-dnd",
     "allow-island-set-sound",
+    "allow-island-set-notch-docked",
+    "allow-island-begin-drag",
+    "allow-island-commit-fly-top",
     "allow-island-open-settings",
     "allow-island-quit"
   ]

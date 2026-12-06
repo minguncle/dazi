@@ -1,0 +1,454 @@
+use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex};
+use objc2::{msg_send, runtime::AnyObject, MainThreadMarker};
+use objc2_foundation::{ns_string, NSEdgeInsets, NSPoint, NSRect};
+use tauri::{AppHandle, Manager};
+
+static TOP_SLOTS: Mutex<Vec<(Option<String>, Option<String>, super::island::TopCutout)>> = Mutex::new(Vec::new());
+/// 悬浮条窗口在 macOS 全局逻辑坐标系（左上角原点，单位 pt）下的最新原点缓存。
+static ISLAND_WIN_PT: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+/// 120Hz 弹簧飞行帧主线程派发防积压标志。
+static FLY_DISPATCHED: AtomicBool = AtomicBool::new(false);
+/// 记录悬浮条窗口进入融岛态前的原始 collectionBehavior，脱钩时精确还原，普通无挖孔 Mac 不改动原行为。
+static ISLAND_ORIG_BEHAVIOR: Mutex<Option<usize>> = Mutex::new(None);
+
+/// macOS 顶部灵动岛/刘海融岛态的窗口层级：高于 Menubar (24)、NSStatusWindowLevel (25) 与 macOS 27 MenuBarAgent (26)。
+pub const ISLAND_NOTCH_WINDOW_LEVEL: isize = 27;
+/// 普通自由悬浮态的置顶层级：与 tao `set_always_on_top(true)` 对齐。
+pub const ISLAND_FLOAT_WINDOW_LEVEL: isize = 5;
+
+/// 纯几何解析：从 AppKit `NSScreen` 的 frame / visibleFrame / safeAreaInsets / auxiliaryTopLeftArea / RightArea
+/// 计算 `(center_offset_pt, cutout_w_pt, safe_top_pt, menu_bar_pt)`。
+#[allow(clippy::too_many_arguments)]
+pub fn parse_screen_cutout(
+    frame_x: f64,
+    frame_y: f64,
+    frame_w: f64,
+    frame_h: f64,
+    visible_y: f64,
+    visible_h: f64,
+    safe_top: f64,
+    aux_l_x: f64,
+    aux_l_w: f64,
+    aux_r_x: f64,
+    aux_r_w: f64,
+) -> Option<(f64, f64, f64, f64)> {
+    let all = [frame_x, frame_y, frame_w, frame_h, visible_y, visible_h, safe_top, aux_l_x, aux_l_w, aux_r_x, aux_r_w];
+    if !all.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    if frame_w <= 0.0 || frame_h <= 0.0 || safe_top < 20.0 || aux_l_w <= 0.0 || aux_r_w <= 0.0 {
+        return None;
+    }
+    let left_pt = (aux_l_x - frame_x) + aux_l_w;
+    let right_pt = aux_r_x - frame_x;
+    let cutout_w_pt = right_pt - left_pt;
+    if cutout_w_pt <= 10.0 || cutout_w_pt >= frame_w * 0.6 {
+        return None;
+    }
+    let center_offset_pt = (left_pt + right_pt) * 0.5;
+    let visible_top_offset = (visible_y - frame_y) + visible_h;
+    let menu_bar_pt = (frame_h - visible_top_offset).max(safe_top);
+    Some((center_offset_pt, cutout_w_pt, safe_top, menu_bar_pt))
+}
+
+/// 读取最近一次主线程缓存的顶部停靠槽：优先按指定显示器物理起点匹配，其次按物理显示器唯一键，再次按显示器名，最后回退主屏幕。
+pub fn cached_top_cutout_for(preferred_monitor: Option<&str>, screen_pos: Option<(i32, i32)>) -> Option<super::island::TopCutout> {
+    let slots = TOP_SLOTS.lock().ok()?;
+    if let Some((sx, sy)) = screen_pos {
+        if let Some((_, _, c)) = slots.iter().find(|(_, _, c)| c.screen.x == sx && c.screen.y == sy) {
+            return Some(*c);
+        }
+    }
+    if let Some(pref) = preferred_monitor.filter(|s| !s.is_empty()) {
+        if let Some((_, _, c)) = slots.iter().find(|(_, dk, _)| dk.as_deref() == Some(pref)) {
+            return Some(*c);
+        }
+        if let Some((_, _, c)) = slots.iter().find(|(n, _, _)| n.as_deref() == Some(pref)) {
+            return Some(*c);
+        }
+    }
+    slots.first().map(|(_, _, c)| *c)
+}
+
+/// 按物理显示器起点查询能区分同型号多屏的唯一键（如 `display:<CGDirectDisplayID>`）。
+pub fn screen_key_for_pos(screen_pos: (i32, i32)) -> Option<String> {
+    let slots = TOP_SLOTS.lock().ok()?;
+    slots
+        .iter()
+        .find(|(_, _, c)| c.screen.x == screen_pos.0 && c.screen.y == screen_pos.1)
+        .and_then(|(_, dk, _)| dk.clone())
+}
+
+/// 精确按物理显示器唯一键（或显示器名）查找仍在线的顶部停靠槽，不做主屏兜底。
+pub fn slot_for_key(key: &str) -> Option<super::island::TopCutout> {
+    if key.is_empty() {
+        return None;
+    }
+    let slots = TOP_SLOTS.lock().ok()?;
+    if let Some((_, _, c)) = slots.iter().find(|(_, dk, _)| dk.as_deref() == Some(key)) {
+        return Some(*c);
+    }
+    slots
+        .iter()
+        .find(|(mn, _, _)| mn.as_deref() == Some(key))
+        .map(|(_, _, c)| *c)
+}
+
+/// 校验起飞时锁定的目标槽是否仍在线，在线则返回该屏最新的槽位几何。
+pub fn resolve_live_slot(slot: &super::island::TopCutout) -> Option<super::island::TopCutout> {
+    let slots = TOP_SLOTS.lock().ok()?;
+    slots
+        .iter()
+        .find(|(_, _, c)| {
+            (c.screen.x == slot.screen.x && c.screen.y == slot.screen.y)
+                || ((c.screen_origin_pt.0 - slot.screen_origin_pt.0).abs() < 2.0
+                    && (c.screen_origin_pt.1 - slot.screen_origin_pt.1).abs() < 2.0)
+        })
+        .map(|(_, _, c)| *c)
+}
+
+/// 读取最近一次主线程同步的悬浮条窗口全局逻辑原点（pt）。
+pub fn cached_island_window_origin_pt() -> Option<(f64, f64)> {
+    ISLAND_WIN_PT.lock().ok().and_then(|g| *g)
+}
+
+/// 在主线程读取悬浮条窗口真实全局逻辑原点（pt，与 NSScreen.frame 同源，不受混合 DPI 换算偏差影响）。
+fn read_island_origin_pt_on_main(app: &AppHandle) -> Option<(f64, f64)> {
+    let window = app.get_webview_window("island")?;
+    let ns_window: *mut AnyObject = window.ns_window().ok()?.cast();
+    if ns_window.is_null() {
+        return None;
+    }
+    unsafe {
+        let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+        if screens.is_null() {
+            return None;
+        }
+        let count: usize = msg_send![screens, count];
+        if count == 0 {
+            return None;
+        }
+        let first: *mut AnyObject = msg_send![screens, objectAtIndex: 0usize];
+        let primary_frame: NSRect = msg_send![first, frame];
+        let wf: NSRect = msg_send![ns_window, frame];
+        Some((wf.origin.x, primary_frame.size.height - (wf.origin.y + wf.size.height)))
+    }
+}
+
+/// 刷新悬浮条窗口真实全局逻辑原点缓存（主线程同步写，后台线程异步派发）。
+pub fn refresh_island_window_origin_pt(app: &AppHandle) {
+    if MainThreadMarker::new().is_some() {
+        if let Some(pt) = read_island_origin_pt_on_main(app) {
+            if let Ok(mut g) = ISLAND_WIN_PT.lock() {
+                *g = Some(pt);
+            }
+        }
+        return;
+    }
+    let on_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(pt) = read_island_origin_pt_on_main(&on_main) {
+            if let Ok(mut g) = ISLAND_WIN_PT.lock() {
+                *g = Some(pt);
+            }
+        }
+    });
+}
+
+/// 以原生 AppKit `[nsWindow setFrameOrigin:]` 将悬浮条移至全局逻辑原点 `(x_pt, y_pt)`。
+/// `force == false` 时若上一帧主线程派发尚未完成则跳帧防队列积压，保证 120Hz 弹簧流畅不拖尾。
+/// `flight_guard` 传入 `(原子代数计数器, 期望代数)`，若飞行已被新拖拽或解锁取消则在主线程直接跳过旧帧。
+pub fn set_island_window_origin_pt(
+    app: &AppHandle,
+    x_pt: f64,
+    y_pt: f64,
+    force: bool,
+    flight_guard: Option<(&'static AtomicU64, u64)>,
+) {
+    if !x_pt.is_finite() || !y_pt.is_finite() {
+        return;
+    }
+    if !force && FLY_DISPATCHED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let on_main = app.clone();
+    let res = app.run_on_main_thread(move || {
+        let stale = flight_guard.is_some_and(|(gen, expected)| gen.load(Ordering::SeqCst) != expected);
+        if !stale {
+            if let Some(window) = on_main.get_webview_window("island") {
+                if let Ok(raw) = window.ns_window() {
+                    let ns_window: *mut AnyObject = raw.cast();
+                    if !ns_window.is_null() {
+                        unsafe {
+                            let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+                            if !screens.is_null() {
+                                let count: usize = msg_send![screens, count];
+                                if count > 0 {
+                                    let first: *mut AnyObject = msg_send![screens, objectAtIndex: 0usize];
+                                    let primary_frame: NSRect = msg_send![first, frame];
+                                    let wf: NSRect = msg_send![ns_window, frame];
+                                    let cocoa_origin = NSPoint::new(x_pt, primary_frame.size.height - y_pt - wf.size.height);
+                                    let _: () = msg_send![ns_window, setFrameOrigin: cocoa_origin];
+                                    if let Ok(mut g) = ISLAND_WIN_PT.lock() {
+                                        *g = Some((x_pt, y_pt));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        FLY_DISPATCHED.store(false, Ordering::SeqCst);
+    });
+    if res.is_err() {
+        FLY_DISPATCHED.store(false, Ordering::SeqCst);
+    }
+}
+
+/// 当前物理鼠标左键是否处于按下状态（供拖拽结算防止中途停顿半秒误判松手）。
+pub fn mouse_left_down() -> bool {
+    unsafe {
+        let mask: usize = msg_send![objc2::class!(NSEvent), pressedMouseButtons];
+        (mask & 1) != 0
+    }
+}
+
+fn compute_top_slots_on_main(app: &AppHandle, _mtm: MainThreadMarker) -> Vec<(Option<String>, Option<String>, super::island::TopCutout)> {
+    let monitors = app.available_monitors().unwrap_or_default();
+    if monitors.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    unsafe {
+        let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+        if screens.is_null() {
+            return out;
+        }
+        let count: usize = msg_send![screens, count];
+        if count == 0 {
+            return out;
+        }
+        let first: *mut AnyObject = msg_send![screens, objectAtIndex: 0usize];
+        let first_frame: NSRect = msg_send![first, frame];
+        let primary_h = first_frame.size.height;
+
+        for idx in 0..count {
+            let screen: *mut AnyObject = msg_send![screens, objectAtIndex: idx];
+            if screen.is_null() {
+                continue;
+            }
+            let frame: NSRect = msg_send![screen, frame];
+            let visible: NSRect = msg_send![screen, visibleFrame];
+            if frame.size.width <= 0.0 || frame.size.height <= 0.0 {
+                continue;
+            }
+            let cg_x_pt = frame.origin.x;
+            let cg_y_pt = primary_h - (frame.origin.y + frame.size.height);
+            let matched = monitors
+                .iter()
+                .filter(|m| {
+                    let s = m.scale_factor();
+                    if s <= 0.0 {
+                        return false;
+                    }
+                    let mw = m.size().width as f64 / s;
+                    let mh = m.size().height as f64 / s;
+                    (mw - frame.size.width).abs() < 2.5 && (mh - frame.size.height).abs() < 2.5
+                })
+                .min_by(|a, b| {
+                    let dist = |m: &tauri::Monitor| {
+                        let s = m.scale_factor();
+                        let dx = (m.position().x as f64 / s) - cg_x_pt;
+                        let dy = (m.position().y as f64 / s) - cg_y_pt;
+                        dx * dx + dy * dy
+                    };
+                    dist(a).total_cmp(&dist(b))
+                });
+            let Some(m) = matched else {
+                continue;
+            };
+
+            let has_safe: bool = msg_send![screen, respondsToSelector: objc2::sel!(safeAreaInsets)];
+            let has_aux_l: bool = msg_send![screen, respondsToSelector: objc2::sel!(auxiliaryTopLeftArea)];
+            let has_aux_r: bool = msg_send![screen, respondsToSelector: objc2::sel!(auxiliaryTopRightArea)];
+            let cutout_parsed = if has_safe && has_aux_l && has_aux_r {
+                let safe: NSEdgeInsets = msg_send![screen, safeAreaInsets];
+                let aux_l: NSRect = msg_send![screen, auxiliaryTopLeftArea];
+                let aux_r: NSRect = msg_send![screen, auxiliaryTopRightArea];
+                parse_screen_cutout(
+                    frame.origin.x,
+                    frame.origin.y,
+                    frame.size.width,
+                    frame.size.height,
+                    visible.origin.y,
+                    visible.size.height,
+                    safe.top,
+                    aux_l.origin.x,
+                    aux_l.size.width,
+                    aux_r.origin.x,
+                    aux_r.size.width,
+                )
+                .map(|(center_offset_pt, width_pt, safe_top_pt, menu_bar_pt)| {
+                    let max_half = (aux_l.size.width.min(aux_r.size.width) + width_pt * 0.5 - 16.0).max(width_pt * 0.5 + 30.0);
+                    (center_offset_pt, width_pt, safe_top_pt, menu_bar_pt, max_half)
+                })
+            } else {
+                None
+            };
+
+            let (kind, center_offset_pt, width_pt, safe_top_pt, menu_bar_pt, max_half_w_pt) =
+                if let Some((co, w, st, mb, mh)) = cutout_parsed {
+                    (super::island::classify_slot_kind(w, st), co, w, st, mb, mh)
+                } else {
+                    let visible_top = (visible.origin.y - frame.origin.y) + visible.size.height;
+                    let raw_mb = frame.size.height - visible_top;
+                    let mb = if raw_mb.is_finite() && raw_mb >= 20.0 { raw_mb } else { 28.0 };
+                    let mh = (frame.size.width * 0.5 - 120.0).max(80.0);
+                    (super::island::TopSlotKind::Menubar, frame.size.width * 0.5, 0.0, 0.0, mb, mh)
+                };
+
+            let desc: *mut AnyObject = msg_send![screen, deviceDescription];
+            let display_key: Option<String> = if !desc.is_null() {
+                let key = ns_string!("NSScreenNumber");
+                let num: *mut AnyObject = msg_send![desc, objectForKey: key];
+                if !num.is_null() {
+                    let id: u32 = msg_send![num, unsignedIntValue];
+                    if id != 0 { Some(format!("display:{id}")) } else { None }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let scale = m.scale_factor();
+            let pos = m.position();
+            let size = m.size();
+            out.push((
+                m.name().cloned(),
+                display_key,
+                super::island::TopCutout {
+                    kind,
+                    screen: super::island::Rect {
+                        x: pos.x,
+                        y: pos.y,
+                        w: size.width as i32,
+                        h: size.height as i32,
+                    },
+                    screen_origin_pt: (cg_x_pt, cg_y_pt),
+                    center_x: pos.x + (center_offset_pt * scale).round() as i32,
+                    center_x_pt: cg_x_pt + center_offset_pt,
+                    width_pt,
+                    safe_top_pt,
+                    menu_bar_pt,
+                    max_half_w_pt,
+                },
+            ));
+        }
+    }
+    out
+}
+
+/// 刷新全系 Mac 顶部停靠槽缓存：在主线程时同步写入，在后台线程时异步派发主线程避免阻塞死锁。
+pub fn refresh_top_cutout_sync_if_main(app: &AppHandle) {
+    if let Some(mtm) = MainThreadMarker::new() {
+        let next = compute_top_slots_on_main(app, mtm);
+        if let Ok(mut guard) = TOP_SLOTS.lock() {
+            *guard = next;
+        }
+        if let Some(pt) = read_island_origin_pt_on_main(app) {
+            if let Ok(mut g) = ISLAND_WIN_PT.lock() {
+                *g = Some(pt);
+            }
+        }
+        return;
+    }
+    let on_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let next = compute_top_slots_on_main(&on_main, mtm);
+        if let Ok(mut guard) = TOP_SLOTS.lock() {
+            *guard = next;
+        }
+        if let Some(pt) = read_island_origin_pt_on_main(&on_main) {
+            if let Ok(mut g) = ISLAND_WIN_PT.lock() {
+                *g = Some(pt);
+            }
+        }
+    });
+}
+
+/// 同步悬浮条窗口的 macOS 原生层级与空间行为：
+/// 融岛态提升至 27（高于系统菜单栏 24 与 MenuBarAgent 26），自由悬浮态保持普通置顶层 5。
+pub fn sync_island_window_level(app: &AppHandle, docked_in_notch: bool) {
+    sync_island_window_level_guarded(app, docked_in_notch, None);
+}
+
+/// 带飞行代数守卫的层级同步：若主线程执行时该次飞行已被新拖拽或解锁取消，则跳过层级修改。
+pub fn sync_island_window_level_guarded(
+    app: &AppHandle,
+    docked_in_notch: bool,
+    flight_guard: Option<(&'static AtomicU64, u64)>,
+) {
+    let on_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if flight_guard.is_some_and(|(gen, expected)| gen.load(Ordering::SeqCst) != expected) {
+            return;
+        }
+        let Some(window) = on_main.get_webview_window("island") else { return };
+        let Ok(ns_window) = window.ns_window() else { return };
+        let ns_window: *mut AnyObject = ns_window.cast();
+        if ns_window.is_null() {
+            return;
+        }
+        let level: isize = if docked_in_notch {
+            ISLAND_NOTCH_WINDOW_LEVEL
+        } else {
+            ISLAND_FLOAT_WINDOW_LEVEL
+        };
+        // CanJoinAllSpaces (1<<0) | Stationary (1<<4) | IgnoresCycle (1<<6) | FullScreenAuxiliary (1<<8)
+        const CAN_JOIN_ALL_SPACES: usize = 1 << 0;
+        const STATIONARY: usize = 1 << 4;
+        const IGNORES_CYCLE: usize = 1 << 6;
+        const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+        unsafe {
+            let _: () = msg_send![ns_window, setLevel: level];
+            if docked_in_notch {
+                let current: usize = msg_send![ns_window, collectionBehavior];
+                if let Ok(mut orig) = ISLAND_ORIG_BEHAVIOR.lock() {
+                    if orig.is_none() {
+                        *orig = Some(current);
+                    }
+                }
+                let next = current | CAN_JOIN_ALL_SPACES | STATIONARY | IGNORES_CYCLE | FULL_SCREEN_AUXILIARY;
+                let _: () = msg_send![ns_window, setCollectionBehavior: next];
+            } else if let Ok(orig) = ISLAND_ORIG_BEHAVIOR.lock() {
+                if let Some(saved) = *orig {
+                    let _: () = msg_send![ns_window, setCollectionBehavior: saved];
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parse_screen_cutout_handles_dynamic_island_legacy_notch_and_plain_screen() {
+        // 本机 Mac17,13 实测参数：1512x993，safe_top=40，auxL=(0, 726.5)，auxR=(785.5, 726.5)，visible=(72, 876)。
+        let island = parse_screen_cutout(0.0, 0.0, 1512.0, 993.0, 72.0, 876.0, 40.0, 0.0, 726.5, 785.5, 726.5);
+        assert_eq!(island, Some((756.0, 59.0, 40.0, 45.0)));
+
+        // 老款刘海屏 MacBook Pro 14：1512x982，safe_top=37，auxL=(0, 660)，auxR=(852, 660)，visible=(70, 874)。
+        let legacy = parse_screen_cutout(0.0, 0.0, 1512.0, 982.0, 70.0, 874.0, 37.0, 0.0, 660.0, 852.0, 660.0);
+        assert_eq!(legacy, Some((756.0, 192.0, 37.0, 38.0)));
+
+        // 无挖孔外接显示器：safe_top=0，返回 None。
+        assert_eq!(parse_screen_cutout(1512.0, 0.0, 2560.0, 1440.0, 0.0, 1415.0, 0.0, 0.0, 0.0, 0.0, 0.0), None);
+        // 异常 NaN 或过宽挖孔均拒绝。
+        assert_eq!(parse_screen_cutout(0.0, 0.0, 1512.0, 993.0, 72.0, 876.0, f64::NAN, 0.0, 726.5, 785.5, 726.5), None);
+        assert_eq!(parse_screen_cutout(0.0, 0.0, 1512.0, 993.0, 72.0, 876.0, 40.0, 0.0, 100.0, 1412.0, 100.0), None);
+    }
+}

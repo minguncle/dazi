@@ -728,7 +728,7 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     return messages.report(principalOf(user), req.params.id, { outcome: req.body?.outcome, note: req.body?.note, ...(attach.length ? { attach } : {}), ...(files.length ? { files } : {}) },
       { ...(files.length ? { scope: await ownSpace(user) } : {}), scopeOf: from, via: via(req) })
   }))
-  app.post(`${base}/api/messages/:id/delete`, route(async req => messages.remove(principalOf(await viewer(req)), req.params.id)))
+  app.post(`${base}/api/messages/:id/delete`, route(async req => messages.remove(principalOf(await viewer(req)), req.params.id, { mode: ['recall', 'delete'].includes(req.body?.mode) ? req.body.mode : undefined })))
   // The text of an entry attached to a message, for the two people the message is between.
   app.get(`${base}/api/messages/:id/attachment`, route(async req => {
     const user = await viewer(req), message = await messages.open(principalOf(user), req.params.id, via(req)), uri = String(req.query.uri ?? '')

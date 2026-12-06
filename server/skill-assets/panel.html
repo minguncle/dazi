@@ -2117,6 +2117,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     reportReqIds: new Map(),
     reportAttachOpenKey: null,
     submittingKeys: new Set(),
+    prunedDmIds: new Set(),
     dialogSubmitting: false,
     editingGroupId: null,
     editingGroupField: null,
@@ -7592,6 +7593,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
               if (!confirm(t('panel.a.dm.confirmDeleteIn'))) return
               await api(`messages/${m.id}/delete`, { method: 'POST' })
               cancelReplyDraft(actKey)
+              rememberPrunedDmId(m.id)
               state.inbox = state.inbox.filter(x => x.id !== m.id)
               state.sent = state.sent.filter(x => x.id !== m.id)
               renderList(); renderDetail(); toast(t('panel.a.dm.deleted'))
@@ -7928,10 +7930,11 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       const outActKey = `out:${m.id}`
       const canReactOut = Boolean(!m.toSelf && !m.localState && Array.isArray(m.reactions))
       const outMineEmojiSet = new Set((Array.isArray(m.reactions) ? m.reactions : []).filter(r => r?.mine).map(r => r.emoji))
-      const unreadRecall = !m.read && !m.outcome && !isClosedOutTask
+      const unreadRecall = !m.outcome && !isClosedOutTask && (!m.read || (m.readBy === 'agent' && !m.seenAt && !m.working && !m.handed && !m.reply && Date.now() - Date.parse(m.sentAt) <= 120_000))
       const runDmDeleteOrRecall = guard(async () => {
         if (!confirm(t(unreadRecall ? 'panel.a.dm.confirmRecall' : 'panel.a.dm.confirmDeleteOut'))) return
-        const r = await api(`messages/${m.id}/delete`, { method: 'POST' })
+        const r = await api(`messages/${m.id}/delete`, { method: 'POST', body: { mode: unreadRecall ? 'recall' : 'delete' } })
+        rememberPrunedDmId(m.id)
         state.sent = state.sent.filter(x => x.id !== m.id)
         renderList(); renderDetail(); toast(t(r.recalled ? 'panel.a.dm.recalled' : 'panel.a.dm.deleted'))
       })
@@ -8613,6 +8616,12 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     })
   }
 
+  function rememberPrunedDmId(id) {
+    if (!id) return
+    state.prunedDmIds.delete(id)
+    state.prunedDmIds.add(id)
+    if (state.prunedDmIds.size > 200) state.prunedDmIds.delete(state.prunedDmIds.values().next().value)
+  }
   function renderGroupItems(detail, lane) {
     const group = detail.group
     const allKnown = [...(detail.openTasks || []), ...(detail.tasksOnlyMessages || []), ...(detail.messages || [])]
@@ -14301,11 +14310,11 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     messagesTaken = asked
     // What is new since the last look, for the system notification: nothing on the first load, which only sets the mark.
     const firstLoad = !state.seen
-    const fresh = firstLoad ? [] : (msgData.inbox || []).filter(m => !state.seen.has(m.id) && (m.pat || !m.read))
+    const fresh = firstLoad ? [] : (msgData.inbox || []).filter(m => !state.prunedDmIds.has(m.id) && !state.seen.has(m.id) && (m.pat || !m.read))
     const reportedBefore = new Set(state.sent.filter(m => m.outcome).map(peerKey))
     const groupsBefore = firstLoad || !state.groupsOn ? null : new Map(state.groups.map(g => [g.id, { unread: g.unread, calls: g.calls, mentions: g.mentions, openForMe: g.openForMe }]))
-    state.inbox = msgData.inbox || []
-    state.sent = msgData.sent || []
+    state.inbox = (msgData.inbox || []).filter(m => !state.prunedDmIds.has(m.id))
+    state.sent = (msgData.sent || []).filter(m => !state.prunedDmIds.has(m.id))
     const reports = firstLoad ? [] : state.sent.filter(m => (m.outcome === 'done' || m.outcome === 'declined') && m.outcomeSeen !== true && !reportedBefore.has(peerKey(m)))
     state.agents = msgData.agents || {}
     state.dmEmojis = allowedEmojis(msgData)

@@ -49,6 +49,7 @@
   "messages.error.MESSAGE_PAT_SELF": "不能拍自己",
   "messages.error.MESSAGE_PAT_APP": "不能拍应用",
   "messages.error.MESSAGE_LIGHT_LIMIT": "今天和这位同事之间 Agent 的表情和拍一拍已经用完了，明天再用",
+  "messages.error.MESSAGE_RECALL_CONFLICT": "对方已读或已开始处理，无法撤回。",
   "messages.error.MESSAGE_DECISION_RECALL": "决策消息不能撤回；发错了就结束这个决策，结论写一句作废",
   "messages.error.MESSAGE_NOT_A_CARD": "这条消息不是卡片，换不了",
   "messages.error.MESSAGE_CARD_IN_PERSON": "卡片上的按钮要本人在面板里点",

@@ -49,6 +49,7 @@
   "messages.error.MESSAGE_PAT_SELF": "You can't pat yourself.",
   "messages.error.MESSAGE_PAT_APP": "You can't pat an app.",
   "messages.error.MESSAGE_LIGHT_LIMIT": "Your Agent has used up today's reactions and pats with this colleague. Try again tomorrow.",
+  "messages.error.MESSAGE_RECALL_CONFLICT": "This message has been read or is already being handled and can no longer be recalled.",
   "messages.error.MESSAGE_DECISION_RECALL": "A decision's message can't be taken back. If it went out by mistake, end the decision and write in its conclusion that it's void.",
   "messages.error.MESSAGE_NOT_A_CARD": "This message isn't a card, so it can't be replaced.",
   "messages.error.MESSAGE_CARD_IN_PERSON": "Buttons on a card have to be pressed by the person themselves, in the panel.",

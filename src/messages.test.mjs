@@ -13,15 +13,16 @@ const refused = promise => promise.then(() => { throw new Error('expected a refu
 function setup() {
   const users = [{ id: 'li', name: '李四' }, { id: 'zhao', name: '赵六' }, { id: 'wang', name: '王五' }, { id: 'gone', name: '离职', disabled: true }, { id: 'z2', name: '重名' }, { id: 'z3', name: '重名' }]
   const shared = []
+  const store = createMemoryMessageStore()
   const messages = createMessages({
-    store: createMemoryMessageStore(), identity: { listUsers: async ({ q }) => users.filter(u => u.id.includes(q) || u.name.includes(q)) },
+    store, identity: { listUsers: async ({ q }) => users.filter(u => u.id.includes(q) || u.name.includes(q)) },
     share: async (scope, uri, person) => { if (!uri.startsWith('viking://p1/')) throw Object.assign(new Error('只能分享本项目里的某一条内容'), { statusCode: 403 }); shared.push([uri, person.id]); return { uri, title: uri.split('_').pop(), project: scope.project.name, ...(uri.includes('日报') ? { fileId: 'f'.repeat(32), fileName: '日报.xlsx', fileSize: 10 } : {}) } },
     openFile: async id => ({ name: '日报.xlsx', mime: 'x', size: 10, buffer: Buffer.from(id) }),
   })
   // People who read Chinese: what the service says to them (and the system's own words in messages) is in Chinese.
   const as = (id, name) => ({ kind: 'user', id, name, role: 'member', locale: 'zh-CN' })
   const scope = (id, name) => ({ project: { id: 'p1', name: '北山酒店' }, principal: as(id, name) })
-  return { messages, shared, as, scope }
+  return { messages, store, shared, as, scope }
 }
 
 test('system information messages are announced once and never held', async () => {
@@ -843,4 +844,54 @@ test('a refusal is in the language of whoever is told it, under the same code, a
   const job = await messages.send(en, { to: 'me', body: 'run the tests', agent: 'codex' })
   await messages.report(en.principal, job.id, { outcome: 'done', note: 'all green' })
   expect(await messages.updates(en.principal)).toEqual([expect.objectContaining({ id: job.id, to: 'your Codex', event: 'done' })])
+})
+
+test('2026-12-06 私聊 2 分钟内仅被对方 Agent 预读（本人未看、未开做）仍可真撤回；人类已读或已开做后降级单向删除', async () => {
+  const { messages, as, scope } = setup()
+  const li = as('li', '李四'), zhao = as('zhao', '赵六')
+  // 1) 仅 Agent 预读、2 分钟内 -> 真撤回（recalled: true，双端清除）
+  const m1 = await messages.send(scope('li', '李四'), { to: '赵六', body: '测试仅Agent预读撤回' })
+  await messages.open(zhao, m1.id, 'agent')
+  const r1 = await messages.remove(li, m1.id)
+  expect(r1).toMatchObject({ id: m1.id, deleted: true, recalled: true })
+  expect(await messages.inbox(zhao)).toEqual([])
+  expect(await messages.sent(li)).toEqual([])
+
+  // 2) 对方人类本人已读（via: human）-> 不能撤回，只能发件人侧隐藏
+  const m2 = await messages.send(scope('li', '李四'), { to: '赵六', body: '测试人类已读不可撤回' })
+  await messages.open(zhao, m2.id, 'human')
+  const r2 = await messages.remove(li, m2.id)
+  expect(r2).toMatchObject({ id: m2.id, deleted: true })
+  expect(r2.recalled).toBeUndefined()
+  expect((await messages.inbox(zhao)).map(x => x.id)).toEqual([m2.id])
+})
+
+test('2026-12-06 撤回原子条件删除：显式 delete 仅藏单侧；并发人类已读或已回复时显式 recall 报 409 且不删原消息', async () => {
+  const { messages, store, as, scope } = setup()
+  const li = as('li', '李四'), zhao = as('zhao', '赵六')
+
+  // 1) 显式 mode='delete' 在对方未读时也只隐藏发送方一侧，不撤走收件人副本
+  const mDel = await messages.send(scope('li', '李四'), { to: '赵六', body: '测试显式单侧删除不误撤' })
+  const rDel = await messages.remove(li, mDel.id, { mode: 'delete' })
+  expect(rDel).toEqual({ id: mDel.id, deleted: true })
+  expect(await messages.sent(li)).toEqual([])
+  expect((await messages.inbox(zhao)).map(x => x.id)).toEqual([mDel.id])
+
+  // 2) 并发竞争：remove(mode='recall') 刚过初检、进入 purgeIfRecallable 前，收件人点开人类已读 -> 409 且消息保留
+  const mRace = await messages.send(scope('li', '李四'), { to: '赵六', body: '测试并发人类已读拦撤回' })
+  const origPurge = store.purgeIfRecallable.bind(store)
+  store.purgeIfRecallable = async (id, pred) => {
+    if (id === mRace.id) await messages.open(zhao, mRace.id, 'human')
+    return origPurge(id, pred)
+  }
+  await expect(messages.remove(li, mRace.id, { mode: 'recall' })).rejects.toMatchObject({ statusCode: 409 })
+  store.purgeIfRecallable = origPurge
+  expect((await messages.inbox(zhao)).map(x => x.id)).toContain(mRace.id)
+
+  // 3) Agent 预读任务后收件人已回复，显式 recall 报 409 且保留原任务
+  const mTask = await messages.send(scope('li', '李四'), { to: '赵六', body: '测试任务预读后回复不可撤回', kind: 'task' })
+  await messages.open(zhao, mTask.id, 'agent')
+  await messages.send(scope('zhao', '赵六'), { to: '李四', body: `收到任务 ${mTask.id.slice(0, 8)}，已处理完毕` })
+  await expect(messages.remove(li, mTask.id, { mode: 'recall' })).rejects.toMatchObject({ statusCode: 409 })
+  expect((await messages.inbox(zhao)).map(x => x.id)).toContain(mTask.id)
 })

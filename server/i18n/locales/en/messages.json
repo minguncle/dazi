@@ -23,7 +23,7 @@
   "messages.error.MESSAGE_ATTACHMENTS_TOO_MANY": "There can be at most {max} attachments.",
   "messages.error.MESSAGE_CARD_IMAGE_UNATTACHED": "Pictures on a card must be attachments of the same message.",
   "messages.error.MESSAGE_APP_NO_REPLIES": "This app doesn't take replies.",
-  "messages.error.MESSAGE_APP_TEXT_ONLY": "A reply to an app can only be text.",
+  "messages.error.MESSAGE_APP_TEXT_ONLY": "Replies to apps can contain only text and files.",
   "messages.error.MESSAGE_NOT_FOUND": "This message doesn't exist.",
   "messages.error.MESSAGE_FILE_NOT_FOUND": "This message has no such file.",
   "messages.error.MESSAGE_IMAGE_NOT_FOUND": "This picture doesn't exist.",

@@ -42,6 +42,7 @@ const ACK = /^(?:.?|\d+|收到了?|已收到|好的?|好嘞|好滴|行|可以|�
 const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', dsh: 'DeepSeek Harness', antigravity: 'Antigravity', workbuddy: 'WorkBuddy' }
 const SELF = ['自己', '我', '我自己', 'me', 'self']
 
+export const appFileOf = file => ({ fileId: file.fileId, name: file.fileName ?? file.title ?? 'file', size: Number(file.fileSize) || 0 })
 const infoMessage = message => message?.fromId === SYSTEM.id && (message.marks?.info === true || String(message.requestId ?? '').startsWith('group-dissolved:'))
 
 /**
@@ -1089,9 +1090,9 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
       if (appTo) {
         const target = appEvents ? await appEvents.replyTarget(appTo[1]) : null
         if (!target) throw appError('MESSAGE_APP_NO_REPLIES')
-        if (rich || uris.length || fileIds.length || toAgent || asked === 'task') throw appError('MESSAGE_APP_TEXT_ONLY')
-        const row = await store.add({ quiet: true, id: randomUUID(), fromId: me.id, fromName: me.name, toId: `app:${target.id}`, toName: target.name, body: text, attachments: [], fromAgent: sentFrom, marks: { toApp: target } })
-        appEvents.reply({ appId: target.id, messageId: row.id, user: { id: me.id, name: me.name }, text })
+        if (rich || uris.length || toAgent || asked === 'task') throw appError('MESSAGE_APP_TEXT_ONLY')
+        const row = await store.add({ quiet: true, id: randomUUID(), fromId: me.id, fromName: me.name, toId: `app:${target.id}`, toName: target.name, body: text, attachments: kept, fromAgent: sentFrom, marks: { toApp: target } })
+        await appEvents.reply({ appId: target.id, messageId: row.id, user: { id: me.id, name: me.name }, text, files: kept.map(appFileOf) })
         return view(row, me.id, lang)
       }
       // To oneself: a job for one's own other agent. It needs the agent named, or it would be a note to nobody.
@@ -1593,6 +1594,17 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
       return openFile(fileId)
     },
     // `locale`: the language of the app's request, for the ids a refusal lists.
+    async appFile(messageId, appId, fileId) {
+      const row = /^[0-9a-f-]{36}$/.test(String(messageId)) ? await store.get(String(messageId)) : null
+      if (!row || row.toId !== `app:${appId}` || row.fromDeletedAt || !(row.attachments ?? []).some(a => a.fileId && a.fileId === fileId)) throw appError('MESSAGE_FILE_NOT_FOUND', 404)
+      const attached = row.attachments.find(a => a.fileId === fileId)
+      return { ...appFileOf(attached), open: () => { if (!openFile) throw appError('FILE_STORAGE_UNAVAILABLE', 503); return openFile(fileId) } }
+    },
+    /** Whether a reply someone wrote to this app is still there for it (not deleted by the person): asked before a late try. */
+    async appReplyLive(messageId, appId) {
+      const row = /^[0-9a-f-]{36}$/.test(String(messageId)) ? await store.get(String(messageId)) : null
+      return Boolean(row && row.toId === `app:${appId}` && !row.fromDeletedAt)
+    },
     async machineRecipients({ to = [], departments = [], max = 200, allowEmpty = false, locale = DEFAULT_LOCALE } = {}) {
       const wanted = namesOf(to), departmentNames = namesOf(departments), people = new Map(), departmentTargets = []
       for (const term of wanted) {

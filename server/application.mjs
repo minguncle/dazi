@@ -64,7 +64,8 @@ import { createKnowledgeBaseProjectResources } from './knowledge-base-project-re
 import { createProjectOperations, createProjectOperationStore, migrateProjectOperations } from './knowledge-base-project-operations.mjs'
 import { registerProjectSkillRoutes, registerProjectSkillDownloadRoutes } from './knowledge-base-project-skill-routes.mjs'
 import { createApps, createAppStore, migrateApps, registerAppApiRoutes } from './apps.mjs'
-import { createAppCallbacks, createAppCallbackStore, migrateAppCallbacks } from './app-callbacks.mjs'
+import { APP_IMAGE_CLEANUP_SETTING, appImageCleanupMode, createAppImageCleanup } from './app-image-cleanup.mjs'
+import { createAppCallbacks, createAppCallbackStore, createAppImageReferences, migrateAppCallbacks } from './app-callbacks.mjs'
 import { createProjectContentWriter } from './knowledge-base-project-content.mjs'
 import { createProjectContextRepository } from './knowledge-base-project-memory.mjs'
 import { createPlatformManagementAuth, normalizePlatformPrefix, usesRouteOwnedSkillAuth } from './platform-management-auth.mjs'
@@ -376,6 +377,7 @@ const groups = groupsEnabled ? createGroups({
   ...(groupsSetting === 'pilot' ? { allowed: groupPilot } : {}),
   cards:(people,options)=>agentProfiles.cards(people,options),
   onDutyMessage,
+  appMentions:{listening:(...args)=>appCallbacks.mentionTargets(...args),mentioned:(...args)=>appCallbacks.mention(...args),inGroup:(...args)=>apps.inGroup(...args)},
   onDuty: ids => dutyService ? dutyService.onDutyFor(ids) : new Map(),
   readEntry:async(me,uri)=>projectContext.read(await groupEntryScope(me,uri,false),{uri}),
   share:async(me,uri,p)=>projectContext.attachFor(await groupEntryScope(me,uri,true),uri,p),
@@ -420,7 +422,9 @@ const apps = createApps({
 if (goalsEnabled) scheduleBackground(() => drain.every(60_000, () => goals.tick()))
 if (dutyEnabled) scheduleBackground(() => drain.every(60_000, async () => { await duty.tick(); await dutyNotifier.tick() }))
 // What apps hear back (button presses, replies) and the pictures they send.
-const appCallbacks = createAppCallbacks({ apps, store: createAppCallbackStore(pool) })
+const appCallbacks = createAppCallbacks({ apps, store: createAppCallbackStore(pool), track: work => { void drain.track(work) },
+  stillOwed: event => event.type === 'message.reply' ? messages.appReplyLive(event.messageId, event.appId)
+    : event.type === 'message.mention' ? (groups ? groups.appMentionLive(event.messageId, event.appId) : false) : true })
 const messages = createMessages({ groups, appEvents: appCallbacks,
   store: groupMessageStore, identity: identityStore, org: orgStore,
   share: (scope, uri, person) => projectContext.attachFor(scope, uri, person),
@@ -655,6 +659,20 @@ const locateProject = async uri => projectOfUri(await liveProjects(), uri)
 await migratePanel(pool)
 await migrateApps(pool)
 await migrateAppCallbacks(pool)
+// What did not reach an app the first time is tried again from the queue (about 1 min, 5 min, 30 min, 2 h, 6 h after
+// the try before), on the instance that does the background work only.
+scheduleBackground(() => drain.every(15_000, () => appCallbacks.retryTick().catch(error => console.error('App callback retry failed:', error.message))))
+// Pictures apps and bots sent that nothing shows any more are let go (app-image-cleanup.mjs). DAZI_APP_IMAGE_CLEANUP:
+// 'on' deletes, 'dry-run' only counts and logs, 'off' does nothing; unset it is on in the test environment and off on
+// production. Read once at start: changing it takes a restart.
+{
+  const imageCleanupMode = appImageCleanupMode(process.env[APP_IMAGE_CLEANUP_SETTING], runtimeEnvironment)
+  console.info(JSON.stringify({ event: 'app.images.cleanup-mode', mode: imageCleanupMode }))
+  if (imageCleanupMode !== 'off') {
+    const imageCleanup = createAppImageCleanup({ store: createAppCallbackStore(pool), references: createAppImageReferences(pool), mode: imageCleanupMode })
+    scheduleBackground(() => drain.after(5 * 60_000, () => drain.every(5 * 60_000, () => imageCleanup.tick())))
+  }
+}
 const events = createRecentEvents()
 const diagnostics = createDiagnostics({
   store: createDiagnosticStore(pool), events, identity: identityStore, messages,

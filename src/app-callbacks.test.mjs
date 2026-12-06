@@ -5,6 +5,7 @@ import express from 'express'
 import { createHmac } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createApps, createMemoryAppStore, registerAppApiRoutes, registerAppPanelRoutes } from '../server/apps.mjs'
 import { createAppCallbacks, createCallbackTransport, createMemoryAppCallbackStore, insideAddress, sniffImage } from '../server/app-callbacks.mjs'
@@ -47,14 +48,13 @@ async function appServer(answer = () => ({ status: 200, body: {} })) {
   return { seen, url: `http://127.0.0.1:${server.address().port}/dazi/callback` }
 }
 
-async function setup({ answer, transport = createCallbackTransport({ allowInside: true }), callbackUrl = true } = {}) {
+async function setup({ answer, transport = createCallbackTransport({ allowInside: true }), callbackUrl = true, now } = {}) {
   const identity = { listUsers: async ({ q }) => users.filter(user => user.id === q || user.name === q), getUser: async id => users.find(user => user.id === id) }
   const groups = createGroups({ store: createMemoryGroupStore(), identity, cards: async () => new Map(), fileMeta: async fileId => ({ fileId, fileName: '文件' }), openFile: async () => ({ name: '文件' }), readEntry: async () => ({ content: '' }), share: async () => ({ title: '条目' }) })
   const apps = createApps({ store: createMemoryAppStore(), identity, getKey: async () => Buffer.alloc(32, 7), getSigningSecret: async () => 'callbacks-test-secret', publicBase: () => 'https://example.test', log: () => {}, allowLocalCallback: true,
     groupAccess: (user, gid) => groups.membership({ kind: 'user', id: user.id, name: user.name, role: 'member' }, gid) })
-  const later = []
   const callbackStore = createMemoryAppCallbackStore()
-  const callbacks = createAppCallbacks({ apps, store: callbackStore, transport, log: () => {}, schedule: (fn, ms) => later.push({ fn, ms }) })
+  const callbacks = createAppCallbacks({ apps, store: callbackStore, transport, log: () => {}, ...(now ? { now } : {}) })
   const messages = createMessages({ store: createMemoryMessageStore(), identity, groups, appEvents: callbacks, share: async () => ({}), org: { listDepartments: async () => [], allDepartmentMembers: async () => [] } })
   const remote = await appServer(answer)
   const owner = person('u1')
@@ -72,7 +72,7 @@ async function setup({ answer, transport = createCallbackTransport({ allowInside
   // A program that asks for Chinese: the words these tests check are the Chinese ones (docs/i18n.md).
   const call = (method, path, body, headers = {}) => fetch(url + path, { method, headers: { authorization: `Bearer ${token}`, 'accept-language': 'zh-CN', ...(body instanceof Buffer ? {} : { 'content-type': 'application/json' }), ...headers }, body: body === undefined ? undefined : body instanceof Buffer ? body : JSON.stringify(body) })
   const send = async (payload, requestId = `r-${Math.random()}`) => { const response = await call('POST', '/program/v1/messages', { ...payload, requestId }); const data = await response.json(); return { status: response.status, data } }
-  return { identity, groups, apps, callbacks, callbackStore, messages, remote, owner, created, url, call, send, later, senderId: `app:${created.app.id}` }
+  return { identity, groups, apps, callbacks, callbackStore, messages, remote, owner, created, url, call, send, transport, senderId: `app:${created.app.id}` }
 }
 
 describe('回调按钮和输入框', () => {
@@ -220,8 +220,12 @@ describe('应用主动换卡片', () => {
   })
 })
 
+/** A clock a test moves by hand: what is due in the queue is decided by it. */
+const clockAt = start => { const clock = { at: new Date(start).getTime(), now: () => new Date(clock.at), pass: ms => { clock.at += ms } }; return clock }
+const MIN = 60_000, HOUR = 60 * MIN
+
 describe('回复应用', () => {
-  it('应用设了回调地址才收回复；回复存成本人发的消息并转给应用，失败再试两次', async () => {
+  it('应用设了回调地址才收回复；回复存成本人发的消息并转给应用；没送到的进队列，到点再送，事件编号不变', async () => {
     const bare = await setup({ callbackUrl: false })
     const scope = who => ({ principal: person(who) })
     // What the person is told, in Chinese, with its code (an error's own message is English, for logs).
@@ -231,31 +235,218 @@ describe('回复应用', () => {
     expect((await (await fetch(`${bare.url}/panel/app-senders/${bare.created.app.id}`, { headers: { 'x-user': 'u2' } })).json()).app).toMatchObject({ name: '审批助手', replies: false })
 
     let fail = 2
-    const ctx = await setup({ answer: () => fail-- > 0 ? { status: 503 } : { body: {} } })
+    const clock = clockAt('2026-12-01T01:00:00.000Z')
+    const ctx = await setup({ answer: () => fail-- > 0 ? { status: 503 } : { body: {} }, now: clock.now })
     expect((await (await fetch(`${ctx.url}/panel/app-senders/${ctx.created.app.id}`, { headers: { 'x-user': 'u2' } })).json()).app).toMatchObject({ replies: true })
     const sent = await ctx.messages.send(scope('u2'), { to: ctx.senderId, body: '  帮我查一下进度  ' })
     expect(sent).toMatchObject({ mine: true, toId: ctx.senderId, to: '审批助手', body: '帮我查一下进度', read: true, toApp: { id: ctx.created.app.id, name: '审批助手' } })
     await expect.poll(() => ctx.remote.seen.length).toBe(1)
-    expect(ctx.remote.seen[0].body).toMatchObject({ type: 'message.reply', messageId: sent.id, user: { id: 'u2', name: '李四' }, text: '帮我查一下进度' })
-    // two more tries, 2 s and 10 s later
-    await expect.poll(() => ctx.later.length).toBe(1)
-    expect(ctx.later[0].ms).toBe(2000)
-    await ctx.later[0].fn()
-    await expect.poll(() => ctx.later.length).toBe(2)
-    expect(ctx.later[1].ms).toBe(10000)
-    await ctx.later[1].fn()
-    await expect.poll(() => ctx.remote.seen.length).toBe(3)
-    expect(ctx.later.length).toBe(2)
-    // every try is the same event to the app, so it can drop the ones it has seen
+    expect(ctx.remote.seen[0].body).toMatchObject({ type: 'message.reply', messageId: sent.id, user: { id: 'u2', name: '李四' }, text: '帮我查一下进度', attempt: 1 })
+    // it did not get there: it waits in the queue, due a minute later, and nothing is sent before then
+    await expect.poll(async () => (await ctx.callbackStore.queuedEvents())[0]?.attempts).toBe(1)
+    expect((await ctx.callbackStore.queuedEvents())[0].nextAt).toEqual(new Date(clock.at + MIN))
+    expect(await ctx.callbacks.retryTick()).toMatchObject({ claimed: 0 })
+    clock.pass(MIN)
+    expect(await ctx.callbacks.retryTick()).toMatchObject({ claimed: 1, failed: 1 })
+    // the second try failed too: the next is five minutes after it
+    expect((await ctx.callbackStore.queuedEvents())[0]).toMatchObject({ attempts: 2, nextAt: new Date(clock.at + 5 * MIN) })
+    clock.pass(5 * MIN)
+    expect(await ctx.callbacks.retryTick()).toMatchObject({ claimed: 1, sent: 1 })
+    expect(ctx.remote.seen).toHaveLength(3)
+    expect(await ctx.callbackStore.queuedEvents()).toEqual([])
+    // every try is the same event to the app, so it can drop the ones it has seen; which try it is goes along
     expect(new Set(ctx.remote.seen.map(call => call.body.eventId)).size).toBe(1)
     expect(new Set(ctx.remote.seen.map(call => call.headers['x-dazi-event-id'])).size).toBe(1)
-    expect((await ctx.callbacks.list(ctx.created.app.id)).map(row => row.status)).toEqual(['ok', 'failed', 'failed'])
+    expect(ctx.remote.seen.map(call => [call.body.attempt, call.headers['x-dazi-attempt']])).toEqual([[1, '1'], [2, '2'], [3, '3']])
+    // the event's time stays when it happened; the signature is made fresh for each try
+    expect(new Set(ctx.remote.seen.map(call => call.body.at)).size).toBe(1)
+    expect(new Set(ctx.remote.seen.map(call => call.headers['x-dazi-timestamp'])).size).toBe(3)
+    // the owner reads, for each try, which one it was and when the next is due
+    const log = await ctx.callbacks.list(ctx.created.app.id)
+    expect(log.map(row => [row.status, row.attempt, row.final])).toEqual([['ok', 3, false], ['failed', 2, false], ['failed', 1, false]])
+    expect(log[1].nextAt).toEqual(new Date(clock.at))
+    expect(new Set(log.map(row => row.eventId)).size).toBe(1)
     // it shows among what the person sent, and is nobody's unread
     expect((await ctx.messages.search(person('u2'), { peer: ctx.senderId }))[0]).toMatchObject({ id: sent.id })
     // words only
-    expect(await told(ctx.messages.send(scope('u2'), { to: ctx.senderId, body: '派活', kind: 'task' }))).toEqual({ code: 'MESSAGE_APP_TEXT_ONLY', message: '回复应用只能发文字' })
-    expect(await told(ctx.messages.send(scope('u2'), { to: ctx.senderId, card: { elements: [{ type: 'markdown', text: 'x' }] } }))).toEqual({ code: 'MESSAGE_APP_TEXT_ONLY', message: '回复应用只能发文字' })
+    expect(await told(ctx.messages.send(scope('u2'), { to: ctx.senderId, body: '派活', kind: 'task' }))).toEqual({ code: 'MESSAGE_APP_TEXT_ONLY', message: '回复应用只能发文字和文件' })
+    expect(await told(ctx.messages.send(scope('u2'), { to: ctx.senderId, card: { elements: [{ type: 'markdown', text: 'x' }] } }))).toEqual({ code: 'MESSAGE_APP_TEXT_ONLY', message: '回复应用只能发文字和文件' })
     expect(await told(ctx.messages.send(scope('u2'), { to: ctx.senderId, body: '' }))).toEqual({ code: 'MESSAGE_EMPTY', message: '消息内容和附件至少要有一个' })
+  })
+})
+
+describe('回调持久重试', () => {
+  const scope = who => ({ principal: person(who) })
+
+  it('一直 5xx：照 1 分钟、5 分钟、30 分钟、2 小时、6 小时再送五次，之后记「最终失败」，不再送', async () => {
+    const clock = clockAt('2026-12-01T01:00:00.000Z')
+    const ctx = await setup({ answer: () => ({ status: 500 }), now: clock.now })
+    await ctx.messages.send(scope('u2'), { to: ctx.senderId, body: '在吗' })
+    await expect.poll(async () => (await ctx.callbackStore.queuedEvents())[0]?.attempts).toBe(1)
+    const gaps = []
+    for (const wait of [MIN, 5 * MIN, 30 * MIN, 2 * HOUR, 6 * HOUR]) {
+      const before = (await ctx.callbackStore.queuedEvents())[0]
+      gaps.push(before.nextAt - clock.at)
+      // a moment early is not yet due
+      clock.pass(wait - 1)
+      expect((await ctx.callbacks.retryTick()).claimed).toBe(0)
+      clock.pass(1)
+      expect(await ctx.callbacks.retryTick()).toMatchObject({ claimed: 1, failed: 1 })
+    }
+    expect(gaps).toEqual([MIN, 5 * MIN, 30 * MIN, 2 * HOUR, 6 * HOUR])
+    expect(ctx.remote.seen).toHaveLength(6)
+    expect(await ctx.callbackStore.queuedEvents()).toEqual([])
+    const [last, before] = await ctx.callbacks.list(ctx.created.app.id)
+    expect(last).toMatchObject({ status: 'failed', httpStatus: 500, attempt: 6, nextAt: null, final: true })
+    expect(before).toMatchObject({ attempt: 5, final: false, nextAt: new Date(clock.at) })
+    clock.pass(24 * HOUR)
+    expect((await ctx.callbacks.retryTick()).claimed).toBe(0)
+  })
+
+  it('4xx、跳转、回调地址指向内部网络不再送；超时和连不上照样再送', async () => {
+    const clock = clockAt('2026-12-01T01:00:00.000Z')
+    const refused = await setup({ answer: () => ({ status: 403 }), now: clock.now })
+    await refused.messages.send(scope('u2'), { to: refused.senderId, body: '在吗' })
+    await expect.poll(async () => (await refused.callbacks.list(refused.created.app.id)).length).toBe(1)
+    expect((await refused.callbacks.list(refused.created.app.id))[0]).toMatchObject({ status: 'failed', httpStatus: 403, attempt: 1, nextAt: null, final: true })
+    expect(await refused.callbackStore.queuedEvents()).toEqual([])
+    const moved = await setup({ answer: () => ({ status: 302, headers: { Location: 'https://example.test/' } }), now: clock.now })
+    await moved.messages.send(scope('u2'), { to: moved.senderId, body: '在吗' })
+    await expect.poll(async () => (await moved.callbacks.list(moved.created.app.id))[0]?.final).toBe(true)
+    // the real transport refuses an address inside the network: the same would happen every time
+    const inside = await setup({ transport: createCallbackTransport(), now: clock.now })
+    await inside.messages.send(scope('u2'), { to: inside.senderId, body: '在吗' })
+    await expect.poll(async () => (await inside.callbacks.list(inside.created.app.id))[0]?.final).toBe(true)
+    expect(inside.remote.seen).toEqual([])
+
+    // no answer in time: tried again
+    const slow = await setup({ answer: () => ({ hang: true }), now: clock.now })
+    const timedOut = await slow.callbacks.deliver(slow.created.app.id, 'card.action', {}, { timeoutMs: 100 }).catch(error => error)
+    expect(timedOut).toMatchObject({ code: 'APP_CALLBACK_FAILED' })
+    // nothing listening: tried again
+    const closed = await setup({ now: clock.now })
+    const gone = createServer(); gone.listen(0, '127.0.0.1'); await once(gone, 'listening')
+    const port = gone.address().port
+    await new Promise(resolve => gone.close(resolve))
+    await closed.apps.update(closed.owner, closed.created.app.id, { callbackUrl: `http://127.0.0.1:${port}/cb` })
+    await closed.messages.send(scope('u2'), { to: closed.senderId, body: '在吗' })
+    await expect.poll(async () => (await closed.callbackStore.queuedEvents())[0]?.attempts).toBe(1)
+    expect((await closed.callbacks.list(closed.created.app.id))[0]).toMatchObject({ status: 'failed', httpStatus: null, attempt: 1, final: false })
+  })
+
+  it('点按钮只送一次：没送到人当场看到「应用没有回应」，不进队列、不补送；投递记录那行不写下次再送', async () => {
+    const clock = clockAt('2026-12-01T01:00:00.000Z')
+    let up = false
+    const ctx = await setup({ now: clock.now, answer: () => up ? { body: { toast: { text: '收到' } } } : { status: 502 } })
+    const id = (await ctx.send({ to: ['u2'], card: FORM_CARD })).data.sent[0].messageId
+    const started = Date.now()
+    await expect(ctx.messages.cardAction(person('u2'), id, { element: 3, button: 0, form: { reason: '同意' } }, 'human')).rejects.toMatchObject({ statusCode: 502, code: 'APP_CALLBACK_FAILED', i18nKey: 'apps.error.APP_CALLBACK_FAILED' })
+    expect(Date.now() - started).toBeLessThan(3000)
+    expect(await ctx.callbackStore.queuedEvents()).toEqual([])
+    const [row] = await ctx.callbacks.list(ctx.created.app.id)
+    expect(row).toMatchObject({ type: 'card.action', status: 'failed', httpStatus: 502 })
+    expect(row).not.toHaveProperty('nextAt')
+    expect(row).not.toHaveProperty('attempt')
+    // nothing goes out later, however long one waits
+    up = true
+    for (const wait of [MIN, 5 * MIN, 30 * MIN, 2 * HOUR, 6 * HOUR]) { clock.pass(wait); expect((await ctx.callbacks.retryTick()).claimed).toBe(0) }
+    expect(ctx.remote.seen).toHaveLength(1)
+    expect(ctx.remote.seen[0].body).toMatchObject({ type: 'card.action', attempt: 1, messageId: id, form: { reason: '同意', level: '' } })
+    // the person presses again: a new event, answered at once
+    expect(await ctx.messages.cardAction(person('u2'), id, { element: 3, button: 0, form: { reason: '再点一次' } }, 'human')).toMatchObject({ toast: { text: '收到' } })
+    expect(ctx.remote.seen[1].body.eventId).not.toBe(ctx.remote.seen[0].body.eventId)
+    expect(await ctx.callbackStore.queuedEvents()).toEqual([])
+    // a timeout is not tried again either
+    const slow = await setup({ answer: () => ({ hang: true }) })
+    const slowId = (await slow.send({ to: ['u2'], card: FORM_CARD })).data.sent[0].messageId
+    await expect(slow.messages.cardAction(person('u2'), slowId, { element: 3, button: 0, form: { reason: '好' } }, 'human')).rejects.toMatchObject({ code: 'APP_CALLBACK_FAILED' })
+    expect(await slow.callbackStore.queuedEvents()).toEqual([])
+  }, 15000)
+
+  it('应用停用或去掉回调地址以后，队列里的不再补送，记一行原因；新密钥签名', async () => {
+    const clock = clockAt('2026-12-01T01:00:00.000Z')
+    let fail = true
+    const ctx = await setup({ now: clock.now, answer: () => fail ? { status: 500 } : { body: {} } })
+    await ctx.messages.send(scope('u2'), { to: ctx.senderId, body: '第一句' })
+    await ctx.messages.send(scope('u3'), { to: ctx.senderId, body: '第二句' })
+    await expect.poll(async () => (await ctx.callbackStore.queuedEvents()).filter(row => row.attempts === 1).length).toBe(2)
+    // a new secret: the next try is signed with it
+    const { appSecret } = await ctx.apps.rotate(ctx.owner, ctx.created.app.id, { revokeNow: true })
+    fail = false
+    clock.pass(MIN)
+    expect(await ctx.callbacks.retryTick()).toMatchObject({ sent: 2 })
+    for (const call of ctx.remote.seen.slice(2)) expect(call.headers['x-dazi-signature']).toBe(`sha256=${createHmac('sha256', appSecret).update(`${call.headers['x-dazi-timestamp']}.${call.raw}`).digest('hex')}`)
+    fail = true
+    await ctx.messages.send(scope('u2'), { to: ctx.senderId, body: '第三句' })
+    await expect.poll(async () => (await ctx.callbackStore.queuedEvents())[0]?.attempts).toBe(1)
+    await ctx.apps.disable(ctx.owner, ctx.created.app.id, {})
+    clock.pass(MIN)
+    expect(await ctx.callbacks.retryTick()).toMatchObject({ claimed: 1, stopped: 1 })
+    expect((await ctx.callbacks.list(ctx.created.app.id, undefined, zh))[0]).toMatchObject({ status: 'failed', error: '应用已停用，不再补送', attempt: 2, final: true, user: { name: '李四' } })
+    expect(await ctx.callbackStore.queuedEvents()).toEqual([])
+    expect(ctx.remote.seen).toHaveLength(5)
+
+    await ctx.apps.enable(ctx.owner, ctx.created.app.id)
+    await ctx.messages.send(scope('u2'), { to: ctx.senderId, body: '第四句' })
+    await expect.poll(async () => (await ctx.callbackStore.queuedEvents())[0]?.attempts).toBe(1)
+    await ctx.apps.update(ctx.owner, ctx.created.app.id, { callbackUrl: null })
+    clock.pass(MIN)
+    expect(await ctx.callbacks.retryTick()).toMatchObject({ stopped: 1 })
+    expect((await ctx.callbacks.list(ctx.created.app.id, undefined, zh))[0]).toMatchObject({ error: '回调地址已去掉，不再补送', final: true })
+  })
+
+  it('两个实例同时补送：每个事件只送一次；实例中途停了，租期过了别的实例接着送，重启不丢', async () => {
+    const clock = clockAt('2026-12-01T01:00:00.000Z')
+    let fail = 5
+    const ctx = await setup({ now: clock.now, answer: () => fail-- > 0 ? { status: 503 } : { body: {} } })
+    for (let i = 0; i < 5; i++) await ctx.messages.send(scope(i % 2 ? 'u2' : 'u3'), { to: ctx.senderId, body: `第 ${i} 句` })
+    await expect.poll(async () => (await ctx.callbackStore.queuedEvents()).filter(row => row.attempts === 1).length).toBe(5)
+    // another instance over the same queue (the other container of a release, or this one after a restart)
+    const other = createAppCallbacks({ apps: ctx.apps, store: ctx.callbackStore, transport: ctx.transport, log: () => {}, now: clock.now })
+    clock.pass(MIN)
+    const [a, b] = await Promise.all([ctx.callbacks.retryTick(), other.retryTick()])
+    expect(a.sent + b.sent).toBe(5)
+    const tries = new Map()
+    for (const call of ctx.remote.seen) tries.set(call.body.eventId, (tries.get(call.body.eventId) ?? 0) + 1)
+    expect([...tries.values()]).toEqual([2, 2, 2, 2, 2])
+    // an instance took an event and went away mid-try: nobody else takes it while its hold runs, someone does after
+    const at = clock.now()
+    await ctx.callbackStore.queueEvent({ eventId: '00000000-0000-4000-8000-00000000abcd', appId: ctx.created.app.id, type: 'message.reply', messageId: null, user: { id: 'u2', name: '李四' },
+      occurredAt: at, payload: { user: { id: 'u2', name: '李四' }, text: '断在半路' }, attempts: 0, nextAt: at, claim: 'gone-instance1', leaseUntil: new Date(at.getTime() + 2 * MIN) })
+    expect((await other.retryTick()).claimed).toBe(0)
+    clock.pass(2 * MIN + 1)
+    const restarted = createAppCallbacks({ apps: ctx.apps, store: ctx.callbackStore, transport: ctx.transport, log: () => {}, now: clock.now })
+    expect(await restarted.retryTick()).toMatchObject({ claimed: 1, sent: 1 })
+    expect(ctx.remote.seen.at(-1).body).toMatchObject({ eventId: '00000000-0000-4000-8000-00000000abcd', text: '断在半路', attempt: 1 })
+  })
+
+  it('面板的「最近的回调」写明第几次、下次什么时候送、最终失败', async () => {
+    const page = await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')
+    const from = page.indexOf('  const shortTime = iso'), to = page.indexOf('  const appStatusText', from)
+    const { t } = await import('../server/i18n/index.mjs')
+    const fmt = { number: String, dateTime: iso => iso }
+    const { callbackKind, callbackOutcome } = new Function('t', 'fmt', page.slice(from, to) + ';return { callbackKind, callbackOutcome }')((key, params) => t('zh-CN', key, params), fmt)
+    expect(callbackOutcome({ status: 'ok', tookMs: 120 })).toBe('已送达 · 120 毫秒')
+    expect(callbackOutcome({ status: 'ok', tookMs: 80, attempt: 3 })).toBe('已送达 · 80 毫秒 · 第 3 次')
+    expect(callbackOutcome({ status: 'failed', error: 'HTTP 503', attempt: 2, nextAt: '14:05' })).toBe('没送到：HTTP 503 · 第 2 次 · 14:05 再送')
+    expect(callbackOutcome({ status: 'failed', error: 'HTTP 503', attempt: 6, final: true })).toBe('没送到：HTTP 503 · 第 6 次 · 最终失败')
+    expect(callbackOutcome({ status: 'failed', error: 'timeout' })).toBe('没送到：timeout')
+    expect(['card.action', 'message.reply', 'message.mention'].map(type => callbackKind({ type }))).toEqual(['点了按钮', '写了回复', '在群里 @ 了它'])
+  })
+
+  it('队列写不进去时仍送一次，不影响发回复的人', async () => {
+    const ctx = await setup()
+    ctx.callbackStore.queueEvent = async () => { throw new Error('数据库连不上') }
+    const sent = await ctx.messages.send(scope('u2'), { to: ctx.senderId, body: '在吗' })
+    expect(sent).toMatchObject({ body: '在吗' })
+    await expect.poll(() => ctx.remote.seen.length).toBe(1)
+    expect(ctx.remote.seen[0].body.attempt).toBe(1)
+    // nothing to try again from, and the owner's line says no more than how it went
+    expect(await ctx.callbackStore.queuedEvents()).toEqual([])
+    expect((await ctx.callbacks.list(ctx.created.app.id))[0]).not.toHaveProperty('attempt')
+    // a press still reaches the app and its answer is used
+    const id = (await ctx.send({ to: ['u2'], card: FORM_CARD })).data.sent[0].messageId
+    expect(await ctx.messages.cardAction(person('u2'), id, { element: 3, button: 0, form: { reason: '好' } }, 'human')).toMatchObject({ message: { id } })
   })
 })
 

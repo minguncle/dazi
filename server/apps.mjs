@@ -5,7 +5,8 @@ import { notReserved } from './system-identity.mjs'
 import { appError, errorMessage, localeOf, t } from './i18n/index.mjs'
 import { openSecret, sealSecret } from './plugin-secrets.mjs'
 import { cardImages, cardText, markdownToPlain, normalizeCard } from './rich-message.mjs'
-import { imageBody } from './app-callbacks.mjs'
+import { FILE_LINK_TTL_MS, imageBody } from './app-callbacks.mjs'
+import { sendStoredFile } from './file-store.mjs'
 
 const DAY = 24 * 60 * 60 * 1000
 const TOKEN_TTL = 2 * 60 * 60 * 1000
@@ -465,6 +466,27 @@ export function createApps({ store, identity, getKey, getSigningSecret, groupAcc
       if (!row) return null
       return { id: row.id, name: row.name, status: row.status, callbackUrl: row.callbackUrl ?? null, avatar: appAvatar(row, base()), secret: openSecret(row.secretSealed, await getKey()) }
     },
+    /**
+     * An address an app fetches one file of a message by (third batch: a file sent to it with a reply, or with a group
+     * message naming it). Signed by this server, bound to the app, the message and the file, good until expiresAt.
+     * Whether the app may still have the file is asked again when it is fetched.
+     */
+    async fileLink(appId, messageId, fileId, expiresAt) {
+      const expires = Math.floor(new Date(expiresAt).getTime() / 1000)
+      const sig = createHmac('sha256', await getSigningSecret()).update(`dazi-app-file:v1\n${appId}\n${messageId}\n${fileId}\n${expires}`).digest('base64url')
+      return `${base()}/kb-projects/apps/skill-api/v1/files/${encodeURIComponent(messageId)}/${encodeURIComponent(fileId)}?app=${encodeURIComponent(appId)}&expires=${expires}&sig=${sig}`
+    },
+    /** The app a file address was made for, if it is one of ours, not run out, and the app is still in use. */
+    async verifyFileLink({ appId, messageId, fileId, expires, sig }) {
+      const invalid = () => appError('APP_FILE_LINK_INVALID', 403)
+      if (!/^zya_[0-9a-f]{16}$/.test(String(appId ?? '')) || !/^\d{1,12}$/.test(String(expires ?? '')) || typeof sig !== 'string' || !sig) throw invalid()
+      const expected = createHmac('sha256', await getSigningSecret()).update(`dazi-app-file:v1\n${appId}\n${messageId}\n${fileId}\n${expires}`).digest('base64url')
+      if (!sameHash(hash(sig), hash(expected))) throw invalid()
+      if (Number(expires) * 1000 <= now().getTime()) throw appError('APP_FILE_LINK_EXPIRED', 410)
+      const row = await store.getApp(appId)
+      if (!row || row.status !== 'active') throw appError('APP_DISABLED', 403)
+      return { id: row.id, name: row.name }
+    },
     // Whether this person may see how the app's deliveries went: its owner or an administrator.
     async mayManage(user, appId) {
       ownerOrAdmin(user, await get(appId))
@@ -512,7 +534,7 @@ export function createApps({ store, identity, getKey, getSigningSecret, groupAcc
     },
     // List applications and bots installed in a group.
     async groupApps(user,groupId) {
-      await groupAccess(user,groupId); const rows=await store.listGroupApps(groupId), out=[]; for(const r of rows){const app=await store.getApp(r.appId);if(app?.status==='active')out.push({...publicApp(app,base(),false,false,false),addedBy:{id:r.addedBy,name:r.addedName},addedAt:r.addedAt})} return {apps:out,bots:await api.bots(user,groupId)}
+      await groupAccess(user,groupId); const rows=await store.listGroupApps(groupId), out=[]; for(const r of rows){const app=await store.getApp(r.appId);if(app?.status==='active')out.push({...publicApp(app,base(),false,false,false),listens:Boolean(app.callbackUrl),addedBy:{id:r.addedBy,name:r.addedName},addedAt:r.addedAt})} return {apps:out,bots:await api.bots(user,groupId)}
     },
     // Check whether an application is installed in a group.
     async inGroup(appId,groupId){
@@ -831,6 +853,7 @@ export function registerAppApiRoutes(app, { apps, messages, groups, callbacks = 
       throw error
     }
     apps.finishSend(reservation, created)
+    if (card && callbacks) await callbacks.noteImages(card, sent.map(item => ({ messageId: item.messageId, place: item.kind === 'group' ? 'group' : 'dm' })))
     await apps.recordSend({ senderId: `app:${sender.id}`, requestId: request, kind, targets: [...resolved.people.map(person => ({ kind: 'user', id: person.id, name: person.name })), ...resolved.departments, ...groupTargets.map(group => ({ kind: 'group', id: group.id, name: group.name }))], summary: markdownToPlain(body, 60), messageCount: sent.length, status: direct.skipped.length ? 'partial' : 'sent' })
     return { requestId: request, kind, ...(direct.taskId ? { taskId: direct.taskId } : {}), sent, skipped: direct.skipped }
   })
@@ -847,10 +870,41 @@ export function registerAppApiRoutes(app, { apps, messages, groups, callbacks = 
     const sender = await apps.verifyToken(bearer(req)), senderId = `app:${sender.id}`
     if (req.body.card === undefined || req.body.card === null) throw invalid('apps.card.missing')
     const card = await outgoingCard(req.body.card, 'app', { callbacks, senderId, hasCallback: Boolean(sender.callbackUrl) })
-    try { return await messages.machineCard(req.params.messageId, senderId, card) } catch (error) {
+    let changed
+    try { changed = await messages.machineCard(req.params.messageId, senderId, card) } catch (error) {
       if (!groups || error.statusCode !== 404) throw error
-      return groups.externalCard(req.params.messageId, senderId, card)
+      changed = await groups.externalCard(req.params.messageId, senderId, card)
     }
+    if (callbacks) await callbacks.noteImages(card, [{ messageId: changed.id, place: changed.groupId ? 'group' : 'dm' }])
+    return changed
+  })
+  // A file an app was sent (with a reply to it, or with a group message naming it): the one-to-one message first, then
+  // the group's. Each answers 404 alike for a file the app may not have, so nothing is told of other messages.
+  const appFile = async (appId, messageId, fileId) => {
+    try { return await messages.appFile(messageId, appId, String(fileId)) } catch (error) {
+      if (!groups?.appFile || error.statusCode !== 404) throw error
+      return groups.appFile(messageId, appId, String(fileId))
+    }
+  }
+  // Fetched by the address the event gave: the address is the credential (signed, an hour). Large files in object
+  // storage are a redirect to a signed address there; follow it.
+  app.get(base + '/v1/files/:messageId/:fileId', async (req, res) => {
+    res.set('Cache-Control', 'no-store')
+    try {
+      const sender = await apps.verifyFileLink({ appId: req.query.app, messageId: req.params.messageId, fileId: req.params.fileId, expires: req.query.expires, sig: req.query.sig })
+      const file = await (await appFile(sender.id, req.params.messageId, req.params.fileId)).open()
+      const disposition = `attachment; filename*=UTF-8''${encodeURIComponent(file.name || 'file')}`
+      if (file.object) return res.status(302).set({ Location: file.object.url({ disposition }), 'X-Content-Type-Options': 'nosniff' }).end()
+      await sendStoredFile(req, res, file, { 'Content-Type': file.mime || 'application/octet-stream', ...(file.size !== undefined ? { 'Content-Length': String(file.size) } : {}),
+        'Content-Disposition': disposition, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'" })
+    } catch (error) { if (res.headersSent) res.destroy(error); else appRouteError(res, error) }
+  })
+  // A fresh address for one of those files, asked with the app's token: for when the one in the event has run out.
+  route('get', '/v1/messages/:messageId/files/:fileId', async req => {
+    const sender = await apps.verifyToken(bearer(req))
+    const found = await appFile(sender.id, req.params.messageId, req.params.fileId)
+    const expiresAt = new Date(Date.now() + FILE_LINK_TTL_MS)
+    return { fileId: found.fileId, name: found.name, size: found.size, url: await apps.fileLink(sender.id, req.params.messageId, found.fileId, expiresAt), expiresAt: expiresAt.toISOString() }
   })
   // A picture is uploaded first (the request body is the picture itself); the answer's fileId goes into a card.
   const picture = handler => {
@@ -894,6 +948,7 @@ export function registerAppApiRoutes(app, { apps, messages, groups, callbacks = 
     if (!groups) throw appError('GROUP_UNAVAILABLE', 503)
     const group = await groups.externalGroup(bot.groupId)
     const message = await groups.externalSend({ groupId: bot.groupId, actor: { id: `bot:${bot.id}`, name: bot.name }, body, requestId: request, marks })
+    if (card && callbacks) await callbacks.noteImages(card, [{ messageId: message.id, place: 'group' }])
     await apps.recordSend({ senderId: `bot:${bot.id}`, requestId: request, kind: 'message', targets: [{ kind: 'group', id: bot.groupId, name: group.name }], summary: markdownToPlain(body, 60), messageCount: 1, status: 'sent' })
     return { ok: true, messageId: message.id }
   })

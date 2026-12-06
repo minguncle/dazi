@@ -1728,6 +1728,19 @@ function noteSeen(d, m, me, by, agent) {
   return true
 }
 
+// Carried on what send() answers, never shown: the apps a new message names, handed to them once it is written.
+const APP_MENTIONS = Symbol('appMentions')
+/** A file of a message as an app is told of it: which file, its name and size (its address is made when it is sent). */
+const appFileView = file => ({ fileId: file.fileId, name: file.fileName ?? file.title ?? 'file', size: Number(file.fileSize) || 0 })
+/** Where `@name` stands in the text, counted in characters (code points), so a program in any language finds it. */
+export function mentionSpans(text, name) {
+  const chars = [...String(text ?? '')], token = [...`@${name}`], spans = []
+  for (let i = 0; i + token.length <= chars.length; i++) {
+    if (token.every((char, k) => chars[i + k] === char)) { spans.push({ offset: i, length: token.length }); i += token.length - 1 }
+  }
+  return spans
+}
+
 function messageView(d, m, me, includeSeatJoined = false) {
   const people = d.states.filter(s => s.message_id === m.id).map(s => {
     const goal = includeSeatJoined && d.goals.find(item => item.state === 'running' && +new Date(item.expires_at) > Date.now())
@@ -1756,6 +1769,7 @@ function messageView(d, m, me, includeSeatJoined = false) {
   if (marks.bot) view.fromBot = { id: marks.bot.id, name: marks.bot.name }
   if (marks.card) view.card = marks.card
   if (marks.all) view.mentionsAll = true
+  if (marks.apps?.length && !m.recalled_at) view.mentionApps = marks.apps.map(app => ({ id: app.id, name: app.name }))
   // The seat asks its person: decided when it was sent. callSeen: shown to that person; callDone: 已阅 or answered by them.
   if (marks.call && !m.recalled_at) Object.assign(view, { seatCall: true, callSeen: Boolean(marks.callSeen), callDone: Boolean(marks.callDone) })
   if (marks.pat) view.pat = marks.pat
@@ -1874,6 +1888,10 @@ export function createGroups({
   joinProject = null,
   // Whose AI is on duty for them now, by user id (duty.mjs): said with the people of a group. One lookup for all of them.
   onDuty = null, onDutyMessage = null,
+  // Apps someone in the group names with @ (third batch): listening(groupId, appIds) answers each as { id, name } or
+  // refuses one that is not in the group or cannot hear; mentioned(event) hands the message to one app; inGroup(appId,
+  // groupId) says whether it is still there. Only a message that names an app goes to it.
+  appMentions = null,
 }) {
   const hourlyLimit = limitInForce(speechPerHourLimit)
   const roundLimit = limitInForce(speechRoundLimit)
@@ -2694,7 +2712,7 @@ export function createGroups({
   }
   // by：这条是谁的手发的（分道用），默认跟着入口走；null＝说不准（老入口没带），按老办法近似。
   async function send(d, a, me, input, preview, prepared, via, by = via || (input.fromAgent ? 'agent' : 'human')) {
-    fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'urgent', 'say', 'forPeople', 'humanNotice', 'waiting', 'waitRef', 'options'])
+    fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'mentionApps', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'urgent', 'say', 'forPeople', 'humanNotice', 'waiting', 'waitRef', 'options'])
     if (!a.canPost) throw forbidden()
     const request = string(input.requestId, 128, true)
     const opening = d.group.created_by === me.id && d.group.origin_request_id === request && d.group.origin_message_id
@@ -2750,6 +2768,14 @@ export function createGroups({
     const mentionedMap = new Map((at.includes('all') ? a.members : named).map(person => [person.id, person]))
     for (const person of mentionAgents) mentionedMap.set(person.id, person)
     const mentioned = [...mentionedMap.values()]
+    // Apps named with @: each must be in this group and able to hear. @所有人 names people only.
+    let mentionApps = []
+    if (input.mentionApps !== undefined) {
+      if (!Array.isArray(input.mentionApps) || input.mentionApps.length > 10 || input.mentionApps.some(id => typeof id !== 'string' || !/^zya_[0-9a-f]{16}$/.test(id))) throw err('apps.mention.invalid')
+      const wanted = [...new Set(input.mentionApps)]
+      if (wanted.length && !appMentions) throw appError('GROUP_UNAVAILABLE', 503)
+      if (wanted.length) mentionApps = await appMentions.listening(d.group.id, wanted)
+    }
     const assignees = await requiredAssignees(d, a, me, input.assignees, kind)
     if ((kind === 'task') !== Boolean(assignees.length)) throw err('groups.invalid.taskNeedsAssignee')
     // 加急 is a mark on the message and on its reminder. It does not get past anyone's 免打扰.
@@ -2788,6 +2814,7 @@ export function createGroups({
       }),
       attachments_json: await finishSharing(me, a.members, prepared),
       marks_json: { ...(at.includes('all') ? { all: true } : {}), ...(input.urgent ? { urgent: true } : {}), ...(speech ? { goalSpeech: speech } : {}), ...(asks ? { call: true } : {}), ...(card ? { card } : {}),
+        ...(mentionApps.length ? { apps: mentionApps.map(({ id, name }) => ({ id, name })) } : {}),
         ...(wait ? { wait } : {}), ...(options ? { options } : {}),
       }
     }, { by, assignees, say, forPeople, humanNotice })
@@ -2811,7 +2838,11 @@ export function createGroups({
     }
     const includeSeatJoined = assignees.some(p => p.agent)
     if (includeSeatJoined) await d.load({ goal: true })
-    return { message: messageView(d, m, me, includeSeatJoined) }
+    const out = { message: messageView(d, m, me, includeSeatJoined) }
+    // What the apps named are handed once the message is written (api.send, after the transaction): this message only.
+    if (mentionApps.length) out[APP_MENTIONS] = { apps: mentionApps, groupId: d.group.id, groupName: d.group.name, messageId: m.id, user: { id: me.id, name: me.name },
+      text: m.body, replyToId: m.reply_to_id || null, files: (m.attachments_json ?? []).filter(item => item.fileId).map(appFileView) }
+    return out
   }
   async function create(me, input, task, via) {
     fields(input, ['name', 'purpose', 'memberIds', 'projectId', 'requestId'])
@@ -3015,6 +3046,35 @@ export function createGroups({
         }
         return { ...(result.toast ? { toast: result.toast } : {}), message: messageView(d, m, me) }
       })
+    },
+    /**
+     * A file of a group message that named this app with @, for that app (third batch): the message is still there and
+     * not taken back, the group not dissolved, and the app still in the group. Anything else reads as no such file.
+     */
+    async appFile(messageId, appId, fileId) {
+      const groupId = /^[0-9a-f-]{36}$/.test(String(messageId)) ? await store.locate(String(messageId)) : null
+      if (!groupId) throw missing()
+      const file = await store.transaction(groupId, null, async d => {
+        await d.load({ ids: [messageId] })
+        const m = d.messages.find(item => item.id === messageId)
+        if (!m || m.recalled_at || d.group.dissolved_at || !(marksOf(m).apps ?? []).some(app => app.id === appId)) throw missing()
+        const found = (m.attachments_json ?? []).find(item => item.fileId && item.fileId === fileId)
+        if (!found) throw missing()
+        return found
+      })
+      if (!appMentions?.inGroup || !await appMentions.inGroup(appId, groupId)) throw missing()
+      return { ...appFileView(file), open: () => openFile(fileId) }
+    },
+    /** Whether a group message that named this app is still the app's to hear: there, not taken back, the app still in the group. */
+    async appMentionLive(messageId, appId) {
+      const groupId = /^[0-9a-f-]{36}$/.test(String(messageId)) ? await store.locate(String(messageId)) : null
+      if (!groupId) return false
+      const named = await store.transaction(groupId, null, async d => {
+        await d.load({ ids: [messageId] })
+        const m = d.messages.find(item => item.id === messageId)
+        return Boolean(m && !m.recalled_at && !d.group.dissolved_at && (marksOf(m).apps ?? []).some(app => app.id === appId))
+      }).catch(error => { if (error?.code === 'GROUP_NOT_FOUND') return false; throw error })
+      return named && Boolean(await appMentions?.inGroup?.(appId, groupId))
     },
     /** Who sent the card of this group message that shows this picture, for someone in the group. */
     async cardImage(me, gid, mid, fileId) {
@@ -3527,8 +3587,18 @@ export function createGroups({
     },
     async send(me, id, input, via, connection) {
       try {
-        return await writeWithFiles(me, id, input.attachments, (d, a, preview, prepared) =>
+        const result = await writeWithFiles(me, id, input.attachments, (d, a, preview, prepared) =>
           send(d, a, me, input, preview, prepared, via), connection)
+        // Written: each app the message names hears of it (queued before this answers; never throws). A message sent
+        // again under the same request id is the one written before, and nobody hears of it twice.
+        const named = result?.[APP_MENTIONS]
+        if (named && appMentions) {
+          for (const app of named.apps) {
+            await appMentions.mentioned({ appId: app.id, groupId: named.groupId, groupName: named.groupName, messageId: named.messageId, user: named.user, text: named.text,
+              mentionedAt: mentionSpans(named.text, app.name), replyToId: named.replyToId, files: named.files })
+          }
+        }
+        return result
       } catch (error) {
         if (connection || !error.goalGuardMeta) throw error
         await withGroup(me, id, async d => {

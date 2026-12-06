@@ -23,7 +23,7 @@
   "messages.error.MESSAGE_ATTACHMENTS_TOO_MANY": "附件最多 {max} 个",
   "messages.error.MESSAGE_CARD_IMAGE_UNATTACHED": "卡片里的图片必须是这条消息的附件",
   "messages.error.MESSAGE_APP_NO_REPLIES": "这个应用不收回复",
-  "messages.error.MESSAGE_APP_TEXT_ONLY": "回复应用只能发文字",
+  "messages.error.MESSAGE_APP_TEXT_ONLY": "回复应用只能发文字和文件",
   "messages.error.MESSAGE_NOT_FOUND": "消息不存在",
   "messages.error.MESSAGE_FILE_NOT_FOUND": "这条消息没有这个文件",
   "messages.error.MESSAGE_IMAGE_NOT_FOUND": "图片不存在",

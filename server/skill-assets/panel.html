@@ -433,6 +433,9 @@ html.sidebar-collapsed .expand-side-btn{display:grid}
 .app-composer textarea{flex:1;min-height:26px;max-height:160px;padding:4px 0;border:0;background:transparent;color:var(--ink);font:inherit;font-size:14.5px;line-height:1.6;resize:none;outline:none}
 .app-composer textarea:focus,.app-composer textarea:focus-visible{outline:none;box-shadow:none;border:0}
 .app-composer .primary{flex:none}
+.app-composer>.inline-plus-btn{margin-bottom:1px}
+.app-composer-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.app-composer-main textarea{width:100%}
 .card-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:5px 14px;border-radius:9px;border:1px solid var(--hairline-strong);background:var(--stage);color:var(--ink);font-size:13.5px;font-weight:550;text-decoration:none;cursor:pointer;max-width:100%}
 .card-btn:hover{background:var(--elevated);border-color:var(--ink-4)}
 .card-btn:focus-visible{outline:none;box-shadow:var(--ring)}
@@ -5492,7 +5495,7 @@ html.sidebar-collapsed #side-resizer{display:none}
     if (!target) return null
     let d = state.composerDrafts.get(target)
     if (!d) {
-      d = { text: '', quote: null, mentions: [], mentionAgents: [], assignees: [], kind: 'message', tray: newTray(), sending: false, pendingReq: null }
+      d = { text: '', quote: null, mentions: [], mentionAgents: [], mentionApps: [], assignees: [], kind: 'message', tray: newTray(), sending: false, pendingReq: null }
       state.composerDrafts.set(target, d)
     }
     return d
@@ -8919,6 +8922,7 @@ html.sidebar-collapsed #side-resizer{display:none}
       }
       if (isReport) statusBits.push(t('panel.b.timeline.report'))
       if (isTask) statusBits.push(m.task?.open === 0 ? t('panel.b.timeline.taskSettled') : t('panel.b.timeline.task'))
+      if (!m.recalled && m.mentionApps?.length) statusBits.push(t('panel.c.apps.sentToApps', { names: fmt.list(m.mentionApps.map(app => app.name)) }))
       if (handedAgent) statusBits.push(t('panel.b.timeline.handedTo', { agent: AGENT_SHORT[handedAgent] || handedAgent }))
 
       const meta = el('div', { class: 'msg-meta' },
@@ -9606,34 +9610,68 @@ html.sidebar-collapsed #side-resizer{display:none}
     api(`app-senders/${encodeURIComponent(appId)}`).then(found => {
       const replies = Boolean(found?.app?.replies)
       state.appSenders.set(appId, { replies, at: Date.now() })
-      if (replies !== Boolean(prior?.replies) && state.current === `app:${appId}`) renderDetail()
+      // The conversation with an app is person:app:<id>; drawn again so the reply box comes up as soon as it is known.
+      if (replies !== Boolean(prior?.replies) && state.current === `person:app:${appId}`) renderDetail()
     }).catch(() => {})
   }
-  // Writing to an app: words only. Enter sends, Shift+Enter breaks the line.
+  // Writing to an app: words and files (third batch), never entries of 搭子 (an app is not a person to share them
+  // with). Files go up as they do for any message (picked, dropped, pasted) and the app is given each one's name and
+  // an address to fetch it by. Enter sends, Shift+Enter breaks the line.
   function renderAppComposer(contact, appId) {
     const key = `app:${appId}`
+    state.appTrays ||= new Map()
+    if (!state.appTrays.has(key)) state.appTrays.set(key, newTray())
+    const tray = state.appTrays.get(key)
     const input = el('textarea', { rows: '1', maxlength: '4000', placeholder: t('panel.b.appChat.placeholder', { name: contact.shown }), 'aria-label': t('panel.b.appChat.label', { name: contact.shown }) })
     input.value = state.appDrafts.get(key) || ''
     const fit = () => { input.rows = Math.min(6, Math.max(1, input.value.split('\n').length)) }
     const button = el('button', { type: 'button', class: 'primary', text: t('common.action.send') })
+    const tags = el('div', { class: 'composer-attachments app-composer-files' })
+    const picker = el('input', { type: 'file', multiple: true, hidden: true })
+    const attach = el('button', { type: 'button', class: 'inline-plus-btn', title: t('panel.c.apps.fileButton'), 'aria-label': t('panel.c.apps.fileButton'), onclick: () => picker.click() }, icon('plus', 15))
+    const syncTray = () => {
+      tags.replaceChildren(...tray.files.map(f => renderTrayFileTag(f, { onRemove: () => {
+        f.xhr?.abort()
+        if (f.previewUrl && !f.cachedGlobally) { try { URL.revokeObjectURL(f.previewUrl) } catch { /* ignore */ } }
+        tray.files = tray.files.filter(x => x !== f)
+        syncTray()
+      } })))
+      button.disabled = Boolean(tray.sending) || trayBusy(tray)
+    }
+    tray.redraw = () => { if (tags.isConnected) syncTray(); else renderDetail() }
+    const take = list => { addLocalFiles(tray, list, tray.redraw); syncTray() }
+    picker.addEventListener('change', () => { take(picker.files); picker.value = '' })
+    input.addEventListener('paste', e => {
+      const pasted = [...(e.clipboardData?.files || [])]
+      if (pasted.length) { e.preventDefault(); addLocalFiles(tray, pasted, tray.redraw, { fromPaste: true }); syncTray() }
+    })
     const send = guard(async () => {
       const text = input.value.trim()
-      if (!text || button.disabled) return
-      button.disabled = true
+      if (trayBusy(tray)) return toast(t('panel.c.compose.uploading'), 'warn')
+      if (trayFailed(tray)) return toast(t('panel.c.compose.uploadFailed'), 'warn')
+      const ready = tray.files.filter(f => f.state === 'ready' && f.fileId)
+      if ((!text && !ready.length) || button.disabled) return
+      tray.sending = true; button.disabled = true
       try {
-        const sent = await api('messages', { method: 'POST', body: { to: key, body: text } })
-        state.appDrafts.delete(key); input.value = ''; fit()
+        const sent = await api('messages', { method: 'POST', body: { to: key, body: text, ...(ready.length ? { files: ready.map(f => f.fileId) } : {}) } })
+        if ((state.appDrafts.get(key) || '').trim() === text) { state.appDrafts.delete(key); input.value = ''; fit() }
+        tray.files = tray.files.filter(f => !ready.includes(f))
         state.sent.unshift(sent)
         renderList(); renderDetail()
       } finally {
-        button.disabled = false
+        tray.sending = false; button.disabled = false
+        tray.redraw?.()
       }
     })
     input.addEventListener('input', () => { state.appDrafts.set(key, input.value); fit() })
     input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send() } })
     button.addEventListener('click', send)
     fit()
-    return el('div', { class: 'app-composer' }, input, button)
+    syncTray()
+    const box = el('div', { class: 'app-composer' }, attach, picker, el('div', { class: 'app-composer-main' }, tags, input), button)
+    // Files dropped anywhere on the conversation go up for this reply (the conversation pane asks for it below).
+    state.appDrop = { node: box, take }
+    return box
   }
 
   function renderContextDrawer() {
@@ -10549,6 +10587,14 @@ html.sidebar-collapsed #side-resizer{display:none}
   const appApi = (path = '', options) => api(`apps${path}`, options)
   const appsApiBase = () => `${location.origin}${base.replace(/\/kb-projects\/panel\/skill-api$/, '')}/kb-projects/apps/skill-api`
   const shortTime = iso => fmt.dateTime(iso)
+  const callbackKind = row => row.type === 'card.action' ? t('panel.c.apps.cbPressed') : row.type === 'message.reply' ? t('panel.c.apps.cbReplied') : row.type === 'message.mention' ? t('panel.c.apps.cbMention') : row.type
+  const callbackOutcome = row => {
+    const parts = [row.status === 'ok' ? (row.error ? t('panel.c.apps.cbDeliveredBut', { error: row.error }) : t('panel.c.apps.cbDelivered', { ms: fmt.number(row.tookMs) })) : row.error ? t('panel.c.apps.cbFailed', { error: row.error }) : t('panel.c.apps.cbNoAnswer')]
+    if (row.attempt) parts.push(t('panel.c.apps.cbAttempt', { count: fmt.number(row.attempt) }))
+    if (row.nextAt) parts.push(t('panel.c.apps.cbNext', { at: shortTime(row.nextAt) }))
+    if (row.final) parts.push(t('panel.c.apps.cbFinal'))
+    return parts.join(' · ')
+  }
   const appStatusText = app => app.status === 'disabled' ? (app.disabledByAdmin ? t('panel.c.apps.disabledByAdmin') : t('panel.c.apps.disabled')) : app.lastUsedAt ? t('panel.c.apps.lastUsed', { at: shortTime(app.lastUsedAt) }) : t('panel.c.apps.neverUsed')
   const appRowAvatar = (app, px = 32) => { senderCards.set(`app:${app.id}`, { kind: 'app', ...app }); return avatar(`app:${app.id}`, px) }
   // stale: a newer draw of 设置 has started since this one (another tab clicked meanwhile); then this one draws nothing.
@@ -10689,8 +10735,8 @@ html.sidebar-collapsed #side-resizer{display:none}
         const rows = (await appApi(`/${encodeURIComponent(app.id)}/callbacks?limit=10`)).callbacks || []
         callbacksHost.replaceChildren(...(rows.length ? rows.map(row => el('div', { class: 'settings-member' },
           el('span', { class: 'settings-member-meta', text: shortTime(row.createdAt) }),
-          el('span', { class: 'settings-member-name', text: `${row.type === 'card.action' ? t('panel.c.apps.cbPressed') : row.type === 'message.reply' ? t('panel.c.apps.cbReplied') : row.type}${row.user?.name ? ` · ${row.user.name}` : ''}` }),
-          el('span', { class: `settings-member-meta${row.status === 'ok' && !row.error ? '' : ' is-bad'}`, text: row.status === 'ok' ? (row.error ? t('panel.c.apps.cbDeliveredBut', { error: row.error }) : t('panel.c.apps.cbDelivered', { ms: fmt.number(row.tookMs) })) : row.error ? t('panel.c.apps.cbFailed', { error: row.error }) : t('panel.c.apps.cbNoAnswer') })))
+          el('span', { class: 'settings-member-name', text: `${callbackKind(row)}${row.user?.name ? ` · ${row.user.name}` : ''}` }),
+          el('span', { class: `settings-member-meta${row.status === 'ok' && !row.error ? '' : ' is-bad'}`, text: callbackOutcome(row) })))
           : [el('p', { class: 'settings-member-meta', text: t('panel.c.apps.noCallbacks') })]))
       } catch (error) {
         callbacksHost.replaceChildren(el('p', { class: 'settings-member-meta', text: error.message || t('panel.c.apps.callbacksFailed') }))
@@ -12823,7 +12869,8 @@ html.sidebar-collapsed #side-resizer{display:none}
     }
   }
 
-  function clearSubmittedFromDraft(draft, input, target, { subText, subQuote, subMentionIds, subMentionAgentKeys, subAssigneeIds, subFiles, subEntries }) {
+  function clearSubmittedFromDraft(draft, input, target, { subText, subQuote, subMentionIds, subMentionAgentKeys, subMentionAppIds, subAssigneeIds, subFiles, subEntries }) {
+    if (subMentionAppIds?.size) draft.mentionApps = (draft.mentionApps || []).filter(app => !subMentionAppIds.has(app.id))
     if (draft.text === subText) {
       draft.text = ''
     } else if (subText && draft.text.startsWith(subText)) {
@@ -12837,7 +12884,7 @@ html.sidebar-collapsed #side-resizer{display:none}
     const subUriSet = new Set((subEntries || []).map(e => e.uri))
     draft.tray.files = draft.tray.files.filter(f => !subFileSet.has(f))
     draft.tray.entries = draft.tray.entries.filter(e => !subUriSet.has(e.uri))
-    if (!draft.text && !draft.mentions.length && !(draft.mentionAgents?.length) && !(draft.assignees?.length) && !trayCount(draft.tray)) {
+    if (!draft.text && !draft.mentions.length && !(draft.mentionAgents?.length) && !(draft.mentionApps?.length) && !(draft.assignees?.length) && !trayCount(draft.tray)) {
       draft.kind = 'message'
     }
     if (state.composerTarget === target && input?.isConnected) {
@@ -12955,6 +13002,23 @@ html.sidebar-collapsed #side-resizer{display:none}
               }, icon('x', 11)))
           }))
         chips.push(mentionAgentGroup)
+      }
+
+      const mentionAppList = draft.kind === 'task' ? [] : (draft.mentionApps || [])
+      if (mentionAppList.length) {
+        if (chips.length) chips.push(el('span', { class: 'composer-ctx-sep', 'aria-hidden': 'true' }))
+        chips.push(el('span', { class: 'composer-ctx-group', 'data-role': 'mention-app-tags' },
+          ...mentionAppList.map(app => el('span', { class: 'meta-pill mention' },
+            el('span', { class: 'pill-prefix', text: t('panel.c.apps.sendTo') }),
+            el('span', { text: app.name }),
+            el('span', { class: 'sender-tag', text: t('panel.c.apps.appTag') }),
+            el('button', {
+              type: 'button',
+              class: 'pill-x',
+              disabled: busy,
+              'aria-label': t('panel.c.apps.removeApp', { name: app.name }),
+              onclick: () => { draft.mentionApps = (draft.mentionApps || []).filter(x => x.id !== app.id); syncComposerExtras() },
+            }, icon('x', 11))))))
       }
     }
     if (ctxHost) {
@@ -13302,6 +13366,20 @@ html.sidebar-collapsed #side-resizer{display:none}
         }
       }
 
+      // Apps in this group that can hear (they have a callback address): named with @, the message goes to them; only
+      // then. Shown before the people, marked 应用 the way their messages are. Not for a job: an app is not handed work here.
+      if (!isTaskMode) {
+        const machines = machinesOf(group.id)
+        if (!machines) loadGroupMachines(group.id).then(() => { if (state.composerMentionOpen && popHost.isConnected) drawMentionPopover() })
+        for (const app of (machines?.apps || []).filter(app => app.listens && (!q || app.name.toLowerCase().includes(q)))) {
+          addMentionOption(() => {
+            if (!Array.isArray(draft.mentionApps)) draft.mentionApps = []
+            if (!draft.mentionApps.some(x => x.id === app.id)) draft.mentionApps.push({ id: app.id, name: app.name })
+            insertMentionToken(`@${app.name}`)
+          }, el('strong', { text: `@${app.name}` }), el('span', { class: 'sender-tag', text: t('panel.c.apps.appTag') }), el('span', { class: 'who', text: t('panel.c.apps.sharedWithApp') }))
+        }
+      }
+
       for (const m of shownCandidates) {
         const info = groupMemberInfo(group.id, m.id, m.name)
         addMentionOption(() => {
@@ -13395,6 +13473,8 @@ html.sidebar-collapsed #side-resizer{display:none}
         const pickedMentionIds = [...new Set((draft.mentions || []).map(m => m.id).filter(Boolean))]
         const pickedMentionAgents = [...new Map((draft.mentionAgents || []).filter(m => m?.id && m?.agent).map(m => [`${m.id}:${m.agent}`, { id: m.id, agent: m.agent }])).values()]
         const pickedAssigneeIds = [...new Set((draft.assignees || []).map(m => m.id).filter(Boolean))]
+        // Apps picked with @ while the message is a message (a job goes to people only).
+        const pickedMentionApps = subKind === 'task' ? [] : [...new Set((draft.mentionApps || []).map(app => app.id).filter(Boolean))]
         const subMentionIds = new Set(pickedMentionIds)
         const subMentionAgentKeys = new Set(pickedMentionAgents.map(m => `${m.id}:${m.agent}`))
         const subAssigneeIds = subKind === 'task' ? new Set(pickedAssigneeIds) : null
@@ -13425,7 +13505,7 @@ html.sidebar-collapsed #side-resizer{display:none}
           ...files.map(f => ({ fileId: f.fileId })),
         ]
         const replyToId = subQuote?.replyId || undefined
-        const fp = JSON.stringify({ target: convTarget, kind: subKind, body: raw, mentions, mentionAgents: pickedMentionAgents, assignees, urgent: allowUrgent, replyToId: replyToId || '', attachments })
+        const fp = JSON.stringify({ target: convTarget, kind: subKind, body: raw, mentions, mentionAgents: pickedMentionAgents, mentionApps: pickedMentionApps, assignees, urgent: allowUrgent, replyToId: replyToId || '', attachments })
         draft.pendingReq = resolveRequestId(draft.pendingReq, fp)
 
         draft.sending = true
@@ -13441,6 +13521,7 @@ html.sidebar-collapsed #side-resizer{display:none}
               kind: subKind,
               ...(mentions.length ? { mentions } : {}),
               ...(pickedMentionAgents.length ? { mentionAgents: pickedMentionAgents } : {}),
+              ...(pickedMentionApps.length ? { mentionApps: pickedMentionApps } : {}),
               ...(subKind === 'task' ? { assignees } : {}),
               ...(allowUrgent ? { urgent: true } : {}),
               ...(replyToId ? { replyToId } : {}),
@@ -13479,7 +13560,7 @@ html.sidebar-collapsed #side-resizer{display:none}
           }
           if (warnings.length) toast(warnings.reduce((first, second) => t('panel.a.composer.warningsJoined', { first, second })), 'warn')
         }
-        clearSubmittedFromDraft(draft, input, convTarget, { subText, subQuote, subMentionIds, subMentionAgentKeys, subAssigneeIds, subFiles: files, subEntries: entries })
+        clearSubmittedFromDraft(draft, input, convTarget, { subText, subQuote, subMentionIds, subMentionAgentKeys, subMentionAppIds: new Set(pickedMentionApps), subAssigneeIds, subFiles: files, subEntries: entries })
         if (res?.message) recordGroupMutation(group.id, res.message)
         renderList(); renderDetail(); syncComposerExtras()
         requestAnimationFrame(() => {
@@ -16777,6 +16858,8 @@ html.sidebar-collapsed #side-resizer{display:none}
   })
   dropTarget($('new-message-content'), files => { if (!state.draft || state.dialogSubmitting) return false; if (files) addLocalFiles(state.draft.tray, files, redrawDraft); return true })
   dropTarget($('chat-pane'), files => {
+    // A conversation with an app that takes replies has its own box: files go to that reply.
+    if (!$('conversation-input') && state.appDrop?.node?.isConnected) { if (files) state.appDrop.take(files); return true }
     const d = getComposerDraft(state.composerTarget)
     if (!$('conversation-input') || !d?.tray) return false
     if (files) addLocalFiles(d.tray, files, syncComposerExtras)

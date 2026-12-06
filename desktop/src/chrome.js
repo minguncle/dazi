@@ -26,6 +26,7 @@
     const theme = values?.theme || 'system'
     const dark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    document.documentElement.dataset.glass = values?.glass || 'regular'
     document.documentElement.dataset.accent = S.accentOf(values?.accent)
     // The mark follows the client's own light or dark, which may differ from the system's.
     $('brandMark').src = S.markSrc(values?.icon, values?.accent, dark)
@@ -129,7 +130,7 @@
   window.addEventListener('shell-setting', (e) => {
     if (!values || !Array.isArray(e.detail)) return
     values[e.detail[0]] = e.detail[1]
-    if (e.detail[0] === 'icon') applyTheme()
+    if (e.detail[0] === 'icon' || e.detail[0] === 'glass') applyTheme()
     else showIsland()
   })
   // The 主题色 was changed in the page's own settings: the frame shows it.

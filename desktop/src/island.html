@@ -32,6 +32,11 @@
       overflow: hidden; will-change: width, height, border-radius, transform;
       transform: translateZ(0);
     }
+    html[data-glass="regular"] .isle:not(.docked){background:rgba(255,255,255,.94)}
+    html[data-glass="clear"] .isle:not(.docked){background:rgba(255,255,255,.80)}
+    html[data-theme="dark"][data-glass="regular"] .isle:not(.docked){background:rgba(18,18,20,.95)}
+    html[data-theme="dark"][data-glass="clear"] .isle:not(.docked){background:rgba(18,18,20,.83)}
+    @media(prefers-reduced-transparency:reduce){html[data-theme][data-glass] .isle:not(.docked){background:var(--isle)}}
     .isle.away { opacity: 0; }
     .layer { position: absolute; left: 0; top: 0; opacity: 0; filter: blur(6px); transform: scale(.94); transform-origin: 50% 18px; pointer-events: none;
       transition: opacity .16s ease, filter .22s ease, transform .3s var(--ease-out); }

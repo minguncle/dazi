@@ -41,6 +41,11 @@
     /* A new version is downloaded and ready: a strip under the top bar says so (the shell makes room for it, the
        page moves down by as much). Never in the way: one line, two buttons. */
     .update-bar { height:40px; display:flex; align-items:center; gap:10px; padding:0 10px 0 16px; background:var(--surface); border-top:1px solid var(--line); border-bottom:1px solid var(--line); white-space:nowrap; }
+    html[data-glass="regular"] .update-bar{background:rgba(245,245,248,.92)}
+    html[data-glass="clear"] .update-bar{background:rgba(245,245,248,.78)}
+    html[data-theme="dark"][data-glass="regular"] .update-bar{background:rgba(28,28,32,.94)}
+    html[data-theme="dark"][data-glass="clear"] .update-bar{background:rgba(28,28,32,.80)}
+    @media(prefers-reduced-transparency:reduce){html[data-theme][data-glass] .update-bar{background:var(--surface)}}
     .update-bar[hidden] { display:none; }
     .update-dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--accent); }
     .update-bar strong { flex:none; font-weight:600; }

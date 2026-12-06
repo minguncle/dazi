@@ -1,4 +1,8 @@
 {
+  "panel.c.prefs.glass": "Glass appearance",
+  "panel.c.prefs.glass.soft": "Soft",
+  "panel.c.prefs.glass.regular": "Standard",
+  "panel.c.prefs.glass.clear": "Clear",
   "panel.c.duty.rules.groupMode.off": "Off for this group",
   "panel.c.duty.rules.groupMode.all": "All messages",
   "panel.c.duty.rules.groupMode.default": "Mentions, replies and assignments",

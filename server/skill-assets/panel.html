@@ -1596,6 +1596,23 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
 .accent-pick button[aria-pressed="true"]{outline:2px solid var(--ink-3);outline-offset:2px}
 .accent-pick button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 @media (max-width:700px){.settings-view{width:100%;padding:26px 18px 80px}.settings-head{align-items:flex-start;margin-bottom:20px}.settings-tabs{width:100%;margin-left:0}.settings-inline-form{align-items:stretch;flex-direction:column}.settings-inline-form button{align-self:flex-start}#settings-back{display:grid}.onboard{padding:36px 18px 72px}.onboard-foot{align-items:flex-start;flex-direction:column}}
+html{--glass-surface:rgba(250,250,252,.86);--glass-strength:20px}
+html[data-glass="clear"]{--glass-surface:rgba(250,250,252,.72);--glass-strength:32px}
+html[data-glass="soft"]{--glass-surface:var(--elevated);--glass-strength:0px}
+html[data-theme="dark"]:not([data-glass="soft"]){--glass-surface:rgba(28,28,32,.9)}
+html[data-theme="dark"][data-glass="clear"]{--glass-surface:rgba(28,28,32,.78)}
+@media(prefers-color-scheme:dark){
+ html[data-theme="auto"]:not([data-glass="soft"]){--glass-surface:rgba(28,28,32,.9)}
+ html[data-theme="auto"][data-glass="clear"]{--glass-surface:rgba(28,28,32,.78)}
+}
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+ .sidebar,#lane-reader,#global-search-dialog,.group-lanes-head{background:var(--glass-surface);-webkit-backdrop-filter:blur(var(--glass-strength));backdrop-filter:blur(var(--glass-strength))}
+ .sidebar{border-radius:12px;box-shadow:inset 0 0 0 1px var(--hairline)}
+}
+html[data-native-material="macos"],html[data-native-material="macos"] body,html[data-native-material="macos"] .app{background:transparent}
+@media(prefers-reduced-transparency:reduce){
+ html .app .sidebar,html #lane-reader,html #global-search-dialog,html .group-lanes-head{background:var(--elevated);-webkit-backdrop-filter:none;backdrop-filter:none}
+}
 #lane-reader{width:min(680px,calc(100vw - 32px));max-height:min(86vh,800px)}
 #lane-reader[open]{animation:none}
 #lane-reader-messages{min-height:0;overflow:auto;padding:4px 20px;overscroll-behavior:contain}
@@ -2222,6 +2239,12 @@ html.sidebar-collapsed #side-resizer{display:none}
     ? prev
     : { fingerprint, requestId: makeRequestId() }
 
+  const glassModes = ['soft', 'regular', 'clear']
+  function showGlass(value) {
+    document.documentElement.dataset.glass = glassModes.includes(value) ? value : 'regular'
+  }
+  try { showGlass(localStorage.getItem('dazi.glass')) } catch { showGlass('regular') }
+
   function applyTheme(next) {
     state.theme = next
     document.documentElement.setAttribute('data-theme', next)
@@ -2321,6 +2344,7 @@ html.sidebar-collapsed #side-resizer{display:none}
   }
 
   function gate(text) {
+    if ($('lane-reader')?.open) $('lane-reader').close()
     token = null
     live = false
     dropSession()
@@ -12233,8 +12257,17 @@ html.sidebar-collapsed #side-resizer{display:none}
         // 语言：跟随浏览器 / 简体中文 / English. The two languages are named in their own words, whatever the page is in.
         const language = el('div', { class: 'seg', id: 'settings-language', role: 'group', 'aria-label': t('common.lang.label') }, ...[['auto', t('common.lang.auto')], ['zh-CN', t('common.lang.zh-CN')], ['en', t('common.lang.en')]].map(([value, label]) =>
           el('button', { type: 'button', 'data-locale': value, lang: value === 'auto' ? null : value, 'aria-pressed': String(I18N.setting === value), text: label, onclick: () => chooseLanguage(value) })))
+        const glass = el('div', { class: 'seg', role: 'group', 'aria-label': t('panel.c.prefs.glass') }, ...glassModes.map(value =>
+          el('button', { type: 'button', 'aria-pressed': String(document.documentElement.dataset.glass === value), text: t('panel.c.prefs.glass.' + value),
+            onclick: guard(async e => {
+              showGlass(value)
+              try { localStorage.setItem('dazi.glass', value) } catch {}
+              for (const b of glass.children) b.setAttribute('aria-pressed', String(b === e.currentTarget))
+              const shell = clientSettingsShell()
+              if (shell && window.__zhiyuanShell.glassSettings) await shell.write('glass', value)
+            }) })))
         const accentNow = accentName(state.accent)
-        host.replaceChildren(settingsRow(t('common.lang.label'), '', [language]), settingsRow(t('panel.c.prefs.theme'), '', [theme]), settingsRow(t('panel.c.prefs.accent'), state.accent === 'blue' ? t('panel.c.prefs.accentHintDefault', { color: accentNow }) : t('panel.c.prefs.accentHint', { color: accentNow }), [accent]), clientSettingsShell() ? settingsRow(t('panel.c.prefs.alerts'), t('panel.c.prefs.alertsHint'), [el('button', { type: 'button', class: 'act-link', text: t('panel.c.prefs.alertsGo'), onclick: () => renderSettings('client') })]) : settingsRow(t('panel.c.prefs.notify'), t('panel.c.prefs.notifyHint'), [notify]), settingsRow(t('panel.c.prefs.sync'), t('panel.c.prefs.syncHint'), [el('button', { type: 'button', class: 'act-link', text: t('panel.c.prefs.syncNow'), onclick: guard(async () => { await loadMessages(); toast(t('panel.c.prefs.synced')) }) })]), settingsRow(t('panel.c.prefs.report'), t('panel.c.prefs.reportHint'), [el('button', { type: 'button', class: 'act-link', text: t('panel.c.prefs.reportGo'), onclick: openReportDialog })]))
+        host.replaceChildren(settingsRow(t('common.lang.label'), '', [language]), settingsRow(t('panel.c.prefs.theme'), '', [theme]), settingsRow(t('panel.c.prefs.glass'), '', [glass]), settingsRow(t('panel.c.prefs.accent'), state.accent === 'blue' ? t('panel.c.prefs.accentHintDefault', { color: accentNow }) : t('panel.c.prefs.accentHint', { color: accentNow }), [accent]), clientSettingsShell() ? settingsRow(t('panel.c.prefs.alerts'), t('panel.c.prefs.alertsHint'), [el('button', { type: 'button', class: 'act-link', text: t('panel.c.prefs.alertsGo'), onclick: () => renderSettings('client') })]) : settingsRow(t('panel.c.prefs.notify'), t('panel.c.prefs.notifyHint'), [notify]), settingsRow(t('panel.c.prefs.sync'), t('panel.c.prefs.syncHint'), [el('button', { type: 'button', class: 'act-link', text: t('panel.c.prefs.syncNow'), onclick: guard(async () => { await loadMessages(); toast(t('panel.c.prefs.synced')) }) })]), settingsRow(t('panel.c.prefs.report'), t('panel.c.prefs.reportHint'), [el('button', { type: 'button', class: 'act-link', text: t('panel.c.prefs.reportGo'), onclick: openReportDialog })]))
       }
     } catch (error) {
       if (error instanceof Expired) return gate(t('panel.c.common.sessionExpired'))

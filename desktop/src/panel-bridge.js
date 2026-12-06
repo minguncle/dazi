@@ -20,6 +20,14 @@
   if (path.endsWith('/auth/login') || path.startsWith('/api/auth/')) return
   if (window.__zhiyuanShell) return
 
+  if (/Mac/.test(globalThis.navigator?.platform || '')) {
+    const showMaterial = () => {
+      if (document.querySelector('#sidebar')) document.documentElement.dataset.nativeMaterial = 'macos'
+    }
+    if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', showMaterial, { once: true })
+    else showMaterial()
+  }
+
   // Older instances may serve their login and panel at the root.
   if (location.pathname === '/client' && performance.getEntriesByType('navigation')[0]?.responseStatus === 404) {
     location.replace('/')
@@ -497,5 +505,5 @@
     event.preventDefault()
     window.dispatchEvent(new CustomEvent('zhiyuan-open-settings', { detail: 'client' }))
   })
-  Object.defineProperty(window, '__zhiyuanShell', { value: Object.freeze({ version: 1, capabilities: () => ({ ...supported }), authMethods, locate, setTheme, setAccent, handoff, reveal, openSignIn, signInWithBrowser, diagnostics, signOut, forgetSignIn, clientSettings, duty }) })
+  Object.defineProperty(window, '__zhiyuanShell', { value: Object.freeze({ version: 1, glassSettings: true, capabilities: () => ({ ...supported }), authMethods, locate, setTheme, setAccent, handoff, reveal, openSignIn, signInWithBrowser, diagnostics, signOut, forgetSignIn, clientSettings, duty }) })
 })()

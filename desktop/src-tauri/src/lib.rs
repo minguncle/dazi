@@ -332,6 +332,7 @@ struct Settings {
     autostart: bool,
     close_action: String,
     theme: String,
+    glass: String,
     /// 主题色: one of the five presets in `appearance` (blue by default).
     accent: String,
     /// Icon style identifier retained for compatibility with older panels.
@@ -402,6 +403,7 @@ impl Default for Settings {
             autostart: false,
             close_action: "tray".into(),
             theme: "system".into(),
+            glass: "regular".into(),
             accent: appearance::DEFAULT_ACCENT.into(),
             icon: appearance::DEFAULT_ICON.into(),
             shortcut: "Alt+Shift+KeyZ".into(),
@@ -679,9 +681,9 @@ fn push_theme_to_shell(app: &AppHandle, theme: &str) {
     if let Some(bar) = app.get_webview_window("island") { let _ = bar.eval("window.__islandRefresh&&window.__islandRefresh()"); }
     #[cfg(windows)]
     for window in app.windows().values() { apply_window_appearance(window, theme, true); }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let dark = shown_dark(theme);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     if let Some(main) = app.get_window("main") { let _ = main.set_background_color(Some(if dark { Color(9, 9, 11, 255) } else { Color(241, 241, 243, 255) })); }
     refresh_app_icon(app);
 }
@@ -1149,6 +1151,7 @@ fn apply_setting(app: &AppHandle, key: &str, value: String) -> Result<(), String
     match key {
         "autostart" => { let enabled = value == "true"; update_autostart(&app.config().identifier, enabled)?; settings.autostart = enabled; }
         "close_action" if value == "tray" || value == "quit" => settings.close_action = value,
+        "glass" if matches!(value.as_str(), "soft" | "regular" | "clear") => settings.glass = value,
         "theme" if value == "light" || value == "dark" || value == "system" => settings.theme = value,
         "accent" if appearance::is_accent(&value) => settings.accent = value,
         "icon" if appearance::is_icon(&value) => settings.icon = appearance::icon_or_default(&value).into(),
@@ -1168,9 +1171,13 @@ fn apply_setting(app: &AppHandle, key: &str, value: String) -> Result<(), String
         "handoff_agent" => settings.handoff_agent = wake::handoff_agent(&value).ok_or(crate::i18n::t("agent.unsupported"))?.into(),
         _ => return Err(crate::i18n::t("settings.unsupported").into()),
     }
-    let (theme, accent, icon) = (settings.theme.clone(), settings.accent.clone(), appearance::icon_or_default(&settings.icon));
+    let (theme, glass, accent, icon) = (settings.theme.clone(), settings.glass.clone(), settings.accent.clone(), appearance::icon_or_default(&settings.icon));
     let saved = save_settings(&app, &settings);
     drop(settings);
+    if key == "glass" {
+        if let Some(frame) = app.get_webview("chrome") { let _ = frame.eval(format!("window.dispatchEvent(new CustomEvent('shell-setting',{{detail:['glass','{glass}']}}))")); }
+        if let Some(bar) = app.get_webview_window("island") { let _ = bar.eval("window.__islandRefresh&&window.__islandRefresh()"); }
+    }
     if key == "theme" { push_theme_to_page(&app, &theme); }
     if key == "accent" { push_accent(&app, &accent, true); }
     if key == "icon" {
@@ -1480,6 +1487,7 @@ async fn panel_forget_sign_in(webview: Webview, app: AppHandle) -> Result<(), St
 #[derive(Serialize)]
 struct IslandState {
     theme: String,
+    glass: String,
     accent: String,
     count: u32,
     /// The newest five unread.
@@ -1524,7 +1532,7 @@ struct IslandState {
 fn get_island_state(webview: Webview, app: AppHandle, settings: tauri::State<'_, SharedSettings>, state: tauri::State<'_, SharedPanel>, runtime: tauri::State<'_, Runtime>) -> Result<IslandState, String> {
     ensure_island(&webview)?;
     let update = Some(update_view(&app)).filter(|u| u.ready && !u.version.is_empty()).map(|u| u.version);
-    let (theme, accent, dnd_until, sound, fun, clock) = { let s = settings.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?; (s.theme.clone(), appearance::accent_or_default(&s.accent).to_string(), s.dnd_until, s.notify_sound, s.island_fun, s.clock_reminders) };
+    let (theme, glass, accent, dnd_until, sound, fun, clock) = { let s = settings.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?; (s.theme.clone(), s.glass.clone(), appearance::accent_or_default(&s.accent).to_string(), s.dnd_until, s.notify_sound, s.island_fun, s.clock_reminders) };
     let status = runtime.status();
     let (up, notch_available, notch_docked, notch_drag_away, notch_width, notch_style, notch_safe_top, notch_menu_bar, notch_max_half_w) = ISLAND
         .lock()
@@ -1533,6 +1541,7 @@ fn get_island_state(webview: Webview, app: AppHandle, settings: tauri::State<'_,
     let st = state.lock().map_err(|_| crate::i18n::t("panel.stateMissing").to_string())?;
     Ok(IslandState {
         theme,
+        glass,
         accent,
         count: st.count,
         items: st.items.iter().take(5).cloned().collect(),
@@ -2492,7 +2501,8 @@ fn panel_report_inbox(webview: Webview, app: AppHandle, settings: tauri::State<'
 /// The settings the panel page may change, by name. Not the theme or 主题色: the page has its own, which the client
 /// follows (panel_report_theme, panel_report_accent); nor what the client keeps only for itself (where the floating
 /// bar was left, 勿扰 until when).
-const PANEL_SETTING_KEYS: [&str; 18] = [
+const PANEL_SETTING_KEYS: [&str; 19] = [
+    "glass",
     "autostart", "close_action", "shortcut", "handoff_agent", "icon",
     "island_enabled", "notify_sound", "clock_reminders", "island_fun",
     "notify_confirm", "notify_personal", "notify_other",
@@ -2502,6 +2512,7 @@ const PANEL_SETTING_KEYS: [&str; 18] = [
 /// What the 客户端 tab shows of the settings: exactly the ones it may change.
 #[derive(Serialize)]
 struct PanelClientValues {
+    glass: String,
     autostart: bool, close_action: String, shortcut: String, handoff_agent: String, icon: String,
     island_enabled: bool, notify_sound: bool, clock_reminders: bool, island_fun: bool,
     notify_confirm: String, notify_personal: String, notify_other: String,
@@ -2510,7 +2521,7 @@ struct PanelClientValues {
 impl From<&Settings> for PanelClientValues {
     fn from(s: &Settings) -> Self {
         Self {
-            autostart: s.autostart, close_action: s.close_action.clone(), shortcut: s.shortcut.clone(), handoff_agent: s.handoff_agent.clone(), icon: appearance::icon_or_default(&s.icon).into(),
+            glass: s.glass.clone(), autostart: s.autostart, close_action: s.close_action.clone(), shortcut: s.shortcut.clone(), handoff_agent: s.handoff_agent.clone(), icon: appearance::icon_or_default(&s.icon).into(),
             island_enabled: s.island_enabled, notify_sound: s.notify_sound, clock_reminders: s.clock_reminders, island_fun: s.island_fun,
             notify_confirm: s.notify_confirm.clone(), notify_personal: s.notify_personal.clone(), notify_other: s.notify_other.clone(),
             wake_enabled: s.wake_enabled, wake_dry_run: s.wake_dry_run, wake_claude: s.wake_claude, wake_codex: s.wake_codex, wake_antigravity: s.wake_antigravity,
@@ -2903,7 +2914,12 @@ pub fn run() {
             let product_name = i18n::t("brand");
             let main = WindowBuilder::new(app, "main")
                 .title(product_name).inner_size(1120.0, 760.0).min_inner_size(820.0, 560.0)
-                .decorations(false).shadow(true).transparent(false).background_color(initial_bg).center().visible(false).build()?;
+                .decorations(false).shadow(true).center().visible(false);
+            #[cfg(target_os = "macos")]
+            let main = main.transparent(true).effects(tauri::window::EffectsBuilder::new().effect(tauri::window::Effect::Sidebar).build());
+            #[cfg(not(target_os = "macos"))]
+            let main = main.background_color(initial_bg);
+            let main = main.build()?;
             #[cfg(windows)]
             apply_window_appearance(&main, &loaded.theme, true);
             if selftest() { let _ = main.set_position(PhysicalPosition::new(OFF_SCREEN, OFF_SCREEN)); }
@@ -2939,6 +2955,8 @@ pub fn run() {
                         main_view_loaded(&panel_app, payload.url());
                     }
                 });
+            #[cfg(target_os = "macos")]
+            let panel = panel.transparent(true).background_color(Color(0, 0, 0, 0));
             main.add_child(panel, tauri::LogicalPosition::new(0.0, CHROME_HEIGHT), tauri::LogicalSize::new(1120.0, 760.0 - CHROME_HEIGHT))?;
             let chrome = WebviewBuilder::new("chrome", WebviewUrl::App("chrome.html".into())).zoom_hotkeys_enabled(false).background_color(initial_bg)
                 .initialization_script(boot::theme_script(dark));

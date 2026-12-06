@@ -534,6 +534,7 @@
   // ---- What the shell knows: asked once a second, and at once when the shell says something changed ----
   function applyTheme() {
     var dark = shell.theme === 'dark' || (shell.theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.glass = shell.glass || 'regular';
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     document.documentElement.dataset.accent = ['blue', 'teal', 'violet', 'olive', 'graphite'].indexOf(shell.accent) >= 0 ? shell.accent : 'blue';
     const mark = 'brand/marks/pill-' + document.documentElement.dataset.accent + '-' + document.documentElement.dataset.theme + '.png';

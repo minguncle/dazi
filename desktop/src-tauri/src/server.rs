@@ -114,6 +114,8 @@ pub fn show(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .build()?;
+    #[cfg(windows)]
+    super::initialize_window_appearance(app, "server");
     Ok(())
 }
 

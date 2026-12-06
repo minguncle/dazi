@@ -642,13 +642,46 @@ fn locate_in_panel(app: &AppHandle, id: &str) {
     }
 }
 
+#[cfg(windows)]
+fn theme_preference(value: &str) -> Option<tauri::Theme> {
+    match value { "dark" => Some(tauri::Theme::Dark), "light" => Some(tauri::Theme::Light), _ => None }
+}
+
+#[cfg(windows)]
+fn apply_window_appearance(window: &tauri::Window, theme: &str, change_preference: bool) {
+    if window.label() == "island" { return }
+    if change_preference { let _ = window.set_theme(theme_preference(theme)); }
+    let dark = shown_dark(theme);
+    let bg = if dark { Color(9, 9, 11, 255) } else { Color(241, 241, 243, 255) };
+    let _ = window.set_background_color(Some(bg));
+    if window.label() == "main" {
+        if let Some(panel) = window.app_handle().get_webview("panel") { let _ = panel.set_background_color(Some(bg)); }
+    }
+    if let Ok(hwnd) = window.hwnd() {
+        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+        for (attribute, value) in [(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(dark)), (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND)] {
+            unsafe { DwmSetWindowAttribute(hwnd.0, attribute as u32, (&value as *const i32).cast(), std::mem::size_of_val(&value) as u32); }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn initialize_window_appearance(app: &AppHandle, label: &str) {
+    let theme = app.state::<SharedSettings>().lock().ok().map(|s| s.theme.clone());
+    if let (Some(theme), Some(window)) = (theme, app.get_window(label)) { apply_window_appearance(&window, &theme, true); }
+}
+
 /// The theme changed (the page said so): the shell's own frame and the floating bar are told at once.
 fn push_theme_to_shell(app: &AppHandle, theme: &str) {
     if let (Some(frame), Ok(literal)) = (app.get_webview("chrome"), serde_json::to_string(theme)) {
         let _ = frame.eval(format!("window.dispatchEvent(new CustomEvent('shell-theme',{{detail:{literal}}}))"));
     }
     if let Some(bar) = app.get_webview_window("island") { let _ = bar.eval("window.__islandRefresh&&window.__islandRefresh()"); }
+    #[cfg(windows)]
+    for window in app.windows().values() { apply_window_appearance(window, theme, true); }
+    #[cfg(not(windows))]
     let dark = shown_dark(theme);
+    #[cfg(not(windows))]
     if let Some(main) = app.get_window("main") { let _ = main.set_background_color(Some(if dark { Color(9, 9, 11, 255) } else { Color(241, 241, 243, 255) })); }
     refresh_app_icon(app);
 }
@@ -656,6 +689,8 @@ fn push_theme_to_shell(app: &AppHandle, theme: &str) {
 /// The theme was changed in the client's own settings: the page in the main view follows (through its own switch
 /// where it has one), and the floating bar is told.
 fn push_theme_to_page(app: &AppHandle, theme: &str) {
+    #[cfg(windows)]
+    for window in app.windows().values() { apply_window_appearance(window, theme, true); }
     if let Some(view) = app.get_webview("panel") {
         let _ = view.eval(format!("window.__zhiyuanShell&&window.__zhiyuanShell.setTheme('{}')", panel::page_theme_mode(theme)));
     }
@@ -997,6 +1032,8 @@ fn open_sign_in_window(app: &AppHandle, url: &url::Url, features: tauri::webview
         .build();
     match built {
         Ok(window) => {
+            #[cfg(windows)]
+            initialize_window_appearance(app, window.label());
             // A copy under test keeps this window off the screen too.
             // On the Mac the place the page asks for comes out measured from the wrong edge: the window opened at
             // the bottom-left corner, most of it below the screen. It is put in the middle of the screen there.
@@ -2867,6 +2904,8 @@ pub fn run() {
             let main = WindowBuilder::new(app, "main")
                 .title(product_name).inner_size(1120.0, 760.0).min_inner_size(820.0, 560.0)
                 .decorations(false).shadow(true).transparent(false).background_color(initial_bg).center().visible(false).build()?;
+            #[cfg(windows)]
+            apply_window_appearance(&main, &loaded.theme, true);
             if selftest() { let _ = main.set_position(PhysicalPosition::new(OFF_SCREEN, OFF_SCREEN)); }
             let panel_app = app.handle().clone();
             let popup_app = app.handle().clone();
@@ -2978,6 +3017,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(windows)]
+            if matches!(event, WindowEvent::ThemeChanged(_)) {
+                let theme = window.app_handle().state::<SharedSettings>().lock().ok().map(|s| s.theme.clone());
+                if let Some(theme) = theme { apply_window_appearance(window, &theme, false); }
+            }
             if window.label() == "main" {
                 match event {
                     WindowEvent::Resized(_) => {
@@ -2986,7 +3030,16 @@ pub fn run() {
                             let _ = chrome.eval(format!("window.dispatchEvent(new CustomEvent('shell-maximized',{{detail:{maximized}}}))"));
                         }
                     }
-                    WindowEvent::CloseRequested { api, .. } if !ALLOW_EXIT.load(Ordering::SeqCst) => { api.prevent_close(); let _ = window.hide(); }
+                    WindowEvent::CloseRequested { api, .. } if !ALLOW_EXIT.load(Ordering::SeqCst) => {
+                        api.prevent_close();
+                        #[cfg(windows)]
+                        if window.app_handle().state::<SharedSettings>().lock().is_ok_and(|s| s.close_action == "quit") {
+                            ALLOW_EXIT.store(true, Ordering::SeqCst);
+                            window.app_handle().exit(0);
+                            return;
+                        }
+                        let _ = window.hide();
+                    }
                     _ => {}
                 }
             }

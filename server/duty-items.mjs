@@ -18,6 +18,8 @@ const unfinished = ['pending', 'claimed', 'escalated']
 // Why an item's original can no longer be told of, as the item's note keeps it. These notes, and the asks below, are
 // what the system writes into an item: they are kept as these markers (code and the SQL compare some of them, and rows
 // from before hold the same), and every reader gets them in their own language (SAID, view).
+const elsewhereNotes = { reported: 'duty.note.reportedElsewhere', dismissed: 'duty.note.dismissedElsewhere' }
+const itemPrefix = /^[0-9a-f-]{8,35}$/i
 const GONE = { recalled: '原消息已撤回', left: '已不在这个群' }
 // The one sentence said under a message that was handed to the person, and the one said under one that was refused
 // for them: the two fixed sentences, which go by the same limits (DUTY_ACK_QUIET_MS, DUTY_FIXED_PER_HOUR). Said for the
@@ -49,6 +51,7 @@ export const DUTY_HELD_ASK = '这一小时代回到上限了，这件留给你�
 export const DUTY_LIMIT_ASK = '到发言上限了，这件要你自己看'
 // The markers above, and the words each reader gets for them; anything else in an ask or a note is the agent's own.
 const SAID = new Map([
+  ...Object.values(elsewhereNotes).map(key => [key, key]),
   [DUTY_FOLLOW_ASK, 'duty.ask.follow'], [DUTY_RELEASED_ASK, 'duty.ask.released'], [DUTY_HELD_ASK, 'duty.ask.held'],
   [DUTY_LIMIT_ASK, 'duty.ask.limit'], [GONE.recalled, 'duty.note.recalled'], [GONE.left, 'duty.note.left'], [FOLLOW_GONE, 'duty.note.followGone'],
 ])
@@ -256,6 +259,14 @@ export function createSqlDutyItems(pool, dedicated) {
         ) ORDER BY i.created_at,i.id`, [id, uid, unfinished, ...(since ? [since, since] : [])])
       },
       async item(id, uid) { return (await rows(select + ' WHERE i.id=? AND i.user_id=?', [id, uid]))[0] },
+      async byPrefix(duty, uid, prefix) {
+        return rows(select + ' WHERE i.duty_id=? AND i.user_id=? AND i.id LIKE ? LIMIT 2', [duty, uid, `${prefix}%`])
+      },
+      async openDirect(duty, uid, sourceId) {
+        const query = select + " WHERE i.duty_id=? AND i.user_id=? AND i.source='dm' AND i.state IN (?)"
+        const args = [duty, uid, unfinished]
+        return sourceId === undefined ? rows(query, args) : rows(query + ' AND i.source_id=?', [...args, sourceId])
+      },
       async waiting(duty) { return rows(select + ' WHERE e.duty_id=? AND e.delivery_event IS NOT NULL ORDER BY i.created_at,i.id LIMIT 50', [duty]) },
       // What the leader holds: taken and not settled, or settled by the person and still to be said by the leader.
       async holding(duty) {
@@ -470,6 +481,13 @@ export function createMemoryDutyItems(sessions) {
       }).sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id))
     },
     async item(id, uid) { const row = find(id); return row?.user_id === uid ? { ...row } : null },
+    async byPrefix(duty, uid, prefix) {
+      return byDuty(duty).filter(r => r.user_id === uid && r.id.startsWith(prefix)).slice(0, 2).map(r => ({ ...r }))
+    },
+    async openDirect(duty, uid, sourceId) {
+      return byDuty(duty).filter(r => r.user_id === uid && r.source === 'dm' && unfinished.includes(r.state) &&
+        (sourceId === undefined || r.source_id === sourceId)).map(r => ({ ...r }))
+    },
     async waiting(id) { return byDuty(id).filter(r => r.delivery_event).slice(0, 50).map(r => ({ ...r })) },
     async holding(id) { return byDuty(id).filter(r => r.state === 'claimed' || (r.state === 'escalated' && r.owner_answered_at)).map(r => ({ ...r })) },
     async ready(id) { return byDuty(id).some(r => r.delivery_event) },
@@ -632,17 +650,70 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
       await db.change(f, { follows: null, ask: DUTY_RELEASED_ASK, ...(f.owner_answered_at ? {} : { escalated_at: at }) }, f.delivery_event ?? null)
     }
   }
-  async function settle(me, rows, seen) {
-    const gone = rows.filter(r => seen.get(r.id)?.gone)
-    for (const duty of new Set(gone.map(r => r.duty_id))) {
-      await ledger.locked(duty, async (db, row) => {
-        for (const r of gone.filter(row => row.duty_id === duty)) {
-          const fresh = await db.item(r.id, me.id)
-          if (fresh) await forget(db, fresh, seen.get(r.id).gone, new Date(now()), isDispatch(row))
-        }
-      })
+  async function closeElsewhere(db, duty, row, reason, at) {
+    if (duty.state !== 'on' || row.source !== 'dm' || !unfinished.includes(row.state) || row.owner_answered_at) return false
+    // As forget does: a dispatch item is told off once the dispatcher has it on its page, routed or not.
+    const cancel = isDispatch(duty) ? Boolean(await db.routeFor(row.id)) : handedOver(row)
+    await db.change(row, { state: 'skipped', resolved_at: at, note: elsewhereNotes[reason] }, cancel ? 'cancel' : null)
+    await release(db, row, at)
+    return true
+  }
+
+  async function settledElsewhere(me, messageId, reason) {
+    if (!Object.hasOwn(elsewhereNotes, reason) || !await availableFor(me)) return
+    const latest = await sessions.latest(me.id)
+    if (latest?.state !== 'on') return
+    await ledger.locked(latest.id, async (db, duty) => {
+      if (duty?.state !== 'on' || duty.user_id !== me.id) return
+      const at = new Date(now())
+      for (const row of await db.openDirect(duty.id, me.id, messageId)) await closeElsewhere(db, duty, row, reason, at)
+    })
+  }
+
+  async function settleLocked(db, duty, me, seen, at) {
+    if (!duty) return false
+    let changed = false
+    for (const [id, found] of seen) {
+      if (!found.gone && !found.settledElsewhere) continue
+      const row = await db.item(id, me.id)
+      if (row?.duty_id !== duty.id) continue
+      if (found.gone && !cleared(row)) {
+        await forget(db, row, found.gone, at, isDispatch(duty))
+        changed = true
+      } else if (found.settledElsewhere && await closeElsewhere(db, duty, row, found.settledElsewhere, at)) changed = true
     }
-    return gone.length
+    return changed
+  }
+
+  async function settle(me, rows, seen) {
+    const affected = new Map()
+    for (const row of rows) {
+      const found = seen.get(row.id)
+      if (!found?.gone && !(found?.settledElsewhere && unfinished.includes(row.state))) continue
+      if (!affected.has(row.duty_id)) affected.set(row.duty_id, new Map())
+      affected.get(row.duty_id).set(row.id, found)
+    }
+    let changed = false
+    const at = new Date(now())
+    for (const [id, found] of affected) {
+      if (await ledger.locked(id, (db, duty) => settleLocked(db, duty, me, found, at))) changed = true
+    }
+    return changed
+  }
+
+  async function statusHolding(me, duty) {
+    const direct = await ledger.openDirect(duty.id, me.id)
+    await settle(me, direct, await look(me, direct))
+    return (await ledger.holding(duty.id)).filter(row => !cleared(row)).map(row => ({ id: row.id }))
+  }
+
+  async function findItem(db, me, id, duty) {
+    if (typeof id !== 'string' || !id) return null
+    const row = await db.item(id, me.id)
+    if (row || duty?.state !== 'on' || !itemPrefix.test(id)) return row
+    const matches = await db.byPrefix(duty.id, me.id, id.toLowerCase())
+    if (matches.length > 1) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.ambiguousPrefix' })
+    return matches[0] ?? null
   }
 
   async function keyedLead(me, goalId, agent, session, key) {
@@ -673,10 +744,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
         duty.goal_id !== lead.goalId || duty.lead_key_hash !== lead.keyHash) return { events, holding }
       const at = new Date(now())
       // What was found gone is forgotten first; only that is read again here, item by item.
-      for (const [id, found] of seen) {
-        const fresh = found.gone && await db.item(id, me.id)
-        if (fresh?.duty_id === duty.id) await forget(db, fresh, found.gone, at)
-      }
+      await settleLocked(db, duty, me, seen, at)
       for (const r of await db.waiting(duty.id)) {
         if (r.delivery_event === 'new') {
           const body = seen.get(r.id)?.body
@@ -717,10 +785,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
       const owner = await db.deviceOf(duty.id)
       if (owner !== null && owner !== device) return 'taken_over'
       const at = new Date(now())
-      for (const [id, found] of seen) {
-        const fresh = found.gone && await db.item(id, me.id)
-        if (fresh?.duty_id === duty.id) await forget(db, fresh, found.gone, at, true)
-      }
+      await settleLocked(db, duty, me, seen, at)
       const events = []
       for (const r of await db.dispatchItems(duty.id, me.id, since)) {
         const assignment = { itemId: r.id, threadKey: r.thread_key, agent: r.agent, session: r.session }
@@ -770,7 +835,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     assertDispatch(latest)
     return ledger.locked(latest.id, async (db, duty) => {
       assertDispatch(duty)
-      const r = await db.item(id, me.id)
+      const r = await findItem(db, me, id, duty)
       if (!r || r.duty_id !== duty.id) throw appError('DUTY_ALREADY_HANDLED', 409)
       const assignment = await db.routeFor(r.id)
       // Anything not settled may be routed (again): taken, handed to the person, or answered by them and waiting to be
@@ -811,7 +876,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
   async function assignedTo(db, row, agent, session, itemKey, { defer = false } = {}) {
     const id = row.id
     const assignment = await db.routeFor(id)
-    const refused = () => appError('DUTY_NOT_LEAD', 409, null, { key: 'duty.dispatch.wrongSession' })
+    const refused = () => appError('DUTY_NOT_LEAD', 409, null, { key: row.source === 'dm' && !row.owner_answered_at ? 'duty.dispatch.dmWrongSession' : 'duty.dispatch.wrongSession' })
     if (!assignment?.routed_at || typeof agent !== 'string' || typeof session !== 'string' || !session.trim() || [...session].length > 255 ||
       assignment.agent !== agent || !dutyKeyMatches(assignment.key_hash, itemKey) || session.includes(itemKey)) throw refused()
     if (assignment.session == null) {
@@ -849,26 +914,34 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
   async function stillVisible(ownerId, itemId) {
     const row = await ledger.item(itemId, ownerId)
     if (!row || cleared(row)) return false
+    if (row.state !== 'escalated' && row.state !== 'declined') return false
     const me = personOf ? await personOf(ownerId) : { kind: 'user', id: ownerId, name: ownerId }
     if (!me) return false
     const seen = await look(me, [row])
-    if (seen.get(row.id)?.gone) {
+    const found = seen.get(row.id)
+    if (found?.gone) {
       await settle(me, [row], seen)
       return false
+    }
+    if (found?.settledElsewhere && unfinished.includes(row.state) && !row.owner_answered_at) {
+      await settle(me, [row], seen)
+      const latest = await ledger.item(itemId, ownerId)
+      return Boolean(latest && !cleared(latest) && (latest.state === 'escalated' || latest.state === 'declined'))
     }
     return true
   }
 
   // key: the duty key the request came with (header X-Dazi-Duty-Key). Only the leader's own settles an item;
   // the person answers from the panel without one.
-  async function act(me, id, action, input, { key = null, itemKey = null } = {}) {
+  async function act(me, itemNumber, action, input, { key = null, itemKey = null } = {}) {
     await must(me)
     const owner = action === 'answer'
     // Whoever acts is the person or their agent: what is said for them, and the item it answers, are in their language.
     const locale = readerLocale(me)
-    const keys = { reply: ['text'], escalate: ['ask', 'suggest'], decline: ['reason'], skip: ['why'], answer: ['text'] }
+    const keys = { reply: ['text'], escalate: ['ask', 'suggest', 'urgent'], decline: ['reason'], skip: ['why'], answer: ['text'] }
     // Words only: nothing else (files, attachments) goes out from an agent nobody is watching.
     fields(input, [...keys[action], ...(owner ? [] : ['agent', 'session'])])
+    if ('urgent' in input && typeof input.urgent !== 'boolean') throw appError('DUTY_INVALID', 400)
     const latest = await sessions.latest(me.id)
     let itemKeyRemoved = false
     if (!owner && isDispatch(latest) && typeof itemKey === 'string' && /^[0-9a-f]{64}$/.test(itemKey)) {
@@ -886,7 +959,10 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     }
     if (owner || !isDispatch(latest)) verify(latest)
     else if (latest.state !== 'on') throw notLead()
-    const source = await ledger.item(id, me.id)
+    const source = await findItem(ledger, me, itemNumber, latest)
+    if (!source) throw appError('DUTY_NOT_FOUND', 404)
+    const id = source.id
+    if (source.source === 'dm') await settle(me, [source], await look(me, [source]))
     const result = await ledger.locked(latest.id, async (db, duty, c) => {
       const dispatch = isDispatch(duty)
       if (owner || !dispatch) verify(duty)
@@ -944,7 +1020,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
           // Whatever the person already decided stays: only the question is put to them again.
           Object.assign(patch, follows ? { state: 'escalated', ask: DUTY_FOLLOW_ASK, suggest: null, escalated_at: at, follows }
             : { state: 'escalated', ask: limited ? DUTY_LIMIT_ASK : words(input.ask),
-              suggest: words(input.suggest, true), escalated_at: at, ...(held ? { capped_at: at } : {}) })
+              suggest: words(input.suggest, true), escalated_at: at, ...(input.urgent ? { urgent: true } : {}), ...(held ? { capped_at: at } : {}) })
           body = follows || held ? null : ack(locale)
         } else if (action === 'decline') {
           Object.assign(patch, { state: 'declined', note: words(input.reason), resolved_at: at, ...(held ? { capped_at: at } : {}) })
@@ -1015,7 +1091,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     }
     const dispatch = lead && isDispatch(duty)
     const read = async db => {
-      const row = typeof id === 'string' && id ? await db.item(id, me.id) : null
+      const row = await findItem(db, me, id, duty)
       if (!row) throw appError('DUTY_NOT_FOUND', 404)
       if (lead && row.duty_id !== duty.id) throw appError('DUTY_NOT_LEAD', 409)
       return row
@@ -1028,7 +1104,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     }) : await read(ledger)
     const found = cleared(row) ? null : await context(me, row, CONTEXT_MAX)
     const body = found?.original?.body
-    if (found?.original?.gone) {
+    if (found?.original?.gone || found?.original?.settledElsewhere) {
       await settle(me, [row], new Map([[row.id, found.original]]))
       row = await ledger.item(row.id, me.id) ?? row
     }
@@ -1070,5 +1146,5 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     await db.close(id, { end_reason: reason, ended_at: new Date(now()), summary, stop_notice_pending: reason === 'agent' ? n.pending : null })
     return { summary, closed: true, counts: n }
   }
-  return { capture, leadFor, proves, wait, dispatchEvents, route, check, list, detail, act, stop, stillVisible, ready: id => ledger.ready(id), counts: id => ledger.counts(id) }
+  return { capture, settledElsewhere, statusHolding, leadFor, proves, wait, dispatchEvents, route, check, list, detail, act, stop, stillVisible, ready: id => ledger.ready(id), counts: id => ledger.counts(id) }
 }

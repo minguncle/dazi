@@ -743,7 +743,7 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false 
  * `identity.listUsers({ q })` finds people; `share(scope, uri, person)` lets the recipient read an attached entry and
  * answers what it is ({ uri, title, project, fileId?, fileName? }); `openFile(fileId)` hands back an original.
  */
-export function createMessages({ store, identity, share, openFile, keptFile, org, groups: groupService, appEvents = null }) {
+export function createMessages({ store, identity, share, openFile, keptFile, org, groups: groupService, appEvents = null, onDutySettled = null }) {
   // The principal as it came, with the language it reads in (locale, seenLocale): what is said back to it, and the
   // system's own words in its messages, are in that language (readerLocale).
   const mine = principal => {
@@ -948,6 +948,14 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
     }
     throw appError('MESSAGE_IN_GROUP', 400, null, { key })
   }
+  async function notifyDutySettled(me, id, reason) {
+    try { await onDutySettled?.(me, id, reason) }
+    catch { console.warn('[duty] Could not synchronize a message outcome with duty') }
+  }
+  const dutyOriginal = (row, lang) => ({
+    body: bodyFor(row, lang),
+    ...(row.dismissedAt && !row.taskId ? { settledElsewhere: 'dismissed' } : MESSAGE_OUTCOMES.includes(row.outcome) ? { settledElsewhere: 'reported' } : {}),
+  })
   const discussionWrite = (fn, connection) => store.discussionTransaction ? store.discussionTransaction(fn, connection) : fn(store)
   return {
     ...createDirectDiscussion({ store, mine, answered, stateOf, view, awaited, discussionWrite,
@@ -959,7 +967,7 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
       const lang = readerLocale(me)
       return new Map(items.map(item => {
         const row = found.get(item.source_id)
-        return [item.id, row?.toId === me.id && !row.toDeletedAt ? { body: bodyFor(row, lang) } : { gone: 'recalled' }]
+        return [item.id, row?.toId === me.id && !row.toDeletedAt ? dutyOriginal(row, lang) : { gone: 'recalled' }]
       }))
     },
     // One such message with what the two said to each other before it (at most `limit`, oldest first), each as this
@@ -970,7 +978,7 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
       const lang = readerLocale(me)
       const kept = m => (m.toId === me.id ? !m.toDeletedAt : !m.fromDeletedAt) && !m.marks?.pat
       const before = (await store.earlier(me.id, row.fromId, row, limit * 3)).filter(kept).slice(0, limit).reverse()
-      return { original: { body: bodyFor(row, lang) }, before: before.map(m => ({ from: { id: m.fromId, name: m.fromName }, text: bodyFor(m, lang), at: m.createdAt, duty: Boolean(m.marks?.duty) })) }
+      return { original: dutyOriginal(row, lang), before: before.map(m => ({ from: { id: m.fromId, name: m.fromName }, text: bodyFor(m, lang), at: m.createdAt, duty: Boolean(m.marks?.duty) })) }
     },
     // body null: nothing is said (one of the duty's fixed sentences held back by its limits); only the task the original
     // is goes with the item's state, with `note` as its line, while it is still open. Null then.
@@ -980,11 +988,13 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
       const original = await db.get(item.source_id)
       const silent = body == null
       if (!original || original.toId !== me.id || original.toDeletedAt) { if (silent) return null; throw appError('MESSAGE_NOT_FOUND', 404) }
-      if (original.taskId && original.outcome) { if (silent) return null; throw appError('MESSAGE_TASK_ENDED', 409) }
+      const reported = original.taskId && MESSAGE_OUTCOMES.includes(original.outcome)
+      const ownerReply = !silent && state === 'replied' && item.state === 'escalated' && item.owner_answered_at
+      if (original.taskId && original.outcome && !(reported && ownerReply)) { if (silent) return null; throw appError('MESSAGE_TASK_ENDED', 409) }
       const reply = silent ? null : await db.add({ id: randomUUID(), fromId: me.id, fromName: me.name, toId: original.fromId,
         toName: original.fromName, body, attachments: [], fromAgent: mark.agent,
         marks: { duty: mark, replyToId: original.id } }, sql ? undefined : connection)
-      if (original.taskId) {
+      if (original.taskId && !reported) {
         const line = body ?? note ?? ''
         if (state === 'escalated') await db.working(me.id, original.id, line)
         else await db.outcome(me.id, original.id, state === 'replied' ? 'done' : 'declined', line)
@@ -1343,6 +1353,7 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
       const { me, row, side } = await own(principal, id)
       if (side !== 'to') throw appError('MESSAGE_RECIPIENT_ONLY', 403, null, { key: 'messages.recipientOnly.dismiss' })
       await store.dismiss(me.id, row.id)
+      if (!row.taskId) await notifyDutySettled(me, row.id, 'dismissed')
       return view(await store.get(row.id), me.id, readerLocale(me))
     },
     // wait：{ waiting, waitRef }，「在等什么」只有群任务有（指派记录上存一句），一对一的消息没有这一格。
@@ -1475,8 +1486,10 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
       if (!applied) {
         const fresh = await store.get(row.id)
         if (fresh?.outcome === 'cancelled') throw appError('MESSAGE_TASK_CLOSED', 409)
+        if (MESSAGE_OUTCOMES.includes(fresh?.outcome)) await notifyDutySettled(me, row.id, 'reported')
         return view(fresh, me.id, readerLocale(me))
       }
+      await notifyDutySettled(me, row.id, 'reported')
       return view({ ...row, readAt: row.readAt ?? new Date(), outcome, outcomeNote: text, outcomeAttachments: results, outcomeAt: new Date() }, me.id, readerLocale(me))
     },
     /**

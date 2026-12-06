@@ -1,4 +1,8 @@
 {
+  "duty.dispatch.dmWrongSession": "This session needs the assigned item key. If you already answered, report the outcome or dismiss the original message.",
+  "duty.note.reportedElsewhere": "You already reported this message elsewhere.",
+  "duty.note.dismissedElsewhere": "You dismissed this message.",
+  "duty.invalid.ambiguousPrefix": "More than one item matches. Enter the full item ID.",
   "duty.dispatch.keyRemoved": "This text contained the item key and was removed.",
   "duty.dispatch.wrongSession": "Handle this item in the session assigned to it.",
   "duty.invalid.assignment": "Choose a supported client and optionally a session ID of 1 to 255 characters.",

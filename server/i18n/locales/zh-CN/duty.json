@@ -1,4 +1,8 @@
 {
+  "duty.dispatch.dmWrongSession": "当前会话需要该事项的钥匙。如果已答复，可以回报处理结果或收起原消息。",
+  "duty.note.reportedElsewhere": "本人已在别处回报过这条消息",
+  "duty.note.dismissedElsewhere": "本人已收起这条消息",
+  "duty.invalid.ambiguousPrefix": "编号前缀匹配多条事项，输入完整编号。",
   "duty.dispatch.keyRemoved": "这段里带了事项钥匙，已去掉",
   "duty.dispatch.wrongSession": "请在分到这件事的会话里处理",
   "duty.invalid.assignment": "分派需填写受支持的客户端；会话编号可不带，带了要 1 至 255 字",

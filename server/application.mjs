@@ -426,6 +426,7 @@ const appCallbacks = createAppCallbacks({ apps, store: createAppCallbackStore(po
   stillOwed: event => event.type === 'message.reply' ? messages.appReplyLive(event.messageId, event.appId)
     : event.type === 'message.mention' ? (groups ? groups.appMentionLive(event.messageId, event.appId) : false) : true })
 const messages = createMessages({ groups, appEvents: appCallbacks,
+  onDutySettled: (me, id, reason) => dutyService?.items.settledElsewhere(me, id, reason),
   store: groupMessageStore, identity: identityStore, org: orgStore,
   share: (scope, uri, person) => projectContext.attachFor(scope, uri, person),
   // projectContext is created just below; this runs per message.

@@ -658,7 +658,9 @@ export function createDuty({
   async function get(me) {
     await must(me)
     const { row } = await reconcile(await store.latest(me.id), me)
+    const holding = row?.state === 'on' && items ? await items.statusHolding(me, row) : null
     return {
+      ...(holding ? { holding } : {}),
       state: stateOf(row),
       duty: viewDuty(row),
       counts: items ? await items.counts(row?.id) : { replied: 0, escalated: 0, declined: 0, skipped: 0, pending: 0 },

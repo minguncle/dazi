@@ -226,6 +226,10 @@ Dazi can carry messages between colleagues: a hello, handing something over, tel
 
 ```bash
 python scripts/dazi.py send Sam "I've finished North Hill's November daily report; it's yours from here, the conventions are attached"       # text only
+python scripts/dazi.py send Sam "Reminder" --at "2030-01-02 10:00"  # Unqualified times use UTC+08:00. Include an ISO offset to schedule in another time zone.
+python scripts/dazi.py scheduled
+python scripts/dazi.py scheduled-edit <id> --body "Updated reminder"
+python scripts/dazi.py scheduled-cancel <id>
 python scripts/dazi.py send Sam "Handover material" --attach <entry-uri> --file "./daily-report-template.xlsx"   # --attach attaches an entry from Dazi (from any project), --file a local file (kept in your own personal space by default); both can be repeated
 python scripts/dazi.py send Sam "A competitor analysis by Friday" --task   # a task: they report back when it is done, works for one person too, and returns the task number task; without --task it is a message, only to let them know
 python scripts/dazi.py send Ann,Nan,Ivy "One competitor analysis each by Friday, the brief is attached" --attach <entry-uri>   # one piece of work for several people (a task by default even without saying so), returns the task number task

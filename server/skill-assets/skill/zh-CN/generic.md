@@ -226,6 +226,10 @@ python scripts/dazi.py panel --shortcut # 在桌面放一个“搭子面板”�
 
 ```bash
 python scripts/dazi.py send 赵六 "北山 11 月日报我做完了，后面交给你，口径看附件"       # 只发文字
+python scripts/dazi.py send Sam "Reminder" --at "2030-01-02 10:00"  # 未指定时区时使用北京时间，也可以用 ISO 时间加时区偏移。
+python scripts/dazi.py scheduled
+python scripts/dazi.py scheduled-edit <id> --body "Updated reminder"
+python scripts/dazi.py scheduled-cancel <id>
 python scripts/dazi.py send 赵六 "交接材料" --attach <条目地址> --file "./日报模板.xlsx"   # --attach 附搭子里的条目（哪个项目的都行），--file 附本地文件（默认存进自己的个人空间），都可重复
 python scripts/dazi.py send 赵六 "周五前交一版竞品分析" --task   # 任务：要对方做完回报，单人也行，返回任务编号 task；不加 --task 是消息，只是告知
 python scripts/dazi.py send 小安,小南,小青 "周五前各交一版竞品分析，要求见附件" --attach <条目地址>   # 一个活派给几个人（不写也默认是任务），返回任务编号 task

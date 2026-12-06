@@ -33,7 +33,7 @@ export function registerProjectSkillDownloadRoutes(app,{access,store,platformApi
   }))
   app.post('/api/kb-projects/:projectId/skill/rotate',route(async(req,res)=>{bodyFields(req.body||{},[]);const project=await store.rotate(req.params.projectId);res.json({rotated:true,credentialEpoch:project.credentialEpoch})}))
 }
-export function registerProjectSkillRoutes(app,{access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,factConflicts,diagnostics,events,identity,parents}) {
+export function registerProjectSkillRoutes(app,{access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,scheduledMessages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,factConflicts,diagnostics,events,identity,parents}) {
   const base='/api/kb-projects/:projectId/skill-api'
   // Words in the request's language (docs/i18n.md): an appError a module threw is said in it, an older error keeps its words.
   const fail=(res,error)=>{
@@ -69,6 +69,17 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
   registerGroupRoutes(app,base+'/context',groups,async req=>(await scopeFor(req)).principal,'agent',goals)
   if (duty) registerDutyRoutes(app, { base: base+'/context', principal: async req => (await scopeFor(req)).principal, duty, requireSkillVersion: true, via: 'agent' })
   registerDecisionRoutes(app,base+'/context',decisions,async req=>(await scopeFor(req)).principal,'agent',async req=>{const scope=await scopeFor(req);if(scope.principal?.kind==='user'&&scope.project?.client===PERSONAL_SPACE_CLIENT)return scope;throw appError('PERSONAL_SPACE_REQUIRED',409,null,{key:'files.personalSpaceRequired.files'})})
+  const scheduled = () => {
+    if (!scheduledMessages) throw Object.assign(new Error('Scheduled messages unavailable'), { statusCode: 503 })
+    return scheduledMessages
+  }
+  const scheduledPath = base + '/context/messages/scheduled'
+  app.post(scheduledPath, read((req, s) => scheduled().create(s.principal,
+    bodyFields(req.body ?? {}, ['to', 'body', 'kind', 'agent', 'fromAgent', 'sendAt']))))
+  app.get(scheduledPath, read(async (req, s) => ({ messages: await scheduled().list(s.principal, { all: req.query.all === '1' }) })))
+  app.post(scheduledPath + '/:id', read((req, s) => scheduled().edit(s.principal, req.params.id,
+    bodyFields(req.body ?? {}, ['body', 'kind', 'sendAt', 'to']))))
+  app.post(scheduledPath + '/:id/cancel', read((req, s) => scheduled().cancel(s.principal, req.params.id)))
   if(context){
     // Someone who reads a parent project through a child project reads its documents and nothing else of it: the
     // project's plugins (its data in other systems) are not theirs to see or call.

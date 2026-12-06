@@ -5369,6 +5369,18 @@ def main(argv=None):
     sd.add_argument('--card', help=t('cli.help.card'))
     sd.add_argument('--separate', action='store_true', help=t('cli.help.separate'))
     sd.add_argument('--request-id', help=t('cli.help.sendRequestId'))
+    sd.add_argument('--at', help=t('cli.scheduled.at'))
+    sc = sub.add_parser('scheduled', help=t('cli.scheduled.list'))
+    sc.add_argument('--all', action='store_true', help=t('cli.scheduled.all'))
+    se = sub.add_parser('scheduled-edit', help=t('cli.scheduled.edit'))
+    se.add_argument('scheduled_id', help=t('cli.scheduled.id'))
+    se.add_argument('--at', help=t('cli.scheduled.time'))
+    se.add_argument('--body', help=t('cli.scheduled.body'))
+    sk = se.add_mutually_exclusive_group()
+    sk.add_argument('--task', action='store_const', const='task', dest='kind', help=t('cli.scheduled.task'))
+    sk.add_argument('--notice', action='store_const', const='message', dest='kind', help=t('cli.scheduled.notice'))
+    sx = sub.add_parser('scheduled-cancel', help=t('cli.scheduled.cancel'))
+    sx.add_argument('scheduled_id', help=t('cli.scheduled.id'))
     gs = sub.add_parser('groups', help=t('cli.help.groups'))
     gs.add_argument('--all', action='store_true')
     gp = sub.add_parser('goal-watch', help=argparse.SUPPRESS)
@@ -5686,7 +5698,7 @@ def main(argv=None):
             # Said before anything is asked of the service. The other duty commands are open to any client: looking
             # and stopping are the owner's, and the four that settle an item are checked by the service, by session.
             raise ValueError(DUTY_AGENT_REFUSAL)
-        if not project and (args.command.startswith('group') or args.command.startswith('goal') or args.command.startswith('decision') or args.command in ('decide', 'decisions', 'send', 'inbox', 'message', 'react', 'pat', 'tasks', 'task', 'agent', 'agents', 'directory', 'request-access', 'report', 'reports') or args.command == 'conflict' or (args.command == 'conflicts' and not args.here and not args.shadow and not args.sweep and not args.sweep_now)):
+        if not project and (args.command.startswith('group') or args.command.startswith('goal') or args.command.startswith('decision') or args.command in ('decide', 'decisions', 'send', 'scheduled', 'scheduled-edit', 'scheduled-cancel', 'inbox', 'message', 'react', 'pat', 'tasks', 'task', 'agent', 'agents', 'directory', 'request-access', 'report', 'reports') or args.command == 'conflict' or (args.command == 'conflicts' and not args.here and not args.shadow and not args.sweep and not args.sweep_now)):
             # Messages are between people, not projects: they go out from the personal space, which is always writable,
             # so a default project that is read-only (a company-wide one) never blocks one. --project still wins.
             try:
@@ -5820,6 +5832,29 @@ def main(argv=None):
                 result = client.call('messages/' + quote(args.message_id, safe='') + '/react', 'POST', dict(light, emoji=args.emoji, on=not args.off))
             else:
                 result = client.call('messages/pat', 'POST', dict(light, to=args.to))
+        elif args.command == 'scheduled':
+            result = client.call('messages/scheduled', query={'all': '1' if args.all else None})
+        elif args.command == 'scheduled-edit':
+            changes = {key: value for key, value in (('sendAt', args.at), ('body', args.body), ('kind', args.kind)) if value is not None}
+            if not changes:
+                raise ValueError(t('cli.scheduled.editRequired'))
+            result = client.call('messages/scheduled/' + quote(args.scheduled_id, safe=''), 'POST', changes)
+        elif args.command == 'scheduled-cancel':
+            result = client.call('messages/scheduled/' + quote(args.scheduled_id, safe='') + '/cancel', 'POST', {})
+        elif args.command == 'send' and args.at is not None:
+            if args.file or args.attach or args.card is not None or args.department or args.separate or args.request_id is not None:
+                raise ValueError(t('cli.scheduled.textOnly'))
+            sender = sending_agent()
+            payload = {'to': args.to, 'body': args.body, 'sendAt': args.at}
+            if args.kind:
+                payload['kind'] = args.kind
+            if args.agent:
+                payload['agent'] = args.agent
+            if sender:
+                payload['fromAgent'] = sender
+            result = client.call('messages/scheduled', 'POST', payload)
+            short_id = str(result['id'])[:8]
+            print(t('cli.scheduled.created', time=result['sendAtText'], to=result['to'], id=short_id), file=sys.stderr)
         elif args.command == 'send':
             # Sent to departments alone, the one text given is the message itself.
             if args.department and args.to and not args.body:

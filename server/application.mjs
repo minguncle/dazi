@@ -47,6 +47,7 @@ import { createDuty, createDutyStore, dutySwitch } from './duty.mjs'
 import { createSqlDutyItems, migrateDutyRoutes } from './duty-items.mjs'
 import { createDutyNotifier, dutyPanelLink } from './duty-notify.mjs'
 import { isGroupPilot, pilotUserIds } from './group-pilot.mjs'
+import { createScheduledMessages, createScheduledStore, migrateScheduledMessages } from './scheduled-messages.mjs'
 import { createMessages, createMessageStore, migrateMessages } from './messages.mjs'
 import { createDecisions, createDecisionStore, migrateDecisions } from './decisions.mjs'
 import { createGroupMembers, createGroupMessageFileSource, createMessageFileIndexer, createMessageFileIndexStore, createMessageFileSources, messageFileIndexMode, migrateMessageFileIndex, MESSAGE_FILE_INDEX_SETTING } from './message-file-index.mjs'
@@ -277,6 +278,7 @@ if (objectStoreConfig.enabled) await migrateObjectUploads(pool)
 const objectStore = createObjectStore(objectStoreConfig, { maxBytes: (Number(process.env.DAZI_MESSAGE_FILE_MAX_MB) || 500) * 1024 * 1024, mimeOf: fileMime, uploads: createObjectUploadRecords(pool) })
 if (objectStore) console.info(JSON.stringify({ event: 'object-store.on', bucket: objectStore.bucket, prefix: objectStore.prefix, origin: objectStore.origin }))
 await migrateMessages(pool)
+await migrateScheduledMessages(pool)
 // Group uploads and membership are shared by both HTTP instances.
 // Groups are on wherever DAZI_GROUPS_ENABLED says so ('true', 'false', 'pilot'). Unset, the configuration's default
 // (true, configuration.json) applies; set empty, they are on where NODE_ENV is production or test and off otherwise.
@@ -429,6 +431,11 @@ const messages = createMessages({ groups, appEvents: appCallbacks,
     return projectContext.file({ config: await currentConfig(), project }, fileId)
   },
 })
+const scheduledMessages = createScheduledMessages({
+  store: createScheduledStore(pool), messages, identity: identityStore,
+  notify: notifyPersonal,
+})
+scheduleBackground(() => drain.every(30_000, () => scheduledMessages.tick().catch(error => console.error('Scheduled messages failed:', error.message))))
 // Decisions follow DAZI_DECISIONS_ENABLED the way goals follow theirs: 'true' opens them to everyone, 'false' to no
 // one, 'pilot' lets only the administrators and the configured pilot users start one, while everyone they ask sees and answers
 // it. Unset or empty, the same defaults as for groups apply.
@@ -683,7 +690,7 @@ registerProjectSkillRoutes(app, {
   memory, goals, decisions,
   duty,
   shares: promotions,
-  groups, messages,
+  groups, messages, scheduledMessages,
   factConflicts, factSweep,
   panelLink: panel.noticeLink,
   agents: agentProfiles,

@@ -5328,9 +5328,6 @@ mod tests {
         assert_eq!(code.matches(concat!("bin(\"", "claude\").map(claude_program)")).count(), 1);
         assert_eq!(code.matches("claude_bin()").count(), 4, "the one place, and duty, a round of wakes, the hand-overs");
     }
-    // 值守 where the person's own Claude settings let any command through: nothing is started until they say to go
-    // ahead (`accept_wide`), and then it is started as ever, and written down as started that way.
-    #[cfg(windows)]
     #[test]
     fn dispatch_confirmation_matches_the_instance_owner_and_rule_once() {
         let runtime = Runtime::default();
@@ -5353,6 +5350,9 @@ mod tests {
         assert!(!runtime.accept_dispatch_rule(home, "owner", "rule"));
     }
 
+    // 值守 where the person's own Claude settings let any command through: nothing is started until they say to go
+    // ahead (`accept_wide`), and then it is started as ever, and written down as started that way.
+    #[cfg(windows)]
     #[test]
     fn duty_under_wide_settings_starts_only_once_the_person_says_so() {
         let stage = DutyStage::new("wide");

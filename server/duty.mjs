@@ -372,9 +372,11 @@ export function createDutyStore(pool) {
             [id, userId, agent, new Date(at)])
           return byId(id)
         } catch (error) {
-          if (error.code !== 'ER_DUP_ENTRY') throw error
+          if (!['ER_DUP_ENTRY', 'ER_LOCK_DEADLOCK'].includes(error.code)) throw error
         }
       }
+      const winner = await open(userId)
+      if (winner) return winner
       throw appError('DUTY_BUSY', 409)
     },
     async latest(userId) {

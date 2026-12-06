@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import {
   DEFAULT_RULES, DUTY_LEAD_AGENTS, buildDutyRules, createDuty, createMemoryDutyStore,
-  dutyCommandUsage, dutyGroupName, dutyRuleSections, dutyRules, dutySwitch, registerDutyRoutes,
+  dutyCommandUsage, dutyGroupName, dutyRuleSections, dutyRules, dutySwitch, registerDutyRoutes, createDutyStore,
 } from '../server/duty.mjs'
 import { createDutyNotifier } from '../server/duty-notify.mjs'
 import { isGroupPilot, pilotUserIds } from '../server/group-pilot.mjs'
@@ -1705,4 +1705,13 @@ describe('值守：英文', () => {
       expect((await f.store.byId(started.duty.id))).toMatchObject({ state: 'off', end_reason: 'goal_closed', summary: 'Duty is off' })
     } finally { users[0] = me }
   })
+})
+
+it('并发创建值守发生数据库死锁后读取已经创建的值守', async () => {
+  const winner = { id: 'already-active', user_id: 'owner' }
+  const query = vi.fn().mockResolvedValueOnce([[]])
+    .mockRejectedValueOnce(Object.assign(new Error('conflict'), { code: 'ER_LOCK_DEADLOCK' }))
+    .mockResolvedValueOnce([[winner]])
+  expect(await createDutyStore({ query }).request('owner', 'codex')).toEqual(winner)
+  expect(query).toHaveBeenCalledTimes(3)
 })

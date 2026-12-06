@@ -209,7 +209,7 @@ pub struct Route {
     pub last_at: f64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub owner: String,
-    // Older routes learned the ID by name. Only an ID passed to --session-id can be stopped or resumed.
+    // New routes store the full ID verified against Claude’s listing. Old routes must still be checked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fixed_session_id: bool,
 }
@@ -360,6 +360,15 @@ pub fn claude_liveness(agents_json: Option<&str>, session: &str) -> Liveness {
     listed_liveness(&agents, session)
 }
 
+fn claude_agent_status(agent: &Value) -> Option<&str> {
+    match agent["state"].as_str() {
+        Some("done" | "idle") => Some("idle"),
+        Some("stopped") => None,
+        _ => agent.get("status").map(|status| status.as_str().unwrap_or("busy"))
+            .or_else(|| agent["state"].as_str().map(|_| "busy")),
+    }
+}
+
 fn listed_liveness(agents: &[Value], session: &str) -> Liveness {
     let Some(agent) = agents
         .iter()
@@ -367,10 +376,10 @@ fn listed_liveness(agents: &[Value], session: &str) -> Liveness {
     else {
         return Liveness::Stopped;
     };
-    match agent.get("status") {
+    match claude_agent_status(agent) {
         None => Liveness::Stopped,
-        Some(status) if status == "busy" => Liveness::Busy,
-        Some(status) if status == "idle" => agent["id"]
+        Some("busy") => Liveness::Busy,
+        Some("idle") => agent["id"]
             .as_str()
             .filter(|id| claude_short_id(id) && session.get(..8) == Some(*id))
             .filter(|id| {
@@ -395,7 +404,8 @@ pub fn active_sessions(map: &RouteMap, agents_json: &str) -> Option<usize> {
         .collect();
     let active = agents
         .iter()
-        .filter(|agent| agent.get("status").is_some())
+        // 办完还开着的（idle）不占名额：它们要等空闲满时限才回收，算进去会让新事项白等。
+        .filter(|agent| claude_agent_status(agent).is_some_and(|status| status != "idle"))
         .filter_map(|agent| agent["sessionId"].as_str())
         .filter(|session| mapped.contains(session))
         .collect::<HashSet<_>>()
@@ -424,20 +434,38 @@ pub fn idle_to_reclaim(
         .collect()
 }
 
-pub fn new_session_id() -> Option<String> {
-    let mut bytes = [0; 16];
-    getrandom::getrandom(&mut bytes).ok()?;
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let mut id = String::with_capacity(36);
-    for (i, byte) in bytes.into_iter().enumerate() {
-        use std::fmt::Write as _;
-        if matches!(i, 4 | 6 | 8 | 10) {
-            id.push('-');
+pub fn backgrounded_short_id(output: &str) -> Option<&str> {
+    output.lines().find_map(|line| {
+        let (label, rest) = line.trim().split_once('·')?;
+        if label.trim() != "backgrounded" {
+            return None;
         }
-        write!(id, "{byte:02x}").ok()?;
+        let id = rest.split('·').next()?.trim();
+        claude_short_id(id).then_some(id)
+    })
+}
+
+pub fn claude_session_for_short_id(json: &str, short_id: &str) -> Option<String> {
+    if !claude_short_id(short_id) {
+        return None;
     }
-    Some(id)
+    let agents = claude_agents(json)?;
+    let mut matching = agents.iter()
+        .filter(|agent| agent["id"].as_str() == Some(short_id))
+        .filter_map(|agent| agent["sessionId"].as_str());
+    let full = matching.next()?;
+    (full.starts_with(short_id) && matching.all(|other| other == full)).then(|| full.to_owned())
+}
+
+/// Claude exited with an error without printing that it backgrounded anything: nothing was started.
+pub fn claude_refused(code: Option<i32>, output: &str) -> bool {
+    code.is_some_and(|code| code != 0) && !output.contains("backgrounded")
+}
+
+pub fn claude_route_listed(json: Option<&str>, session: &str) -> bool {
+    json.and_then(claude_agents).is_some_and(|agents| {
+        agents.iter().any(|agent| agent["sessionId"].as_str() == Some(session))
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -446,45 +474,6 @@ pub enum ResumeOutcome {
     Copy(String),
     NotDelivered,
     Unsure,
-}
-
-pub fn classify_resume(
-    code: Option<i32>,
-    output: &str,
-    session: &str,
-    listing_after: Option<&str>,
-) -> ResumeOutcome {
-    use ResumeOutcome::*;
-    let (Some(code), Some(agents)) = (code, listing_after.and_then(claude_agents)) else {
-        return Unsure;
-    };
-    if let Some((_, note)) = output.split_once("started a copy as ") {
-        let short_id = note
-            .split(|c: char| !c.is_ascii_hexdigit())
-            .next()
-            .unwrap_or("");
-        if !claude_short_id(short_id) {
-            return Unsure;
-        }
-        let mut copies = agents
-            .iter()
-            .filter(|agent| agent["id"].as_str() == Some(short_id))
-            .filter_map(|agent| agent["sessionId"].as_str())
-            .filter(|full| *full != session);
-        if let (Some(full), None) = (copies.next(), copies.next()) {
-            return Copy(full.to_owned());
-        }
-        return Unsure;
-    }
-    let running = agents
-        .iter()
-        .any(|agent| agent["sessionId"].as_str() == Some(session) && agent.get("status").is_some());
-    match (code, running) {
-        (0, true) => Same,
-        (0, false) | (_, true) => Unsure,
-        _ if output.contains("backgrounded") => Unsure,
-        _ => NotDelivered,
-    }
 }
 
 pub fn claude_item_session_name(from: &str, item_id: &str) -> String {
@@ -690,14 +679,11 @@ pub fn claude_item_start_args(
     settings: &Path,
     which: DutyRules,
     name: &str,
-    session_id: &str,
     item_id: &str,
 ) -> Vec<String> {
     let mut args = vec!["--bg".into()];
     args.extend(duty_permission_args(vault, settings, which));
     args.extend([
-        "--session-id".into(),
-        session_id.into(),
         "-n".into(),
         name.into(),
         item_message(item_id),

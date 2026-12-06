@@ -238,17 +238,30 @@ fn claude会话在不在_忙不忙_按agents_json里的会话号认() {
 }
 
 #[test]
-fn 新开的claude会话自己定完整会话号_不靠名字找() {
-    let a = new_session_id().unwrap();
-    let b = new_session_id().unwrap();
-    assert_ne!(a, b);
-    for id in [&a, &b] {
-        // 小写 UUID v4：8-4-4-4-12，第 13 位是 4，第 17 位是 8、9、a、b 之一。
-        assert_eq!(id.len(), 36, "{id}");
-        assert!(id.chars().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_digit() || ('a'..='f').contains(&c) }), "{id}");
-        assert_eq!(&id[14..15], "4");
-        assert!("89ab".contains(&id[19..20]), "{id}");
+fn 以实际打印的短号为准() {
+    for (output, expected) in [
+        ("backgrounded · 79311a88 · 名字", Some("79311a88")),
+        ("backgrounded · 85ea9b73", Some("85ea9b73")),
+        ("warning: --bg manages the session id\r\nbackgrounded · 79311a88 · 名字\r\n", Some("79311a88")),
+        ("note: session 79311a88 is already running, so this started a copy as 85ea9b73.\nbackgrounded · 85ea9b73", Some("85ea9b73")),
+        ("note: this started a copy as 85ea9b73.", None),
+        ("乱码\nbackgrounded · abc??", None),
+    ] {
+        assert_eq!(backgrounded_short_id(output), expected);
     }
+}
+
+#[test]
+fn 从claude列表按短号取完整编号() {
+    let json = serde_json::json!([
+        {"id": "79311a88", "sessionId": "79311a88-0000-4000-8000-000000000001", "name": "同名", "state": "done", "cwd": "/w", "kind": "background"},
+        {"id": "85ea9b73", "sessionId": "85ea9b73-0000-4000-8000-000000000002", "name": "同名", "state": "working", "cwd": "/w", "kind": "background"}
+    ]).to_string();
+    let full = "79311a88-0000-4000-8000-000000000001";
+    assert_eq!(claude_session_for_short_id(&json, "79311a88").as_deref(), Some(full));
+    assert_eq!(claude_session_for_short_id(&json, "ffffffff"), None);
+    assert_eq!(claude_session_for_short_id("{}", "79311a88"), None);
+    assert_eq!(claude_liveness(Some(&json), full), Liveness::Idle { short_id: "79311a88".into() });
 }
 
 #[test]
@@ -336,10 +349,10 @@ fn claude新开带值守的放行规则和设置文件_续接什么旗子都不�
     let settings = Path::new("/data/duty-item-0123456789abcdef.json");
     let name = claude_item_session_name("阿青", ITEM);
     for which in [DutyRules::Both, DutyRules::PowerShellOnly] {
-        let start = claude_item_start_args(vault, settings, which, &name, SESSION, ITEM);
+        let start = claude_item_start_args(vault, settings, which, &name, ITEM);
         let mut want = vec!["--bg".to_owned()];
         want.extend(duty_permission_args(vault, settings, which));
-        want.extend(["--session-id".to_owned(), SESSION.to_owned(), "-n".to_owned(), name.clone(), item_message(ITEM)]);
+        want.extend(["-n".to_owned(), name.clone(), item_message(ITEM)]);
         assert_eq!(start, want);
         assert!(!start.iter().any(|a| a.contains(KEY)));
     }
@@ -500,8 +513,8 @@ fn 活跃事项会话有上限_空闲久了的回收() {
         { "id": "33333333", "sessionId": "33333333-0000-4000-8000-000000000000", "status": "idle" },
         { "id": "99999999", "sessionId": "99999999-0000-4000-8000-000000000000", "status": "busy" }
     ]).to_string();
-    // 只数映射里记着的、还开着的会话（别人的会话不算）。
-    assert_eq!(active_sessions(&map, &json), Some(3));
+    // 只数映射里记着的、正在干活的会话（别人的会话、办完还开着的 idle 都不算）。
+    assert_eq!(active_sessions(&map, &json), Some(1));
     assert_eq!(active_sessions(&map, "not json"), None);
     let now = 1000.0 + DISPATCH_IDLE_SECS + 1.0;
     // 空闲超过时限的：开着的交回短号去停；已经不在跑的也一并清（删设置文件）。忙的、刚用过的不动。
@@ -510,7 +523,6 @@ fn 活跃事项会话有上限_空闲久了的回收() {
     assert_eq!(reclaim, [("dm:gone".to_owned(), None), ("dm:stale".to_owned(), Some("33333333".to_owned()))]);
 }
 
-const OTHER: &str = "cccccccc-0000-4000-8000-000000000000";
 fn check_line(thread: &str, message: Option<&str>, agent: &str, session: Option<&str>) -> String {
     serde_json::json!({ "ok": true, "threadKey": thread, "messageId": message, "agent": agent, "session": session }).to_string() + "\n"
 }
@@ -571,48 +583,12 @@ fn 已绑定会话的事只许续那一个会话_对不上不续不停不新开(
     assert_eq!(bound_session_allows(&checked(None), Some(&mine)), Ok(()));
     // 绑定的就是映射里这个完整编号：只许续它。
     assert_eq!(bound_session_allows(&checked(Some(SESSION)), Some(&mine)), Ok(()));
-    // 映射里没有、编号差一位、映射记的是别家、映射不是我们自定编号起的、只对上前八位：都回已经有会话在办。
+    // 映射里没有、编号差一位、映射记的是别家、映射的编号未核实、只对上前八位：都回已经有会话在办。
     assert_eq!(bound_session_allows(&checked(Some(SESSION)), None), Err("claimed"));
     assert_eq!(bound_session_allows(&checked(Some("a367bf84-c811-424a-902d-e54b4267b6d2")), Some(&mine)), Err("claimed"));
     assert_eq!(bound_session_allows(&checked(Some(SESSION)), Some(&Route { agent: "codex".into(), ..mine.clone() })), Err("claimed"));
     assert_eq!(bound_session_allows(&checked(Some(SESSION)), Some(&Route { fixed_session_id: false, ..mine.clone() })), Err("claimed"));
     assert_eq!(bound_session_allows(&checked(Some("a367bf84")), Some(&mine)), Err("claimed"));
-}
-
-#[test]
-fn 续接结果分三种_只有确认没投出去才许新开_比对用完整编号() {
-    let listing = |rows: &[(&str, &str, Option<&str>)]| -> String {
-        serde_json::Value::Array(rows.iter().map(|(short, full, status)| {
-            let mut row = serde_json::json!({ "id": short, "sessionId": full });
-            if let Some(status) = status { row["status"] = serde_json::json!(status); }
-            row
-        }).collect()).to_string()
-    };
-    let ours_busy = listing(&[("a367bf84", SESSION, Some("busy"))]);
-    // 确认续上：退出码 0，没有副本提示，列表里这个完整编号在跑。
-    assert_eq!(classify_resume(Some(0), "backgrounded · a367bf84 · 搭子·阿青·3f2c9a10\n", SESSION, Some(&ours_busy)), ResumeOutcome::Same);
-    assert_eq!(classify_resume(Some(0), "note: woke session a367bf84 with its saved options (--settings, -n, --model).\nbackgrounded · a367bf84\n", SESSION, Some(&ours_busy)), ResumeOutcome::Same);
-    assert_eq!(classify_resume(Some(0), "", SESSION, Some(&ours_busy)), ResumeOutcome::Same);
-    // 只对上短号（完整编号是别的）、列表拿不到：可能已投出去。
-    let imposter = listing(&[("a367bf84", "a367bf84-0000-4000-8000-000000000000", Some("busy"))]);
-    assert_eq!(classify_resume(Some(0), "backgrounded · a367bf84\n", SESSION, Some(&imposter)), ResumeOutcome::Unsure);
-    assert_eq!(classify_resume(Some(0), "backgrounded · a367bf84\n", SESSION, None), ResumeOutcome::Unsure);
-    // 另起了副本：按副本的完整编号登记（话已经送进副本了）；副本的完整编号查不到：可能已投出去。
-    let copy_out = "note: session a367bf84 is already running in the background, so this started a copy as 2d5630c0. `claude attach a367bf84` opens the original.\nbackgrounded · 2d5630c0\n";
-    let with_copy = listing(&[("a367bf84", SESSION, Some("idle")), ("2d5630c0", OTHER, Some("busy"))]);
-    assert_eq!(classify_resume(Some(0), copy_out, SESSION, Some(&with_copy)), ResumeOutcome::Copy(OTHER.to_owned()));
-    assert_eq!(classify_resume(Some(0), copy_out, SESSION, Some(&ours_busy)), ResumeOutcome::Unsure);
-    assert_eq!(classify_resume(Some(0), copy_out, SESSION, None), ResumeOutcome::Unsure);
-    // 超时：可能已投出去。
-    assert_eq!(classify_resume(None, "", SESSION, Some(&ours_busy)), ResumeOutcome::Unsure);
-    // 命令明确失败、没打出 backgrounded、列表确认原会话没在跑：确认没投出去。
-    let stopped = listing(&[("a367bf84", SESSION, None)]);
-    assert_eq!(classify_resume(Some(1), "Error: No conversation found with session ID\n", SESSION, Some(&stopped)), ResumeOutcome::NotDelivered);
-    assert_eq!(classify_resume(Some(1), "Error: boom\n", SESSION, Some("[]")), ResumeOutcome::NotDelivered);
-    // 失败了但原会话在跑、或打出了 backgrounded、或列表拿不到：可能已投出去。
-    assert_eq!(classify_resume(Some(1), "Error: boom\n", SESSION, Some(&ours_busy)), ResumeOutcome::Unsure);
-    assert_eq!(classify_resume(Some(1), "backgrounded · a367bf84\n", SESSION, Some(&stopped)), ResumeOutcome::Unsure);
-    assert_eq!(classify_resume(Some(1), "Error: boom\n", SESSION, None), ResumeOutcome::Unsure);
 }
 
 #[test]
@@ -646,4 +622,13 @@ fn 每次分发记一句核实做没做和结果_不带钥匙() {
     for reason in ["bad_key", "settled", "dispatch_off", "not_signed_in", "old_skill", "mismatch", "claimed", "failed"] {
         assert_eq!(verify_note(Some(Err(reason))), format!("核实：不过（{reason}）"));
     }
+}
+
+#[test]
+fn 报错退出又没打印_backgrounded_才算没投出去() {
+    assert!(claude_refused(Some(1), "error: source session a60d5981 not found"));
+    assert!(claude_refused(Some(2), "error: unknown option '--bogus'"));
+    assert!(!claude_refused(Some(0), "something odd"));
+    assert!(!claude_refused(None, ""));
+    assert!(!claude_refused(Some(1), "backgrounded · zzzz · 名字"));
 }

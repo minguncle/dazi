@@ -442,7 +442,7 @@ export async function migrateGroups(pool) {
       UNIQUE KEY uq_kb_duty_active_user(active_user_id), INDEX(user_id,requested_at), INDEX(goal_id), INDEX(stop_notice_pending))`,
     `kb_duty_settings (
       user_id VARCHAR(128) PRIMARY KEY, rules_json JSON NOT NULL, extra VARCHAR(2000) NOT NULL,
-      watch_groups_json JSON NOT NULL, remind_minutes SMALLINT NOT NULL DEFAULT 30, confirmed_at DATETIME(3),
+      watch_groups_json JSON NOT NULL, exclude_groups_json JSON, remind_minutes SMALLINT NOT NULL DEFAULT 30, confirmed_at DATETIME(3),
       updated_at DATETIME(3) NOT NULL)`,
     // Items and their one-shot wait events (duty-items.mjs). notified_at: when the person was first told of an item
     // handed to them (escalated) or refused for them (declined); one still unset is told again by the minute check.
@@ -481,7 +481,7 @@ export async function migrateGroups(pool) {
     }
   }
   // Tables made before these columns existed. Two instances may start together; the second finds the column there.
-  for (const [table, column] of [['kb_groups', 'meta_json'], ['kb_group_messages', 'marks_json']]) {
+  for (const [table, column] of [['kb_groups', 'meta_json'], ['kb_group_messages', 'marks_json'], ['kb_duty_settings', 'exclude_groups_json']]) {
     try {
       await pool.query(`ALTER TABLE ${table} ADD COLUMN ${column} JSON`)
     } catch (e) {
@@ -2019,9 +2019,12 @@ function messageView(d, m, me, includeSeatJoined = false) {
     if (receipt) view.receipt = receipt
   }
   if (m.kind === 'task' && !m.recalled_at) {
+    const openCount = people.filter(s => active(s.state)).length
+    const settled = openCount === 0 && marks.settled?.outcome ? marks.settled : null
     view.task = {
       total: people.length, done: count('done'), declined: count('declined'), cancelled: count('cancelled'),
-      working: count('working'), open: people.filter(s => active(s.state)).length, ...(mine ? {mine} : {}), people,
+      working: count('working'), open: openCount, ...(mine ? {mine} : {}), people,
+      ...(settled ? { settledOutcome: settled.outcome, settledAt: settled.at, ...(settled.note ? { settledNote: settled.note } : {}) } : {}),
     }
   }
   return view

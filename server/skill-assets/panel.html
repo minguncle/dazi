@@ -11976,7 +11976,7 @@ html.sidebar-collapsed #side-resizer{display:none}
     const [, found] = await Promise.all([refreshDuty(), api('duty/settings')])
     if (stale()) return
     // What is being changed stays while the person looks at the record and comes back; saved or put back, it starts anew.
-    const draft = dutyDraft ??= { rules: {}, extra: String(found.extra || ''), watch: new Set(found.watchGroups || []), remind: Number(found.remindMinutes ?? 30) }
+    const draft = dutyDraft ??= { rules: {}, extra: String(found.extra || ''), watch: new Set(found.watchGroups || []), excluded: new Set(found.excludeGroups || []), remind: Number(found.remindMinutes ?? 30) }
     const again = () => state.settingsTab === 'duty' && $('settings')?.classList.contains('on') ? renderSettings('duty') : undefined
     const rows = text => Math.min(14, Math.max(2, String(text).split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 44)), 0)))
     const rules = (found.rules || []).map(rule => {
@@ -12002,16 +12002,23 @@ html.sidebar-collapsed #side-resizer{display:none}
     // The groups this person is in; the one the duty itself runs in is not for picking.
     const groups = (state.groupsOn ? state.groups : []).filter(g => !g.archived && !g.duty)
     const watch = groups.map(g => {
-      const tick = el('input', { type: 'checkbox', checked: draft.watch.has(g.id) })
-      tick.addEventListener('change', () => { if (tick.checked) draft.watch.add(g.id); else draft.watch.delete(g.id) })
-      return el('label', {}, tick, el('span', { text: g.kind === 'project' ? `# ${g.name}` : g.name }))
+      const mode = el('select', { 'aria-label': g.name },
+        ...['default', 'all', 'off'].map(value => el('option', { value, text: t('panel.c.duty.rules.groupMode.' + value) })))
+      mode.value = draft.excluded.has(g.id) ? 'off' : draft.watch.has(g.id) ? 'all' : 'default'
+      mode.addEventListener('change', () => {
+        draft.watch.delete(g.id)
+        draft.excluded.delete(g.id)
+        if (mode.value === 'all') draft.watch.add(g.id)
+        if (mode.value === 'off') draft.excluded.add(g.id)
+      })
+      return el('label', {}, el('span', { text: g.kind === 'project' ? `# ${g.name}` : g.name }), mode)
     })
     const remind = el('div', { class: 'seg', role: 'group', 'aria-label': t('panel.c.duty.rules.remind') }, ...[[15, t('panel.c.client.minutes', { count: 15 })], [30, t('panel.c.client.minutes', { count: 30 })], [60, t('panel.c.duty.rules.hours', { count: 1 })], [0, t('panel.c.duty.rules.noRemind')]].map(([value, text]) =>
       el('button', { type: 'button', 'aria-pressed': String(draft.remind === value), text, onclick: event => { draft.remind = value; for (const b of remind.children) b.setAttribute('aria-pressed', String(b === event.currentTarget)) } })))
     const save = el('button', { type: 'button', class: 'primary', text: t('common.action.save'), onclick: guard(async () => {
       save.disabled = true
       try {
-        await api('duty/settings', { method: 'PUT', body: { rules: Object.entries(draft.rules).map(([key, text]) => ({ key, text })), extra: draft.extra, watchGroups: [...draft.watch], remindMinutes: draft.remind } })
+        await api('duty/settings', { method: 'PUT', body: { rules: Object.entries(draft.rules).map(([key, text]) => ({ key, text })), extra: draft.extra, watchGroups: [...draft.watch], excludeGroups: [...draft.excluded], remindMinutes: draft.remind } })
       } finally { save.disabled = false }
       dutyDraft = null
       toast(t('panel.c.duty.rules.saved'))

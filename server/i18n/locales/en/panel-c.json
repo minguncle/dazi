@@ -1,4 +1,7 @@
 {
+  "panel.c.duty.rules.groupMode.off": "Off for this group",
+  "panel.c.duty.rules.groupMode.all": "All messages",
+  "panel.c.duty.rules.groupMode.default": "Mentions, replies and assignments",
   "panel.c.apps.cbFinal": "Final failure",
   "panel.c.apps.cbNext": "Next attempt at {at}",
   "panel.c.apps.cbAttempt": "Attempt {count}",
@@ -414,8 +417,8 @@
   "panel.c.duty.rules.resetAllOk": "Reset to defaults",
   "panel.c.duty.rules.resetAllDone": "Back to the defaults",
   "panel.c.duty.rules.lead": "The AI on duty follows these sections. Those marked Locked are hard limits and can't be changed.",
-  "panel.c.duty.rules.watchLabel": "Take every message in these groups",
-  "panel.c.duty.rules.watchNote": "By default it only takes private messages, and group messages that mention you or give you work. In ticked groups it goes through every message, and the AI decides by the rules whether to reply.",
+  "panel.c.duty.rules.watchLabel": "Group duty settings",
+  "panel.c.duty.rules.watchNote": "Choose which new messages the assistant receives in each group.",
   "panel.c.duty.rules.noGroups": "You're not in any groups yet.",
   "panel.c.duty.rules.remindHint": "One message here, with no further nudges; urgent ones are sent at once",
   "panel.c.help.install": "How to install Dazi",

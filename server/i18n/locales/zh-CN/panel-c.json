@@ -1,4 +1,7 @@
 {
+  "panel.c.duty.rules.groupMode.off": "此群关闭",
+  "panel.c.duty.rules.groupMode.all": "全部消息",
+  "panel.c.duty.rules.groupMode.default": "点名、回复和指派",
   "panel.c.apps.cbFinal": "最终失败",
   "panel.c.apps.cbNext": "{at} 再送",
   "panel.c.apps.cbAttempt": "第 {count} 次",
@@ -414,8 +417,8 @@
   "panel.c.duty.rules.resetAllOk": "恢复默认",
   "panel.c.duty.rules.resetAllDone": "已恢复默认",
   "panel.c.duty.rules.lead": "AI 值守时照这几段做。带「锁定」的是红线，改不了。",
-  "panel.c.duty.rules.watchLabel": "这些群全部消息都管",
-  "panel.c.duty.rules.watchNote": "默认只接私信和群里点名你、派给你的。勾上的群每条都过一遍，回不回由 AI 按规则判断。",
+  "panel.c.duty.rules.watchLabel": "各群值守方式",
+  "panel.c.duty.rules.watchNote": "逐群设置值守助手接收哪些新消息。",
   "panel.c.duty.rules.noGroups": "你还不在任何群里。",
   "panel.c.duty.rules.remindHint": "用站内消息提醒，只提醒一次，之后不再催；加急的立刻发",
   "panel.c.help.install": "怎么装搭子",

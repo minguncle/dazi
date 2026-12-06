@@ -73,6 +73,9 @@ describe('值守事项', () => {
     await f.say('通知全体', { mentions: ['all'] })
     await f.duty.saveSettings(me, { watchGroups: [f.group.id] })
     await f.say('监看的群聊')
+    await f.duty.saveSettings(me, { excludeGroups: [f.group.id] })
+    await f.say('excluded mention', { mentions: [me.id], urgent: true })
+    await f.say('excluded assignment', { kind: 'task', assignees: [me.id] })
     await f.say('本人 Agent', { fromAgent: 'claude' }, me)
     await f.say('值守群', {}, me, f.started.group.id)
     for (const id of [me.id, 'dazi', 'app:x', 'bot:x']) {

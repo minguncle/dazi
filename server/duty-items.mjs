@@ -144,12 +144,12 @@ export function createSqlDutyItems(pool, dedicated) {
     return {
       async candidates(ids, own) {
         if (!ids.length) return []
-        const active = `SELECT s.*,t.watch_groups_json FROM kb_duty_sessions s LEFT JOIN kb_duty_settings t ON t.user_id=s.user_id
+        const active = `SELECT s.*,t.watch_groups_json,t.exclude_groups_json FROM kb_duty_sessions s LEFT JOIN kb_duty_settings t ON t.user_id=s.user_id
           WHERE s.active_user_id IN (?) AND s.state='on'`
         if (!own) return rows(active, [ids])
         // An ended duty only matters for the person's own reply to an answered item awaiting delivery.
         const target = conversation(own)
-        return rows(active + ` UNION ALL SELECT s.*,NULL AS watch_groups_json FROM kb_duty_sessions s
+        return rows(active + ` UNION ALL SELECT s.*,NULL AS watch_groups_json,NULL AS exclude_groups_json FROM kb_duty_sessions s
           JOIN (SELECT DISTINCT i.duty_id FROM kb_duty_items i WHERE i.user_id=? AND ${undelivered} AND ${target.where}) a
           ON a.duty_id=s.id WHERE s.state='off' AND s.user_id=?`, [ids, own.from, own.at, ...target.args, own.from])
       },
@@ -376,7 +376,10 @@ export function createMemoryDutyItems(sessions) {
   const api = {
     async candidates(ids, _connection, own) {
       const rows = (await sessions.open()).filter(r => r.state === 'on' && ids.includes(r.user_id))
-      const candidates = await Promise.all(rows.map(async r => ({ ...r, watch_groups_json: (await sessions.settings(r.user_id))?.watch_groups_json })))
+      const candidates = await Promise.all(rows.map(async r => {
+        const settings = await sessions.settings(r.user_id)
+        return { ...r, watch_groups_json: settings?.watch_groups_json, exclude_groups_json: settings?.exclude_groups_json }
+      }))
       if (own) {
         const ended = new Set(all.filter(r => r.user_id === own.from && isUndelivered(r, own) && inConversation(r, own)).map(r => r.duty_id))
         for (const id of ended) {
@@ -550,6 +553,8 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
         }
         continue
       }
+      const excluded = typeof duty.exclude_groups_json === 'string' ? JSON.parse(duty.exclude_groups_json) : duty.exclude_groups_json
+      if (msg.source === 'group' && excluded?.includes(msg.groupId)) continue
       const watch = typeof duty.watch_groups_json === 'string' ? JSON.parse(duty.watch_groups_json) : duty.watch_groups_json
       if (msg.tasks?.includes(owner) && await msg.seatOwns?.(owner)) continue
       // A task handed over in a private conversation is a task as one in a group is.

@@ -168,7 +168,7 @@ export function buildDutyRules({ name = null, overrides = {}, extra = '', usage 
   return parts.join('\n\n')
 }
 
-const SETTINGS_DEFAULTS = { rules_json: {}, extra: '', watch_groups_json: [], remind_minutes: 30, confirmed_at: null }
+const SETTINGS_DEFAULTS = { rules_json: {}, extra: '', watch_groups_json: [], exclude_groups_json: [], remind_minutes: 30, confirmed_at: null }
 const SETTINGS_COLUMNS = Object.keys(SETTINGS_DEFAULTS)
 // Whether a takeover may write its leader over what is kept: the first leader of a goal always may, a later one only
 // when the goal says it came in later (its seq is higher). Two starts that raced thus leave the one the goal kept.
@@ -515,10 +515,12 @@ export function createDutyStore(pool) {
 function normalizeSettings(row) {
   const rules = parseJson(row?.rules_json, {})
   const watch = parseJson(row?.watch_groups_json, [])
+  const excluded = parseJson(row?.exclude_groups_json, [])
   return {
     rules: rules && typeof rules === 'object' && !Array.isArray(rules) ? rules : {},
     extra: row?.extra || '',
     watchGroups: Array.isArray(watch) ? watch : [],
+    excludeGroups: Array.isArray(excluded) ? excluded : [],
     remindMinutes: Number(row?.remind_minutes ?? 30),
     confirmedAt: row?.confirmed_at || null,
   }
@@ -960,11 +962,12 @@ export function createDuty({
 
   async function settingsView(me, saved) {
     // A group dissolved or left since it was ticked is no longer said, or saving the page again would be refused.
-    const mine = saved.watchGroups.length ? await watchable(me) : new Set()
+    const mine = (saved.watchGroups.length || saved.excludeGroups.length) ? await watchable(me) : new Set()
     return {
       rules: dutyRuleSections(saved.rules, me.name, readerLocale(me)),
       extra: saved.extra,
-      watchGroups: saved.watchGroups.filter(id => mine.has(id)),
+      watchGroups: saved.watchGroups.filter(id => mine.has(id) && !saved.excludeGroups.includes(id)),
+      excludeGroups: saved.excludeGroups.filter(id => mine.has(id)),
       remindMinutes: saved.remindMinutes,
       confirmed: Boolean(saved.confirmedAt),
     }
@@ -979,7 +982,7 @@ export function createDuty({
   // the same as the default, goes back to the default.
   async function saveSettings(me, input) {
     await must(me)
-    onlyFields(input, ['rules', 'extra', 'watchGroups', 'remindMinutes', 'confirmed'])
+    onlyFields(input, ['rules', 'extra', 'watchGroups', 'excludeGroups', 'remindMinutes', 'confirmed'])
     const saved = normalizeSettings(await store.settings(me.id))
     const patch = {}
     if (input.rules !== undefined) {
@@ -1006,12 +1009,15 @@ export function createDuty({
       if (!REMIND_MINUTES.includes(input.remindMinutes)) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.remindMinutes' })
       patch.remind_minutes = input.remindMinutes
     }
-    if (input.watchGroups !== undefined) {
-      if (!Array.isArray(input.watchGroups) || input.watchGroups.some(id => typeof id !== 'string')) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.watchGroups' })
-      const ids = [...new Set(input.watchGroups)]
-      const mine = ids.length ? await watchable(me) : new Set()
-      if (ids.some(id => !mine.has(id))) throw appError('DUTY_GROUP_NOT_MINE', 400)
-      patch.watch_groups_json = ids
+    if (input.watchGroups !== undefined || input.excludeGroups !== undefined) {
+      const mine = await watchable(me)
+      for (const [key, column] of [['watchGroups', 'watch_groups_json'], ['excludeGroups', 'exclude_groups_json']]) {
+        if (input[key] === undefined) continue
+        if (!Array.isArray(input[key]) || input[key].some(id => typeof id !== 'string' || !id)) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.watchGroups' })
+        const ids = [...new Set(input[key])]
+        if (ids.some(id => !mine.has(id))) throw appError('DUTY_GROUP_NOT_MINE', 400)
+        patch[column] = ids
+      }
     }
     if (input.confirmed !== undefined) {
       if (input.confirmed !== true) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.confirmed' })
@@ -1027,7 +1033,7 @@ export function createDuty({
     await must(me)
     onlyFields(input, ['key'])
     if (input.key === undefined) {
-      await store.saveSettings(me.id, { rules_json: {}, extra: '', watch_groups_json: [], remind_minutes: 30 }, new Date(now()))
+      await store.saveSettings(me.id, { rules_json: {}, extra: '', watch_groups_json: [], exclude_groups_json: [], remind_minutes: 30 }, new Date(now()))
     } else {
       if (!RULE_BY_KEY.has(input.key)) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.rules' })
       // That section alone, on what is kept now: another section saved meanwhile stays.

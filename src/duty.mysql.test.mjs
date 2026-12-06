@@ -76,7 +76,7 @@ describe('值守 MySQL', () => {
       'broken_since', 'broken_notified_at', 'summary', 'request_ids', 'lead_seq', 'lead_key_hash',
     ]))
     expect(await columns('kb_duty_settings')).toEqual(expect.arrayContaining([
-      'user_id', 'rules_json', 'extra', 'watch_groups_json', 'remind_minutes', 'confirmed_at', 'updated_at',
+      'user_id', 'rules_json', 'extra', 'watch_groups_json', 'exclude_groups_json', 'remind_minutes', 'confirmed_at', 'updated_at',
     ]))
     expect(await columns('kb_duty_items')).toEqual(expect.arrayContaining([
       'id', 'duty_id', 'user_id', 'source', 'source_id', 'group_id', 'seq', 'from_id', 'from_name', 'why', 'urgent', 'preview', 'state',
@@ -286,7 +286,7 @@ describe('值守 MySQL', () => {
     const group = (await groups.create(me, { name: '项目讨论', purpose: '', memberIds: [peer.id] })).group
     expect(await duty.settings(me)).toMatchObject({ extra: '', watchGroups: [], remindMinutes: 30, confirmed: false })
     await duty.saveSettings(me, { rules: [{ key: 'who', text: '我是{name}的助手' }], extra: '长'.repeat(2000), watchGroups: [group.id], remindMinutes: 60, confirmed: true })
-    await duty.saveSettings(peer, { extra: '周新的' })
+    await duty.saveSettings(peer, { extra: '周新的', excludeGroups: [group.id] })
     const partial = await duty.saveSettings(me, { rules: [{ key: 'can', text: '只回执' }] })
     expect(partial.rules.filter(rule => rule.changed).map(rule => rule.key)).toEqual(['who', 'can'])
     expect(partial.rules[0].text).toBe('我是小明的助手')
@@ -299,7 +299,7 @@ describe('值守 MySQL', () => {
     expect((await duty.resetSettings(me, { key: 'who' })).rules.filter(rule => rule.changed).map(rule => rule.key)).toEqual(['can'])
     expect(await duty.resetSettings(me)).toMatchObject({ extra: '', watchGroups: [], remindMinutes: 30, confirmed: true })
     expect((await duty.settings(me)).rules.some(rule => rule.changed)).toBe(false)
-    expect((await duty.settings(peer)).extra).toBe('周新的')
+    expect(await duty.settings(peer)).toMatchObject({ extra: '周新的', excludeGroups: [group.id] })
   }), 120000)
 
   databaseTest('评审 P0-6：关掉以后重放原来的 duty/start（含接管用过的那个），拿回那一行（off），不新开', () => database(async pool => {

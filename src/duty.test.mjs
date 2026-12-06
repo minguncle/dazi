@@ -757,7 +757,7 @@ describe('值守：设置和规则', () => {
   it('默认设置：八段规则，第四、五段锁定，其余都是默认值', async () => {
     const { duty } = fixture()
     const found = await duty.settings(me)
-    expect(Object.keys(found).sort()).toEqual(['confirmed', 'extra', 'remindMinutes', 'rules', 'watchGroups'])
+    expect(Object.keys(found).sort()).toEqual(['confirmed', 'excludeGroups', 'extra', 'remindMinutes', 'rules', 'watchGroups'])
     expect(found.rules.map(rule => rule.key)).toEqual(['who', 'can', 'ask', 'never', 'colleague', 'unsure', 'log', 'idle'])
     expect(found.rules.filter(rule => rule.locked).map(rule => rule.key)).toEqual(['never', 'colleague'])
     expect(found.rules.every(rule => rule.changed === false && rule.title && rule.text)).toBe(true)

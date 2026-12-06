@@ -920,7 +920,7 @@ test('规则和设置：锁定的两段只读，保存只发改过的段，恢�
   expect(page.all('.duty-rule-head .act-link')).toEqual([])
   const idleDefault = rule('idle').value
   // 「全部消息都管」列的是我所在的群，值守自己的那个群不在里面。
-  expect(page.all('.duty-groups label').map(label => label.textContent).sort()).toEqual(['搭子开发', '春茶提案'])
+  expect(page.all('.duty-groups label > span').map(label => label.textContent).sort()).toEqual(['搭子开发', '春茶提案'])
   // 提醒一律走站内消息，设置里照实说；没有别的通知渠道要接。
   expect(page.all('.settings-row').at(-1).textContent).toBe('没回多久提醒一次用站内消息提醒，只提醒一次，之后不再催；加急的立刻发15 分钟30 分钟1 小时不提醒')
   expect(page.doc.querySelector('#settings-content').textContent).not.toMatch(/飞书/)
@@ -928,14 +928,16 @@ test('规则和设置：锁定的两段只读，保存只发改过的段，恢�
   page.type(rule('idle'), '同一件事来回两轮就转我。')
   page.type(extra(), '发版的事一律转我。')
   expect(page.doc.querySelector('.duty-count').textContent).toBe('9 / 2000')
-  page.all('.duty-groups label').find(label => label.textContent === '春茶提案').querySelector('input').click()
+  const groupMode = page.doc.querySelector('.duty-groups select[aria-label="春茶提案"]')
+  groupMode.value = 'all'
+  groupMode.dispatchEvent(new page.doc.defaultView.Event('change'))
   page.button('#settings-content', '1 小时').click()
   expect(page.button('#settings-content', '1 小时').getAttribute('aria-pressed')).toBe('true')
   expect(page.button('#settings-content', '30 分钟').getAttribute('aria-pressed')).toBe('false')
   page.button('.duty-foot', '保存').click()
   await vi.waitFor(() => expect(page.all('.duty-rule-head .act-link')).toHaveLength(1))
   expect(page.sent('PUT', 'duty/settings').map(call => call.body)).toEqual([
-    { rules: [{ key: 'idle', text: '同一件事来回两轮就转我。' }], extra: '发版的事一律转我。', watchGroups: [tea.id], remindMinutes: 60 }])
+    { rules: [{ key: 'idle', text: '同一件事来回两轮就转我。' }], extra: '发版的事一律转我。', watchGroups: [tea.id], excludeGroups: [], remindMinutes: 60 }])
   expect(page.toasts()).toContain('值守的规则和设置已保存')
   expect(await f.duty.settings(principal(PEOPLE.lin))).toMatchObject({ extra: '发版的事一律转我。', watchGroups: [tea.id], remindMinutes: 60 })
   // 改过的那段旁边有「恢复这一段」；别的段没有。
@@ -973,7 +975,7 @@ test('规则和设置：锁定的两段只读，保存只发改过的段，恢�
   expect(page.sent('POST', 'duty/settings/reset')[1].body).toBeUndefined()
   await vi.waitFor(() => expect(extra().value).toBe(''))
   expect(page.button('#settings-content', '30 分钟').getAttribute('aria-pressed')).toBe('true')
-  expect(page.all('.duty-groups input').map(tick => tick.checked)).toEqual([false, false])
+  expect(page.all('.duty-groups select').map(control => control.value)).toEqual(['default', 'default'])
   expect(await f.duty.settings(principal(PEOPLE.lin))).toMatchObject({ extra: '', watchGroups: [], remindMinutes: 30, confirmed: true })
   // 改到一半去看记录再回来，改的字还在。
   page.type(rule('who'), '改到一半')

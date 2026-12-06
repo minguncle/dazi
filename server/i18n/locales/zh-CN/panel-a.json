@@ -1,4 +1,13 @@
 {
+  "panel.a.search.all": "全局搜索",
+  "panel.a.search.people": "联系人",
+  "panel.a.search.chats": "会话",
+  "panel.a.search.messages": "消息",
+  "panel.a.search.files": "文件",
+  "panel.a.search.empty": "没有搜索结果",
+  "panel.a.search.partial": "部分来源暂时无法搜索。",
+  "panel.a.search.failed": "搜索失败，请重试。",
+  "panel.a.search.gone": "该消息已不可见。",
   "panel.a.agent.again": "再转一次",
   "panel.a.agent.attachLeft": "回复框已选附件没有带上",
   "panel.a.agent.cap": "交给你的 AI 助手处理",

@@ -139,6 +139,56 @@ export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage
         // What is meant for one agent is brought up by that agent only; the rest by whichever the person talks to first.
         .filter(r => (!unread || (!r.readAt && !r.outcome)) && (!unannounced || (!r.announcedAt && !r.outcome && (!r.toAgent || r.toAgent === agent)))).sort((a, b) => b.createdAt - a.createdAt).slice(0, limit).map(r => ({ ...r }))
     },
+    async searchDirect(userId, { q, limit = 25 } = {}) {
+      const words = String(q ?? '').trim().toLowerCase()
+      if (!words) return []
+      const capped = Math.max(1, Math.min(50, Math.floor(Number(limit)) || 25))
+      const received = r => r.toId === userId && !r.toDeletedAt
+      const sentByMe = r => r.fromId === userId && !r.fromDeletedAt && !(r.toId === r.fromId && r.toDeletedAt)
+      const hasAttachmentHit = items => (items ?? []).some(a => `${a?.fileName ?? ''}\n${a?.title ?? ''}`.toLowerCase().includes(words))
+      const matched = []
+      for (const r of rows) {
+        if (!(received(r) || sentByMe(r))) continue
+        if (infoMessage(r) || r.marks?.pat) continue
+        const bodyHit = String(r.body ?? '').toLowerCase().includes(words) || hasAttachmentHit(r.attachments)
+        const outcomeHit = String(r.outcomeNote ?? '').toLowerCase().includes(words) || hasAttachmentHit(r.outcomeAttachments)
+        if (!bodyHit && !outcomeHit) continue
+        const hitAt = (!bodyHit && outcomeHit && r.outcomeAt) ? (+new Date(r.outcomeAt) || 0) : (+new Date(r.createdAt) || 0)
+        matched.push({ row: r, hitAt })
+      }
+      return matched
+        .sort((a, b) => (b.hitAt - a.hitAt) || String(b.row.id).localeCompare(String(a.row.id)))
+        .slice(0, capped)
+        .map(({ row }) => ({ ...row }))
+    },
+    async searchPeers(userId, { q = '', peerIds = [], includeSelf = false, limit = 20 } = {}) {
+      const words = String(q ?? '').trim().toLowerCase()
+      const idSet = new Set((peerIds ?? []).filter(Boolean))
+      if (!words && !idSet.size && !includeSelf) return []
+      const received = r => r.toId === userId && !r.toDeletedAt
+      const sentByMe = r => r.fromId === userId && !r.fromDeletedAt && !(r.toId === r.fromId && r.toDeletedAt)
+      const byPeer = new Map()
+      for (const r of rows) {
+        if (!(received(r) || sentByMe(r))) continue
+        if (infoMessage(r) || (r.marks?.pat && !String(r.body ?? '').trim())) continue
+        const toSelf = r.fromId === r.toId
+        const peerId = toSelf ? 'self' : (r.fromId === userId ? r.toId : r.fromId)
+        const peerName = toSelf ? 'self' : (r.fromId === userId ? r.toName : r.fromName)
+        const hit = toSelf
+          ? includeSelf
+          : (idSet.has(peerId) || (words && String(peerName ?? '').toLowerCase().includes(words)))
+        if (!hit) continue
+        const at = +new Date(r.createdAt) || 0
+        const prev = byPeer.get(peerId)
+        if (!prev || at > prev.lastAt) {
+          byPeer.set(peerId, { peerId, peerName: peerName || '', lastAt: at, lastAtDate: r.createdAt, snippet: String(r.body ?? '').slice(0, 120), latestRow: { ...r } })
+        }
+      }
+      return [...byPeer.values()]
+        .sort((a, b) => b.lastAt - a.lastAt)
+        .slice(0, limit)
+        .map(({ peerId, peerName, lastAtDate, snippet, latestRow }) => ({ peerId, peerName, lastAt: lastAtDate, snippet, latestRow }))
+    },
     async get(id) { const row = find(id); return row ? { ...row } : null },
     async getMany(ids) { return rows.filter(row => ids.includes(row.id)).map(row => ({ ...row })) },
     /** What these two said to each other before that message, newest first. */
@@ -195,7 +245,9 @@ export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage
     },
     /** Everything between two people since then, either way, oldest first. */
     async between(a, b, since) {
-      return rows.filter(r => ((r.fromId === a && r.toId === b) || (r.fromId === b && r.toId === a)) && r.createdAt >= since).sort((x, y) => x.createdAt - y.createdAt).map(r => ({ ...r }))
+      return rows.filter(r => ((r.fromId === a && r.toId === b) || (r.fromId === b && r.toId === a)) && r.createdAt >= since)
+        .sort((x, y) => (+new Date(x.createdAt) - +new Date(y.createdAt)) || String(x.id).localeCompare(String(y.id)))
+        .map(r => ({ ...r }))
     },
     async hand(userId, id, agent, prompt = '') { const r = find(id); if (r?.toId === userId) Object.assign(r, { toAgent: agent, handoffPrompt: prompt, handedAt: now(), announcedAt: null, workingAt: r.workingAt ?? now() }) },
     async handoffPrompt(userId, id) { const r = find(id); return r?.toId === userId ? String(r.handoffPrompt ?? '') : '' },
@@ -338,6 +390,163 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false 
       const [rows] = await pool.query(`SELECT * FROM kb_messages WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?`, [...args, Number(limit)])
       return rows.map(view)
     },
+    async searchDirect(userId, { q, limit = 25 } = {}) {
+      const words = String(q ?? '').trim().toLowerCase()
+      if (!words) return []
+      const capped = Math.max(1, Math.min(50, Math.floor(Number(limit)) || 25))
+      const like = `%${String(q).trim().replace(/[\\%_]/g, '\\$&')}%`
+      const sentByMe = 'from_id=? AND from_deleted_at IS NULL AND NOT (to_id=from_id AND to_deleted_at IS NOT NULL)'
+      const notPatSql = `(marks_json IS NULL OR JSON_EXTRACT(marks_json, '$.pat') IS NULL OR JSON_TYPE(JSON_EXTRACT(marks_json, '$.pat')) = 'NULL')`
+      const upperExpr = 'GREATEST(created_at, COALESCE(outcome_at, created_at))'
+      const batchSize = Math.min(100, Math.max(capped * 3, 40))
+      const hasAttachmentHit = items => (items ?? []).some(a => `${a?.fileName ?? ''}\n${a?.title ?? ''}`.toLowerCase().includes(words))
+      const matched = []
+      const compareHit = (a, b) => (b.hitAt - a.hitAt) || String(b.row.id).localeCompare(String(a.row.id))
+      let cursorUpperAt = null, cursorId = null, done = false
+      while (!done) {
+        const cursorSql = cursorUpperAt ? ` AND (${upperExpr} < ? OR (${upperExpr} = ? AND id < ?))` : ''
+        const args = cursorUpperAt
+          ? [userId, userId, like, like, like, like, like, like, cursorUpperAt, cursorUpperAt, cursorId, batchSize]
+          : [userId, userId, like, like, like, like, like, like, batchSize]
+        const [rows] = await pool.query(
+          `SELECT *, ${upperExpr} AS upper_at FROM kb_messages
+           WHERE ((to_id=? AND to_deleted_at IS NULL) OR (${sentByMe}))
+             AND ${notPatSql}
+             AND (body LIKE ?
+               OR outcome_note LIKE ?
+               OR EXISTS (
+                 SELECT 1 FROM JSON_TABLE(
+                   CASE WHEN JSON_VALID(attachments_json) AND JSON_TYPE(attachments_json) = 'ARRAY' THEN attachments_json ELSE '[]' END,
+                   '$[*]' COLUMNS (
+                     file_name TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci PATH '$.fileName' NULL ON ERROR,
+                     title TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci PATH '$.title' NULL ON ERROR
+                   )
+                 ) AS jt WHERE jt.file_name LIKE ? OR jt.title LIKE ?
+               )
+               OR EXISTS (
+                 SELECT 1 FROM JSON_TABLE(
+                   CASE WHEN JSON_VALID(outcome_attachments_json) AND JSON_TYPE(outcome_attachments_json) = 'ARRAY' THEN outcome_attachments_json ELSE '[]' END,
+                   '$[*]' COLUMNS (
+                     file_name TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci PATH '$.fileName' NULL ON ERROR,
+                     title TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci PATH '$.title' NULL ON ERROR
+                   )
+                 ) AS ojt WHERE ojt.file_name LIKE ? OR ojt.title LIKE ?
+               ))${cursorSql}
+           ORDER BY upper_at DESC, id DESC LIMIT ?`,
+          args
+        )
+        if (!rows.length) break
+        for (const raw of rows) {
+          const upperMs = +new Date(raw.upper_at) || 0
+          if (matched.length >= capped && upperMs < matched[capped - 1].hitAt) {
+            done = true
+            break
+          }
+          const r = view(raw)
+          if (infoMessage(r) || r.marks?.pat) continue
+          const bodyHit = String(r.body ?? '').toLowerCase().includes(words) || hasAttachmentHit(r.attachments)
+          const outcomeHit = String(r.outcomeNote ?? '').toLowerCase().includes(words) || hasAttachmentHit(r.outcomeAttachments)
+          if (!bodyHit && !outcomeHit) continue
+          const hitAt = (!bodyHit && outcomeHit && r.outcomeAt) ? (+new Date(r.outcomeAt) || 0) : (+new Date(r.createdAt) || 0)
+          matched.push({ row: r, hitAt })
+          matched.sort(compareHit)
+          if (matched.length > capped) matched.length = capped
+        }
+        if (done || rows.length < batchSize) break
+        const last = rows[rows.length - 1]
+        cursorUpperAt = last.upper_at
+        cursorId = last.id
+      }
+      return matched.map(({ row }) => row)
+    },
+    async searchPeers(userId, { q = '', peerIds = [], includeSelf = false, limit = 20 } = {}) {
+      const text = String(q ?? '').trim()
+      const ids = [...new Set((peerIds ?? []).map(id => String(id ?? '').trim()).filter(Boolean))]
+      if (!text && !ids.length && !includeSelf) return []
+      const capped = Math.max(1, Math.min(30, Math.floor(Number(limit)) || 20))
+      const sentByMe = 'from_id=? AND from_deleted_at IS NULL AND NOT (to_id=from_id AND to_deleted_at IS NOT NULL)'
+      const notNoise = `NOT (from_id='${SYSTEM.id}' AND (COALESCE(JSON_EXTRACT(marks_json,'$.info'), CAST('false' AS JSON)) = CAST('true' AS JSON) OR COALESCE(request_id,'') LIKE 'group-dissolved:%')) AND NOT (JSON_EXTRACT(marks_json,'$.pat') IS NOT NULL AND TRIM(COALESCE(body,''))='')`
+      const queryPeerGroups = async (conds, condArgs) => {
+        if (!conds.length) return []
+        const [rows] = await pool.query(
+          `SELECT CASE WHEN from_id=to_id THEN 'self' WHEN from_id=? THEN to_id ELSE from_id END AS peer_id,
+                  MAX(created_at) AS last_at
+           FROM kb_messages
+           WHERE ((to_id=? AND to_deleted_at IS NULL) OR (${sentByMe}))
+             AND ${notNoise}
+             AND (${conds.join(' OR ')})
+           GROUP BY peer_id
+           ORDER BY last_at DESC
+           LIMIT ?`,
+          [userId, userId, userId, ...condArgs, capped]
+        )
+        return rows
+      }
+      const baseConds = []
+      const baseArgs = []
+      if (text) {
+        const like = `%${text.replace(/[\\%_]/g, '\\$&')}%`
+        baseConds.push('(from_id=? AND from_id<>to_id AND to_name LIKE ?)')
+        baseArgs.push(userId, like)
+        baseConds.push('(to_id=? AND from_id<>to_id AND from_name LIKE ?)')
+        baseArgs.push(userId, like)
+      }
+      if (includeSelf) {
+        baseConds.push('(from_id=? AND to_id=?)')
+        baseArgs.push(userId, userId)
+      }
+      let groups = []
+      if (ids.length <= 1000) {
+        const conds = [...baseConds]
+        const args = [...baseArgs]
+        if (ids.length) {
+          conds.push('(from_id=? AND to_id IN (?))')
+          args.push(userId, ids)
+          conds.push('(to_id=? AND from_id IN (?))')
+          args.push(userId, ids)
+        }
+        groups = await queryPeerGroups(conds, args)
+      } else {
+        const bestByPeer = new Map()
+        const absorb = rows => {
+          for (const g of rows) {
+            const at = +new Date(g.last_at) || 0
+            const prev = bestByPeer.get(g.peer_id)
+            if (!prev || at > prev.at) bestByPeer.set(g.peer_id, { peer_id: g.peer_id, last_at: g.last_at, at })
+          }
+        }
+        if (baseConds.length) absorb(await queryPeerGroups(baseConds, baseArgs))
+        for (let i = 0; i < ids.length; i += 1000) {
+          const chunk = ids.slice(i, i + 1000)
+          absorb(await queryPeerGroups(
+            ['(from_id=? AND to_id IN (?))', '(to_id=? AND from_id IN (?))'],
+            [userId, chunk, userId, chunk]
+          ))
+        }
+        groups = [...bestByPeer.values()].sort((a, b) => b.at - a.at).slice(0, capped)
+      }
+      if (!groups.length) return []
+      const out = []
+      for (const g of groups) {
+        const isSelf = g.peer_id === 'self'
+        const [latest] = await pool.query(
+          isSelf
+            ? `SELECT * FROM kb_messages WHERE from_id=? AND to_id=? AND from_deleted_at IS NULL AND to_deleted_at IS NULL AND ${notNoise} ORDER BY created_at DESC, id DESC LIMIT 1`
+            : `SELECT * FROM kb_messages WHERE (((to_id=? AND from_id=? AND to_deleted_at IS NULL) OR (from_id=? AND to_id=? AND from_deleted_at IS NULL)) AND ${notNoise}) ORDER BY created_at DESC, id DESC LIMIT 1`,
+          isSelf ? [userId, userId] : [userId, g.peer_id, userId, g.peer_id]
+        )
+        if (!latest[0]) continue
+        const m = view(latest[0])
+        out.push({
+          peerId: g.peer_id,
+          peerName: isSelf ? 'self' : (m.fromId === userId ? m.toName : m.fromName),
+          lastAt: m.createdAt,
+          snippet: String(m.body ?? '').slice(0, 120),
+          latestRow: m,
+        })
+      }
+      return out
+    },
     async get(id) { const [rows] = await pool.query('SELECT * FROM kb_messages WHERE id=?', [id]); return rows[0] ? view(rows[0]) : null },
     // One read for many, by primary key.
     async getMany(ids) {
@@ -422,8 +631,25 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false 
       return found
     },
     async between(a, b, since) {
-      const [rows] = await pool.query('SELECT * FROM kb_messages WHERE ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?)) AND created_at>=? ORDER BY created_at LIMIT 1000', [a, b, b, a, since])
-      return rows.map(view)
+      const batchSize = 1000
+      const all = []
+      let cursorAt = null, cursorId = null
+      for (;;) {
+        const cursorSql = cursorAt ? ' AND (created_at > ? OR (created_at = ? AND id > ?))' : ''
+        const args = cursorAt
+          ? [a, b, b, a, since, cursorAt, cursorAt, cursorId, batchSize]
+          : [a, b, b, a, since, batchSize]
+        const [rows] = await pool.query(
+          `SELECT * FROM kb_messages WHERE ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?)) AND created_at>=?${cursorSql} ORDER BY created_at ASC, id ASC LIMIT ?`,
+          args
+        )
+        for (const row of rows) all.push(view(row))
+        if (rows.length < batchSize) break
+        const last = rows[rows.length - 1]
+        cursorAt = last.created_at
+        cursorId = last.id
+      }
+      return all
     },
     async hand(userId, id, agent, prompt = '') {
       const at = new Date()
@@ -941,6 +1167,59 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
     async search(principal, { limit, peer, q } = {}) {
       const me = mine(principal), lang = readerLocale(me)
       return (await answered(await store.list(me.id, { box: 'all', ...listOptions({ limit, peer, q }) }), store, me.id)).map(r => view(r, me.id, lang))
+    },
+    async searchDirect(principal, { q = '', limit = 25 } = {}) {
+      const me = mine(principal)
+      const text = String(q ?? '').trim().slice(0, 100)
+      if (!text) return []
+      const capped = Math.max(1, Math.min(50, Math.floor(Number(limit)) || 25))
+      const rows = store.searchDirect
+        ? await store.searchDirect(me.id, { q: text, limit: capped })
+        : (await store.list(me.id, { box: 'all', q: text, limit: capped })).filter(r => !infoMessage(r) && !r.marks?.pat)
+      await answered(rows, store, me.id)
+      return Promise.all(rows.map(r => viewFor(r, me.id, readerLocale(me))))
+    },
+    async searchPeers(principal, { q = '', peerIds = [], includeSelf = false, limit = 20 } = {}) {
+      const me = mine(principal)
+      const text = String(q ?? '').trim().slice(0, 100)
+      const capped = Math.max(1, Math.min(30, Math.floor(Number(limit)) || 20))
+      if (!store.searchPeers) return []
+      const items = await store.searchPeers(me.id, { q: text, peerIds, includeSelf, limit: capped })
+      const latestRows = items.map(item => item.latestRow).filter(Boolean)
+      if (latestRows.length) await answered(latestRows, store, me.id)
+      return Promise.all(items.map(async ({ latestRow, ...rest }) => ({
+        ...rest,
+        ...(latestRow ? { latestMessage: await viewFor(latestRow, me.id, readerLocale(me)) } : {}),
+      })))
+    },
+    async peerMessages(principal, { peerId = '', limit = 5 } = {}) {
+      const me = mine(principal)
+      const pid = String(peerId ?? '').trim().slice(0, 128)
+      if (!pid) return []
+      const capped = Math.max(1, Math.min(20, Math.floor(Number(limit)) || 5))
+      const isSelf = pid === 'self' || pid === me.id
+      const listed = await store.list(me.id, { box: 'all', peer: isSelf ? me.id : pid, limit: Math.min(LIST_MAX, capped * 4) })
+      const rows = listed.filter(r => {
+        if (!r || infoMessage(r) || (r.marks?.pat && !String(r.body ?? '').trim())) return false
+        return isSelf
+          ? (r.fromId === me.id && r.toId === me.id)
+          : ((r.fromId === me.id && r.toId === pid) || (r.fromId === pid && r.toId === me.id))
+      }).slice(0, capped)
+      if (rows.length) await answered(rows, store, me.id)
+      return Promise.all(rows.map(r => viewFor(r, me.id, readerLocale(me))))
+    },
+    async visibleByIds(principal, ids = []) {
+      const me = mine(principal)
+      const clean = [...new Set((ids ?? []).map(id => String(id ?? '').trim()).filter(Boolean))].slice(0, 20)
+      if (!clean.length || !store.getMany) return []
+      const rows = (await store.getMany(clean)).filter(r => {
+        if (!r || infoMessage(r)) return false
+        const received = r.toId === me.id && !r.toDeletedAt
+        const sentByMe = r.fromId === me.id && !r.fromDeletedAt && !(r.toId === r.fromId && r.toDeletedAt)
+        return received || sentByMe
+      })
+      await answered(rows, store, me.id)
+      return Promise.all(rows.map(r => viewFor(r, me.id, readerLocale(me))))
     },
     /** What this person sent, newest first. With open, only the tasks still awaited: neither reported on nor answered. */
     async sent(principal, { limit, open = false, peer, q } = {}) {

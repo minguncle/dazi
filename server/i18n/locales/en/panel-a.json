@@ -1,4 +1,13 @@
 {
+  "panel.a.search.all": "Search everywhere",
+  "panel.a.search.people": "People",
+  "panel.a.search.chats": "Conversations",
+  "panel.a.search.messages": "Messages",
+  "panel.a.search.files": "Files",
+  "panel.a.search.empty": "No matches",
+  "panel.a.search.partial": "Some sources could not be searched.",
+  "panel.a.search.failed": "Search failed. Try again.",
+  "panel.a.search.gone": "This message is no longer visible.",
   "panel.a.agent.again": "Send again",
   "panel.a.agent.attachLeft": "The files picked in the reply box weren't included.",
   "panel.a.agent.cap": "Hand it to your AI assistant",

@@ -235,3 +235,90 @@ databaseTest('同一私信请求编号在值守的事务里并发写：两个请
     expect(second.id).toBe(first.id)
     expect((await pools[0].query("SELECT COUNT(*) AS n FROM kb_messages WHERE request_id='same-request'"))[0][0].n).toBe(1)
   }), 120000)
+databaseTest('MySQL 全局检索：双引号附件名命中、超千条 between 游标分页与超两千 peerIds 分批会话查询', () =>
+  withDatabase(async pools => {
+    await Promise.all(pools.map(migrateMessages))
+    const store = createMessageStore(pools[0])
+    const zhao = as('zhao'), li = as('li')
+    // 1. 仅附件名与回报附件名含双引号，正文不含关键词
+    const attMsgId = randomUUID()
+    await store.add({
+      id: attMsgId, fromId: li.id, fromName: li.name, toId: zhao.id, toName: zhao.name,
+      body: '见附件', attachments: [{ fileName: '方案"终稿".pdf', title: '普通标题' }],
+      requestId: 'att-quote-1', marks: {},
+    })
+    const outAttMsgId = randomUUID()
+    await store.add({
+      id: outAttMsgId, fromId: zhao.id, fromName: zhao.name, toId: li.id, toName: li.name,
+      body: '请回报', attachments: [], taskId: randomUUID(), requestId: 'out-att-quote-1', marks: {},
+    })
+    await store.outcome(li.id, outAttMsgId, 'done', '已回报', [{ fileName: '验收"终稿".pdf', title: '回报文件' }])
+
+    const hits1 = await store.searchDirect(zhao.id, { q: '方案"终稿"', limit: 10 })
+    expect(hits1.map(r => r.id)).toEqual([attMsgId])
+    const hits2 = await store.searchDirect(zhao.id, { q: '验收"终稿"', limit: 10 })
+    expect(hits2.map(r => r.id)).toEqual([outAttMsgId])
+
+    // 2. between 超过 1000 条仍能读到第 1005 条
+    const startAt = new Date(Date.now() - 2_000_000)
+    const values = []
+    for (let i = 0; i < 1005; i++) {
+      values.push([
+        `bulk-${String(i).padStart(4, '0')}`,
+        i % 2 === 0 ? li.id : zhao.id,
+        i % 2 === 0 ? li.name : zhao.name,
+        i % 2 === 0 ? zhao.id : li.id,
+        i % 2 === 0 ? zhao.name : li.name,
+        `批量消息_${i}`,
+        '[]',
+        '[]',
+        '{}',
+        new Date(startAt.getTime() + i * 1000),
+      ])
+    }
+    await pools[0].query(
+      'INSERT INTO kb_messages (id,from_id,from_name,to_id,to_name,body,attachments_json,outcome_attachments_json,marks_json,created_at) VALUES ?',
+      [values]
+    )
+    const allBetween = await store.between(li.id, zhao.id, startAt)
+    expect(allBetween.length).toBeGreaterThanOrEqual(1005)
+    expect(allBetween.some(r => r.id === 'bulk-1004')).toBe(true)
+
+    // 3. searchPeers 传入 2100 个 peerIds 时，排在第 2050 位的唯一会话不漏查
+    const peer2050 = 'u-mysql-peer-2050'
+    await store.add({
+      id: randomUUID(), fromId: peer2050, fromName: '第2050位同事', toId: zhao.id, toName: zhao.name,
+      body: '唯一匹配会话', attachments: [], requestId: 'peer-2050', marks: {},
+    })
+    const ids = Array.from({ length: 2100 }, (_, i) => `u-mysql-peer-${i + 1}`)
+    const foundPeers = await store.searchPeers(zhao.id, { peerIds: ids, limit: 10 })
+    expect(foundPeers.map(p => p.peerId)).toEqual([peer2050])
+
+    // 4. 旧任务最新回报在 45 条同词较新普通私聊下仍排第一；真实拍一拍被过滤
+    const oldTaskId = randomUUID()
+    const baseMs = Date.now() - 10_000_000
+    await pools[0].query(
+      `INSERT INTO kb_messages (id,from_id,from_name,to_id,to_name,body,attachments_json,outcome_attachments_json,marks_json,task_id,outcome,outcome_note,created_at,outcome_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [oldTaskId, zhao.id, zhao.name, li.id, li.name, '远古任务', '[]', '[]', '{}', randomUUID(), 'done', '最新MYSQL_OUTCOME_HIT', new Date(baseMs), new Date(Date.now() + 5000)]
+    )
+    const middleRows = []
+    for (let i = 0; i < 45; i++) {
+      middleRows.push([
+        `mid-hit-${String(i).padStart(2, '0')}`, li.id, li.name, zhao.id, zhao.name,
+        `中间私聊_${i}_MYSQL_OUTCOME_HIT`, '[]', '[]', '{}', new Date(baseMs + (i + 1) * 10_000),
+      ])
+    }
+    await pools[0].query(
+      'INSERT INTO kb_messages (id,from_id,from_name,to_id,to_name,body,attachments_json,outcome_attachments_json,marks_json,created_at) VALUES ?',
+      [middleRows]
+    )
+    await store.add({
+      id: randomUUID(), fromId: zhao.id, fromName: zhao.name, toId: li.id, toName: li.name,
+      body: '拍了拍 李四 MYSQL_PAT_TEST', attachments: [], marks: { pat: { id: li.id, name: li.name } }, quiet: true,
+    })
+    const outcomeHits = await store.searchDirect(zhao.id, { q: 'MYSQL_OUTCOME_HIT', limit: 20 })
+    expect(outcomeHits[0]?.id).toBe(oldTaskId)
+    const patHits = await store.searchDirect(zhao.id, { q: 'MYSQL_PAT_TEST', limit: 10 })
+    expect(patHits).toEqual([])
+  }), 120000)

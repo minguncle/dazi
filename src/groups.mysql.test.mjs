@@ -349,3 +349,54 @@ databaseTest('解散了的群不再有席位来信：不计数、不列出、不
       accessible:async person=>people.some(p=>p.id===person.id)?[{project:{id:'p',name:'项目'},role:'owner'}]:[],projectMembers:async()=>people.map(p=>({...p,role:'owner'}))}))
     await checkDissolvedSeatCalls({groups:[x,y],goals:createGroupGoals({groups:x,enabled:true}),owner:people[0],other:people[1]})
   }), 120000)
+
+databaseTest('MySQL 群消息检索：正文不含关键词但附件名含双引号时正常命中', () =>
+  withDatabase(async (pools, people, who) => {
+    const store = createGroupStore(pools[0])
+    const service = createGroups({
+      store,
+      identity: { getUser: async id => who(id) },
+      fileMeta: async fileId => ({ fileId, fileName: '群方案"终稿".pdf', title: '群文档', fileSize: 3 }),
+      openFile: async () => ({ name: '群方案"终稿".pdf', size: 3, buffer: Buffer.from('PDF') }),
+    })
+    const { group } = await service.create(people[0], { name: '引号附件群', memberIds: ['b'] })
+    const file = 'a'.repeat(32)
+    await service.remember('b', file)
+    const sent = await service.send(people[1], group.id, {
+      kind: 'message',
+      body: '请看附件',
+      attachments: [{ fileId: file }],
+      requestId: 'group-quote-att',
+    }, 'human')
+    const hits = await store.searchMessages([group.id], '群方案"终稿"', 10)
+    expect(hits.map(m => m.id)).toEqual([sent.message.id])
+  }), 120000)
+
+databaseTest('MySQL 群消息检索：支持按实时发言人 ID 检索且主道优先于侧道，不误命中旧名', () =>
+  withDatabase(async (pools, people, who) => {
+    const store = createGroupStore(pools[0])
+    const currentNames = new Map(people.map(p => [p.id, p.name]))
+    const identity = {
+      getUser: async id => {
+        const base = who(id)
+        return base ? { ...base, name: currentNames.get(id) ?? base.name } : null
+      },
+      usersNamed: async name => people
+        .map(p => ({ ...p, name: currentNames.get(p.id) ?? p.name }))
+        .filter(p => p.name === name),
+      listUsers: async ({ q = '' } = {}) => people
+        .map(p => ({ ...p, name: currentNames.get(p.id) ?? p.name }))
+        .filter(p => !q || p.name.includes(q) || p.id.includes(q)),
+    }
+    const service = createGroups({ store, identity })
+    const { group } = await service.create(people[0], { name: '发言人检索群', memberIds: ['b'] })
+    const humanMsg = (await service.send(people[1], group.id, { kind: 'message', body: '正文不含人名的一句话', requestId: 'sender-human' }, 'human')).message
+    const sideMsg = (await service.send(people[1], group.id, { kind: 'message', body: 'AI侧道正文也不含人名', fromAgent: 'claude', requestId: 'sender-side' }, 'agent')).message
+    // b 改名为「新名发言人」后，搜新名命中其消息（主道在前），搜旧名 'b' 不再命中
+    currentNames.set('b', '新名发言人')
+    const resNew = await service.search(people[0], { q: '新名发言人', groupLimit: 10, messageLimit: 10 })
+    expect(resNew.messages.map(m => m.id)).toEqual([humanMsg.id, sideMsg.id])
+    expect(resNew.messages[0].from).toBe('新名发言人')
+    const resOld = await service.search(people[0], { q: 'b', groupLimit: 10, messageLimit: 10 })
+    expect(resOld.messages.some(m => m.id === humanMsg.id || m.id === sideMsg.id)).toBe(false)
+  }), 120000)

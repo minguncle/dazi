@@ -1593,6 +1593,13 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
 .accent-pick button[aria-pressed="true"]{outline:2px solid var(--ink-3);outline-offset:2px}
 .accent-pick button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 @media (max-width:700px){.settings-view{width:100%;padding:26px 18px 80px}.settings-head{align-items:flex-start;margin-bottom:20px}.settings-tabs{width:100%;margin-left:0}.settings-inline-form{align-items:stretch;flex-direction:column}.settings-inline-form button{align-self:flex-start}#settings-back{display:grid}.onboard{padding:36px 18px 72px}.onboard-foot{align-items:flex-start;flex-direction:column}}
+#global-search-dialog{width:min(520px,92vw);max-height:75vh;border:1px solid var(--line);border-radius:16px;padding:16px;color:var(--ink);background:var(--paper,Canvas)}
+#global-search-dialog::backdrop{background:rgb(0 0 0 / .32)}
+#global-search-dialog .search-tools{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+#global-query{box-sizing:border-box;width:100%;padding:8px 10px}
+#global-results h3{font-size:13px;margin:14px 0 4px}
+#global-results button{display:block;width:100%;padding:8px;text-align:start;color:inherit;background:transparent;border:0;overflow-wrap:anywhere}
+#global-results button:hover,#global-results button:focus-visible{background:var(--hover)}
 </style>
 </head>
 <body>
@@ -1630,11 +1637,16 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
 
     <div class="side-search-wrap" id="side-search-wrap" hidden>
       <div class="search-box">
-        <span id="side-search-ico"></span>
+        <button type="button" id="global-search-open" class="icon-btn" data-i18n-title="panel.a.search.all" data-i18n-aria-label="panel.a.search.all"><span id="side-search-ico"></span></button>
         <input id="conversation-search" class="sidebar-search" type="search" placeholder="" aria-label="" data-i18n-placeholder="panel.a.shell.searchPlaceholder" data-i18n-aria-label="common.action.search">
       </div>
     </div>
 
+    <dialog id="global-search-dialog" aria-labelledby="global-search-label">
+      <form method="dialog" class="search-tools"><label id="global-search-label" for="global-query" data-i18n="panel.a.search.all"></label><button data-i18n="common.action.close"></button></form>
+      <input type="search" id="global-query" autocomplete="off" data-i18n-aria-label="common.action.search">
+      <div id="global-results" aria-live="polite"></div>
+    </dialog>
     <div class="side-filters" id="side-filters" role="group" aria-label="" data-i18n-aria-label="panel.a.shell.filters">
       <button type="button" class="side-filter-btn" data-filter="all" aria-pressed="true"><span data-i18n="panel.a.shell.filter.all"></span></button>
       <button type="button" class="side-filter-btn" data-filter="unread" aria-pressed="false"><span data-i18n="panel.a.shell.filter.unread"></span><span class="tiny-dot" id="filter-unread-dot" hidden></span></button>
@@ -16612,6 +16624,57 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     wrap.hidden = !wrap.hidden
     if (!wrap.hidden) $('conversation-search').focus()
     else { $('conversation-search').value = ''; renderList() }
+  })
+  const quickDialog = $('global-search-dialog'), quickInput = $('global-query'), quickResults = $('global-results')
+  let quickGeneration = 0, quickTimer
+  function openQuickSearch() {
+    if (!quickDialog.open) quickDialog.showModal()
+    quickInput.focus()
+    quickInput.select()
+  }
+  function searchRow(text, open) {
+    return el('button', { type: 'button', text, onclick: guard(async () => { quickDialog.close(); await open() }) })
+  }
+  async function openSearchPeer(peerId, messageId) {
+    const path = 'messages/peer/' + encodeURIComponent(peerId)
+    const found = await api(path + (messageId ? '?check=' + encodeURIComponent(messageId) : ''))
+    if (messageId && !found.checked) return toast(t('panel.a.search.gone'), 'warn')
+    for (const m of [...(found.messages || []), found.checked].filter(Boolean)) {
+      if (state.prunedDmIds.has(m.id)) continue
+      const list = m.mine ? state.sent : state.inbox
+      if (!list.some(row => row.id === m.id)) list.push(m)
+    }
+    await openConversation(peerId)
+    if (messageId) requestAnimationFrame(() => flashTimelineNode('msg:' + messageId))
+  }
+  function queueQuickSearch() {
+    const q = quickInput.value.trim(), generation = ++quickGeneration
+    clearTimeout(quickTimer)
+    quickResults.replaceChildren()
+    if (!q) return
+    quickTimer = setTimeout(async () => {
+      try {
+        const found = await api('global-search', { method: 'POST', body: { q } })
+        if (generation !== quickGeneration || !quickDialog.open) return
+        const section = (key, rows) => {
+          if (rows?.length) quickResults.append(el('h3', { text: t(key) }), ...rows)
+        }
+        section('panel.a.search.people', found.contacts.map(p => searchRow(p.name, () => openConversation(p.id))))
+        section('panel.a.search.chats', [...found.groups.map(g => searchRow(g.name, () => openGroup(g.id))), ...found.conversations.map(c => searchRow(c.peerName, () => openSearchPeer(c.peerId)))])
+        section('panel.a.search.messages', found.messages.map(m => searchRow([m.groupName || m.peerName, plainSnippet((m.hitOn === 'outcome' ? m.outcomeNote : m.body) || m.attachments?.[0]?.fileName || '', 120)].filter(Boolean).join(' · '), () => m.chatType === 'group' ? jumpToGroupMessage(m.groupId, m.id, { seq: m.seq }) : openSearchPeer(m.peerId, m.id))))
+        section('panel.a.search.files', found.files.map(f => searchRow(f.title, () => openConflictEntry(f.project, f.uri, f.title))))
+        if (!quickResults.childElementCount) quickResults.textContent = t('panel.a.search.empty')
+        if (['partial', 'timeout', 'error'].includes(found.filesStatus) || ['partial', 'error'].includes(found.contactsStatus)) quickResults.append(el('p', { text: t('panel.a.search.partial') }))
+      } catch {
+        if (generation === quickGeneration) quickResults.textContent = t('panel.a.search.failed')
+      }
+    }, 180)
+  }
+  quickInput.addEventListener('input', queueQuickSearch)
+  quickDialog.addEventListener('close', () => { ++quickGeneration; clearTimeout(quickTimer); quickInput.value = ''; quickResults.replaceChildren() })
+  $('global-search-open').addEventListener('click', openQuickSearch)
+  document.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k' && state.me) { e.preventDefault(); openQuickSearch() }
   })
   $('conversation-search').addEventListener('input', renderList)
   $('new-message').addEventListener('click', () => openNewMessage([], 'dm'))

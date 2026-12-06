@@ -804,6 +804,345 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
   // What is typed into the knowledge base's search box, looked for across one whole space and what is shared into it:
   // the folders a person has opened on the page are a small part of what is kept. Posted, so the words stay out of
   // the access log.
+  app.get(`${base}/api/messages/peer/:peerId`, route(async req => {
+    const user = await viewer(req), me = principalOf(user)
+    const peerId = String(req.params.peerId ?? '').trim().slice(0, 128)
+    const limit = Math.min(20, Math.max(5, Math.floor(Number(req.query.limit)) || 20))
+    const checkId = String(req.query.check ?? '').trim()
+    const items = messages.peerMessages ? await messages.peerMessages(me, { peerId, limit }) : []
+    const checked = checkId && messages.visibleByIds ? ((await messages.visibleByIds(me, [checkId]))[0] ?? null) : undefined
+    return { messages: items, ...(checkId ? { checked } : {}) }
+  }))
+  const kbSearchInflight = new Map()
+  const handleGlobalSearch = route(async req => {
+    const user = await viewer(req), me = principalOf(user)
+    const rawQ = req.method === 'POST' ? req.body?.q : req.query?.q
+    const rawScope = req.method === 'POST' ? req.body?.scope : req.query?.scope
+    const isRetry = Boolean(req.method === 'POST' ? req.body?.retry : (req.query?.retry === '1' || req.query?.retry === 'true'))
+    const q = String(rawQ ?? '').trim().slice(0, 100)
+    const scope = ['all', 'contacts', 'conversations', 'messages', 'files'].includes(String(rawScope)) ? String(rawScope) : 'all'
+    if (!q) return { contacts: [], contactsStatus: 'skipped', groups: [], conversations: [], messages: [], files: [], filesStatus: 'skipped', agents: {} }
+    const needle = q.toLowerCase()
+    const wantContacts = scope === 'all' || scope === 'contacts' || scope === 'conversations'
+    const wantGroups = scope === 'all' || scope === 'conversations' || scope === 'messages'
+    const wantConversations = scope === 'all' || scope === 'conversations'
+    const wantMessages = scope === 'all' || scope === 'messages'
+    const wantFiles = (scope === 'all' || scope === 'files') && [...q].length >= 2 && typeof context?.search === 'function'
+
+    const contactTask = !wantContacts ? Promise.resolve({ contacts: [], allMatchedIds: [], byId: new Map(), status: 'skipped' }) : (async () => {
+      let dirFailed = false, identityFailed = false
+      const hasDirSource = Boolean(agents?.directory)
+      const hasIdentitySource = Boolean(identity?.listUsers)
+      const [dir, listed] = await Promise.all([
+        hasDirSource ? agents.directory().catch(() => { dirFailed = true; return null }) : Promise.resolve(null),
+        hasIdentitySource ? identity.listUsers({ q }).catch(() => { identityFailed = true; return null }) : Promise.resolve([]),
+      ])
+      const contactsStatus = (hasDirSource || hasIdentitySource) && (!hasDirSource || dirFailed) && (!hasIdentitySource || identityFailed)
+        ? 'error'
+        : (dirFailed || identityFailed) ? 'partial' : 'ok'
+      const byId = new Map()
+      if (dir) {
+        for (const dept of dir.departments || []) {
+          const deptName = dept.path || dept.name || ''
+          for (const p of dept.members || []) {
+            if (!p?.id) continue
+            const existing = byId.get(p.id)
+            if (existing) {
+              if (deptName && !existing.departments.includes(deptName)) {
+                existing.departments.push(deptName)
+                existing.department = existing.departments.join(' · ')
+              }
+            } else {
+              const departments = deptName ? [deptName] : []
+              byId.set(p.id, { ...p, departments, department: deptName })
+            }
+          }
+        }
+        for (const p of dir.ungrouped || []) {
+          if (!p?.id || byId.has(p.id)) continue
+          byId.set(p.id, { ...p, departments: [], department: '' })
+        }
+      }
+      const extraFromIdentity = []
+      for (const u of listed || []) {
+        if (!u?.id || u.disabled) continue
+        if (byId.has(u.id)) {
+          const existing = byId.get(u.id)
+          if (u.name) existing.name = u.name
+          if (u.enterprise) existing.enterprise = u.enterprise
+        } else {
+          const entry = { id: u.id, name: u.name, enterprise: u.enterprise ?? '', departments: [], department: '' }
+          byId.set(u.id, entry)
+          extraFromIdentity.push(entry)
+        }
+      }
+      if (extraFromIdentity.length && agents?.cards) {
+        const extraCards = await agents.cards(extraFromIdentity.map(u => ({ id: u.id, name: u.name }))).catch(() => new Map())
+        for (const entry of extraFromIdentity) {
+          const card = extraCards.get(entry.id)
+          if (card) entry.agent = { name: card.name, avatar: card.avatar, bio: card.bio, clients: card.clients }
+        }
+      }
+      const allMatched = [...byId.values()].filter(p => {
+        const deptText = (p.departments?.length ? p.departments : [p.department]).filter(Boolean).join(' ')
+        return `${p.id ?? ''} ${p.name ?? ''} ${p.enterprise ?? ''} ${deptText} ${p.agent?.name ?? ''} ${p.agent?.bio ?? ''}`.toLowerCase().includes(needle)
+      }).sort((a, b) => {
+        const rank = x => {
+          const n = String(x.name ?? '').toLowerCase()
+          if (n === needle) return 0
+          if (n.startsWith(needle)) return 1
+          if (n.includes(needle)) return 2
+          return 3
+        }
+        return rank(a) - rank(b) || String(a.name ?? '').localeCompare(String(b.name ?? ''), 'zh-Hans-CN')
+      })
+      const allMatchedIds = allMatched.map(p => p.id)
+      const matched = allMatched.slice(0, scope === 'contacts' ? 30 : 15)
+      const dutyMap = duty ? await duty.onDutyFor(matched.map(p => p.id)) : new Map()
+      return {
+        contacts: matched.map(({ departments: _depts, enterprise: _ent, ...p }) => ({ ...p, ...(dutyMap.has(p.id) ? { onDuty: dutyMap.get(p.id) } : {}) })),
+        allMatchedIds,
+        byId,
+        status: contactsStatus,
+      }
+    })()
+
+    const groupTask = !wantGroups || !groups?.search
+      ? Promise.resolve({ available: false, groups: [], messages: [] })
+      : groups.search(me, {
+        q,
+        groupLimit: scope === 'conversations' ? 25 : 15,
+        messageLimit: wantMessages ? (scope === 'messages' ? 40 : 25) : 1,
+      })
+
+    const dmTask = !wantMessages
+      ? Promise.resolve([])
+      : (messages.searchDirect ? messages.searchDirect(me, { q, limit: scope === 'messages' ? 40 : 25 }) : messages.search(me, { q, limit: scope === 'messages' ? 40 : 25 }))
+
+    const normalizeKbHitUri = rawUri => {
+      const cleaned = String(rawUri || '').replace(/\/+$/, '')
+      if (!cleaned) return { uri: '', title: '', isDatedEntry: false, isSummary: false }
+      const parts = cleaned.split('/')
+      const decParts = parts.map(part => {
+        try { return decodeURIComponent(part) } catch { return part }
+      })
+      const isSummary = (decParts.at(-1) || '').startsWith('.')
+      const archiveIdx = decParts.indexOf('沉淀')
+      const datedIdx = archiveIdx >= 0
+        ? decParts.findIndex((dec, idx) => idx > archiveIdx && /^\d{4}-\d{2}-\d{2}_/.test(dec) && !/\.md$/i.test(dec))
+        : -1
+      const isDatedEntry = archiveIdx >= 0 && datedIdx > archiveIdx
+      const entryUri = isDatedEntry ? parts.slice(0, datedIdx + 1).join('/') : cleaned
+      const lastSeg = isDatedEntry ? decParts[datedIdx] : (decParts.at(-1) || '')
+      const title = lastSeg.replace(/^\d{4}-\d{2}-\d{2}_/, '').replace(/\.md$/i, '') || entryUri
+      return { uri: entryUri, title, isDatedEntry, isSummary }
+    }
+
+    const fileTask = !wantFiles ? Promise.resolve({ items: [], status: 'skipped' }) : (async () => {
+      try {
+        const allSpaces = (await reach(user))
+          .filter(r => !r.inherited)
+          .sort((a, b) => Number(b.project.client === PERSONAL_CLIENT) - Number(a.project.client === PERSONAL_CLIENT))
+        if (!allSpaces.length) return { items: [], status: 'ok' }
+        const expandAllSpaces = scope === 'files' || isRetry
+        const targetSpaces = expandAllSpaces ? allSpaces : allSpaces.slice(0, 6)
+        const cappedSpaces = targetSpaces.length < allSpaces.length
+        const kbLimit = scope === 'files' ? 15 : 8
+        const kbTimeoutMs = expandAllSpaces ? 5000 : 1200
+        const deadline = Date.now() + kbTimeoutMs
+        const TIMEOUT = Symbol('timeout')
+        let succeededCount = 0, timedOutCount = 0, errorCount = 0, warnCount = 0
+        const deduped = new Map()
+        let nextIdx = 0
+        const runSpace = async r => {
+          const remaining = deadline - Date.now()
+          if (remaining <= 0) { timedOutCount++; return }
+          let timer
+          try {
+            const inflightKey = `${user.id}\n${r.project.id}\n${q}`
+            let searchPromise = kbSearchInflight.get(inflightKey)
+            if (!searchPromise) {
+              searchPromise = Promise.resolve().then(async () => {
+                const sc = await scopeFor(r.project, principalOf(user, r.role, Boolean(r.inherited)))
+                return context.search(sc, { query: q, limit: 15, company: false, tools: false })
+              })
+              kbSearchInflight.set(inflightKey, searchPromise)
+              searchPromise.finally(() => {
+                if (kbSearchInflight.get(inflightKey) === searchPromise) kbSearchInflight.delete(inflightKey)
+              }).catch(() => {})
+            }
+            const found = await Promise.race([
+              searchPromise,
+              new Promise(resolve => { timer = setTimeout(() => resolve(TIMEOUT), Math.max(1, deadline - Date.now())) }),
+            ]).finally(() => clearTimeout(timer))
+            if (found === TIMEOUT) { timedOutCount++; return }
+            succeededCount++
+            if (Array.isArray(found?.warnings) && found.warnings.length > 0) warnCount++
+            const spaceRoot = String(found?.root ?? '').replace(/\/+$/, '')
+            for (const item of found?.resources ?? []) {
+              const norm = normalizeKbHitUri(item.uri)
+              if (!norm.uri) continue
+              const isPersonal = !item.from?.projectId && r.project.client === PERSONAL_CLIENT
+              const proj = item.from?.projectId
+                ? { id: item.from.projectId, name: item.from.name, personal: false }
+                : { id: r.project.id, name: isPersonal ? personalSpaceLabel(r.project, localeOf(req), user.name) : r.project.name, personal: isPersonal }
+              const score = Number(item.score) || 0
+              const directOwner = Boolean(item.from?.projectId) || (spaceRoot ? (norm.uri === spaceRoot || norm.uri.startsWith(`${spaceRoot}/`)) : false)
+              const key = norm.uri
+              const candidate = {
+                uri: norm.uri,
+                title: norm.title,
+                abstract: String(item.abstract ?? '').slice(0, 140),
+                origin: item.origin || r.project.name,
+                project: proj,
+                useFilesRead: norm.isDatedEntry,
+                _score: score,
+                _direct: directOwner ? 1 : 0,
+                _isSummary: norm.isSummary,
+              }
+              const prev = deduped.get(key)
+              const better = !prev
+                || candidate._score > prev._score
+                || (candidate._score === prev._score && candidate._direct > prev._direct)
+                || (candidate._score === prev._score && candidate._direct === prev._direct && prev._isSummary && !candidate._isSummary)
+              if (better) deduped.set(key, candidate)
+            }
+          } catch {
+            clearTimeout(timer)
+            errorCount++
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(4, targetSpaces.length) }, async () => {
+          while (nextIdx < targetSpaces.length) await runSpace(targetSpaces[nextIdx++])
+        }))
+        const status = succeededCount === 0
+          ? (timedOutCount > 0 ? 'timeout' : 'error')
+          : (timedOutCount > 0 || errorCount > 0 || warnCount > 0 || cappedSpaces ? 'partial' : 'ok')
+        const items = [...deduped.values()]
+          .sort((a, b) => (b._score - a._score) || (b._direct - a._direct))
+          .slice(0, kbLimit)
+          .map(({ _score, _direct, _isSummary, ...rest }) => rest)
+        return { items, status }
+      } catch {
+        return { items: [], status: 'error' }
+      }
+    })()
+
+    const [contactResult, groupFound, dmRows, fileResult] = await Promise.all([contactTask, groupTask, dmTask, fileTask])
+    const contacts = (scope === 'all' || scope === 'contacts') ? contactResult.contacts : []
+    const contactsStatus = contactResult.status
+    const files = fileResult.items
+    const filesStatus = fileResult.status
+    const includeSelf = SELF_WORDS.includes(needle)
+    const rawConversations = wantConversations && messages.searchPeers
+      ? await messages.searchPeers(me, {
+        q,
+        peerIds: contactResult.allMatchedIds,
+        includeSelf,
+        limit: scope === 'conversations' ? 25 : 12,
+      })
+      : []
+
+    // Resolve latest colleague names for renamed DM peers so historical message snapshots never override current names.
+    const latestNameById = new Map()
+    for (const [id, person] of contactResult.byId.entries()) {
+      if (person?.name) latestNameById.set(id, person.name)
+    }
+    const unknownPeerIds = new Set()
+    for (const c of rawConversations) {
+      if (c.peerId && c.peerId !== 'self' && !/^(?:app|bot):/.test(c.peerId) && !latestNameById.has(c.peerId)) unknownPeerIds.add(c.peerId)
+    }
+    for (const m of dmRows) {
+      const pid = m.toSelf ? 'self' : (m.mine ? m.toId : m.fromId)
+      if (pid && pid !== 'self' && !/^(?:app|bot):/.test(pid) && !latestNameById.has(pid)) unknownPeerIds.add(pid)
+    }
+    if (unknownPeerIds.size && identity?.getUser) {
+      const fetchedUsers = await Promise.all([...unknownPeerIds].map(id => identity.getUser(id).catch(() => null)))
+      for (const u of fetchedUsers) {
+        if (u?.id && u.name) latestNameById.set(u.id, u.name)
+      }
+    }
+    const conversations = rawConversations.map(c => ({
+      ...c,
+      peerName: c.peerId === 'self' ? t(localeOf(req), 'panel.a.contact.me') : (latestNameById.get(c.peerId) || c.peerName),
+      peerNameAuthoritative: c.peerId === 'self' || latestNameById.has(c.peerId),
+    }))
+
+    const hasAttHit = items => (items ?? []).some(a => `${a?.fileName ?? ''}\n${a?.title ?? ''}`.toLowerCase().includes(needle))
+    const dmMessages = dmRows.map(m => {
+      const peerId = m.toSelf ? 'self' : (m.mine ? m.toId : m.fromId)
+      const bodyHit = String(m.body ?? '').toLowerCase().includes(needle) || hasAttHit(m.attachments)
+      const outcomeHit = String(m.outcomeNote ?? '').toLowerCase().includes(needle) || hasAttHit(m.outcomeAttachments)
+      const hitOn = (!bodyHit && outcomeHit) ? 'outcome' : 'message'
+      return {
+        chatType: 'dm',
+        id: m.id,
+        peerId,
+        peerName: m.toSelf ? t(localeOf(req), 'panel.a.contact.me') : (latestNameById.get(peerId) || (m.mine ? m.to : m.from)),
+        peerNameAuthoritative: peerId === 'self' || latestNameById.has(peerId),
+        fromId: m.fromId,
+        from: m.from,
+        ...(m.fromAgent ? { fromAgent: m.fromAgent } : {}),
+        mine: Boolean(m.mine),
+        lane: 'main',
+        body: String(m.body ?? ''),
+        outcomeNote: String(m.outcomeNote ?? ''),
+        outcomeAt: m.outcomeAt || null,
+        hitOn,
+        attachments: m.attachments ?? [],
+        outcomeAttachments: m.outcomeAttachments ?? [],
+        sentAt: m.sentAt,
+        raw: m,
+      }
+    })
+    const groupMessages = wantMessages ? (groupFound.messages || []).map(m => ({ chatType: 'group', ...m })) : []
+    const sortAtOf = m => +new Date((m.chatType === 'dm' && m.hitOn === 'outcome' && m.outcomeAt) ? m.outcomeAt : m.sentAt) || 0
+    const combinedMessages = [...dmMessages, ...groupMessages]
+      .sort((a, b) => {
+        const aMain = a.lane === 'main' ? 1 : 0, bMain = b.lane === 'main' ? 1 : 0
+        if (aMain !== bMain) return bMain - aMain
+        return sortAtOf(b) - sortAtOf(a)
+      })
+      .slice(0, scope === 'messages' ? 50 : 35)
+
+    let agentMap = {}
+    if (agents && (dmMessages.length || conversations.length)) {
+      const peerEntries = new Map()
+      for (const m of dmMessages) {
+        if (m.peerId && m.peerId !== 'self' && m.peerId !== me.id && !/^(?:app|bot):/.test(m.peerId)) {
+          peerEntries.set(m.peerId, m.peerName)
+        }
+      }
+      for (const c of conversations) {
+        if (c.peerId && c.peerId !== 'self' && c.peerId !== me.id && !/^(?:app|bot):/.test(c.peerId)) {
+          peerEntries.set(c.peerId, c.peerName)
+        }
+      }
+      if (peerEntries.size) {
+        const [cards, dutyStates] = await Promise.all([
+          agents.cards([...peerEntries].map(([id, name]) => ({ id, name }))).catch(() => new Map()),
+          duty ? duty.onDutyFor([...peerEntries.keys()]) : Promise.resolve(new Map()),
+        ])
+        agentMap = Object.fromEntries([...cards].map(([id, card]) => [id, {
+          name: card.name, avatar: card.avatar, bio: card.bio, clients: card.clients,
+          ...(dutyStates.has(id) ? { onDuty: dutyStates.get(id) } : {}),
+        }]))
+      }
+    }
+
+    return {
+      contacts,
+      contactsStatus,
+      groups: scope === 'messages' ? [] : (groupFound.groups || []),
+      conversations,
+      messages: combinedMessages,
+      files,
+      filesStatus,
+      agents: agentMap,
+    }
+  })
+  app.post(`${base}/api/global-search`, handleGlobalSearch)
+  app.get(`${base}/api/global-search`, handleGlobalSearch)
   app.post(`${base}/api/search`, route(async req => {
     const scope = await scopeOf(await viewer(req), req.body?.project)
     const found = await context.search(scope, { query: String(req.body?.q ?? '').slice(0, 200), limit: 30, company: false, tools: false })

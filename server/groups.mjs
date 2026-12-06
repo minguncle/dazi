@@ -177,8 +177,8 @@ const notPresenceSql = (x = '') =>
 // 只认明确标了 side 的，分道上线前的老消息没有 lane，照旧算。
 const sideLane = m => marksOf(m).lane === 'side'
 const quietMessage = m => presenceEvent(m) || sideLane(m)
-const notQuietSql = (x = '') =>
-  `${notPresenceSql(x)} AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(${x}marks_json,'$.lane')),'')<>'side'`
+const notSideSql = (x = '') => `COALESCE(JSON_UNQUOTE(JSON_EXTRACT(${x}marks_json,'$.lane')),'')<>'side'`
+const notQuietSql = (x = '') => `${notPresenceSql(x)} AND ${notSideSql(x)}`
 const metaOf = g => {
   const value = g.meta_json ?? {}
   if (typeof value !== 'string') return value || {}
@@ -707,6 +707,41 @@ export function createMemoryGroupStore() {
     async owns(uid, id) {
       return uploads.get(id) === uid
     },
+    async searchMessages(groupIds, q, limit = 25, { senderIds = null } = {}) {
+      const needle = String(q ?? '').trim().toLowerCase()
+      if (!groupIds.length || !needle) return []
+      const senderSet = Array.isArray(senderIds) ? new Set(senderIds) : null
+      const hits = []
+      const hasAttachmentHit = items => (Array.isArray(items) ? items : []).some(a => `${a?.fileName ?? ''}\n${a?.title ?? ''}`.toLowerCase().includes(needle))
+      const hasSenderHit = m => {
+        if (senderSet) {
+          return senderSet.has(m.from_id) || (/^(?:app|bot):/.test(String(m.from_id ?? '')) && String(m.from_name ?? '').toLowerCase().includes(needle))
+        }
+        return String(m.from_name ?? '').toLowerCase().includes(needle)
+      }
+      for (const id of groupIds) {
+        const d = data.get(id)
+        if (!d || d.group.dissolved_at) continue
+        for (const m of d.messages) {
+          if (m.recalled_at || presenceEvent(m)) continue
+          if (String(m.body ?? '').toLowerCase().includes(needle) || hasAttachmentHit(m.attachments_json) || hasSenderHit(m)) {
+            hits.push({
+              id: m.id, group_id: m.group_id, seq: m.seq, from_id: m.from_id, from_name: m.from_name,
+              from_agent: m.from_agent ?? null, kind: m.kind, body: m.body,
+              attachments_json: Array.isArray(m.attachments_json) ? m.attachments_json : [],
+              created_at: m.created_at, marks_json: marksOf(m),
+            })
+          }
+        }
+      }
+      return hits
+        .sort((a, b) => {
+          const aMain = sideLane(a) ? 0 : 1, bMain = sideLane(b) ? 0 : 1
+          if (aMain !== bMain) return bMain - aMain
+          return (+new Date(b.created_at) - +new Date(a.created_at)) || Number(b.seq) - Number(a.seq)
+        })
+        .slice(0, limit)
+    },
     async faces(ids) {
       return new Map(ids.filter(id => !data.get(id)?.group.dissolved_at).map(id => [id, (data.get(id)?.members ?? []).filter(m => !m.left_at && m.role !== 'project')
         .map(m => ({ id: m.user_id, name: m.user_name }))]))
@@ -1121,6 +1156,78 @@ export function createGroupStore(pool, dedicated) {
     async owns(uid, id) {
       const [[row]] = await pool.execute('SELECT 1 FROM kb_group_uploads WHERE file_id=? AND user_id=?', [id, uid])
       return Boolean(row)
+    },
+    async searchMessages(groupIds, q, limit = 25, { senderIds = null } = {}) {
+      const text = String(q ?? '').trim()
+      if (!groupIds.length || !text) return []
+      const capped = Math.max(1, Math.min(50, Math.floor(Number(limit)) || 25))
+      const needle = text.toLowerCase()
+      const like = `%${text.replace(/[\\%_]/g, '\\$&')}%`
+      const batchSize = Math.min(100, Math.max(capped * 3, 40))
+      const hasSenderFilter = Array.isArray(senderIds)
+      const senderList = hasSenderFilter ? [...new Set(senderIds.filter(Boolean))] : []
+      const senderSet = hasSenderFilter ? new Set(senderList) : null
+      const parseArr = v => { if (Array.isArray(v)) return v; try { const p = JSON.parse(v || '[]'); return Array.isArray(p) ? p : [] } catch { return [] } }
+      const hasAttachmentHit = items => items.some(a => `${a?.fileName ?? ''}\n${a?.title ?? ''}`.toLowerCase().includes(needle))
+      const hasSenderHit = r => {
+        if (senderSet) {
+          return senderSet.has(r.from_id) || (/^(?:app|bot):/.test(String(r.from_id ?? '')) && String(r.from_name ?? '').toLowerCase().includes(needle))
+        }
+        return String(r.from_name ?? '').toLowerCase().includes(needle)
+      }
+      const senderSql = hasSenderFilter
+        ? (senderList.length ? ` OR m.from_id IN (?) OR ((m.from_id LIKE 'app:%' OR m.from_id LIKE 'bot:%') AND m.from_name LIKE ?)` : ` OR ((m.from_id LIKE 'app:%' OR m.from_id LIKE 'bot:%') AND m.from_name LIKE ?)`)
+        : ` OR m.from_name LIKE ?`
+      const senderArgs = hasSenderFilter
+        ? (senderList.length ? [senderList, like] : [like])
+        : [like]
+      const scanLane = async (laneClause, need) => {
+        const found = []
+        let cursorAt = null, cursorSeq = null, cursorId = null
+        while (found.length < need) {
+          const cursorSql = cursorAt ? ' AND (m.created_at < ? OR (m.created_at = ? AND (m.seq < ? OR (m.seq = ? AND m.id < ?))))' : ''
+          const args = cursorAt
+            ? [groupIds, like, like, like, ...senderArgs, cursorAt, cursorAt, cursorSeq, cursorSeq, cursorId, batchSize]
+            : [groupIds, like, like, like, ...senderArgs, batchSize]
+          const [rows] = await pool.query(
+            `SELECT m.id, m.group_id, m.seq, m.from_id, m.from_name, m.from_agent, m.kind, m.body, m.attachments_json, m.created_at, m.marks_json
+             FROM kb_group_messages m
+             JOIN kb_groups g ON g.id=m.group_id
+             WHERE g.dissolved_at IS NULL AND m.group_id IN (?) AND m.recalled_at IS NULL AND ${notPresenceSql('m.')} AND ${laneClause}
+               AND (m.body LIKE ?
+                 OR EXISTS (
+                   SELECT 1 FROM JSON_TABLE(
+                     CASE WHEN JSON_VALID(m.attachments_json) AND JSON_TYPE(m.attachments_json) = 'ARRAY' THEN m.attachments_json ELSE '[]' END,
+                     '$[*]' COLUMNS (
+                       file_name TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci PATH '$.fileName' NULL ON ERROR,
+                       title TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci PATH '$.title' NULL ON ERROR
+                     )
+                   ) AS jt WHERE jt.file_name LIKE ? OR jt.title LIKE ?
+                 )${senderSql})${cursorSql}
+             ORDER BY m.created_at DESC, m.seq DESC, m.id DESC LIMIT ?`,
+            args
+          )
+          if (!rows.length) break
+          for (const r of rows) {
+            const parsed = { ...r, attachments_json: parseArr(r.attachments_json), marks_json: marksOf(r) }
+            if (presenceEvent(parsed)) continue
+            if (String(parsed.body ?? '').toLowerCase().includes(needle) || hasAttachmentHit(parsed.attachments_json) || hasSenderHit(parsed)) {
+              found.push(parsed)
+              if (found.length >= need) break
+            }
+          }
+          if (rows.length < batchSize) break
+          const last = rows[rows.length - 1]
+          cursorAt = last.created_at
+          cursorSeq = last.seq
+          cursorId = last.id
+        }
+        return found
+      }
+      const mainHits = await scanLane(notSideSql('m.'), capped)
+      if (mainHits.length >= capped) return mainHits
+      const sideHits = await scanLane(`NOT (${notSideSql('m.')})`, capped - mainHits.length)
+      return [...mainHits, ...sideHits]
     },
     async faces(ids) {
       const out = new Map()
@@ -2646,6 +2753,146 @@ export function createGroups({
       }
       await withFaces(groups)
       return { available: true, groups }
+    },
+    async search(me, { q = '', groupLimit = 15, messageLimit = 25 } = {}) {
+      if (me?.kind === 'user' && !await allowed(me)) return { available: false, groups: [], messages: [] }
+      const text = String(q ?? '').trim().slice(0, 100)
+      if (!text) return { available: true, groups: [], messages: [] }
+      const needle = text.toLowerCase()
+      const cappedGroups = Math.max(1, Math.min(30, Math.floor(Number(groupLimit)) || 15))
+      const cappedMessages = Math.max(1, Math.min(50, Math.floor(Number(messageLimit)) || 25))
+      const env = await environment(me)
+      await syncProjectGroups(env)
+      const rows = await store.summaries(me.id, [...env.keys()], true, me.name)
+      const hiddenDuty = row => isDutyGroup(row, me.id) || dutyOrigin(row) || Boolean(metaOf(row).duty)
+      const activeRows = rows.filter(row => !hiddenDuty(row))
+      const topicIds = activeRows.filter(row => !row.project_id).map(row => row.id)
+      const projectRows = activeRows.filter(row => row.project_id && env.get(row.project_id)?.project)
+      const [topicFaces, projectMemberMap] = await Promise.all([
+        store.faces(topicIds),
+        (async () => {
+          const map = new Map()
+          const projects = [...new Map(projectRows.map(r => [r.project_id, env.get(r.project_id).project])).values()]
+          if (projects.length) await loadRosters(env, projects)
+          for (const row of projectRows) {
+            const project = env.get(row.project_id)?.project
+            const allMembers = project ? await roster(env, project) : null
+            if (Array.isArray(allMembers)) map.set(row.id, withoutRemoved(row, allMembers))
+          }
+          return map
+        })(),
+      ])
+      const liveNameById = new Map()
+      const allMemberUserIds = [...new Set([
+        ...[...topicFaces.values()].flatMap(list => list.map(m => m.id)),
+        ...[...projectMemberMap.values()].flatMap(list => list.map(m => m.id)),
+      ].filter(uid => uid && uid !== SYSTEM.id && !/^(?:app|bot):/.test(uid)))]
+      if (identity?.getUser && allMemberUserIds.length) {
+        const users = await Promise.all(allMemberUserIds.map(uid => identity.getUser(uid).catch(() => null)))
+        for (const u of users) {
+          if (u?.id && u.name) liveNameById.set(u.id, u.name)
+        }
+      }
+      const visibleMap = new Map()
+      const matchedGroups = []
+      for (const row of activeRows) {
+        // Hidden personal duty group 「我的值守」 never appears in global search (identified by origin_request_id, never by name).
+        const project = env.get(row.project_id)?.project
+        const rawProjectMembers = project ? (projectMemberMap.get(row.id) ?? null) : null
+        const members = rawProjectMembers ? rawProjectMembers.map(m => ({ ...m, name: liveNameById.get(m.id) ?? m.name })) : null
+        if (project && (!members || !members.some(person => person.id === me.id))) continue
+        const role = project ? members.find(person => person.id === me.id)?.role : row.role
+        if (!role) continue
+        const topicMembers = project ? null : (topicFaces.get(row.id) ?? []).map(m => ({ id: m.id, name: liveNameById.get(m.id) ?? m.name }))
+        const memberCount = project ? members.length : Number(row.members)
+        const view = groupView(row, role, project, me.id, {
+          memberCount,
+          faces: firstFaces(project ? members : topicMembers),
+          muted: Boolean(row.muted),
+          unread: Number(row.unread),
+          calls: Number(row.calls ?? 0),
+          mentions: Number(row.mentions),
+          openForMe: Number(row.openForMe),
+          openTotal: Number(row.openTotal),
+          lastAt: row.lastAt ?? row.created_at,
+          lastSnippet: row.lastSnippet ?? '',
+          ...(row.remind ? { remind: row.remind } : {})
+        }, readerLocale(me))
+        visibleMap.set(row.id, view)
+        const memberHits = []
+        const activeMembers = project ? members : topicMembers
+        for (const p of activeMembers) {
+          if (String(p.name ?? '').toLowerCase().includes(needle) && !memberHits.includes(p.name)) {
+            memberHits.push(p.name)
+            if (memberHits.length >= 5) break
+          }
+        }
+        const textHit = `${view.name ?? ''} ${view.purpose ?? ''}`.toLowerCase().includes(needle)
+        if (textHit || memberHits.length) {
+          matchedGroups.push({
+            ...view,
+            ...(memberHits.length ? { matchedMembers: memberHits } : {}),
+            _nameHit: String(view.name ?? '').toLowerCase().includes(needle) ? 1 : 0,
+          })
+        }
+      }
+      matchedGroups.sort((a, b) => (b._nameHit - a._nameHit) || (+new Date(b.lastAt) - +new Date(a.lastAt)))
+      const topGroups = matchedGroups.slice(0, cappedGroups).map(({ _nameHit, ...g }) => g)
+      await withFaces(topGroups)
+      const visibleIds = [...visibleMap.keys()]
+      let senderIds = null
+      if (identity && (identity.getUser || identity.listUsers || identity.usersNamed)) {
+        const matchedSenderIds = new Set()
+        for (const [uid, name] of liveNameById.entries()) {
+          if (String(name ?? '').toLowerCase().includes(needle)) matchedSenderIds.add(uid)
+        }
+        const extraLookups = await Promise.all([
+          typeof identity.usersNamed === 'function' ? identity.usersNamed(text).catch(() => []) : Promise.resolve([]),
+          typeof identity.listUsers === 'function' ? identity.listUsers({ q: text }).catch(() => []) : Promise.resolve([]),
+        ])
+        for (const list of extraLookups) {
+          for (const u of list ?? []) {
+            if (u?.id && !u.disabled && u.name) {
+              liveNameById.set(u.id, u.name)
+              if (String(u.name).toLowerCase().includes(needle)) matchedSenderIds.add(u.id)
+            }
+          }
+        }
+        senderIds = [...matchedSenderIds]
+      }
+      const rawMsgs = visibleIds.length && store.searchMessages
+        ? await store.searchMessages(visibleIds, text, cappedMessages, { senderIds })
+        : []
+      if (identity?.getUser && rawMsgs.length) {
+        const missingSenderIds = [...new Set(rawMsgs
+          .map(m => m.from_id)
+          .filter(uid => uid && uid !== SYSTEM.id && !/^(?:app|bot):/.test(uid) && !liveNameById.has(uid)))]
+        if (missingSenderIds.length) {
+          const users = await Promise.all(missingSenderIds.map(uid => identity.getUser(uid).catch(() => null)))
+          for (const u of users) {
+            if (u?.id && u.name) liveNameById.set(u.id, u.name)
+          }
+        }
+      }
+      const messages = rawMsgs.map(m => {
+        const g = visibleMap.get(m.group_id)
+        return {
+          id: m.id,
+          groupId: m.group_id,
+          groupName: g?.name ?? '',
+          groupKind: g?.kind ?? 'topic',
+          seq: Number(m.seq),
+          fromId: m.from_id,
+          from: liveNameById.get(m.from_id) ?? m.from_name,
+          ...(m.from_agent ? { fromAgent: m.from_agent } : {}),
+          kind: m.kind,
+          lane: sideLane(m) ? 'side' : 'main',
+          body: String(m.body ?? ''),
+          attachments: publicFiles(Array.isArray(m.attachments_json) ? m.attachments_json : []),
+          sentAt: m.created_at,
+        }
+      })
+      return { available: true, groups: topGroups, messages }
     },
     async dissolve(me, id, input = {}) {
       const env = await environment(me)

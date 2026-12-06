@@ -1,4 +1,8 @@
 {
+  "panel.b.lanes.read": "Read report",
+  "panel.b.lanes.earlier": "Earlier updates ({count})",
+  "panel.b.lanes.evaluate": "Ask AI to assess",
+  "panel.b.lanes.evalPrompt": "Review the following messages in group {group} using my current access. Message IDs: {ids}. Summarize progress, evidence, and outstanding questions. Provide an assessment only.",
   "panel.b.lanes.undo": "Undo",
   "panel.b.lanes.hiddenGroup": "Hidden for the group",
   "panel.b.lanes.hiddenSelf": "Hidden for you",

@@ -1,4 +1,8 @@
 {
+  "panel.b.lanes.read": "阅读汇报",
+  "panel.b.lanes.earlier": "此前进展（{count}）",
+  "panel.b.lanes.evaluate": "让 AI 评估",
+  "panel.b.lanes.evalPrompt": "使用我的当前权限阅读群 {group} 的这些消息，消息编号为 {ids}。总结进展、依据和待确认的问题，仅提供评估意见。",
   "panel.b.lanes.undo": "撤回",
   "panel.b.lanes.hiddenGroup": "已为全群收起",
   "panel.b.lanes.hiddenSelf": "已为你收起",

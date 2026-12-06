@@ -1596,6 +1596,14 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
 .accent-pick button[aria-pressed="true"]{outline:2px solid var(--ink-3);outline-offset:2px}
 .accent-pick button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 @media (max-width:700px){.settings-view{width:100%;padding:26px 18px 80px}.settings-head{align-items:flex-start;margin-bottom:20px}.settings-tabs{width:100%;margin-left:0}.settings-inline-form{align-items:stretch;flex-direction:column}.settings-inline-form button{align-self:flex-start}#settings-back{display:grid}.onboard{padding:36px 18px 72px}.onboard-foot{align-items:flex-start;flex-direction:column}}
+#lane-reader{width:min(680px,calc(100vw - 32px));max-height:min(86vh,800px)}
+#lane-reader[open]{animation:none}
+#lane-reader-messages{min-height:0;overflow:auto;padding:4px 20px;overscroll-behavior:contain}
+#lane-reader-messages article{padding:14px 0;border-bottom:1px solid var(--hairline);overflow-wrap:anywhere}
+#lane-reader-messages article:last-child{border-bottom:0}
+.lane-reader-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid var(--hairline)}
+.lane-thread-card{min-width:0;padding:8px 10px;background:var(--surface);border:1px solid var(--hairline);border-radius:14px}
+.lane-thread-card summary{cursor:pointer;font-size:12px;color:var(--ink-2)}
 #global-search-dialog{width:min(520px,92vw);max-height:75vh;border:1px solid var(--line);border-radius:16px;padding:16px;color:var(--ink);background:var(--paper,Canvas)}
 #global-search-dialog::backdrop{background:rgb(0 0 0 / .32)}
 #global-search-dialog .search-tools{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
@@ -1649,6 +1657,12 @@ html.sidebar-collapsed #side-resizer{display:none}
       </div>
     </div>
 
+    <dialog id="lane-reader" aria-labelledby="lane-reader-title">
+      <div class="group-lanes-head"><strong id="lane-reader-title" data-i18n="panel.b.lanes.read"></strong><button type="button" class="head-action" id="lane-reader-close" data-i18n="common.action.close"></button></div>
+      <button id="lane-reader-older" type="button" class="meta-link" data-i18n="panel.b.timeline.loadOlder" hidden></button>
+      <div id="lane-reader-messages"></div>
+      <div class="lane-reader-actions"><select id="lane-reader-agent" data-i18n-aria-label="panel.b.lanes.evaluate"></select><button type="button" class="head-action" id="lane-reader-evaluate" data-i18n="panel.b.lanes.evaluate"></button></div>
+    </dialog>
     <dialog id="global-search-dialog" aria-labelledby="global-search-label">
       <form method="dialog" class="search-tools"><label id="global-search-label" for="global-query" data-i18n="panel.a.search.all"></label><button data-i18n="common.action.close"></button></form>
       <input type="search" id="global-query" autocomplete="off" data-i18n-aria-label="common.action.search">
@@ -5446,6 +5460,8 @@ html.sidebar-collapsed #side-resizer{display:none}
     if (!domId) return
     const target = document.querySelector(`[data-dom-id="${CSS.escape(domId)}"]`)
     if (!target) return
+    const history = target.closest('.lane-thread-history')
+    if (history) history.open = true
     target.scrollIntoView({ behavior: 'smooth', block: 'center' })
     target.classList.remove('flash-target')
     requestAnimationFrame(() => {
@@ -8678,6 +8694,65 @@ html.sidebar-collapsed #side-resizer{display:none}
     setTimeout(() => item.remove(), timeLeft)
   }
 
+  function readerMessages(groupId, thread) {
+    const detail = state.groupDetails.get(groupId)
+    if (!state.groupsOn || state.current !== 'group:' + groupId || !detail || !visibleLaneThreads(detail).has(thread)) return []
+    const unique = new Map()
+    for (const m of [...(detail.threadRoots || []), ...(detail.openTasks || []), ...(detail.messages || [])]) {
+      if (m.thread === thread) unique.set(m.id, m)
+    }
+    return Array.from(unique.values()).filter(m => !m.recalled).sort((a, b) => a.seq - b.seq)
+  }
+
+  function drawLaneReader() {
+    const dlg = $('lane-reader')
+    const messages = readerMessages(dlg.dataset.group, dlg.dataset.thread)
+    if (!messages.length) { if (dlg.open) dlg.close(); return false }
+    const detail = state.groupDetails.get(dlg.dataset.group)
+    $('lane-reader-older').hidden = !detail.hasMore
+    $('lane-reader-older').disabled = Boolean(detail.loadingMore)
+    const body = $('lane-reader-messages')
+    const snapshot = JSON.stringify([I18N.locale, messages])
+    if (body.dataset.snapshot !== snapshot) {
+      body.replaceChildren(...messages.map(m => {
+        const who = m.fromAgent ? t('panel.b.agentOf', { name: m.from, agent: clientLabel(m.fromAgent) }) : m.from
+        return el('article', {}, el('div', { class: 'msg-meta' }, el('strong', { text: who }), el('span', { text: when(m.sentAt) })),
+          renderChatBody(parseMessageLayers(m.body).humanBody, { messageId: m.id, attachments: m.attachments, isGroup: true, groupId: dlg.dataset.group, names: m.mentions }),
+          renderAttachList(m.id, m.attachments || [], 'lane-read:' + m.id, { isGroup: true, groupId: dlg.dataset.group }))
+      }))
+      body.dataset.snapshot = snapshot
+    }
+    return true
+  }
+
+  function openLaneReader(groupId, thread) {
+    const dlg = $('lane-reader'), agents = $('lane-reader-agent')
+    dlg.dataset.group = groupId
+    dlg.dataset.thread = thread
+    if (!drawLaneReader()) return
+    agents.replaceChildren(...myClients().map(id => el('option', { value: id, text: clientLabel(id) })))
+    agents.value = preferredAgent()
+    dlg.showModal()
+    $('lane-reader-messages').scrollTop = 0
+  }
+
+  $('lane-reader-older').addEventListener('click', () => loadOlderGroupMessages($('lane-reader').dataset.group))
+  $('lane-reader-close').addEventListener('click', () => $('lane-reader').close())
+  $('lane-reader').addEventListener('close', () => {
+    $('lane-reader-messages').replaceChildren()
+    delete $('lane-reader-messages').dataset.snapshot
+  })
+  $('lane-reader-evaluate').addEventListener('click', guard(async () => {
+    const dlg = $('lane-reader'), agent = $('lane-reader-agent').value
+    if (!drawLaneReader() || agentNotInstalled() || !myClients().includes(agent)) return
+    const messages = readerMessages(dlg.dataset.group, dlg.dataset.thread)
+    const prompt = t('panel.b.lanes.evalPrompt', { group: dlg.dataset.group, ids: messages.map(m => m.id).join(', ') })
+    const copied = await copyText(prompt)
+    toast(handoffSaid(agent, prompt, copied), copied ? '' : 'warn')
+    const link = AGENT_LINKS[agent]?.(prompt)
+    if (link) location.href = link
+  }))
+
   function renderGroupItems(detail, lane) {
     const group = detail.group
     const allKnown = [...(detail.openTasks || []), ...(detail.tasksOnlyMessages || []), ...(detail.messages || [])]
@@ -8722,7 +8797,7 @@ html.sidebar-collapsed #side-resizer{display:none}
     if (!state.emojiGroups.length) takeEmojiDesign(detail)
     // 有目标的群：派给 Agent 的活一件一行，自己席位说的话靠左。没有目标的群、只看任务和只看与我相关都照旧。
     const goalView = state.groupGoals.get(group.id) || null
-    const goalFold = goalView && state.groupViewFilter === 'all' ? foldGoalTasks(detail.messages || [], { seats: goalView.seats || [] }) : null
+    const goalFold = lane !== 'side' && goalView && state.groupViewFilter === 'all' ? foldGoalTasks(detail.messages || [], { seats: goalView.seats || [] }) : null
     const pendingCallIds = new Set(pendingSeatCalls(seatCallSource(detail), state.me?.id).map(m => m.id))
 
     const toggleGroupReaction = (m, emoji, currentlyMine) => guard(async () => {
@@ -9145,6 +9220,26 @@ html.sidebar-collapsed #side-resizer{display:none}
       }))
       return grpItemNode
     })
+
+    if (lane === 'side') {
+      const threads = new Map()
+      filtered.forEach((m, i) => {
+        const key = m.thread || m.id
+        const entries = threads.get(key) || []
+        if (nodes[i]) entries.push({ m, node: nodes[i] })
+        threads.set(key, entries)
+      })
+      return Array.from(threads.values()).filter(entries => entries.length)
+        .sort((a, b) => a.at(-1).m.seq - b.at(-1).m.seq).map(entries => {
+          const { m, node } = entries.at(-1)
+          const history = entries.slice(0, -1)
+          return el('section', { class: 'lane-thread-card' }, node,
+            history.length ? el('details', { class: 'lane-thread-history' },
+              el('summary', { text: t('panel.b.lanes.earlier', { count: history.length }) }), ...history.map(entry => entry.node)) : null,
+            m.thread && visible.has(m.thread) ? el('button', { type: 'button', class: 'meta-link lane-read', text: t('panel.b.lanes.read'),
+              onclick: () => openLaneReader(group.id, m.thread) }) : null)
+        })
+    }
 
     // 挨着的几件活放进同一块，块里一件一行。
     const flowNodes = []
@@ -12222,6 +12317,7 @@ html.sidebar-collapsed #side-resizer{display:none}
   }
 
   function renderDetail() {
+    if ($('lane-reader')?.open) drawLaneReader()
     if (composingInDetail()) { detailOwed = true; return }
     // An open agent menu follows its button once the conversation is drawn again, and goes when the button did.
     if (agentMenu) queueMicrotask(positionAgentMenu)
@@ -12410,7 +12506,7 @@ html.sidebar-collapsed #side-resizer{display:none}
       }
 
       const visibleThreads = visibleLaneThreads(detail)
-      const sideCount = state.groupViewFilter === 'all' ? (detail.messages || []).filter(m => m.lane === 'side' && !m.recalled && (!m.thread || visibleThreads.has(m.thread))).length : 0
+      const sideCount = state.groupViewFilter === 'all' ? new Set((detail.messages || []).filter(m => m.lane === 'side' && !m.recalled && (!m.thread || visibleThreads.has(m.thread))).map(m => m.thread || m.id)).size : 0
       const lanesOpen = Boolean(sideCount && !state.drawerOpen && (state.laneVisibility.get(gid) ?? window.innerWidth >= 1080))
       const toggleLanes = () => {
         state.drawerOpen = false

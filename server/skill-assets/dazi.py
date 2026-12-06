@@ -4867,6 +4867,8 @@ def group_command(client, args):
                 body['say'] = args.say
             if args.for_people:
                 body['forPeople'] = True
+            if getattr(args, 'human_notice', False):
+                body['humanNotice'] = True
         else:
             print(t('cli.lanes.legacy'), file=sys.stderr)
     return client.call(base + '/messages', 'POST', body)
@@ -5623,6 +5625,7 @@ def main(argv=None):
         if cmd == 'group-send':
             gp.add_argument('--say', help=t('cli.lanes.sayHelp'))
             gp.add_argument('--for-people', action='store_true', help=t('cli.lanes.peopleHelp'))
+            gp.add_argument('--human-notice', action='store_true', help=t('cli.lanes.noticeHelp'))
             gp.add_argument('--options', action='append', help=t('cli.lanes.optionsHelp'))
         if cmd == 'group-send':
             gp.add_argument('body', nargs='?', default='')

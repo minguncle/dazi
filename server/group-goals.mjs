@@ -1,8 +1,9 @@
+import { sideLane } from './groups.mjs'
 import { randomUUID } from 'node:crypto'
 import { SYSTEM, systemName } from './system-identity.mjs'
 import { appError, t } from './i18n/index.mjs'
 import { readBody, readerLocale, say, systemEvent, words } from './system-events.mjs'
-const laneOf = message => message.marks_json?.lane ? { lane: message.marks_json.lane } : {}
+const laneOf = message => sideLane(message) ? { lane: 'side' } : (message.marks_json?.lane ? { lane: message.marks_json.lane } : {})
 
 const AGENTS = new Set(['claude', 'codex', 'antigravity', 'dsh', 'workbuddy'])
 const LEADS = new Set(['claude', 'codex'])

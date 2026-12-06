@@ -1,4 +1,6 @@
 {
+  "panel.b.settle.done": "确认任务完成",
+  "panel.b.settle.cancelled": "取消任务",
   "panel.b.lanes.title": "AI 进展",
   "panel.b.lanes.count": "AI 进展（{count}）",
   "panel.b.sessionExpired": "面板会话已过期，请重新打开。",

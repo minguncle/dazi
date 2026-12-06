@@ -148,7 +148,16 @@ const byOf = m => {
   if (marks.by) return marks.by
   return !m.from_agent && m.from_id !== SYSTEM.id && !marks.goalEvent && !marks.decision && !marks.app && !marks.bot ? 'human' : 'agent'
 }
-export function routeMessage(m, parent, { by, assignees = [], say = '', forPeople = false } = {}) {
+const onlyOwn = (m, marks) => m.kind === 'message' && !marks.all && !marks.apps?.length && !marks.urgent &&
+  !(m.mentions_json ?? []).some(p => p.id !== m.from_id)
+function ownTalk(m, marks, hand, parent, above) {
+  if (!onlyOwn(m, marks)) return ''
+  if (marks.call) return 'ask'
+  if (!parent || parent.from_id !== m.from_id || parent.recalled_at) return ''
+  if (hand === 'human') return above.call && !above.humanNotice && onlyOwn(parent, above) ? 'answer' : ''
+  return above.own === 'answer' && byOf(parent) === 'human' ? 'follow' : ''
+}
+export function routeMessage(m, parent, { by, assignees = [], say = '', forPeople = false, humanNotice = false } = {}) {
   const marks = marksObject(m)
   const above = parent ? marksObject(parent) : {}
   const inherited = above.thread || (parent
@@ -157,14 +166,25 @@ export function routeMessage(m, parent, { by, assignees = [], say = '', forPeopl
   // 一件活自己就是一件事；只有退回、追加（回的是哪件活里的话）才跟着那件活走。
   const thread = m.kind === 'task' && !inherited.startsWith('task:') ? `task:${m.id}` : inherited || `root:${m.id}`
   const hand = by || byOf(m)
-  const lane = marks.goalEvent ? ((m.mentions_json ?? []).length ? 'main' : 'side')
-    : m.from_id === SYSTEM.id || marks.decision || marks.app || marks.bot ? 'main'
-      : hand === 'human' || marks.call || marks.urgent || forPeople ? 'main'
-        : parent && byOf(parent) === 'human' ? 'main'
-          : m.kind === 'task' && assignees.some(p => !p.agent) ? 'main'
-            : 'side'
-  const line = lane === 'side' ? (say || sayOf(m.body)) : ''
-  return { by: hand, lane, thread, ...(lane === 'main' && forPeople ? { forPeople: true } : {}), ...(line ? { say: line } : {}) }
+  const own = marks.goalEvent || m.from_id === SYSTEM.id || marks.decision || marks.app || marks.bot || humanNotice ? ''
+    : ownTalk(m, marks, hand, parent, above)
+  // 真正的人机分流：主窗口只留真人发出的消息（含真人 @Agent）、系统/决策/应用卡片，以及显式声明的「纯人工群通知」（humanNotice）。
+  // AI 报任务、回复真人提示、AI 互聊、完成回报、等你定、加急、旧 --for-people 全部收进右侧（side），不占人类沟通未读数。
+  const notice = Boolean(humanNotice && !marks.call && !marks.apps?.length)
+  const lane = m.from_id === SYSTEM.id || marks.decision || marks.app || marks.bot ? 'main'
+    : hand === 'human' ? (own === 'answer' ? 'side' : 'main')
+      : notice ? 'main'
+        : 'side'
+  const line = lane === 'side' ? (say || sayOf(forPeople ? (forPeoplePart(m.body) || m.body) : m.body)) : ''
+  return {
+    by: hand,
+    lane,
+    thread,
+    ...(own ? { own } : {}),
+    ...(lane === 'main' && notice ? { humanNotice: true } : {}),
+    ...(lane === 'side' && forPeople ? { forPeople: true } : {}),
+    ...(line ? { say: line } : {}),
+  }
 }
 // 目标里 AI 席位的进出和掉线（加入、退出、掉线、没动静）只是状态：群顶席位栏一直显示着，不用再提醒全群。
 // 这类记录照旧写进群里，首脑的 AI 靠它取事；但不算谁的未读、不当群列表的最新一条，面板也不画成一条消息，
@@ -175,9 +195,17 @@ const notPresenceSql = (x = '') =>
   `COALESCE(JSON_UNQUOTE(JSON_EXTRACT(${x}marks_json,'$.goalWhat')),'') NOT IN (${PRESENCE_EVENTS.map(w => `'${w}'`).join(',')})`
 // AI 之间的来回（lane=side，见 routeMessage）也一样：照旧写进群里、AI 读群照拿，但不算谁的未读、不当群列表的最新一条。
 // 只认明确标了 side 的，分道上线前的老消息没有 lane，照旧算。
-const sideLane = m => marksOf(m).lane === 'side'
+const isSystemOrProgram = (m, marks = marksOf(m)) =>
+  m.from_id === SYSTEM.id || Boolean(marks.decision || marks.app || marks.bot)
+export const sideLane = m => {
+  const marks = marksOf(m)
+  if (isSystemOrProgram(m, marks) || marks.humanNotice) return false
+  if (marks.lane === 'side') return true
+  if (marks.goalEvent) return false
+  return Boolean(m.from_agent || marks.by === 'agent' || marks.duty)
+}
 const quietMessage = m => presenceEvent(m) || sideLane(m)
-const notSideSql = (x = '') => `COALESCE(JSON_UNQUOTE(JSON_EXTRACT(${x}marks_json,'$.lane')),'')<>'side'`
+const notSideSql = (x = '') => `(${x}from_id='${SYSTEM.id}' OR JSON_EXTRACT(${x}marks_json,'$.decision') IS NOT NULL OR JSON_EXTRACT(${x}marks_json,'$.app') IS NOT NULL OR JSON_EXTRACT(${x}marks_json,'$.bot') IS NOT NULL OR COALESCE(JSON_EXTRACT(${x}marks_json,'$.humanNotice'), CAST('false' AS JSON)) = CAST('true' AS JSON) OR (COALESCE(JSON_UNQUOTE(JSON_EXTRACT(${x}marks_json,'$.lane')),'')<>'side' AND (JSON_EXTRACT(${x}marks_json,'$.goalEvent') IS NOT NULL OR ((${x}from_agent IS NULL OR ${x}from_agent='') AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(${x}marks_json,'$.by')),'')<>'agent' AND JSON_EXTRACT(${x}marks_json,'$.duty') IS NULL))))`
 const notQuietSql = (x = '') => `${notPresenceSql(x)} AND ${notSideSql(x)}`
 const metaOf = g => {
   const value = g.meta_json ?? {}
@@ -455,22 +483,253 @@ function sameOrigin(a, b) {
     (a.origin_request_id && a.origin_request_id === b.origin_request_id && a.created_by === b.created_by)
 }
 
+function escapeRegExp(text) {
+  return String(text ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function parseAttachments(raw) {
+  if (Array.isArray(raw)) return raw
+  if (typeof raw === 'string' && raw.trim()) {
+    try { const parsed = JSON.parse(raw); return Array.isArray(parsed) ? parsed : [] } catch { return [] }
+  }
+  return []
+}
+
+function cleanRemindSnippet(locale, body, attachments, meName = '', stripAtMe = false) {
+  let text = forPeoplePart(body) || String(body ?? '')
+  const name = String(meName ?? '').trim()
+  if (stripAtMe && name) {
+    const pattern = new RegExp(`^(?:\\s*@${escapeRegExp(name)}(?=[\\s，,：:、!！?？]|$)\\s*[，,：:、]?)+`, 'iu')
+    const stripped = text.replace(pattern, '').trim()
+    if (stripped) text = stripped
+  }
+  const plain = markdownToPlain(text, 100)
+  if (plain) return plain
+  return parseAttachments(attachments).length ? t(locale, 'groups.remind.attachment') : ''
+}
+
+function actualThreadOf(m) {
+  if (!m) return ''
+  const marks = marksObject(m)
+  return (marks.lane === 'side' && marks.discussionTask ? `task:${marks.discussionTask}` : marks.thread) || (m.kind === 'task' ? `task:${m.id}` : '')
+}
+
+function remindBetter(a, b) {
+  if (!b) return true
+  return a.sortAt !== b.sortAt ? a.sortAt > b.sortAt : a.sortSeq > b.sortSeq
+}
+
+function computeGroupRemind({ locale = DEFAULT_LOCALE, uid, meName = '', calls = [], mentionMessages = [], openTasks = [], branchMessages = [], branchStates = [] }) {
+  const unseenCalls = calls.filter(m => m && !m.recalled_at && callUnseen(m, uid))
+  if (unseenCalls.length) {
+    const latest = unseenCalls.reduce((best, m) => !best || Number(m.seq) > Number(best.seq) ? m : best, null)
+    const thread = actualThreadOf(latest)
+    return {
+      kind: 'call',
+      key: `c${Number(latest.seq) || 0}`,
+      at: latest.created_at,
+      from: '',
+      snippet: cleanRemindSnippet(locale, latest.body, latest.attachments_json, meName, true) || t(locale, 'groups.remind.decision'),
+      ...(thread ? { thread } : {}),
+      askId: latest.id,
+      messageId: latest.id,
+      seq: Number(latest.seq) || 0,
+    }
+  }
+
+  const candidates = []
+  for (const m of mentionMessages) {
+    if (!m || m.recalled_at || m.from_id === uid) continue
+    candidates.push({
+      kind: 'mention',
+      sortAt: +new Date(m.created_at) || 0,
+      sortSeq: Number(m.seq) || 0,
+      key: `m${Number(m.seq) || 0}`,
+      at: m.created_at,
+      from: m.from_id === SYSTEM.id ? '' : String(m.from_name ?? '').trim(),
+      snippet: cleanRemindSnippet(locale, m.body, m.attachments_json, meName, true) || t(locale, 'groups.remind.mention'),
+      thread: actualThreadOf(m),
+      messageId: m.id,
+      seq: Number(m.seq) || 0,
+    })
+  }
+
+  const msgById = new Map()
+  for (const t of openTasks) if (t?.id) msgById.set(t.id, t)
+  for (const m of branchMessages) if (m?.id) msgById.set(m.id, m)
+  const hasAncestor = (m, targetId) => {
+    let cur = m
+    const seen = new Set()
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      const mk = marksObject(cur)
+      if (mk.discussionTask === targetId) return true
+      if (!cur.reply_to_id) return false
+      if (cur.reply_to_id === targetId) return true
+      cur = msgById.get(cur.reply_to_id)
+    }
+    return false
+  }
+
+  for (const t of openTasks) {
+    if (!t || t.recalled_at) continue
+    const tid = t.id
+    const panelThread = actualThreadOf(t) || `task:${tid}`
+    const isRootTask = panelThread === `task:${tid}` || panelThread === `root:${tid}`
+    const rootThreads = new Set([`task:${tid}`, `root:${tid}`])
+    const belongsToTask = m => {
+      if (!m || m.recalled_at || presenceEvent(m)) return false
+      const mk = marksObject(m)
+      if (isRootTask) return rootThreads.has(mk.thread) || mk.discussionTask === tid || hasAncestor(m, tid)
+      return mk.discussionTask === tid || hasAncestor(m, tid)
+    }
+    let bestBranch = null
+    for (const m of branchMessages) {
+      if (!m || m.recalled_at) continue
+      const inBranch = m.id === tid || belongsToTask(m)
+      if (!inBranch) continue
+      const settled = m.kind === 'task' ? marksObject(m).settled : null
+      if (settled?.outcome && settled.outcome !== 'cancelled' && settled.byId && settled.byId !== uid) {
+        const atMs = Math.max(0, Math.floor(+new Date(settled.at) || 0))
+        const settledSnippet = cleanRemindSnippet(locale, settled.note || (settled.outcome === 'done' ? t(locale, 'groups.remind.done') : ''), null, meName, false)
+        if (settledSnippet) {
+          const settledItem = {
+            kind: 'task',
+            sortAt: atMs,
+            sortSeq: Number(m.seq) || 0,
+            key: `k${Number(m.seq) || 0}.${atMs.toString(36)}`,
+            at: settled.at,
+            from: String(settled.byName ?? '').trim(),
+            snippet: settledSnippet,
+            thread: actualThreadOf(m) || panelThread,
+            messageId: m.id,
+            seq: Number(m.seq) || 0,
+          }
+          if (remindBetter(settledItem, bestBranch)) bestBranch = settledItem
+        }
+      }
+      if (m.id === tid || m.from_id === uid || m.from_id === SYSTEM.id || !belongsToTask(m)) continue
+      const snippet = cleanRemindSnippet(locale, m.body, m.attachments_json, meName, true)
+      if (!snippet) continue
+      const item = {
+        kind: 'task',
+        sortAt: +new Date(m.created_at) || 0,
+        sortSeq: Number(m.seq) || 0,
+        key: `m${Number(m.seq) || 0}`,
+        at: m.created_at,
+        from: String(m.from_name ?? '').trim(),
+        snippet,
+        thread: actualThreadOf(m) || panelThread,
+        messageId: m.id,
+        seq: Number(m.seq) || 0,
+      }
+      if (remindBetter(item, bestBranch)) bestBranch = item
+    }
+    for (const entry of branchStates) {
+      const s = entry?.state ?? entry
+      const taskMsg = entry?.taskMsg ?? null
+      const hasNoteOrFile = String(s?.note ?? '').trim() !== '' || parseAttachments(s?.attachments_json).length > 0
+      if (!s || s.user_id === uid || s.state === 'cancelled' || !hasNoteOrFile) continue
+      if (!taskMsg || taskMsg.recalled_at) continue
+      const matchesTask = taskMsg.id === tid || belongsToTask(taskMsg)
+      if (!matchesTask) continue
+      const settled = marksObject(taskMsg).settled
+      const atMs = Math.max(0, Math.floor(+new Date(s.updated_at) || 0))
+      if (settled?.at && Math.abs(atMs - (+new Date(settled.at) || 0)) < 5) continue
+      const snippet = cleanRemindSnippet(locale, s.note, s.attachments_json, meName, false)
+      if (!snippet) continue
+      const item = {
+        kind: 'task',
+        sortAt: atMs,
+        sortSeq: 0,
+        key: `s${Number(taskMsg.seq ?? t.seq) || 0}.${atMs.toString(36)}`,
+        at: s.updated_at,
+        from: String(s.user_name ?? '').trim(),
+        snippet,
+        thread: actualThreadOf(taskMsg) || panelThread,
+        messageId: taskMsg.id || tid,
+        seq: Number(taskMsg.seq ?? t.seq) || 0,
+      }
+      if (remindBetter(item, bestBranch)) bestBranch = item
+    }
+    if (bestBranch) {
+      candidates.push(bestBranch)
+    } else {
+      candidates.push({
+        kind: 'task',
+        sortAt: +new Date(t.created_at) || 0,
+        sortSeq: Number(t.seq) || 0,
+        key: `t${Number(t.seq) || 0}`,
+        at: t.created_at,
+        from: t.from_id === uid || t.from_id === SYSTEM.id ? '' : String(t.from_name ?? '').trim(),
+        snippet: cleanRemindSnippet(locale, t.body, t.attachments_json, meName, true) || t(locale, 'groups.remind.assigned'),
+        thread: panelThread,
+        messageId: tid,
+        seq: Number(t.seq) || 0,
+      })
+    }
+  }
+
+  let best = null
+  for (const item of candidates) {
+    if (remindBetter(item, best)) best = item
+  }
+  if (!best) return null
+  return {
+    kind: best.kind,
+    key: best.key,
+    at: best.at,
+    from: best.from,
+    snippet: best.snippet,
+    ...(best.thread ? { thread: best.thread } : {}),
+    ...(best.messageId ? { messageId: best.messageId } : {}),
+    ...(best.seq ? { seq: best.seq } : {}),
+  }
+}
+
+function docGroupRemind(d, uid, meName = '', locale = DEFAULT_LOCALE) {
+  const byId = new Map(d.messages.map(m => [m.id, m]))
+  const calls = d.messages.filter(m => callUnseen(m, uid))
+  const mentionMessages = d.notices
+    .filter(n => n.user_id === uid && !n.read_at && n.kind === 'mention')
+    .map(n => byId.get(n.message_id))
+    .filter(Boolean)
+  const openTaskIds = new Set(d.states.filter(s => s.user_id === uid && !s.agent && active(s.state)).map(s => s.message_id))
+  const openTasks = [...openTaskIds].map(id => byId.get(id)).filter(m => m && !m.recalled_at)
+  if (!calls.length && !mentionMessages.length && !openTasks.length) return null
+  const branchStates = openTasks.length
+    ? d.states.filter(s => s.user_id !== uid && s.state !== 'cancelled' && (String(s.note ?? '').trim() !== '' || parseAttachments(s.attachments_json).length > 0))
+      .map(s => ({ state: s, taskMsg: byId.get(s.message_id) }))
+    : []
+  return computeGroupRemind({ locale,
+    uid,
+    meName,
+    calls,
+    mentionMessages,
+    openTasks,
+    branchMessages: openTasks.length ? d.messages : [],
+    branchStates,
+  })
+}
+
 // The latest message a group's list row shows, and its line: one kept as an event is said in the reader's language.
 const lastShown = d => d.messages.reduce((last, m) => !m.recalled_at && !quietMessage(m) && (!last || m.seq > last.seq) ? m : last, null)
 const snippetOf = (locale, event, body) => markdownToPlain(readBody(locale, event, body ?? ''), 100)
-function activity(d, uid, unread, calls = 0, locale = DEFAULT_LOCALE) {
+function activity(d, uid, unread, calls = 0, locale = DEFAULT_LOCALE, meName = '') {
   const pref = prefOf(d, uid)
   const last = lastShown(d)
   const open = d.states.filter(s => active(s.state))
+  const remind = docGroupRemind(d, uid, meName, locale)
   return {
     muted: Boolean(pref?.muted),
     unread,
     calls,
     mentions: d.notices.filter(n => n.user_id === uid && !n.read_at && n.kind === 'mention').length,
-    openForMe: open.filter(s => s.user_id === uid).length,
+    openForMe: open.filter(s => s.user_id === uid && !s.agent).length,
     openTotal: open.length,
     lastAt: last?.created_at ?? d.group.created_at,
-    lastSnippet: last ? markdownToPlain(shownBody(locale, last), 100) : '',
+    lastSnippet: last ? markdownToPlain(forPeoplePart(shownBody(locale, last)), 100) : '',
+    ...(remind ? { remind } : {}),
   }
 }
 
@@ -650,10 +909,10 @@ export function createMemoryGroupStore() {
       return matches.sort((a,b) => b.created_at - a.created_at || a.group_id.localeCompare(b.group_id) || b.seq - a.seq).slice(0, limit)
         .map(({id, group_id}) => ({id, group_id}))
     },
-    async summaries(uid, projects, all) {
+    async summaries(uid, projects, all, meName = '', locale = DEFAULT_LOCALE) {
       return visible(uid, projects).filter(d => all || !d.group.settled_at && !d.group.archived_at).map(d => {
         const stats = activity(d, uid, unreadCount(d, uid, prefOf(d, uid)?.last_read_seq ?? 0),
-          d.messages.filter(m => callUnseen(m, uid)).length)
+          d.messages.filter(m => callUnseen(m, uid)).length, locale, meName)
         const last = lastShown(d)
         return {
           ...d.group,
@@ -905,12 +1164,54 @@ async function loadTransaction(c, d, previous) {
       return !marks?.goalEvent
     })
   }
+  d.remind = async (uid, meName = '', locale = DEFAULT_LOCALE) => {
+    const calls = d.messages.filter(m => callUnseen(m, uid))
+    const byId = new Map(d.messages.map(m => [m.id, m]))
+    const mentionMessages = d.notices
+      .filter(n => n.user_id === uid && !n.read_at && n.kind === 'mention')
+      .map(n => byId.get(n.message_id))
+      .filter(Boolean)
+    const openTaskIds = [...new Set(d.states.filter(s => s.user_id === uid && !s.agent && active(s.state)).map(s => s.message_id))]
+    const openTasks = openTaskIds.map(id => byId.get(id)).filter(m => m && !m.recalled_at)
+    if (!calls.length && !mentionMessages.length && !openTasks.length) return null
+    let branchMessages = []
+    let branchStates = []
+    if (!calls.length && openTasks.length) {
+      const taskIds = openTasks.map(t => t.id)
+      const threads = [...new Set(openTasks.flatMap(t => [actualThreadOf(t), `task:${t.id}`, `root:${t.id}`]).filter(Boolean))]
+      const dbMsgs = await query(`SELECT id, group_id, seq, from_id, from_name, from_agent, kind, body, reply_to_id, attachments_json, created_at, recalled_at, marks_json
+        FROM kb_group_messages
+        WHERE group_id=? AND from_id<>? AND ${notPresenceSql()}
+          AND (JSON_UNQUOTE(JSON_EXTRACT(marks_json,'$.thread')) IN (?) OR JSON_UNQUOTE(JSON_EXTRACT(marks_json,'$.discussionTask')) IN (?) OR reply_to_id IN (?))`,
+      [SYSTEM.id, threads, taskIds, taskIds])
+      const mergedMsgs = new Map(dbMsgs.map(m => [m.id, m]))
+      for (const m of d.messages) mergedMsgs.set(m.id, m)
+      branchMessages = [...mergedMsgs.values()]
+      const dbStates = await query(`SELECT s.message_id, s.group_id, s.user_id, s.user_name, s.agent, s.state, s.note, s.attachments_json, s.updated_at,
+          m.id AS task_msg_id, m.seq AS task_seq, m.reply_to_id AS task_reply_to_id, m.marks_json AS task_marks_json, m.recalled_at AS task_recalled_at
+        FROM kb_group_task_states s JOIN kb_group_messages m ON m.id=s.message_id
+        WHERE s.group_id=? AND s.user_id<>? AND s.state<>'cancelled' AND (s.note<>'' OR JSON_LENGTH(s.attachments_json)>0) AND m.recalled_at IS NULL
+          AND (m.id IN (?) OR JSON_UNQUOTE(JSON_EXTRACT(m.marks_json,'$.thread')) IN (?) OR JSON_UNQUOTE(JSON_EXTRACT(m.marks_json,'$.discussionTask')) IN (?) OR m.reply_to_id IN (?))`,
+      [uid, taskIds, threads, taskIds, taskIds])
+      const stateKey = s => JSON.stringify([s.message_id, s.user_id, s.agent || ''])
+      const mergedStates = new Map(dbStates.map(r => [stateKey(r), {
+        state: r,
+        taskMsg: mergedMsgs.get(r.task_msg_id) ?? { id: r.task_msg_id, seq: r.task_seq, reply_to_id: r.task_reply_to_id, marks_json: r.task_marks_json, recalled_at: r.task_recalled_at },
+      }]))
+      for (const s of d.states) {
+        if (s.user_id === uid) continue
+        mergedStates.set(stateKey(s), { state: s, taskMsg: mergedMsgs.get(s.message_id) ?? null })
+      }
+      branchStates = [...mergedStates.values()]
+    }
+    return computeGroupRemind({ locale, uid, meName, calls, mentionMessages, openTasks, branchMessages, branchStates })
+  }
 
   if (d.group.dissolved_at) return
   merge('members', await query('SELECT * FROM kb_group_members WHERE group_id=?'))
   const latest = await query('SELECT * FROM kb_group_messages WHERE group_id=? AND recalled_at IS NULL ORDER BY seq DESC LIMIT 2')
   // 群列表的最新一条跳过席位状态记录（见 presenceEvent）：最近几条都是状态时，也要带上最新一条真正说的话。
-  const rowQuiet = row => quietMessage({ marks_json: typeof row.marks_json === 'string' ? JSON.parse(row.marks_json) : row.marks_json })
+  const rowQuiet = row => quietMessage({ ...row, marks_json: typeof row.marks_json === 'string' ? JSON.parse(row.marks_json) : row.marks_json })
   const shown = latest.length && latest.every(rowQuiet)
     ? await query(`SELECT * FROM kb_group_messages WHERE group_id=? AND recalled_at IS NULL AND ${notQuietSql()} ORDER BY seq DESC LIMIT 1`)
     : []
@@ -1080,7 +1381,7 @@ export function createGroupStore(pool, dedicated) {
       const [rows] = await pool.query('SELECT id, project_id, roster_hash, meta_json FROM kb_groups WHERE dissolved_at IS NULL AND project_id IN (?)', [projects])
       return rows
     },
-    async summaries(uid, projects, all) {
+    async summaries(uid, projects, all, meName = '', locale = DEFAULT_LOCALE) {
       // The sidebar needs counts for the whole group, without fetching or locking its message history.
       const args = [uid, uid, uid, uid, uid]
       const visible = ["(g.kind='topic' AND m.user_id IS NOT NULL AND m.left_at IS NULL)"]
@@ -1088,12 +1389,12 @@ export function createGroupStore(pool, dedicated) {
         visible.push(`(g.project_id IN (?) AND ${IN_PROJECT_GROUP})`)
         args.push(projects, uid, uid)
       }
-      const [rows] = await pool.query(`SELECT g.*, m.role, m.muted, last.created_at AS lastAt, LEFT(last.body,100) AS lastSnippet, last.marks_json AS lastMarks,
+      const [rows] = await pool.query(`SELECT g.*, m.role, m.muted, last.created_at AS lastAt, LEFT(last.body,2000) AS lastSnippet, last.marks_json AS lastMarks,
         (SELECT COUNT(*) FROM kb_group_members x WHERE x.group_id=g.id AND x.role<>'project' AND x.left_at IS NULL) AS members,
         (SELECT COUNT(*) FROM kb_group_messages x WHERE x.group_id=g.id AND x.seq>COALESCE(m.last_read_seq,0) AND x.recalled_at IS NULL AND x.from_id<>? AND x.from_id<>'${SYSTEM.id}' AND ${notQuietSql('x.')}) AS unread,
         (SELECT COUNT(*) FROM kb_group_notices x WHERE x.group_id=g.id AND x.user_id=? AND x.kind='mention' AND x.read_at IS NULL) AS mentions,
         (SELECT COUNT(*) FROM kb_group_messages x WHERE x.group_id=g.id AND x.from_id=? AND ${callUnseenSql('x.')}) AS calls,
-        (SELECT COUNT(*) FROM kb_group_task_states x WHERE x.group_id=g.id AND x.user_id=? AND x.state IN ('unread','read','working')) AS openForMe,
+        (SELECT COUNT(*) FROM kb_group_task_states x WHERE x.group_id=g.id AND x.user_id=? AND x.agent='' AND x.state IN ('unread','read','working')) AS openForMe,
         (SELECT COUNT(*) FROM kb_group_task_states x WHERE x.group_id=g.id AND x.state IN ('unread','read','working')) AS openTotal
         FROM kb_groups g LEFT JOIN kb_group_members m ON m.group_id=g.id AND m.user_id=?
         LEFT JOIN kb_group_messages last ON last.id=(SELECT x.id FROM kb_group_messages x WHERE x.group_id=g.id AND x.recalled_at IS NULL AND ${notQuietSql('x.')} ORDER BY x.seq DESC LIMIT 1)
@@ -1104,9 +1405,77 @@ export function createGroupStore(pool, dedicated) {
       const marksIn = marks => {
         try { return (typeof marks === 'string' ? JSON.parse(marks) : marks) ?? {} } catch { return {} }
       }
+
+      const callGids = rows.filter(r => Number(r.calls) > 0).map(r => r.id)
+      const mentionGids = rows.filter(r => Number(r.mentions) > 0).map(r => r.id)
+      const taskGids = rows.filter(r => Number(r.openForMe) > 0).map(r => r.id)
+      const groupBy = (list, key = 'group_id') => {
+        const map = new Map()
+        for (const item of list) {
+          const gid = item[key]
+          const arr = map.get(gid)
+          if (arr) arr.push(item)
+          else map.set(gid, [item])
+        }
+        return map
+      }
+      const [callRows, mentionRows, openTaskRows] = await Promise.all([
+        callGids.length ? pool.query(`SELECT id, group_id, seq, from_id, from_name, body, attachments_json, created_at, recalled_at, marks_json
+          FROM kb_group_messages WHERE group_id IN (?) AND from_id=? AND ${callUnseenSql()}`, [callGids, uid]).then(r => r[0]) : [],
+        mentionGids.length ? pool.query(`SELECT m.id, m.group_id, m.seq, m.from_id, m.from_name, m.kind, m.body, m.attachments_json, m.created_at, m.recalled_at, m.marks_json
+          FROM kb_group_notices n JOIN kb_group_messages m ON m.id=n.message_id
+          WHERE n.user_id=? AND n.group_id IN (?) AND n.kind='mention' AND n.read_at IS NULL AND m.recalled_at IS NULL`, [uid, mentionGids]).then(r => r[0]) : [],
+        taskGids.length ? pool.query(`SELECT DISTINCT m.id, m.group_id, m.seq, m.from_id, m.from_name, m.kind, m.body, m.attachments_json, m.created_at, m.recalled_at, m.marks_json
+          FROM kb_group_task_states s JOIN kb_group_messages m ON m.id=s.message_id
+          WHERE s.user_id=? AND s.agent='' AND s.state IN ('unread','read','working') AND s.group_id IN (?) AND m.recalled_at IS NULL`, [uid, taskGids]).then(r => r[0]) : [],
+      ])
+      let branchMsgRows = [], branchStateRows = []
+      if (openTaskRows.length) {
+        const activeTaskGids = [...new Set(openTaskRows.map(t => t.group_id))]
+        const taskIds = openTaskRows.map(t => t.id)
+        const threads = [...new Set(openTaskRows.flatMap(t => [actualThreadOf(t), `task:${t.id}`, `root:${t.id}`]).filter(Boolean))]
+        ;[branchMsgRows, branchStateRows] = await Promise.all([
+          pool.query(`SELECT id, group_id, seq, from_id, from_name, from_agent, kind, body, reply_to_id, attachments_json, created_at, recalled_at, marks_json
+            FROM kb_group_messages m
+            WHERE m.group_id IN (?) AND m.from_id<>? AND ${notPresenceSql('m.')}
+              AND (JSON_UNQUOTE(JSON_EXTRACT(m.marks_json,'$.thread')) IN (?) OR JSON_UNQUOTE(JSON_EXTRACT(m.marks_json,'$.discussionTask')) IN (?) OR m.reply_to_id IN (?))`,
+          [activeTaskGids, SYSTEM.id, threads, taskIds, taskIds]).then(r => r[0]),
+          pool.query(`SELECT s.message_id, s.group_id, s.user_id, s.user_name, s.agent, s.state, s.note, s.attachments_json, s.updated_at,
+              m.id AS task_msg_id, m.seq AS task_seq, m.reply_to_id AS task_reply_to_id, m.marks_json AS task_marks_json, m.recalled_at AS task_recalled_at
+            FROM kb_group_task_states s JOIN kb_group_messages m ON m.id=s.message_id
+            WHERE s.group_id IN (?) AND s.user_id<>? AND s.state<>'cancelled' AND (s.note<>'' OR JSON_LENGTH(s.attachments_json)>0) AND m.recalled_at IS NULL
+              AND (m.id IN (?) OR JSON_UNQUOTE(JSON_EXTRACT(m.marks_json,'$.thread')) IN (?) OR JSON_UNQUOTE(JSON_EXTRACT(m.marks_json,'$.discussionTask')) IN (?) OR m.reply_to_id IN (?))`,
+          [activeTaskGids, uid, taskIds, threads, taskIds, taskIds]).then(r => r[0]),
+        ])
+      }
+      const callsBy = groupBy(callRows)
+      const mentionsBy = groupBy(mentionRows)
+      const tasksBy = groupBy(openTaskRows)
+      const branchMsgsBy = groupBy(branchMsgRows)
+      const branchStatesBy = groupBy(branchStateRows.map(r => ({
+        group_id: r.group_id,
+        state: r,
+        taskMsg: { id: r.task_msg_id, seq: r.task_seq, reply_to_id: r.task_reply_to_id, marks_json: r.task_marks_json, recalled_at: r.task_recalled_at },
+      })))
+
       return rows.map(({ lastMarks, ...row }) => {
         const marks = marksIn(lastMarks)
-        return { ...row, lastSnippet: markdownToPlain(row.lastSnippet ?? '', 100), lastEvent: marks.event ?? null, lastCard: marks.card ?? null }
+        const remind = Number(row.calls) > 0 || Number(row.mentions) > 0 || Number(row.openForMe) > 0
+          ? computeGroupRemind({ locale,
+            uid,
+            meName,
+            calls: callsBy.get(row.id) ?? [],
+            mentionMessages: mentionsBy.get(row.id) ?? [],
+            openTasks: tasksBy.get(row.id) ?? [],
+            branchMessages: branchMsgsBy.get(row.id) ?? [],
+            branchStates: branchStatesBy.get(row.id) ?? [],
+          })
+          : null
+        return {
+          ...row, lastEvent: marks.event ?? null, lastCard: marks.card ?? null,
+          lastSnippet: markdownToPlain(forPeoplePart(row.lastSnippet ?? '') || (row.lastSnippet ?? ''), 100),
+          ...(remind ? { remind } : {}),
+        }
       })
     },
     async inboxGroups(uid, { unread, claim, outcomes }) {
@@ -1392,9 +1761,20 @@ function messageView(d, m, me, includeSeatJoined = false) {
   if (marks.pat) view.pat = marks.pat
   if (marks.urgent) view.urgent = true
   // 分道：上线前的老消息没有这几样，面板照旧画。
-  if (marks.lane) view.lane = marks.lane
-  if (marks.thread) view.thread = marks.thread
+  if (marks.humanNotice) view.humanNotice = true
+  if (marks.by) view.by = marks.by
+  const normalizedSide = sideLane(m)
+  if (normalizedSide) view.lane = 'side'
+  else if (marks.lane) view.lane = marks.lane
+  // 本人和自己 AI 之间的哪一句（ask 等你定、answer 本人答它、follow AI 接着回）：面板据此在本人那边不折、把 answer 算人话。
+  if (marks.own) view.ownTalk = marks.own
+  const normalizedThread = normalizedSide && marks.discussionTask ? `task:${marks.discussionTask}` : marks.thread
+  if (normalizedThread) view.thread = normalizedThread
   if (marks.say && !m.recalled_at) view.say = marks.say
+  else if (normalizedSide && !m.recalled_at) {
+    const line = sayOf(marks.forPeople ? (forPeoplePart(m.body) || m.body) : m.body)
+    if (line) view.say = line
+  }
   if (marks.forPeople) view.forPeople = true
   if (marks.wait && !m.recalled_at) view.wait = marks.wait
   if (marks.options && !m.recalled_at) view.options = marks.options
@@ -1515,6 +1895,7 @@ export function createGroups({
   const accessCache = new Map()
   const rosterCache = new Map()
   const hashes = new WeakMap()
+  const taskSettledHooks = [], taskReopenedHooks = []
   function cached(cache, key) {
     const entry = cache.get(key)
     if (entry?.until > Date.now()) return entry.value
@@ -1740,10 +2121,16 @@ export function createGroups({
   async function summary(d, a, me) {
     await d.load({ noticesFor: me.id })
     const unread = await d.countUnread(me.id, prefOf(d, me.id)?.last_read_seq ?? 0), locale = readerLocale(me)
+    const stats = activity(d, me.id, unread, await d.countCalls(me.id), locale, me.name)
+    if (d.remind) {
+      const remind = await d.remind(me.id, me.name, locale)
+      if (remind) stats.remind = remind
+      else delete stats.remind
+    }
     return groupView(d.group, a.role, a.project, me.id, {
       memberCount: a.members.length,
       faces: firstFaces(a.members),
-      ...activity(d, me.id, unread, await d.countCalls(me.id), locale)
+      ...stats
     }, locale)
   }
   // An agent's light touches are meant to be rare: a handful a day in one group, counted on the group itself.
@@ -2307,7 +2694,7 @@ export function createGroups({
   }
   // by：这条是谁的手发的（分道用），默认跟着入口走；null＝说不准（老入口没带），按老办法近似。
   async function send(d, a, me, input, preview, prepared, via, by = via || (input.fromAgent ? 'agent' : 'human')) {
-    fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'urgent', 'say', 'forPeople', 'waiting', 'waitRef', 'options'])
+    fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'urgent', 'say', 'forPeople', 'humanNotice', 'waiting', 'waitRef', 'options'])
     if (!a.canPost) throw forbidden()
     const request = string(input.requestId, 128, true)
     const opening = d.group.created_by === me.id && d.group.origin_request_id === request && d.group.origin_message_id
@@ -2327,6 +2714,7 @@ export function createGroups({
     const say = String(input.say ?? '').replace(SAY_SPACE, ' ').trim()
     if ([...say].length > SAY_LIMIT) throw err('groups.lanes.summaryLength', { max: SAY_LIMIT })
     if (input.forPeople !== undefined && typeof input.forPeople !== 'boolean') throw err('groups.lanes.audience')
+    if (input.humanNotice !== undefined && typeof input.humanNotice !== 'boolean') throw err('groups.lanes.audience')
     const options = optionsOf(input.options)
     const kind = input.kind ?? 'message'
     if (input.body !== undefined && input.body !== null && input.card !== undefined && input.card !== null) throw err('groups.invalid.bodyOrCard')
@@ -2374,7 +2762,7 @@ export function createGroups({
     if (by === 'agent') await holdAiStreak(d, me)
     const speech = await guardAgentSpeech(d, a, me, input, via, agent, kind, mentioned, preview)
     // AI 替本人发给大家看的（通知、结论）：给人看的那段要短，细节放背景段；按席位每小时有数，超了照旧算 AI 之间的来回，不拦这条。
-    if (input.forPeople && by !== 'human' && [...forPeoplePart(body)].length > FOR_PEOPLE_LIMIT) {
+    if ((input.forPeople || input.humanNotice) && by !== 'human' && [...forPeoplePart(body)].length > FOR_PEOPLE_LIMIT) {
       throw err('groups.lanes.mainLength', { max: FOR_PEOPLE_LIMIT })
     }
     const wait = await waitOf(d, input)
@@ -2382,9 +2770,11 @@ export function createGroups({
     const parent = input.replyToId ? d.messages.find(x => x.id === input.replyToId) : null
     if (agent && kind === 'message' && at.includes(me.id)) await d.load({ goal: true })
     const asks = seatAsks(d, me, { agent, kind, at, parent })
+    if (input.humanNotice && by !== 'human' && (kind !== 'message' || input.replyToId || input.waiting != null || input.waitRef != null || options || mentionAgents.length || asks || card)) throw err('groups.notice.invalid')
     if (options && !asks) throw err('groups.lanes.optionsDecision')
     if (preview) return { members: a.members }
-    const forPeople = Boolean(input.forPeople) && by !== 'human' && spendForPeople(d, me, agent)
+    const forPeople = Boolean(input.forPeople) && by !== 'human'
+    const humanNotice = Boolean(input.humanNotice) && by !== 'human' && spendForPeople(d, me, agent)
     if (via === 'human' || kind === 'task') await clearGoalSpeechThreads(d, { userId: me.id })
     const m = append(d, me, {
       kind,
@@ -2400,7 +2790,7 @@ export function createGroups({
       marks_json: { ...(at.includes('all') ? { all: true } : {}), ...(input.urgent ? { urgent: true } : {}), ...(speech ? { goalSpeech: speech } : {}), ...(asks ? { call: true } : {}), ...(card ? { card } : {}),
         ...(wait ? { wait } : {}), ...(options ? { options } : {}),
       }
-    }, { by, assignees, say, forPeople })
+    }, { by, assignees, say, forPeople, humanNotice })
     if (onDutyMessage && at.includes('all')) {
       // @all is expanded for group receipts. Keep only the explicitly named people for duty classification.
       Object.defineProperty(m, 'dutyMentions', { value: [...named, ...mentionAgents].map(p => p.id) })
@@ -2720,13 +3110,15 @@ export function createGroups({
     },
     /** Who holds a project now, with their roles: whom Dazi may name there. */
     projectPeople: async project => await roster({}, project) ?? [],
+    onTaskSettled(fn) { taskSettledHooks.push(fn) },
+    onTaskReopened(fn) { taskReopenedHooks.push(fn) },
     availableFor: me => me?.kind === 'user' ? allowed(me) : false,
     async list(me, query = {}) {
       if (me?.kind === 'user' && !await allowed(me)) return { available: false, groups: [] }
       const all = bool(query.all)
       const env = await environment(me)
       await syncProjectGroups(env)
-      const rows = await store.summaries(me.id, [...env.keys()], all)
+      const rows = await store.summaries(me.id, [...env.keys()], all, me.name, readerLocale(me))
       const topicFaces = await store.faces(rows.filter(row => !row.project_id).map(row => row.id))
       const groups = [], locale = readerLocale(me)
       for (const row of rows) {
@@ -2748,7 +3140,8 @@ export function createGroups({
           openTotal: Number(row.openTotal),
           lastAt: row.lastAt ?? row.created_at,
           // The latest line: in this reader's language when it is kept as an event, as it was written otherwise.
-          lastSnippet: isEvent(row.lastEvent) ? snippetOf(locale, row.lastEvent) : row.lastCard?.elements ? markdownToPlain(cardText(row.lastCard, { locale }), 100) : row.lastSnippet ?? ''
+          lastSnippet: isEvent(row.lastEvent) ? snippetOf(locale, row.lastEvent) : row.lastCard?.elements ? markdownToPlain(cardText(row.lastCard, { locale }), 100) : row.lastSnippet ?? '',
+          ...(row.remind ? { remind: row.remind } : {})
         }, locale))
       }
       await withFaces(groups)
@@ -2763,7 +3156,7 @@ export function createGroups({
       const cappedMessages = Math.max(1, Math.min(50, Math.floor(Number(messageLimit)) || 25))
       const env = await environment(me)
       await syncProjectGroups(env)
-      const rows = await store.summaries(me.id, [...env.keys()], true, me.name)
+      const rows = await store.summaries(me.id, [...env.keys()], true, me.name, readerLocale(me))
       const hiddenDuty = row => isDutyGroup(row, me.id) || dutyOrigin(row) || Boolean(metaOf(row).duty)
       const activeRows = rows.filter(row => !hiddenDuty(row))
       const topicIds = activeRows.filter(row => !row.project_id).map(row => row.id)
@@ -3024,6 +3417,15 @@ export function createGroups({
         const outstanding = new Set(d.states.filter(s => active(s.state)).map(s => s.message_id))
         const openTasks = d.messages.filter(m => !m.recalled_at && outstanding.has(m.id))
           .sort((a, b) => a.seq - b.seq).map(m => messageView(d, m, me))
+        const present = new Set([...page, ...openTasks].map(m => m.id))
+        const roots = new Set()
+        for (const m of page) {
+          const marks = marksObject(m)
+          const root = marks.discussionTask || /^(?:task|root):(.+)$/.exec(marks.thread || '')?.[1]
+          if (root && !present.has(root)) roots.add(root)
+        }
+        if (roots.size) await d.load({ ids: [...roots] })
+        const threadRoots = d.messages.filter(m => roots.has(m.id) && !m.recalled_at).map(m => messageView(d, m, me))
         const group = await summary(d, a, me)
         return {
           group,
@@ -3037,6 +3439,7 @@ export function createGroups({
           members: a.members.slice(offset, offset + 50),
           membersMore: a.members.length > offset + 50,
           openTasks,
+          threadRoots,
           messages: page.map(m => messageView(d, m, me)),
           hasMore: more,
           // The faces and their names, in the reader's language (emojis, emojiGroups, emojiOld, emojiQuick).
@@ -3413,13 +3816,14 @@ export function createGroups({
         if (!a.canPost) throw forbidden()
         fields(input, {
           state: ['state', 'note', 'attachments', 'requestId', 'fromAgent', 'waiting', 'waitRef'],
+          settle: ['outcome', 'requestId', 'note'],
           assignees: ['add', 'cancel'],
           recall: []
         }[action])
         await d.load({ ids: [mid], noticesOf: mid })
         const m = msgOf(d, mid)
         await d.load({ goal: true })
-        if (action !== 'state' && m.from_id !== me.id) throw forbidden()
+        if (!['state', 'settle'].includes(action) && m.from_id !== me.id) throw forbidden()
         // A decision put to the group lives in its message: taken back, the decision would stay open with nowhere to
         // answer or end it. It is ended instead (docs/design/decisions.zh-CN.md).
         const decision = marksOf(m).decision
@@ -3446,7 +3850,67 @@ export function createGroups({
           }
         } else {
           if (m.kind !== 'task') throw err('groups.invalid.noAssignment')
-          if (action === 'assignees') {
+          if (action === 'settle') {
+            if (via !== 'human') throw forbidden()
+            const isManager = canPin(d.group, a.role)
+            if (m.from_id !== me.id && !isManager) throw forbidden()
+            if (!['done', 'cancelled'].includes(input.outcome)) throw err('groups.settle.outcome')
+            const note = string(input.note ?? '', 1000)
+            const reqId = input.requestId !== undefined ? string(input.requestId, 128, true) : ''
+            const curMarks = marksObject(m)
+            const prevReq = reqId ? curMarks.settledRequests?.[reqId] : null
+            if (prevReq) {
+              if (prevReq.outcome !== input.outcome) throw conflict('groups.conflict.requestId')
+              return { message: messageView(d, m, me, true), already: true }
+            }
+            const activeRows = d.states.filter(x => x.message_id === mid && active(x.state))
+            if (curMarks.settled?.outcome) {
+              if (curMarks.settled.outcome !== input.outcome) throw conflict('groups.settle.closed')
+              if (!activeRows.length) return { message: messageView(d, m, me, true), already: true }
+            }
+            if (preview) return { members: a.members }
+            const settledAt = now()
+            const defaultDoneNote = note || t(readerLocale(me), 'groups.settle.confirmed', { name: me.name })
+            const filled = input.outcome === 'done'
+              ? activeRows.filter(s => !s.note).map(s => `${s.user_id}:${s.agent || ''}`)
+              : []
+            for (const s of activeRows) {
+              Object.assign(s, {
+                state: input.outcome,
+                note: s.note || (input.outcome === 'done' ? defaultDoneNote : ''),
+                updated_at: settledAt,
+                wait_what: null,
+                wait_ref: null,
+              })
+            }
+            const nextReqs = { ...(curMarks.settledRequests || {}) }
+            if (reqId) {
+              nextReqs[reqId] = { outcome: input.outcome, epoch: Number(curMarks.settleEpoch || 0), at: settledAt.toISOString() }
+              const keys = Object.keys(nextReqs)
+              if (keys.length > 500) delete nextReqs[keys[0]]
+            }
+            m.marks_json = {
+              ...curMarks,
+              settled: {
+                outcome: input.outcome,
+                byId: me.id,
+                byName: me.name,
+                note,
+                at: settledAt.toISOString(),
+                ...(filled.length ? { filled } : {}),
+              },
+              ...(Object.keys(nextReqs).length ? { settledRequests: nextReqs } : {}),
+            }
+            for (const n of d.notices) {
+              if (n.message_id === mid && n.kind === 'task') n.read_at ??= settledAt
+            }
+            await clearGoalSpeechThreads(d, { message: m })
+            const syncSummary = note || (input.outcome === 'done' ? defaultDoneNote : t(readerLocale(me), 'groups.settle.cancelled', { name: me.name }))
+            const settledPeople = messageView(d, m, me).task.people
+            for (const hook of taskSettledHooks) {
+              await hook({ id: mid, groupId: d.group.id, outcome: input.outcome, summary: syncSummary, byId: me.id, at: settledAt, people: settledPeople }, d.connection)
+            }
+          } else if (action === 'assignees') {
             const cancelled = ids(input.cancel, 49)
             const added = await requiredAssignees(d, a, me, input.add)
             if (added.some(p => p.id === me.id)) throw err('groups.invalid.addSelf')
@@ -3461,8 +3925,29 @@ export function createGroups({
                 if (n.message_id === mid && n.user_id === uid && n.kind === 'task') n.read_at ??= now()
               }
             }
+            let addedAny = false
             for (const p of added) {
-              if (assign(d, m, p)) changed = true
+              if (assign(d, m, p)) { changed = true; addedAny = true }
+            }
+            if (addedAny) {
+              const curMarks = marksObject(m)
+              if (curMarks.settled) {
+                const filledSet = new Set(Array.isArray(curMarks.settled.filled) ? curMarks.settled.filled : [])
+                const settledAtMs = +new Date(curMarks.settled.at) || 0
+                for (const s of d.states) {
+                  if (s.message_id !== mid) continue
+                  const key = `${s.user_id}:${s.agent || ''}`
+                  const isFilled = filledSet.has(key) || (!Array.isArray(curMarks.settled.filled) && settledAtMs > 0 && Math.abs((+new Date(s.updated_at) || 0) - settledAtMs) < 5)
+                  if (isFilled) s.note = ''
+                }
+              }
+              const { settled: _drop, ...restMarks } = curMarks
+              m.marks_json = { ...restMarks, settleEpoch: Number(curMarks.settleEpoch || 0) + 1 }
+              const reopenedPeople = messageView(d, m, me).task.people
+              const reopenedAt = now()
+              for (const hook of taskReopenedHooks) {
+                await hook({ id: mid, groupId: d.group.id, at: reopenedAt, people: reopenedPeople }, d.connection)
+              }
             }
             if (!changed) return { message: messageView(d, m, me) }
             if (d.states.filter(s => s.message_id === mid && s.state !== 'cancelled').length > 49) {
@@ -3544,7 +4029,7 @@ export function createGroups({
         }
         d.group.rev++
         if (m.kind === 'task') { await d.load({ goal: true }); settle(d) }
-        return { message: messageView(d, m, me, action === 'assignees') }
+        return { message: messageView(d, m, me, action === 'assignees' || action === 'settle') }
       })
     },
     async file(me, id, fileId, { messageId, checkOnly = false } = {}) {
@@ -3768,7 +4253,7 @@ export function registerGroupRoutes(app, base, groups, principal, source = 'agen
     route(action === 'patch' ? 'patch' : 'post', path, (me, p, b, q, via) => groups.update(me, p.gid, action, b, via))
   }
   route('post', '/:gid/messages', (me, p, b, q, via) => groups.send(me, p.gid, b, via))
-  for (const action of ['state', 'assignees', 'recall']) {
+  for (const action of ['state', 'assignees', 'recall', 'settle']) {
     route('post', '/:gid/messages/:mid/' + action, (me, p, b, q, via) => groups.mutate(me, p.gid, p.mid, action, b, via))
   }
   route('get', '/:gid/messages/:mid/attachment', (me, p, b, q) => groups.entry(me, p.gid, p.mid, q.uri))

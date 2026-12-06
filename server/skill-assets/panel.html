@@ -5121,7 +5121,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     // The group a person's own duty runs in is the AI's working room: it is not listed (nor searched, nor counted).
     // Reached some other way, it opens like any group.
     const groupEntries = state.groupsOn ? state.groups.filter(g => !g.duty).map(g => {
-      const snip = g.lastSnippet || g.purpose || (g.project?.name ? t('panel.a.list.projectContext', { project: g.project.name }) : t('panel.a.list.sharedContext'))
+      const snip = g.remind?.snippet || g.lastSnippet || g.purpose || (g.project?.name ? t('panel.a.list.projectContext', { project: g.project.name }) : t('panel.a.list.sharedContext'))
       return {
         entryKind: 'group',
         groupKind: g.kind,
@@ -9075,6 +9075,17 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
             icon: 'up',
             run: () => toggleGroupPin(group.id, m.id, !isPinned),
           } : null,
+          ...(isTask && m.task?.open && canReplyInRoom && !m.recalled && (isCreator || group.canPin) ? ['done', 'cancelled'].map(outcome => ({
+            label: t('panel.b.settle.' + outcome),
+            icon: 'settle',
+            run: guard(async () => {
+              const note = window.prompt(t('panel.b.settle.' + outcome), '')
+              if (note == null) return
+              await api('groups/' + encodeURIComponent(group.id) + '/messages/' + encodeURIComponent(m.id) + '/settle',
+                { method: 'POST', body: { outcome, note } })
+              await refreshGroupDetail(group.id, { markRead: false })
+            }),
+          })) : []),
           canRecallNow ? {
             label: t('panel.b.timeline.recall'),
             icon: 'undo',
@@ -9127,6 +9138,10 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     toggleGroupTasksOnly(groupId, true, taskId)
   }
 
+  window.addEventListener('dazi-locate-thread', event => {
+    const { groupId, messageId, askId, seq } = event.detail || {}
+    if (groupId && (messageId || askId)) jumpToGroupMessage(groupId, messageId || askId, { seq })
+  })
   function executeLeaveGroup(group) {
     if (!canWriteGroup(group)) return
     const lockKey = `leave:${group.id}`

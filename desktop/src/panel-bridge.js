@@ -174,12 +174,34 @@
   const AGENTS = ['claude', 'codex', 'antigravity', 'workbuddy', 'dsh']
   const HANDOFF_ID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
   const ITEM_ID = /^[A-Za-z0-9_.:-]{1,80}$/
+  const REMIND_KEY = /^[A-Za-z0-9_.-]{1,24}$/
+  const BACKGROUND_HEADS = [
+    /^\s*(?:——+|---+)\s*背景/,
+    /^[ \t]*[#*【\[>]*[ \t]*背景[ \t（(，,：:]*给[^\n]{0,4}(?:AI|[Aa]gent)[^\n]{0,3}看/,
+    /^[ \t]*[#*>]*[ \t]*(?:[【\[（(]给[^\n]{0,4}(?:AI|[Aa]gent)[^\n]{0,3}的背景[】\]）)]|给[^\n]{0,4}(?:AI|[Aa]gent)[^\n]{0,3}的背景[* \t]*[：:])/,
+  ]
+  const FLAT_BACKGROUND_TAIL = /(\S)\s+(?:(?:——+|---+)\s*背景[（(]给[^\n]{0,8}(?:AI|[Aa]gent)[^\n]{0,6}看[）)]|[【\[（(]给[^\n]{0,4}(?:AI|[Aa]gent)[^\n]{0,3}的背景[】\]）)]|给[^\n]{0,4}(?:AI|[Aa]gent)[^\n]{0,3}的背景[* \t]*[：:])[\s\S]*$/
   const cut = (text, max) => Array.from(String(text ?? '')).slice(0, max).join('')
-  // One line of the person's own words: a leading quoted block is dropped, line breaks become spaces.
-  const snippet = body => cut(String(body ?? '').replace(/^(?:>[^\n]*(?:\r?\n|$))+/, '').replace(/\s+/g, ' ').trim(), MAX_PREVIEW)
+  function stripBackground(body) {
+    const lines = String(body ?? '').replace(/^(?:>[^\n]*(?:\r?\n|$))+/, '').split(/\r?\n/)
+    const head = lines.findIndex((line, i) => i > 0 && BACKGROUND_HEADS.some(rule => rule.test(line)))
+    return (head < 0 ? lines : lines.slice(0, head)).join('\n')
+  }
+  // One line of the person's own words: a leading quoted block and AI background block are dropped, line breaks become spaces.
+  const snippet = body => cut(stripBackground(body).replace(/\s+/g, ' ').trim(), MAX_PREVIEW)
+  const flatSnippet = body => cut(stripBackground(body).replace(/\s+/g, ' ').trim().replace(FLAT_BACKGROUND_TAIL, '$1').trim(), MAX_PREVIEW)
+  function groupRemindPreview(remind) {
+    if (!remind || typeof remind !== 'object') return ''
+    const text = stripBackground(remind.snippet).replace(/\s+/g, ' ').trim()
+    if (!text) return ''
+    const who = typeof remind.from === 'string' ? remind.from.replace(/\s+/g, ' ').trim() : ''
+    const shortWho = who ? (Array.from(who).length > 12 ? `${cut(who, 11)}…` : who) : ''
+    return cut(shortWho ? `${shortWho}：${text}` : text, MAX_PREVIEW)
+  }
 
   const seen = { direct: null, groups: null, agents: {} }
   const supported = { messages: false, groups: false, handoff: false }
+  const requested = { messages: 0, groups: 0 }, applied = { messages: 0, groups: 0 }
   let entries = []
 
   function directEntries() {
@@ -200,12 +222,27 @@
       const unread = g.unread || 0, calls = g.calls || 0, mentions = g.mentions || 0, handed = g.openForMe || 0
       // As the panel does: a muted or settled group still counts when it names this person or waits for them.
       if (!(calls > 0 || mentions > 0 || handed > 0 || (unread > 0 && !g.muted && !g.settled && !g.archived))) return []
-      const id = `group:${g.id}:${unread}:${calls}:${mentions}:${handed}`
+      const useRemind = Boolean((calls > 0 || mentions > 0 || handed > 0) && g.remind && typeof g.remind === 'object')
+      const baseId = `group:${g.id}:${unread}:${calls}:${mentions}:${handed}`
+      const rKey = useRemind && typeof g.remind.key === 'string' && REMIND_KEY.test(g.remind.key) ? g.remind.key : ''
+      const stableId = rKey ? `group:${g.id}:r:${rKey}` : ''
+      const id = stableId && ITEM_ID.test(stableId) ? stableId : baseId
       if (!ITEM_ID.test(id)) return []
       // A group is one entry: it names this person (or handed them something) or it only has other new messages.
       const kind = mentions > 0 || handed > 0 ? 'mention' : 'group'
-      const at = +new Date(g.lastAt) || 0
-      return [{ at, item: { id, from: cut(g.name, MAX_NAME), preview: snippet(g.lastSnippet) || labels.message, confirm: calls > 0, kind, at: Math.max(0, Math.floor(at)) }, names: [g.name].filter(Boolean) }]
+      const remindAt = useRemind && g.remind.at ? (+new Date(g.remind.at) || 0) : 0
+      const at = remindAt > 0 ? remindAt : (+new Date(g.lastAt) || 0)
+      const preview = (useRemind && groupRemindPreview(g.remind)) || flatSnippet(g.lastSnippet) || labels.message
+      return [{
+        at,
+        item: { id, from: cut(g.name, MAX_NAME), preview, confirm: calls > 0, kind, at: Math.max(0, Math.floor(at)) },
+        names: [g.name].filter(Boolean),
+        groupId: g.id,
+        thread: useRemind && typeof g.remind.thread === 'string' ? g.remind.thread : '',
+        askId: useRemind && typeof g.remind.askId === 'string' ? g.remind.askId : '',
+        messageId: useRemind && typeof g.remind.messageId === 'string' ? g.remind.messageId : '',
+        seq: useRemind && Number(g.remind.seq) > 0 ? Math.floor(Number(g.remind.seq)) : 0,
+      }]
     })
   }
 
@@ -289,15 +326,22 @@
     let kind = ''
     try { kind = kindOf(input, init) } catch { /* not one of the panel's lists */ }
     if (kind) {
+      const seq = ++requested[kind]
       answer.then(response => {
         if (response.url && new URL(response.url).origin !== trustedOrigin) return
+        if (seq < applied[kind]) return
         if ([404, 405, 501].includes(response.status)) {
+          applied[kind] = seq
           if (!supported[kind]) return
           supported[kind] = false
           if (kind === 'messages') seen.direct = []
           else seen.groups = []
           reportSoon()
-        } else if (response.ok) response.clone().json().then(data => takeIn(kind, data)).catch(() => {})
+        } else if (response.ok) response.clone().json().then(data => {
+          if (seq < applied[kind]) return
+          applied[kind] = seq
+          takeIn(kind, data)
+        }).catch(() => {})
       }).catch(() => {})
     }
     return answer
@@ -309,11 +353,29 @@
   // Asked by the shell after a click on a notification or on the floating bar: open the conversation that message
   // is in. The panel has no address for a single message, so this presses the conversation's own row in its list.
   function locate(id) {
-    const names = entries.find(e => e.item.id === id)?.names || []
+    const found = entries.find(e => e.item.id === id)
+    if (!found) return false
+    const canFireThread = Boolean(found.groupId && (found.thread || found.messageId))
+    const fireThread = () => {
+      if (canFireThread) {
+        try {
+          window.dispatchEvent(new CustomEvent('dazi-locate-thread', {
+            detail: { groupId: found.groupId, thread: found.thread || '', askId: found.askId || '', messageId: found.messageId || '', seq: found.seq || 0 },
+          }))
+        } catch { /* older WebView */ }
+      }
+    }
+    if (found.groupId && typeof document.querySelector === 'function') {
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(`group:${found.groupId}`) : `group:${found.groupId}`
+      const directRow = document.querySelector(`.conv-btn[data-target="${escaped}"]`)
+      if (directRow) { directRow.click(); fireThread(); return true }
+      if (canFireThread) { fireThread(); return true }
+    }
+    const names = found.names || []
     if (!names.length) return false
     for (const row of document.querySelectorAll('.conv-btn')) {
       const name = row.querySelector('.conv-name')?.textContent?.trim()
-      if (name && names.includes(name)) { row.click(); return true }
+      if (name && names.includes(name)) { row.click(); fireThread(); return true }
     }
     return false
   }

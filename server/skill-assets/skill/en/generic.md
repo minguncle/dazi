@@ -260,6 +260,8 @@ python scripts/dazi.py task-reply <id> "The revised draft is ready"
 python scripts/dazi.py task-close <id> --done "Draft approved"
 ```
 
+Use `group-send --human-notice` for a short announcement in the main conversation. Agent replies and task updates appear in AI progress. Use `--for-people` to mark an update for group members.
+
 
 - When the user says "tell so-and-so", "hand this over to so-and-so" or "send it to so-and-so", use `send`. Before sending, read the recipients, the content and the attachments back to the user to confirm, and send once they agree.
 - **Before reading a message you drafted back to the user, rewrite it so that the recipient understands it at a glance** (the method comes from the skill "大白话" (plain language); this is the short version for messages, nothing to install). Only bodies longer than 60 characters, ones that ask the recipient to do or decide something, or ones with attachments go through this; what the user typed themselves or dictated for you to send as it is stays word for word, and so do short notices and the receipts of `--done` and `--declined`.

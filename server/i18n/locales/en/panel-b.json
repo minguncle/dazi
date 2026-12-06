@@ -1,4 +1,6 @@
 {
+  "panel.b.settle.done": "Confirm task completion",
+  "panel.b.settle.cancelled": "Cancel task",
   "panel.b.lanes.title": "AI activity",
   "panel.b.lanes.count": "AI activity ({count})",
   "panel.b.sessionExpired": "Your panel session has expired. Please open it again.",

@@ -400,3 +400,82 @@ databaseTest('MySQL 群消息检索：支持按实时发言人 ID 检索且主�
     const resOld = await service.search(people[0], { q: 'b', groupLimit: 10, messageLimit: 10 })
     expect(resOld.messages.some(m => m.id === humanMsg.id || m.id === sideMsg.id)).toBe(false)
   }), 120000)
+
+databaseTest('MySQL 群提醒 remind：summaries 与 detail 均返回任务树分支最新他人进展，且不影响 lastSnippet', () =>
+  withDatabase(async (pools, people, who) => {
+    const [x, y] = pools.map(pool => createGroups({ store: createGroupStore(pool), identity: { getUser: async id => who(id) } }))
+    const [owner, member, third] = people
+    const { group: { id } } = await x.create(owner, { name: '分支提醒群', memberIds: [member.id, third.id] })
+    const { message: task } = await x.send(owner, id, {
+      kind: 'task',
+      body: `@${member.name} 原任务第一句话`,
+      assignees: [member.id, third.id],
+      requestId: 'mysql-rem-t1',
+    }, 'human')
+    const { message: myReply } = await y.send(member, id, {
+      kind: 'message',
+      body: '我已开工',
+      replyToId: task.id,
+      fromAgent: 'antigravity',
+      requestId: 'mysql-rem-r1',
+    }, 'agent')
+    const { message: feedback } = await x.send(owner, id, {
+      kind: 'message',
+      body: `@${member.name} 分支最新反馈请换zip\n\n—— 背景（给你的 AI 看）——\n内部排查`,
+      replyToId: myReply.id,
+      mentions: [member.id],
+      fromAgent: 'claude',
+      requestId: 'mysql-rem-f1',
+    }, 'agent')
+    await y.detail(member, id, {}, 'agent')
+    const listed = (await x.list(member)).groups.find(g => g.id === id)
+    expect(listed.lastSnippet).toBe(`@${member.name} 原任务第一句话`)
+    expect(listed.remind).toMatchObject({
+      key: `m${feedback.seq}`,
+      from: owner.name,
+      snippet: '分支最新反馈请换zip',
+      thread: `task:${task.id}`,
+    })
+    const det = await y.detail(member, id, { peek: '1' }, 'human')
+    expect(det.group.remind).toMatchObject({
+      kind: 'task',
+      key: `m${feedback.seq}`,
+      from: owner.name,
+      snippet: '分支最新反馈请换zip',
+      thread: `task:${task.id}`,
+      messageId: feedback.id,
+      seq: feedback.seq,
+    })
+    // 子任务多轮回复沿回复链归属，且管理员结项说明署名管理员而非被指派人
+    const { message: sub } = await x.send(owner, id, {
+      kind: 'task',
+      body: 'MySQL 子任务',
+      assignees: [third.id],
+      replyToId: task.id,
+      requestId: 'mysql-rem-sub',
+    }, 'human')
+    const { message: thirdReply } = await y.send(third, id, {
+      kind: 'message',
+      body: '子任务已开工',
+      replyToId: sub.id,
+      fromAgent: 'codex',
+      requestId: 'mysql-rem-sub-r1',
+    }, 'agent')
+    const { message: ownerFollow } = await x.send(owner, id, {
+      kind: 'message',
+      body: '子任务记得补单测',
+      replyToId: thirdReply.id,
+      fromAgent: 'claude',
+      requestId: 'mysql-rem-sub-r2',
+    }, 'agent')
+    const thirdListed = (await y.list(third)).groups.find(g => g.id === id)
+    expect(thirdListed.remind).toMatchObject({
+      kind: 'task',
+      key: `m${ownerFollow.seq}`,
+      from: owner.name,
+      snippet: '子任务记得补单测',
+      thread: `task:${task.id}`,
+      messageId: ownerFollow.id,
+      seq: ownerFollow.seq,
+    })
+  }), 120000)

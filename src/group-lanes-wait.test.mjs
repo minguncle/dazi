@@ -157,22 +157,22 @@ it('一对一的 message --working 也能带：群任务存进指派，一对一
 
 async function goalGroup() {
   const { groups: g } = fixture({ goalsEnabled: true })
-  const goals = createGroupGoals({ groups: g, enabled: true })
+  const goals = createGroupGoals({ groups: g, enabled: true, allowLegacyOrdinary: true })
   const { group: { id } } = await g.create(a, { name: '目标', memberIds: [b.id] })
   await goals.start(a, id, { title: '收尾', doneWhen: '', agent: 'claude', session: 's-claude', requestId: 'goal' })
   return { g, id }
 }
 
-it('等你定带选项：存下、读群带出来、照旧进主窗口；人点一个就是在那条下面回那句', async () => {
+it('等你定带选项：存下、读群带出来、只问本人的收进 side；人点一个就是在那条下面回那句', async () => {
   const { g, id } = await goalGroup()
   const call = await ai(g, a, id, { body: '新机器用哪把钥匙？', mentions: [a.id], options: [' 用测试机那把 ', '新开一把', '先不配'] })
-  expect(call).toMatchObject({ seatCall: true, lane: 'main', options: ['用测试机那把', '新开一把', '先不配'] })
+  expect(call).toMatchObject({ seatCall: true, lane: 'side', options: ['用测试机那把', '新开一把', '先不配'] })
   expect((await read(g, id)).find(m => m.id === call.id).options).toEqual(['用测试机那把', '新开一把', '先不配'])
   // 一个选项也行
   expect((await ai(g, a, id, { body: '可以上线吗？', mentions: [a.id], options: ['可以'] })).options).toEqual(['可以'])
   // 点选项＝本人在面板上回那条，正文就是选项文字：服务端不另做，回了这条就算答了
   const answer = await say(g, a, id, { body: '新开一把', replyToId: call.id }, 'human')
-  expect(answer).toMatchObject({ body: '新开一把', replyToId: call.id, lane: 'main' })
+  expect(answer).toMatchObject({ body: '新开一把', replyToId: call.id, lane: 'side' })
   expect((await read(g, id)).find(m => m.id === call.id)).toMatchObject({ callDone: true })
 })
 
@@ -202,7 +202,7 @@ it('选项的规矩：最多 3 个、超了拒并说清；只收在等你定上�
 
 it('目标里归席位的活：message --working 带上命令行的 AI 名字，写进那个席位的那份（Codex 第 1 轮）', async () => {
   const { groups: g, identity } = fixture({ goalsEnabled: true })
-  const goals = createGroupGoals({ groups: g, enabled: true })
+  const goals = createGroupGoals({ groups: g, enabled: true, allowLegacyOrdinary: true })
   const messages = createMessages({ store: createMemoryMessageStore(), identity, groups: g })
   const { group: { id } } = await g.create(a, { name: '席位', memberIds: [b.id] })
   await goals.start(a, id, { title: '收尾', doneWhen: '', agent: 'claude', session: 's-lead', requestId: 'goal' })

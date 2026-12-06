@@ -5,7 +5,7 @@ import { checkHeartbeat, checkPair, heartbeatCases, pairCases } from './test/goa
 import { createGroupGoals } from '../server/group-goals.mjs'
 import express from 'express'
 import { once } from 'node:events'
-import { createGroups, createMemoryGroupStore, registerGroupRoutes } from '../server/groups.mjs'
+import { createGroups as makeGroups, createMemoryGroupStore, registerGroupRoutes } from '../server/groups.mjs'
 import { createMemoryMessageStore } from '../server/messages.mjs'
 import { SYSTEM } from '../server/system-identity.mjs'
 import { isEvent, readBody, renderEvent } from '../server/system-events.mjs'
@@ -13,6 +13,8 @@ import { errorMessage } from '../server/i18n/index.mjs'
 import { t } from './test/i18n.mjs'
 
 // They read Chinese (docs/i18n.md, Tests): what the goals say to them and their agents is asserted in Chinese below.
+// These regression cases exercise a configured three-round, twenty-message goal limit.
+const createGroups = options => makeGroups({ speechRoundLimit: 3, speechPerHourLimit: 20, aiStreakLimit: null, ...options })
 const users = ['甲', '乙', '丙'].map(id => ({ kind: 'user', id, name: id, locale: 'zh-CN' }))
 const [owner, other, third] = users
 // What 搭子 tells one person, as application.mjs keeps it: an event is put into the recipient's language.

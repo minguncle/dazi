@@ -1,3 +1,4 @@
+import { registerTaskThreadRoutes } from './task-threads.mjs'
 import { registerGroupRoutes } from './groups.mjs'
 import { registerDecisionRoutes } from './decisions.mjs'
 import express from 'express'
@@ -33,7 +34,7 @@ export function registerProjectSkillDownloadRoutes(app,{access,store,platformApi
   }))
   app.post('/api/kb-projects/:projectId/skill/rotate',route(async(req,res)=>{bodyFields(req.body||{},[]);const project=await store.rotate(req.params.projectId);res.json({rotated:true,credentialEpoch:project.credentialEpoch})}))
 }
-export function registerProjectSkillRoutes(app,{access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,scheduledMessages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,factConflicts,diagnostics,events,identity,parents}) {
+export function registerProjectSkillRoutes(app,{access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,scheduledMessages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,taskThreads=null,factConflicts,diagnostics,events,identity,parents}) {
   const base='/api/kb-projects/:projectId/skill-api'
   // Words in the request's language (docs/i18n.md): an appError a module threw is said in it, an older error keeps its words.
   const fail=(res,error)=>{
@@ -69,6 +70,7 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
   registerGroupRoutes(app,base+'/context',groups,async req=>(await scopeFor(req)).principal,'agent',goals)
   if (duty) registerDutyRoutes(app, { base: base+'/context', principal: async req => (await scopeFor(req)).principal, duty, requireSkillVersion: true, via: 'agent' })
   registerDecisionRoutes(app,base+'/context',decisions,async req=>(await scopeFor(req)).principal,'agent',async req=>{const scope=await scopeFor(req);if(scope.principal?.kind==='user'&&scope.project?.client===PERSONAL_SPACE_CLIENT)return scope;throw appError('PERSONAL_SPACE_REQUIRED',409,null,{key:'files.personalSpaceRequired.files'})})
+  registerTaskThreadRoutes(app, base+'/context', taskThreads, async req => (await scopeFor(req)).principal, 'agent')
   const scheduled = () => {
     if (!scheduledMessages) throw Object.assign(new Error('Scheduled messages unavailable'), { statusCode: 503 })
     return scheduledMessages
@@ -84,7 +86,7 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
     // Someone who reads a parent project through a child project reads its documents and nothing else of it: the
     // project's plugins (its data in other systems) are not theirs to see or call.
     const documentsOnly=s=>Boolean(s.principal?.inherited)
-    app.get(`${base}/context/capabilities`,read(async(_req,s)=>({...await context.capabilities(s).then(c=>documentsOnly(s)?{...c,plugins:(c.plugins??[]).filter(p=>p.id==='vault-docs')}:c),groups:{dissolve:true,pin:true,transfer:true,available:Boolean(groups)&&(await groups.availableFor?.(s.principal))!==false},goals:{available:Boolean(await goals?.availableFor?.(s.principal))&&(await groups?.availableFor?.(s.principal))!==false},duty:{available:Boolean(await duty?.availableFor?.(s.principal)),...(duty?.items?{dispatch:true}:{})},decisions:{available:Boolean(decisions)&&(await decisions.availableFor(s.principal)),start:Boolean(decisions)&&(await decisions.canStart(s.principal))}})))
+    app.get(`${base}/context/capabilities`,read(async(_req,s)=>({...await context.capabilities(s).then(c=>documentsOnly(s)?{...c,plugins:(c.plugins??[]).filter(p=>p.id==='vault-docs')}:c),...(taskThreads&&groups&&(await groups.availableFor?.(s.principal))!==false?{tasks:{threads:true}}:{}),groups:{dissolve:true,pin:true,transfer:true,lanes:true,waiting:true,options:true,available:Boolean(groups)&&(await groups.availableFor?.(s.principal))!==false},goals:{available:Boolean(await goals?.availableFor?.(s.principal))&&(await groups?.availableFor?.(s.principal))!==false},duty:{available:Boolean(await duty?.availableFor?.(s.principal)),...(duty?.items?{dispatch:true}:{})},decisions:{available:Boolean(decisions)&&(await decisions.availableFor(s.principal)),start:Boolean(decisions)&&(await decisions.canStart(s.principal))}})))
     // The built-in tools run as the caller: every one of them that is not a plain read writes into the project, so it
     // needs what the import route needs. A tool added later counts as a write until it is listed here.
     const builtinReads=['search','browse','read']
@@ -294,7 +296,7 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
       app.post(`${base}/context/messages/pat`,read((req,s)=>messages.pat(s.principal,{to:req.body?.to,fromAgent:req.body?.fromAgent},'agent')))
       app.post(`${base}/context/messages/:id/react`,read((req,s)=>messages.react(s.principal,req.params.id,{emoji:req.body?.emoji,on:req.body?.on,fromAgent:req.body?.fromAgent},'agent')))
       app.post(`${base}/context/messages/:id/dismiss`,read((req,s)=>messages.dismiss(s.principal,req.params.id)))
-      app.post(`${base}/context/messages/:id/working`,read((req,s)=>messages.working(s.principal,req.params.id,req.body?.note)))
+      app.post(`${base}/context/messages/:id/working`,read((req,s)=>messages.working(s.principal,req.params.id,req.body?.note,'agent',{waiting:req.body?.waiting,waitRef:req.body?.waitRef},req.get('X-Dazi-Agent'))))
       app.post(`${base}/context/messages/:id/outcome`,read(async(req,s)=>{
         const input=bodyFields(req.body||{},['outcome','note','attach','files'])
         return messages.report(s.principal,req.params.id,input,{scope:s,scopeOf:await homes(req,s,input.attach),fromAgent:req.get('X-Dazi-Agent')})

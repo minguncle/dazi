@@ -1,4 +1,6 @@
 {
+  "panel.b.lanes.title": "AI 进展",
+  "panel.b.lanes.count": "AI 进展（{count}）",
   "panel.b.sessionExpired": "面板会话已过期，请重新打开。",
   "panel.b.quote": "「{text}」",
   "panel.b.namesMore": "{names} 等 {count} 人",

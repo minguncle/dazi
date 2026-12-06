@@ -5,7 +5,7 @@ import mysql from 'mysql2/promise'
 import { randomBytes } from 'node:crypto'
 import { checkHeartbeat, checkPair, heartbeatCases, pairCases } from './test/goal-heartbeat-cases.mjs'
 import { createGroupGoals } from '../server/group-goals.mjs'
-import { createGroupStore, createGroups, migrateGroups } from '../server/groups.mjs'
+import { createGroupStore, createGroups as makeGroups, migrateGroups } from '../server/groups.mjs'
 import { createMessageStore, migrateMessages } from '../server/messages.mjs'
 import { SYSTEM } from '../server/system-identity.mjs'
 import { isEvent, renderEvent } from '../server/system-events.mjs'
@@ -16,6 +16,7 @@ import { errorMessage } from '../server/i18n/index.mjs'
 const said = body => isEvent(body) ? renderEvent('zh-CN', body) : body
 const zhSays = expected => error => typeof expected === 'string' ? errorMessage(error, 'zh-CN').includes(expected) : expected.test(errorMessage(error, 'zh-CN'))
 
+const createGroups = options => makeGroups({ speechRoundLimit: 3, speechPerHourLimit: 20, aiStreakLimit: null, ...options })
 const databaseTest = it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')
 async function database(check) {
   const opts = { host: process.env.MYSQL_HOST || '127.0.0.1', port: Number(process.env.MYSQL_PORT || 3306),

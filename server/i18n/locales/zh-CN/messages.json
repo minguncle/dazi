@@ -1,4 +1,5 @@
 {
+  "messages.error.MESSAGE_WAIT_GROUP_ONLY": "「在等什么」只用在群里派的活上；一对一的消息把在等的写进进度",
   "messages.error.MESSAGE_PERSONAL_ONLY": "收发消息需要用个人身份（dazi.py login）",
   "messages.error.MESSAGE_RECIPIENT_MISSING": "请说明发给谁（姓名）",
   "messages.error.MESSAGE_RECIPIENT_APP": "应用不收消息",

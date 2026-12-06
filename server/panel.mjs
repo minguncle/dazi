@@ -1,3 +1,4 @@
+import { registerTaskThreadRoutes } from './task-threads.mjs'
 /**
  * Dazi's panel: a page each person opens from their own machine to see their messages and their files, without signing in
  * to the admin pages. `dazi.py panel` trades the personal token for a one-time link; the page trades the link for a
@@ -166,7 +167,7 @@ const reactionsVersion = async () => reactionVersion ??= createHash('sha256').up
  * `identity` finds tokens and users; `policy.accessible(user)` lists what a person can open; `scopeFor(project, principal)`
  * builds the scope the context layer works in; `context` and `messages` are the same services the Skill uses.
  */
-export function registerPanelRoutes(app, { store, identity, identityRoutes = null, parents = null, policy, scopeFor, context, messages, groups, goals, duty = null, decisions = null, agents, publicBase, locate, diagnostics, events, conflicts, login = null, webSessions = null, accountOf = null, panelAppUrl = null, fileStore = null, objectStore = null, fileMeta = null, uploadDir = join(tmpdir(), 'dazi-panel-uploads'), log = console.error, changesWaitMs = 25000, changesStepMs = 2000, apps = null, appCallbacks = null }) {
+export function registerPanelRoutes(app, { store, identity, identityRoutes = null, parents = null, policy, scopeFor, context, messages, groups, goals, duty = null, decisions = null, taskThreads = null, agents, publicBase, locate, diagnostics, events, conflicts, login = null, webSessions = null, accountOf = null, panelAppUrl = null, fileStore = null, objectStore = null, fileMeta = null, uploadDir = join(tmpdir(), 'dazi-panel-uploads'), log = console.error, changesWaitMs = 25000, changesStepMs = 2000, apps = null, appCallbacks = null }) {
   // The gateway lets a module's own Skill namespace through untouched and leaves its guarding to the module; the panel
   // lives there under a project id no project has, so adding it needs no change to the gateway. These routes must be
   // registered before the project Skill routes, whose guard would otherwise ask every request here for a credential.
@@ -318,6 +319,7 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     owner: async req => principalOf(await inPerson(req, 'auth.inPerson.dutyAnswer')),
     reader: async req => principalOf(await inPerson(req, 'auth.inPerson.dutyRead')), duty, via })
   if (apps) registerAppPanelRoutes(app, base+'/api', apps, viewer, appCallbacks)
+  registerTaskThreadRoutes(app, base+'/api', taskThreads, async req => principalOf(await viewer(req)), via)
   registerDecisionRoutes(app, base+'/api', decisions, async req => principalOf(await viewer(req)), via, async req => ownSpace(await viewer(req)))
   /** What this person can open; a personal space only when it is their own. */
   // A parent project read through a child project is listed as well (`inherited`): to browse and search, read-only.

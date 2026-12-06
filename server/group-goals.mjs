@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { SYSTEM, systemName } from './system-identity.mjs'
 import { appError, t } from './i18n/index.mjs'
 import { readBody, readerLocale, say, systemEvent, words } from './system-events.mjs'
+const laneOf = message => message.marks_json?.lane ? { lane: message.marks_json.lane } : {}
 
 const AGENTS = new Set(['claude', 'codex', 'antigravity', 'dsh', 'workbuddy'])
 const LEADS = new Set(['claude', 'codex'])
@@ -382,6 +383,8 @@ export function createGroupGoals({ groups, enabled = false, allowed = async () =
         from: { id: message.from_id, name: nameOf(locale, message), ...(message.from_agent ? { agent: message.from_agent } : {}) },
         text: textOf(locale, message),
         how: messageHow,
+        // 分道（见 groups.mjs routeMessage）：side 是 AI 之间的来回，人在主窗口看不到；老消息没有这一项。
+        ...laneOf(message),
         ...(type === 'message' && message.reply_to_id ? { replyTo: message.reply_to_id } : {}),
         ...(type === 'message' && Array.isArray(message.mentions_json) ? { mentions: message.mentions_json.map(item => ({ id: item.id, name: item.name })) } : {}),
       })
@@ -680,7 +683,7 @@ export function createGroupGoals({ groups, enabled = false, allowed = async () =
         if (ended) {
           const events = page.filter(message => Number(message.seq) > next && ['closed', 'expired'].includes(message.marks_json?.goalWhat))
             .sort((a, b) => Number(a.seq) - Number(b.seq))
-            .map(message => ({ type: 'closed', messageId: message.id, seq: Number(message.seq), from: { id: message.from_id, name: nameOf(locale, message) }, text: textOf(locale, message), how: closedHow(goal, locale) }))
+            .map(message => ({ type: 'closed', messageId: message.id, seq: Number(message.seq), from: { id: message.from_id, name: nameOf(locale, message) }, ...laneOf(message), text: textOf(locale, message), how: closedHow(goal, locale) }))
           next = last
           if (events.length) return { events, cursor: next, more: false }
         } else {
@@ -701,7 +704,7 @@ export function createGroupGoals({ groups, enabled = false, allowed = async () =
         .filter(item => item.message && item.message.kind === 'task' && !item.message.recalled_at &&
           taskBelongsGoal(ctx.d, goal, item.message) && Number(item.message.seq) <= cursor && !deliveredIds.has(item.message.id))
         .sort((a, b) => Number(a.message.seq) - Number(b.message.seq))
-        .map(({ state, message }) => ({ type: 'task', ...(state.again_pending ? { again: true } : {}), messageId: message.id, seq: Number(message.seq), from: { id: message.from_id, name: nameOf(locale, message), ...(message.from_agent ? { agent: message.from_agent } : {}) }, text: textOf(locale, message), how: state.again_pending ? againHow(locale, goal, seat, message) : taskHow(locale, goal, { ...seat, handoff_pending: state.handoff_pending }, message) }))
+        .map(({ state, message }) => ({ type: 'task', ...(state.again_pending ? { again: true } : {}), messageId: message.id, seq: Number(message.seq), from: { id: message.from_id, name: nameOf(locale, message), ...(message.from_agent ? { agent: message.from_agent } : {}) }, ...laneOf(message), text: textOf(locale, message), how: state.again_pending ? againHow(locale, goal, seat, message) : taskHow(locale, goal, { ...seat, handoff_pending: state.handoff_pending }, message) }))
     }
     const holding = (ctx, goal, me, agent) => ctx.d.states.filter(state => state.user_id === me.id && (state.agent || '') === agent && active(state.state) && state.claimed_at)
       .map(state => { const message = ctx.d.messages.find(item => item.id === state.message_id); return message && taskBelongsGoal(ctx.d, goal, message) ? { messageId: message.id, seq: Number(message.seq), text: [...message.body].slice(0, 100).join(''), claimedAt: state.claimed_at } : null })
@@ -718,7 +721,7 @@ export function createGroupGoals({ groups, enabled = false, allowed = async () =
         if ((state.rehand_count || 0) < 2) {
           const wasClaimed = Boolean(state.claimed_at)
           state.rehand_count = (state.rehand_count || 0) + 1; state.again_pending = wasClaimed; state.announced_at = null
-          events.push({ type: 'task', ...(wasClaimed ? { again: true } : {}), messageId: message.id, seq: Number(message.seq), from: { id: message.from_id, name: nameOf(locale, message), ...(message.from_agent ? { agent: message.from_agent } : {}) }, text: textOf(locale, message), how: (wasClaimed ? againHow : taskHow)(locale, goal, seat, message) })
+          events.push({ type: 'task', ...(wasClaimed ? { again: true } : {}), messageId: message.id, seq: Number(message.seq), from: { id: message.from_id, name: nameOf(locale, message), ...(message.from_agent ? { agent: message.from_agent } : {}) }, ...laneOf(message), text: textOf(locale, message), how: (wasClaimed ? againHow : taskHow)(locale, goal, seat, message) })
         } else {
           const request = `goal-rehand-warning:${goal.id}:${me.id}:${agent}:${message.id}`
           state.rehand_count = 3
@@ -737,7 +740,7 @@ export function createGroupGoals({ groups, enabled = false, allowed = async () =
       const said = ctx.d.messages.filter(message => message.from_id === goal.lead_user_id && requests.includes(message.request_id) && !message.recalled_at)
       if (!said.length) return null
       const events = said.filter(message => Number(message.seq) > after).sort((a, b) => Number(a.seq) - Number(b.seq))
-        .map(message => ({ type: 'closed', messageId: message.id, seq: Number(message.seq), from: { id: message.from_id, name: nameOf(locale, message) }, text: textOf(locale, message), how: closedHow(goal, locale) }))
+        .map(message => ({ type: 'closed', messageId: message.id, seq: Number(message.seq), from: { id: message.from_id, name: nameOf(locale, message) }, ...laneOf(message), text: textOf(locale, message), how: closedHow(goal, locale) }))
       return { events, goalId: events.length ? goal.id : undefined, cursor: Math.max(after, ...said.map(message => Number(message.seq))), more: false }
     }
     let scans = 0

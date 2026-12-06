@@ -1,4 +1,5 @@
 {
+  "messages.error.MESSAGE_WAIT_GROUP_ONLY": "Waiting details are only supported for group tasks. Include them in the progress note for a direct message.",
   "messages.error.MESSAGE_PERSONAL_ONLY": "Sending and reading messages needs your personal identity (dazi.py login).",
   "messages.error.MESSAGE_RECIPIENT_MISSING": "Say who it's for (their name).",
   "messages.error.MESSAGE_RECIPIENT_APP": "Apps don't receive messages.",

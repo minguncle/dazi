@@ -123,14 +123,17 @@ it('pats as one quiet line that reminds nobody and reopens nothing', async () =>
   await g.mutate(b, id, job.id, 'state', { state: 'done', requestId: randomUUID() })
   expect((await g.list(a, { all: '1' })).groups[0].settled).toBe(true)
 
+  const english = { ...c, locale: 'en' }
+  const previousPreview = async person => (await g.list(person, { all: '1' })).groups[0].lastSnippet
+  const beforeEn = await previousPreview(english), beforeZh = await previousPreview(c)
   const requestId = randomUUID()
   const { message } = await g.pat(b, id, { userId: a.id, requestId, fromAgent: 'claude' }, 'agent')
   expect(message).toMatchObject({ kind: 'message', body: '拍了拍 甲', pat: { id: a.id, name: a.name }, fromAgent: 'claude' })
-  // The line is kept as what happened: someone reading in English reads it in English, the list's last line too.
-  const english = { ...c, locale: 'en' }
+  // An agent pat stays readable in the side lane without replacing the main conversation preview.
+  expect(message.lane).toBe('side')
   expect((await g.detail(english, id, { peek: '1' })).messages.find(m => m.id === message.id).body).toBe('Patted 甲.')
-  expect((await g.list(english, { all: '1' })).groups[0].lastSnippet).toBe('Patted 甲.')
-  expect((await g.list(c, { all: '1' })).groups[0].lastSnippet).toBe('拍了拍 甲')
+  expect(await previousPreview(english)).toBe(beforeEn)
+  expect(await previousPreview(c)).toBe(beforeZh)
   expect(message.receipt).toBeUndefined()
   expect((await g.pat(b, id, { userId: a.id, requestId }, 'agent')).message.id).toBe(message.id)
   expect((await g.list(a, { all: '1' })).groups[0]).toMatchObject({ settled: true, mentions: 0 })

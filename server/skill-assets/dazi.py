@@ -3665,8 +3665,13 @@ class ContextClient:
     def open_message(self, message_id):
         return self.call('messages/' + quote(str(message_id), safe='') + '/read', 'POST', {})
 
-    def working_message(self, message_id, note=None):
-        return self.call('messages/' + quote(str(message_id), safe='') + '/working', 'POST', {'note': note or ''})
+    def working_message(self, message_id, note=None, waiting=None, wait_ref=None):
+        body = {'note': note or ''}
+        if waiting is not None:
+            body['waiting'] = waiting
+        if wait_ref is not None:
+            body['waitRef'] = wait_ref
+        return self.call('messages/' + quote(str(message_id), safe='') + '/working', 'POST', body)
 
     def dismiss_message(self, message_id):
         return self.call('messages/' + quote(str(message_id), safe='') + '/dismiss', 'POST', {})
@@ -4342,6 +4347,57 @@ def manage_members(args):
     return {'project': project['name'], 'removed': name}
 
 
+TASK_THREAD_WRITES = ('task-new', 'task-add', 'task-reply', 'task-close')
+
+
+def task_threads_available(client):
+    try:
+        return (client.capabilities().get('tasks') or {}).get('threads') is True
+    except DaziHTTPError as error:
+        if error.status != 404:
+            raise
+        return False
+
+
+def task_thread_command(client, args):
+    command = args.command
+    available = task_threads_available(client)
+    if not available and command != 'task':
+        raise ValueError(t('cli.thread.fallback'))
+    if command == 'tasks':
+        return client.call('task-threads', query={'all': '1' if args.all else None})
+    if command == 'task-new':
+        group = resolve_group_target(client, args.group)['id'] if args.group else None
+        payload = {'source': 'group' if group else 'dm', 'to': split_people(args.to),
+                   'title': args.title, 'body': args.body, 'criteria': args.done_when,
+                   'requestId': args.request_id or os.urandom(16).hex()}
+        if group:
+            payload['groupId'] = group
+        return client.call('task-threads', 'POST', payload)
+
+    task_id = args.task_id.strip()
+    path = 'task-threads/' + quote(task_id, safe='')
+    if command == 'task':
+        if available:
+            try:
+                return client.call(path)
+            except DaziHTTPError as error:
+                if error.status != 404:
+                    raise
+        return client.task(args.task_id)
+
+    # The detail endpoint resolves short IDs. Send writes to the canonical ID it returns.
+    if re.fullmatch(r'[0-9a-fA-F-]{8,35}', task_id):
+        task_id = client.call(path)['task']['id']
+        path = 'task-threads/' + quote(task_id, safe='')
+    if command == 'task-add':
+        return client.call(path + '/members', 'POST', {'to': split_people(args.to)})
+    if command == 'task-reply':
+        return client.call(path + '/replies', 'POST', {'body': args.body, 'requestId': args.request_id or os.urandom(16).hex()})
+    outcome, summary = ('done', args.done) if args.done is not None else ('cancelled', args.cancel)
+    return client.call(path + '/close', 'POST', {'outcome': outcome, 'summary': summary})
+
+
 def split_people(value):
     return [name.strip() for name in re.split(r'[,，、;；\n]+', value or '') if name.strip()]
 
@@ -4592,6 +4648,18 @@ def group_command(client, args):
                 raise ValueError(t('cli.group.membersNeeded'))
             body['memberIds'] = people(args.members)
         return client.call('groups', 'POST', body)
+    waiting, wait_ref, options = getattr(args, 'waiting', None), getattr(args, 'wait_ref', None), getattr(args, 'options', None) or []
+    if cmd == 'group-reply' and args.working is None and (waiting is not None or wait_ref is not None):
+        raise ValueError(t('cli.lanes.workingFlags'))
+    if options:
+        # 等你定＝目标里的席位 @ 自己的本人问一件事：派活、@所有人、没 @ 人的都不是，这里先拦，席位对不对交给服务端。
+        named = split_people(args.at) if args.at else []
+        plain = [name for name in named if ':' not in name]
+        me = ((personal_session()[3] or {}).get('user') or {}).get('id')
+        if args.task or '所有人' in named or not plain or not me or me not in people(','.join(plain)):
+            raise ValueError(t('cli.lanes.selfOptions'))
+    if cmd in ('group-send', 'group-reply'):
+        check_wait_options(client, waiting, wait_ref, options)
     if cmd in ('group-reply', 'group-react'):
         gid = client.open_message(args.target).get('groupId')
         if not gid:
@@ -4653,6 +4721,9 @@ def group_command(client, args):
                 omitted[key] = len(rows) - low
         if omitted:
             out['omitted'] = omitted
+        side = sum(m.get('lane') == 'side' for m in out['messages'])
+        if side:
+            out['lanes'] = {'main': len(out['messages']) - side, 'side': side, 'hint': t('cli.lanes.hint')}
         return out
     if cmd == 'group-dissolve':
         name = matches[0]['name']
@@ -4723,6 +4794,10 @@ def group_command(client, args):
         return client.call(base + '/pat', 'POST', dict(light, userId=target[0], requestId=os.urandom(16).hex()))
     if cmd in ('group-add', 'group-remove'):
         return client.call(base + '/members', 'POST', {cmd[6:]: people(args.members)})
+    if getattr(args, 'say', None) and len(re.sub(SAY_SPACE, ' ', args.say).strip()) > 20:
+        raise ValueError(t('cli.lanes.sayLength'))
+    if wait_ref is not None:
+        wait_ref = resolve_wait_ref(client, base, wait_ref)
     if args.file or args.attach:
         print(t('cli.group.attachVisible'), file=sys.stderr)
     if len(args.file) + len(args.attach) > 10:
@@ -4736,10 +4811,16 @@ def group_command(client, args):
     sender = sending_agent()
     if sender:
         body['fromAgent'] = sender
+    if waiting is not None:
+        body['waiting'] = waiting
+    if wait_ref is not None:
+        body['waitRef'] = wait_ref
     if cmd == 'group-reply':
         state = next(s for s in ('working', 'done', 'declined') if getattr(args, s) is not None)
         return client.call(base + '/messages/' + quote(args.target, safe='') + '/state', 'POST',
                            dict(body, state=state, note=getattr(args, state)))
+    if options:
+        body['options'] = options
     self_assignment = bool(args.task and args.agent and not args.at)
     if self_assignment:
         current = (personal_session()[3] or {}).get('user') or {}
@@ -4779,7 +4860,61 @@ def group_command(client, args):
         body['replyToId'] = args.reply_to
     if args.urgent:
         body['urgent'] = True
+    if getattr(args, 'say', None) or getattr(args, 'for_people', False):
+        # 老服务端不认这两个字段，带上会整条拒：先查它认不认，不认就不带，这条照常发。
+        if (client.capabilities().get('groups') or {}).get('lanes') is True:
+            if args.say:
+                body['say'] = args.say
+            if args.for_people:
+                body['forPeople'] = True
+        else:
+            print(t('cli.lanes.legacy'), file=sys.stderr)
     return client.call(base + '/messages', 'POST', body)
+
+
+SAY_SPACE = r'[\s\ufeff]+'
+
+
+def check_wait_options(client, waiting=None, wait_ref=None, options=None):
+    """发之前按服务端的规矩先查「在等什么」和「等你定的选项」，免得附件传上去了这条却被拒；老服务端不认就说清楚、不发。"""
+    if wait_ref is not None and not wait_ref.strip():
+        raise ValueError(t('cli.lanes.refBlank'))
+    if wait_ref is not None and waiting is None:
+        raise ValueError(t('cli.lanes.refNeedsWait'))
+    if waiting is not None:
+        what = re.sub(SAY_SPACE, ' ', waiting).strip()
+        if not what:
+            raise ValueError(t('cli.lanes.waitBlank'))
+        if len(what) > 20:
+            raise ValueError(t('cli.lanes.waitLength', n=len(what)))
+    if options:
+        if len(options) > 3:
+            raise ValueError(t('cli.lanes.optionsCount', n=len(options)))
+        cleaned = [re.sub(SAY_SPACE, ' ', o).strip() for o in options]
+        if any(not o for o in cleaned):
+            raise ValueError(t('cli.lanes.optionBlank'))
+        if any(len(o) > 40 for o in cleaned):
+            raise ValueError(t('cli.lanes.optionLength'))
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError(t('cli.lanes.duplicates'))
+    wanted = [name for name, used in (('waiting', waiting is not None), ('options', bool(options))) if used]
+    if wanted:
+        groups = client.capabilities().get('groups') or {}
+        missing = [name for name in wanted if groups.get(name) is not True]
+        if missing:
+            raise ValueError(t('cli.lanes.upgrade', what=', '.join('--' + name for name in missing)))
+
+
+def resolve_wait_ref(client, base, ref):
+    """--wait-ref 写的是群里的序号（group 输出里的 seq）就换成那条消息的编号；别的原样交给服务端核对。"""
+    ref = (ref or '').strip()
+    if ref.isdigit():
+        page = client.call(base, query={'limit': 1, 'before': int(ref) + 1, 'peek': 1})
+        hit = [m for m in page.get('messages', []) if m.get('seq') == int(ref)]
+        if not hit:
+            raise ValueError(t('cli.lanes.refMissing', ref=ref))
+        return hit[0]['id']
+    return ref
 
 
 def find_user(call, name):
@@ -5486,6 +5621,10 @@ def main(argv=None):
         if cmd in ('group-add', 'group-remove'):
             gp.add_argument('members')
         if cmd == 'group-send':
+            gp.add_argument('--say', help=t('cli.lanes.sayHelp'))
+            gp.add_argument('--for-people', action='store_true', help=t('cli.lanes.peopleHelp'))
+            gp.add_argument('--options', action='append', help=t('cli.lanes.optionsHelp'))
+        if cmd == 'group-send':
             gp.add_argument('body', nargs='?', default='')
             gp.add_argument('--at', help=t('cli.help.at', agents=t('cli.core.listSeparator').join(AGENT_DISPLAY_NAMES)))
             gp.add_argument('--task', action='store_true')
@@ -5498,6 +5637,8 @@ def main(argv=None):
             for state in ('working', 'done', 'declined'):
                 ending.add_argument('--' + state)
         if cmd in ('group-send', 'group-reply'):
+            gp.add_argument('--waiting', help=t('cli.lanes.waitHelp'))
+            gp.add_argument('--wait-ref', help=t('cli.lanes.refHelp'))
             gp.add_argument('--file', action='append', default=[])
             gp.add_argument('--attach', action='append', default=[])
             gp.add_argument('--request-id')
@@ -5506,6 +5647,8 @@ def main(argv=None):
     rc = sub.add_parser('react', help=t('cli.help.react')); rc.add_argument('message_id'); rc.add_argument('emoji', help=t('cli.help.emoji')); rc.add_argument('--off', action='store_true', help=t('cli.help.reactOff'))
     pt = sub.add_parser('pat', help=t('cli.help.pat')); pt.add_argument('to', help=t('cli.help.patTo'))
     mg = sub.add_parser('message', help=t('cli.help.message')); mg.add_argument('message_id'); mg.add_argument('--save', metavar=t('cli.help.metavar.dir'), help=t('cli.help.messageSave'))
+    mg.add_argument('--waiting', help=t('cli.lanes.waitHelp'))
+    mg.add_argument('--wait-ref', help=t('cli.lanes.refHelp'))
     mg.add_argument('--working', metavar=t('cli.help.metavar.progress'), nargs='?', const='', help=t('cli.help.messageWorking'))
     mg.add_argument('--done', metavar=t('cli.help.metavar.note'), nargs='?', const='', help=t('cli.help.messageDone'))
     mg.add_argument('--declined', metavar=t('cli.help.metavar.reason'), nargs='?', const='', help=t('cli.help.messageDeclined'))
@@ -5516,6 +5659,26 @@ def main(argv=None):
     mg.add_argument('--file', action='append', default=[], help=t('cli.help.messageFile'))
     tks = sub.add_parser('tasks', help=t('cli.help.tasks')); tks.add_argument('--all', action='store_true', help=t('cli.help.tasksAll')); tks.add_argument('--limit', type=int, metavar=t('cli.help.metavar.number'), help=t('cli.help.tasksLimit'))
     tk = sub.add_parser('task', help=t('cli.help.task')); tk.add_argument('task_id', help=t('cli.help.taskId'))
+    tks.add_argument('--mine', action='store_true', help=t('cli.thread.mine'))
+    tn = sub.add_parser('task-new', help=t('cli.thread.new'))
+    tn.add_argument('title', help=t('cli.thread.title'))
+    tn.add_argument('--to', required=True, help=t('cli.thread.people'))
+    tn.add_argument('--group', help=t('cli.thread.group'))
+    tn.add_argument('--body', default='', help=t('cli.thread.body'))
+    tn.add_argument('--done-when', default='', help=t('cli.thread.criteria'))
+    tn.add_argument('--request-id', help=t('cli.thread.request'))
+    ta = sub.add_parser('task-add', help=t('cli.thread.add'))
+    ta.add_argument('task_id', help=t('cli.thread.id'))
+    ta.add_argument('to', help=t('cli.thread.names'))
+    tr = sub.add_parser('task-reply', help=t('cli.thread.reply'))
+    tr.add_argument('task_id', help=t('cli.thread.id'))
+    tr.add_argument('body', help=t('cli.thread.body'))
+    tr.add_argument('--request-id', help=t('cli.thread.request'))
+    tc = sub.add_parser('task-close', help=t('cli.thread.close'))
+    tc.add_argument('task_id', help=t('cli.thread.id'))
+    ending = tc.add_mutually_exclusive_group(required=True)
+    ending.add_argument('--done', metavar=t('cli.thread.summary'))
+    ending.add_argument('--cancel', metavar=t('cli.thread.reason'))
     ds = sub.add_parser('decision-start', help=t('cli.help.decisionStart')); ds.add_argument('question'); ds.add_argument('--to'); ds.add_argument('--group'); ds.add_argument('--option', action='append', required=True); ds.add_argument('--image', action='append', default=[], help=t('cli.help.decisionImage')); ds.add_argument('--detail'); ds.add_argument('--multi', action='store_true'); ds.add_argument('--due'); ds.add_argument('--request-id')
     dc = sub.add_parser('decide', help=t('cli.help.decide')); dc.add_argument('decision_id'); dc.add_argument('choices', nargs='+'); dc.add_argument('--reason', default='')
     dg = sub.add_parser('decision', help=t('cli.help.decision')); dg.add_argument('decision_id')
@@ -5593,6 +5756,8 @@ def main(argv=None):
         LAST_CLI_ERROR = DUTY_REFUSAL
         print(DUTY_REFUSAL)
         return 1
+    if args.command == 'message' and args.working is None and (args.waiting is not None or args.wait_ref is not None):
+        parser.error(t('cli.lanes.workingOnly'))
     if args.command == 'message' and sum([bool(args.delete), bool(args.close), bool(args.dismiss), args.done is not None, args.declined is not None, args.working is not None]) > 1:
         parser.error(t('cli.main.messageOneAction'))
     try:
@@ -5698,7 +5863,7 @@ def main(argv=None):
             # Said before anything is asked of the service. The other duty commands are open to any client: looking
             # and stopping are the owner's, and the four that settle an item are checked by the service, by session.
             raise ValueError(DUTY_AGENT_REFUSAL)
-        if not project and (args.command.startswith('group') or args.command.startswith('goal') or args.command.startswith('decision') or args.command in ('decide', 'decisions', 'send', 'scheduled', 'scheduled-edit', 'scheduled-cancel', 'inbox', 'message', 'react', 'pat', 'tasks', 'task', 'agent', 'agents', 'directory', 'request-access', 'report', 'reports') or args.command == 'conflict' or (args.command == 'conflicts' and not args.here and not args.shadow and not args.sweep and not args.sweep_now)):
+        if not project and (args.command.startswith('group') or args.command.startswith('goal') or args.command.startswith('decision') or args.command in (*TASK_THREAD_WRITES, 'decide', 'decisions', 'send', 'scheduled', 'scheduled-edit', 'scheduled-cancel', 'inbox', 'message', 'react', 'pat', 'tasks', 'task', 'agent', 'agents', 'directory', 'request-access', 'report', 'reports') or args.command == 'conflict' or (args.command == 'conflicts' and not args.here and not args.shadow and not args.sweep and not args.sweep_now)):
             # Messages are between people, not projects: they go out from the personal space, which is always writable,
             # so a default project that is read-only (a company-wide one) never blocks one. --project still wins.
             try:
@@ -5872,10 +6037,10 @@ def main(argv=None):
             if shared:
                 print(t('cli.main.sharedGroupFiles') if attach or kept else t('cli.main.sharedGroup'), file=sys.stderr)
             result = client.send_message(args.to, None if card is not None else args.body, attach, args.agent, sender, kept, args.kind, args.department, shared, args.request_id, card)
-        elif args.command == 'tasks':
+        elif args.command == 'tasks' and not args.mine:
             result = client.tasks(open_only=not args.all, limit=args.limit)
-        elif args.command == 'task':
-            result = client.task(args.task_id)
+        elif args.command in (*TASK_THREAD_WRITES, 'tasks', 'task'):
+            result = task_thread_command(client, args)
         elif args.command == 'inbox' and args.brief:
             waiting = client.messages(unread=True).get('messages') or []
             print('\n'.join([t('cli.main.briefHead', count=len(waiting))] + [t('cli.main.briefLine', id=m.get('id'), sender=m.get('from'), day=str(m.get('sentAt') or '')[5:10],
@@ -5900,7 +6065,8 @@ def main(argv=None):
             if result.get('decision'):
                 print(t('cli.main.agent.decisionReply', id=str(result['decision'].get('id', ''))[:8]), file=sys.stderr)
         elif args.command == 'message' and args.working is not None:
-            result = client.working_message(args.message_id, args.working)
+            check_wait_options(client, args.waiting, args.wait_ref)
+            result = client.working_message(args.message_id, args.working, args.waiting, args.wait_ref)
         elif args.command == 'message':
             result = client.open_message(args.message_id)
             if result.get('card'):

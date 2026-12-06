@@ -48,6 +48,7 @@ import { createSqlDutyItems, migrateDutyRoutes } from './duty-items.mjs'
 import { createDutyNotifier, dutyPanelLink } from './duty-notify.mjs'
 import { isGroupPilot, pilotUserIds } from './group-pilot.mjs'
 import { createScheduledMessages, createScheduledStore, migrateScheduledMessages } from './scheduled-messages.mjs'
+import { createTaskThreadStore, createTaskThreads, migrateTaskThreads } from './task-threads.mjs'
 import { createMessages, createMessageStore, migrateMessages } from './messages.mjs'
 import { createDecisions, createDecisionStore, migrateDecisions } from './decisions.mjs'
 import { createGroupMembers, createGroupMessageFileSource, createMessageFileIndexer, createMessageFileIndexStore, createMessageFileSources, messageFileIndexMode, migrateMessageFileIndex, MESSAGE_FILE_INDEX_SETTING } from './message-file-index.mjs'
@@ -299,6 +300,7 @@ async function groupPilot(person) {
 }
 if (groupsEnabled) {
   await migrateGroups(pool)
+  await migrateTaskThreads(pool)
   await migrateDutyRoutes(pool)
 }
 // After the messages and the groups: it adds an index to each of their tables.
@@ -431,6 +433,9 @@ const messages = createMessages({ groups, appEvents: appCallbacks,
     return projectContext.file({ config: await currentConfig(), project }, fileId)
   },
 })
+const taskThreads = groupsEnabled ? createTaskThreads({
+  store: createTaskThreadStore(pool, connectDedicated), groups, messages, identity: identityStore,
+}) : null
 const scheduledMessages = createScheduledMessages({
   store: createScheduledStore(pool), messages, identity: identityStore,
   notify: notifyPersonal,
@@ -673,7 +678,7 @@ const projectParents = createProjectParents({
 })
 const panel = registerPanelRoutes(app, {
   parents: projectParents, apps, appCallbacks,
-  groups, goals, decisions, agents: agentProfiles,
+  groups, goals, decisions, taskThreads, agents: agentProfiles,
   duty,
   store: panelStore, identity: identityStore, identityRoutes, webSessions, accountOf: id => accountStore.credentialOf(id), policy: accessPolicy, context: projectContext, messages, publicBase: platformApiBaseUrl, locate: locateProject,
   // A file uploaded from the panel waits here only while it is copied into the sender's own space.
@@ -690,7 +695,7 @@ registerProjectSkillRoutes(app, {
   memory, goals, decisions,
   duty,
   shares: promotions,
-  groups, messages, scheduledMessages,
+  groups, messages, scheduledMessages, taskThreads,
   factConflicts, factSweep,
   panelLink: panel.noticeLink,
   agents: agentProfiles,

@@ -21,6 +21,7 @@ import { riskMark } from './message-risk.mjs'
 import { cardImages, cardText, markdownToPlain, normalizeCard, resolveCardAction } from './rich-message.mjs'
 import { SYSTEM, systemName } from './system-identity.mjs'
 import { formatFor, isEvent, readBody, readerLocale, renderEvent, systemEvent } from './system-events.mjs'
+import { createDirectDiscussion, createMemoryDiscussionStore, createSqlDiscussionStore } from './task-thread-bridges.mjs'
 // The same light touches a group has, between two people: a face on a message, a pat. They never remind anyone.
 import { EMOJIS, AGENT_LIGHT_PER_DAY, PAT_GAP_MS, reactionView } from './groups.mjs'
 
@@ -110,6 +111,7 @@ export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage
   const rows = [], touches = new Map()
   const find = id => rows.find(r => r.id === id)
   return {
+    ...createMemoryDiscussionStore(rows, now),
     // quiet: said without asking for anyone's attention (a pat). It is never unread and no agent brings it up.
     // toLocale: the language of the person it is for, for what is handed on to their duty (captured); not kept.
     async add({ quiet, toLocale, ...row }, connection) {
@@ -238,10 +240,12 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false 
     fromDeletedAt: r.from_deleted_at ?? null, toDeletedAt: r.to_deleted_at ?? null,
     marks: marksIn(r.marks_json), readBy: r.read_by ?? null, seenAt: r.seen_at ?? null, marksAt: r.marks_at ?? null, outcomeSeenAt: r.outcome_seen_at ?? null, requestId: r.request_id ?? null, dismissedAt: r.dismissed_at ?? null })
   return {
+    ...createSqlDiscussionStore(pool, view, c => createMessageStore(c, onDutyMessage, { inTransaction: true })),
     // quiet: said without asking for anyone's attention (a pat). It is never unread and no agent brings it up.
     // toLocale: the language of the person it is for, for what is handed on to their duty (captured); not kept.
     async add({ quiet, toLocale, ...row }, onInserted) {
-      if (onDutyMessage && row.fromId !== SYSTEM.id && !/^(?:app|bot):/.test(row.fromId)) {
+      const capture = onDutyMessage && row.fromId !== SYSTEM.id && !/^(?:app|bot):/.test(row.fromId)
+      if (capture && !inTransaction) {
         const c = await pool.getConnection()
         try {
           await c.beginTransaction()
@@ -272,6 +276,7 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false 
       }
       const saved = { toAgent: null, fromAgent: null, taskId: null, marks: {}, ...row, ...EMPTY, createdAt: at, ...(quiet ? { readAt: at, announcedAt: at } : {}) }
       if (onInserted) await onInserted(saved)
+      else if (capture) await onDutyMessage(captured(saved, toLocale), pool)
       return saved
     },
     async list(userId, { box = 'inbox', unread = false, unannounced = false, limit = 20, agent, peer, q } = {}) {
@@ -353,7 +358,10 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false 
     // The sender has seen how it ended: nothing left for their agent to tell them about it.
     async seen(userId, id) { const at = new Date(); await pool.query("UPDATE kb_messages SET outcome_seen_at=?, outcome_told_at=COALESCE(outcome_told_at,?) WHERE id=? AND from_id=? AND outcome IN ('done','declined') AND outcome_seen_at IS NULL", [at, at, id, userId]) },
     async close(userId, id) { const at = new Date(); const [result] = await pool.query("UPDATE kb_messages SET outcome='cancelled', outcome_at=?, outcome_told_at=? WHERE id=? AND from_id=? AND task_id IS NOT NULL AND outcome IS NULL", [at, at, id, userId]); return result?.affectedRows === 1 },
-    async byTask(taskId) { const [rows] = await pool.query('SELECT * FROM kb_messages WHERE task_id=? ORDER BY created_at, to_name LIMIT 100', [taskId]); return rows.map(view) },
+    async byTask(taskId, { all = false } = {}) {
+      const [rows] = await pool.query(`SELECT * FROM kb_messages WHERE task_id=? ORDER BY created_at, to_name${all ? '' : ' LIMIT 100'}${all && inTransaction ? ' FOR UPDATE' : ''}`, [taskId])
+      return rows.map(view)
+    },
     // `start` is hex and dashes only (checked by the caller), so it carries no LIKE wildcard; the index on task_id serves it.
     // The numbers are counted first, two at most: a capped list of rows would say nothing of how many jobs they belong to.
     async handed(userId, start) {
@@ -474,14 +482,14 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
    * reminder: "任务 29f65fec 怎么样了"). Being worked on, as its agent said, is not changed by that; neither is a job
    * for one's own agent, which only its report ends.
    */
-  async function answered(rows) {
-    const open = store.between ? rows.filter(r => r.taskId && !r.outcome && !r.workingAt && r.readAt && r.fromId !== r.toId && !machineId(r.fromId) && !machineId(r.toId)) : []
+  async function answered(rows, db = store) {
+    const open = db.between ? rows.filter(r => r.taskId && !r.outcome && !r.workingAt && r.readAt && r.fromId !== r.toId && !machineId(r.fromId) && !machineId(r.toId)) : []
     const since = new Map(), time = value => +new Date(value)
     for (const r of open) { const pair = `${r.fromId}\n${r.toId}`; if (!since.has(pair) || time(r.createdAt) < time(since.get(pair))) since.set(pair, r.createdAt) }
-    for (const [pair, at] of since) since.set(pair, await store.between(...pair.split('\n'), at))
+    for (const [pair, at] of since) since.set(pair, await db.between(...pair.split('\n'), at))
     for (const r of open) {
-      // A pat says nothing: it neither answers a job nor counts as the sender writing again.
-      const talk = since.get(`${r.fromId}\n${r.toId}`).filter(m => !m.marks?.pat), names = text => [r.id, r.taskId].some(id => String(text ?? '').toLowerCase().includes(id.slice(0, 8)))
+      // Pats and explicit discussion posts have their own meaning outside this inference.
+      const talk = since.get(`${r.fromId}\n${r.toId}`).filter(m => !m.marks?.pat && !m.marks?.discussionPost), names = text => [r.id, r.taskId].some(id => String(text ?? '').toLowerCase().includes(id.slice(0, 8)))
       // What the other person said back after reading it, oldest first: a message, or how they ended another message.
       // A message keeps its marks, so a card or an event in it is said in the words of whoever reads the reply.
       const said = [...talk.filter(m => m.fromId === r.toId).map(m => ({ id: m.id, at: m.createdAt, text: m.body ?? '', plain: true, ...(m.marks?.card || m.marks?.event ? { marks: m.marks } : {}) })),
@@ -526,6 +534,7 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
   // its own message) the body is as it was kept.
   const view = (m, userId, locale = null) => ({ id: m.id, kind: kindOf(m), state: stateOf(m), from: locale && m.fromId === SYSTEM.id ? systemName(locale) : m.fromName, to: m.toName, fromId: m.fromId, toId: m.toId, body: bodyFor(m, locale), attachments: m.attachments ?? [], sentAt: m.createdAt, read: Boolean(m.readAt), mine: m.fromId === userId,
     ...(m.marks?.duty ? { marks: { duty: m.marks.duty }, replyToId: m.marks.replyToId } : {}),
+    ...(m.marks?.thread ? { thread: m.marks.thread } : {}),
     ...(m.marks?.app ? { fromApp: { id: m.marks.app.id, name: m.marks.app.name, avatar: m.marks.app.avatar ?? null } } : {}),
     ...(m.marks?.bot ? { fromBot: { id: m.marks.bot.id, name: m.marks.bot.name } } : {}),
     ...(m.marks?.toApp ? { toApp: { id: m.marks.toApp.id, name: m.marks.toApp.name, avatar: m.marks.toApp.avatar ?? null } } : {}),
@@ -605,7 +614,10 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
     }
     throw appError('MESSAGE_IN_GROUP', 400, null, { key })
   }
+  const discussionWrite = (fn, connection) => store.discussionTransaction ? store.discussionTransaction(fn, connection) : fn(store)
   return {
+    ...createDirectDiscussion({ store, mine, answered, stateOf, view, awaited, discussionWrite,
+      bodyMax: BODY_MAX, noteMax: NOTE_MAX }),
     // What a duty may still say of these messages to this person, by item id: { body } while one is there for them,
     // { gone } once its sender took it back (or it was deleted on their side). All of them in one read.
     async dutyOriginals(me, items) {
@@ -656,7 +668,7 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
      * message as `marks.event` and put into words for whoever reads it (system-events.mjs). The body kept with it is
      * the words in the sender's language: the caller's `body`, or, without one, made here from the event.
      */
-    async send(scope, { to, body, card, attach, files, agent, fromAgent, kind, departments, shared, requestId } = {}, { scopeOf, event, via } = {}) {
+    async send(scope, { to, body, card, attach, files, agent, fromAgent, kind, departments, shared, requestId } = {}, { scopeOf, event, via, discussionPeople, connection } = {}) {
       const me = mine(scope.principal), lang = readerLocale(me)
       const notice = isEvent(event) ? event : null
       if (notice && (body === undefined || body === null || body === '')) body = renderEvent(lang, notice)
@@ -695,6 +707,15 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
       const sentFrom = via === 'human' ? null : agentOf(fromAgent) || (via === 'agent' ? 'Agent' : null)
       const wanted = namesOf(to)
       const isSelf = name => SELF.includes(name.toLowerCase()) || name === me.id || name === me.name
+      const recipient = name => discussionPeople?.find(p => p.id === name) ?? pickUser(me, name)
+      const save = async (db, row) => {
+        const record = {
+        id: randomUUID(), fromId: me.id, fromName: me.name, body: text, toAgent, fromAgent: sentFrom, ...row,
+          ...marked, ...(discussionPeople ? { marks: { ...carried, thread: `task:${row.taskId}` } } : {}),
+        }
+        return db.add({ ...record, toLocale: await readsIn({ id: row.toId }, record) })
+      }
+      const write = fn => discussionPeople ? discussionWrite(fn, connection) : fn(store)
       if (wanted.length > 1 || groups.length) {
         // Several people, named or by department. Everyone is found before anything is sent, so it goes to all of
         // them or to nobody. A department leaves out the sender and switched-off accounts by itself.
@@ -703,25 +724,28 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
         if (wanted.length > RECIPIENTS_MAX && !(mayGroup && grouping)) throw appError('MESSAGE_TOO_MANY_RECIPIENTS', 400, { max: RECIPIENTS_MAX })
         const people = [], add = person => { if (person.id !== me.id && !people.some(p => p.id === person.id)) people.push(person) }
         for (const name of wanted) {
-          add(await pickUser(me, name))
+          add(await recipient(name))
           if (mayGroup && grouping && people.length > 49) throw appError('MESSAGE_GROUP_TOO_LARGE', 400, { max: 49 })
         }
         const reached = groups.length ? await membersOf(me, groups) : { departments: [], people: [] }
         for (const person of reached.people) add(person)
         if (mayGroup && grouping && people.length > 1) {
           const attachments = [...uris.map(uri => ({uri})), ...fileIds.map(fileId => ({fileId}))]
-          return groupService.shared(me,people,text,{requestId,fromAgent:sentFrom,attachments, ...(rich ? { card: rich } : {})}, sentFrom ? 'agent' : 'human')
+          return groupService.shared(me,people,text,{requestId,fromAgent:sentFrom,attachments, ...(rich ? { card: rich } : {})}, via ?? (sentFrom ? 'agent' : 'human'))
         }
         if (!people.length) throw appError('MESSAGE_NOBODY_TO_SEND', 400, null, { key: 'messages.invalid.departmentsEmpty' })
         if (people.length > RECIPIENTS_MAX) throw appError('MESSAGE_TOO_MANY_RECIPIENTS', 400, { total: people.length, max: RECIPIENTS_MAX }, { key: 'messages.invalid.recipientsTotal' })
         // Sent to several people without saying, it is a job for each of them, as it always was.
-        const taskId = (asked ?? 'task') === 'task' ? randomUUID() : null, sent = []
-        for (const person of people) {
-          const attachments = []
-          for (const uri of uris) attachments.push(await share(scopeOf?.(uri) ?? scope, uri, person))
-          const row = { id: randomUUID(), fromId: me.id, fromName: me.name, toId: person.id, toName: person.name, body: text, attachments: [...attachments, ...kept], toAgent, fromAgent: sentFrom, taskId, ...marked }
-          sent.push(await store.add({ ...row, toLocale: await readsIn(person, row) }))
-        }
+        const taskId = (asked ?? 'task') === 'task' ? randomUUID() : null
+        const sent = await write(async db => {
+          const rows = []
+          for (const person of people) {
+            const attachments = []
+            for (const uri of uris) attachments.push(await share(scopeOf?.(uri) ?? scope, uri, person))
+            rows.push(await save(db, { toId: person.id, toName: person.name, attachments: [...attachments, ...kept], taskId }))
+          }
+          return rows
+        })
         return { ...(taskId ? { task: taskId } : {}), kind: taskId ? 'task' : 'message', to: people.map(p => p.name), body: text, sent: sent.map(row => view(row, me.id, lang)),
           ...fallback, ...(reached.departments.length ? { departments: reached.departments.map(d => d.name) } : {}) }
       }
@@ -740,13 +764,13 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
       // To oneself: a job for one's own other agent. It needs the agent named, or it would be a note to nobody.
       const toSelf = SELF.includes(String(to ?? '').trim().toLowerCase()) || String(to ?? '').trim() === me.id || (toAgent && String(to ?? '').trim() === me.name)
       if (toSelf && !toAgent) throw appError('MESSAGE_SELF_NEEDS_AGENT')
-      const person = toSelf ? { id: me.id, name: me.name } : await pickUser(me, to)
+      const person = toSelf ? { id: me.id, name: me.name } : await recipient(to)
       const attachments = []
       // One's own entries need no sharing with oneself; they are attached as they are.
       for (const uri of uris) attachments.push(toSelf ? { uri, title: decodeURIComponent(uri.replace(/\/+$/, '').split('/').pop()).replace(/^\d{4}-\d{2}-\d{2}_/, '') } : await share(scopeOf?.(uri) ?? scope, uri, person))
       // A task for one person is still a task: it has its id, and shows among the jobs the sender handed out.
-      const row = { id: randomUUID(), fromId: me.id, fromName: me.name, toId: person.id, toName: person.name, body: text, attachments: [...attachments, ...kept], toAgent, fromAgent: sentFrom, taskId: asked === 'task' ? randomUUID() : null, ...marked }
-      const saved = await store.add({ ...row, toLocale: await readsIn(person, row) })
+      const taskId = asked === 'task' ? randomUUID() : null
+      const saved = await write(db => save(db, { toId: person.id, toName: person.name, attachments: [...attachments, ...kept], taskId }))
       let openTasks
       if ((asked === null || asked === 'message') && !toSelf) {
         const pending = await answered(await store.list(me.id, { box: 'inbox', peer: person.id, limit: OPEN_SCAN }))
@@ -934,9 +958,14 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
       await store.dismiss(me.id, row.id)
       return view(await store.get(row.id), me.id, readerLocale(me))
     },
-    async working(principal, id, note, via = 'agent') {
+    // wait：{ waiting, waitRef }，「在等什么」只有群任务有（指派记录上存一句），一对一的消息没有这一格。
+    // fromAgent：命令行带的 AI 名字（X-Dazi-Agent），和 --done 一样交给群任务认是哪个席位的那份。
+    async working(principal, id, note, via = 'agent', wait = {}, fromAgent = '') {
       const gid = groupService && await groupService.locate(id)
-      if (gid) return (await groupService.mutate(principal,gid,id,'state',{state:'working',note,requestId:randomUUID()}, via)).message
+      const waiting = wait?.waiting ?? undefined, waitRef = wait?.waitRef ?? undefined
+      if (gid) return (await groupService.mutate(principal,gid,id,'state',{state:'working',note,requestId:randomUUID(),...(fromAgent ? { fromAgent } : {}),
+        ...(waiting !== undefined ? { waiting } : {}), ...(waitRef !== undefined ? { waitRef } : {})}, via)).message
+      if (waiting !== undefined || waitRef !== undefined) throw appError('MESSAGE_WAIT_GROUP_ONLY')
       const { me, row, side } = await own(principal, id)
       if (side !== 'to') throw appError('MESSAGE_RECIPIENT_ONLY', 403, null, { key: 'messages.recipientOnly.working' })
       if (row.outcome === 'cancelled') throw appError('MESSAGE_TASK_CLOSED', 409)

@@ -303,6 +303,15 @@ html.sidebar-collapsed .sidebar{opacity:0;pointer-events:none;overflow:hidden}
 /* ---- Main Conversation Stage ---- */
 #messages{grid-template-rows:1fr}
 .chat-workspace{display:grid;grid-template-columns:minmax(0,1fr);height:100%;min-height:0;overflow:hidden}
+.chat-workspace.lanes-open{grid-template-columns:minmax(0,1fr) minmax(250px,32%)}
+.group-lanes{min-width:0;min-height:0;overflow-y:auto;border-inline-start:1px solid var(--hairline);background:var(--surface)}
+.group-lanes[hidden]{display:none}
+.group-lanes-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;background:var(--surface);border-bottom:1px solid var(--hairline)}
+.group-lanes .chat-timeline{padding:12px;min-width:0}
+@media(max-width:860px){
+  .chat-workspace.lanes-open{position:relative;grid-template-columns:minmax(0,1fr)}
+  .lanes-open .group-lanes{position:absolute;inset:0 0 0 auto;width:min(100%,380px);z-index:5;box-shadow:0 4px 24px rgba(0,0,0,.16)}
+}
 .chat-workspace.drawer-open{grid-template-columns:minmax(0,1fr) 308px}
 .chat-pane{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;position:relative}
 
@@ -1693,6 +1702,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
           <div class="chat-scroll" id="message-detail"></div>
           <div id="conversation-composer"></div>
         </div>
+        <aside id="group-lanes" class="group-lanes" hidden data-i18n-aria-label="panel.b.lanes.title"></aside>
         <aside class="context-drawer" id="context-drawer" aria-label="" data-i18n-aria-label="panel.a.shell.drawer"></aside>
       </div>
     </section>
@@ -2064,6 +2074,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     current: null,
     sideFilter: 'all',
     groupViewFilter: 'all',
+    laneVisibility: new Map(),
     drawerOpen: false,
     settledOpen: false,
     sideScrollKey: '',
@@ -6078,6 +6089,17 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       requestAnimationFrame(() => flashTimelineNode(domId))
       return
     }
+    function revealSideMessage() {
+      if (state.groupDetails.get(groupId)?.messages?.some(m => m.id === messageId && m.lane === 'side')) {
+        state.drawerOpen = false
+        state.laneVisibility.set(groupId, true)
+        renderDetail()
+        requestAnimationFrame(() => flashTimelineNode(domId))
+        return true
+      }
+      return false
+    }
+    if (revealSideMessage()) return
     // Load older pages to find the target card if it scrolled past the latest 50 messages.
     for (let i = 0; i < (seq != null ? 100 : 3); i++) {
       const d = state.groupDetails.get(groupId)
@@ -6086,6 +6108,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       await loadOlderGroupMessages(groupId)
       // 翻页途中换到了别的群：这次跳转作废，不在别的群里提示没找到。
       if (state.current !== `group:${groupId}`) return
+      if (revealSideMessage()) return
       if (document.querySelector(`[data-dom-id="${CSS.escape(domId)}"]`)) {
         requestAnimationFrame(() => flashTimelineNode(domId))
         return
@@ -8590,7 +8613,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     })
   }
 
-  function renderGroupItems(detail) {
+  function renderGroupItems(detail, lane) {
     const group = detail.group
     const allKnown = [...(detail.openTasks || []), ...(detail.tasksOnlyMessages || []), ...(detail.messages || [])]
     const msgMap = new Map()
@@ -8605,9 +8628,10 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       }
     }
 
-    const filtered = groupTimelineList(detail, state.groupViewFilter, state.me?.id)
+    const timeline = groupTimelineList(detail, state.groupViewFilter, state.me?.id)
+    const filtered = lane ? timeline.filter(m => (m.lane === 'side') === (lane === 'side')) : timeline
 
-    const moreNode = state.groupViewFilter === 'all' && detail.hasMore
+    const moreNode = lane !== 'side' && state.groupViewFilter === 'all' && detail.hasMore
       ? el('div', { class: 'history-more-wrap' },
           el('button', {
             type: 'button',
@@ -9055,7 +9079,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     const out = moreNode ? [moreNode, ...flowNodes] : flowNodes
     const listGroup = state.groups.find(g => g.id === group.id)
     const settledNote = getSettledTimelineNote(group, listGroup)
-    if (settledNote && detail.latestLoaded && state.groupViewFilter === 'all') {
+    if (lane !== 'side' && settledNote && detail.latestLoaded && state.groupViewFilter === 'all') {
       out.push(el('div', { class: 'settled-timeline-note' },
         el('span', { text: settledNote })))
     }
@@ -12097,6 +12121,16 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
     const dutyTag = $('chat-duty-tag')
     if (dutyTag) dutyTag.hidden = true
     const inGroupView = Boolean(state.current?.startsWith('group:') && state.groupsOn)
+    const laneHost = $('group-lanes')
+    const sameLane = inGroupView && laneHost?.dataset.target === state.current
+    const laneScroll = sameLane && !laneHost.hidden ? laneHost.scrollTop : null
+    const laneAtEnd = laneScroll == null || laneHost.scrollHeight - laneHost.clientHeight - laneScroll < 24
+    ws.classList.remove('lanes-open')
+    if (laneHost) {
+      laneHost.hidden = true
+      laneHost.replaceChildren()
+      laneHost.dataset.target = inGroupView ? state.current : ''
+    }
     ws.classList.toggle('drawer-open', state.drawerOpen)
     if (pinHost && !inGroupView) { pinHost.hidden = true; pinHost.replaceChildren() }
     if (headAv && !inGroupView) { headAv.hidden = true; headAv.replaceChildren() }
@@ -12242,10 +12276,28 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
         pinHost.replaceChildren(renderGroupPinBar(detail))
       }
 
+      const sideCount = state.groupViewFilter === 'all' ? (detail.messages || []).filter(m => m.lane === 'side' && !m.recalled).length : 0
+      const lanesOpen = Boolean(sideCount && !state.drawerOpen && (state.laneVisibility.get(gid) ?? window.innerWidth >= 1080))
+      const toggleLanes = () => {
+        state.drawerOpen = false
+        state.laneVisibility.set(gid, !lanesOpen)
+        renderDetail()
+      }
+      if (laneHost && lanesOpen) {
+        laneHost.hidden = false
+        ws.classList.add('lanes-open')
+        laneHost.replaceChildren(
+          el('div', { class: 'group-lanes-head' }, el('strong', { text: t('panel.b.lanes.title') }),
+            el('button', { type: 'button', class: 'head-action', text: t('common.action.close'), onclick: toggleLanes })),
+          el('div', { class: 'chat-timeline' }, ...renderGroupItems(detail, 'side')))
+        laneHost.scrollTop = laneAtEnd ? laneHost.scrollHeight : laneScroll
+      }
       const openTaskCount = (detail.openTasks || []).filter(taskItem => !taskItem.recalled && (taskItem.task ? taskItem.task.open > 0 : true)).length
       const mentionCount = (detail.messages || []).filter(m => !m.mine && !m.recalled && ((!(group.muted && m.mentionsAll) && (m.mentions || []).some(x => x.id === state.me?.id || x.id === 'all')) || (m.task?.mine && m.task.mine !== 'cancelled'))).length
 
       tools.replaceChildren(...[
+        sideCount ? el('button', { type: 'button', class: 'head-action', 'aria-expanded': String(lanesOpen), 'aria-controls': 'group-lanes',
+          text: t('panel.b.lanes.count', { count: sideCount }), onclick: toggleLanes }) : null,
         (openTaskCount > 0 || state.groupViewFilter === 'tasks') ? el('button', {
           type: 'button',
           class: 'head-action',
@@ -12287,7 +12339,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       }
       syncSeatAskRow()
 
-      box.replaceChildren(el('div', { class: `chat-timeline${isSwitch ? ' view-enter' : ''}` }, ...renderGroupItems(detail)))
+      box.replaceChildren(el('div', { class: `chat-timeline${isSwitch ? ' view-enter' : ''}` }, ...renderGroupItems(detail, sideCount ? 'main' : null)))
       if (isSwitch) jumpToBottom()
       // 任一筛选下渲染出来的席位来信都算看过；普通未读的游标仍只在「全部」里动（见下）。
       reportSeatCallsShown(gid)

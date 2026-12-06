@@ -6,6 +6,7 @@ import { SYSTEM, isReservedName, notReserved, systemName } from './system-identi
 import { formatFor, isEvent, list, readBody, readerLocale, renderEvent, systemEvent, withRequestLocale, words } from './system-events.mjs'
 import { DEFAULT_LOCALE, LOCALES, appError, errorBody, normalizeLocale, t } from './i18n/index.mjs'
 import { touchGoalSeat } from './group-goals.mjs'
+import { createGroupDiscussion, groupDiscussionForbidden } from './task-thread-bridges.mjs'
 
 // Refusals (docs/i18n.md, "Errors"): a code clients act on and words of their own (groups.json), put into the
 // reader's language when a route answers; the message itself is English, for logs. Most are GROUP_INVALID, each with a
@@ -69,8 +70,20 @@ const design = (name, items, locale) => ({
 export const emojiDesign = locale => ({ emojis: LEGACY_EMOJIS, emojiGroups: [design('groups.reaction.section', FACES, locale)], emojiOld: design('', OLD_FACES, locale), emojiQuick: EMOJI_QUICK })
 export const AGENT_LIGHT_PER_DAY = 5
 export const PAT_GAP_MS = 10 * 60_000
-export const GOAL_SPEECH_ROUND_LIMIT = 3
-export const GOAL_SPEECH_PER_HOUR_LIMIT = 20
+// No limit on the rounds two seats go on one question, on a goal or on duty (group message 401, 12-03): what stops a
+// loop is the group's own (GROUP_AI_STREAK_LIMIT). A number given as speechRoundLimit (createGroups, createDuty) turns
+// the limit on rounds back on: at that many the question goes to the people, as it did with 3.
+export const GOAL_SPEECH_ROUND_LIMIT = Infinity
+// No hourly limit on what a seat says, on a goal or on duty (Anson 12-03).
+// A number given as speechPerHourLimit (createGroups, createDuty) turns an hourly limit back on.
+export const GOAL_SPEECH_PER_HOUR_LIMIT = Infinity
+// A limit in force, the same way on a goal and on duty: a finite number, or null for none. Anything else given (null,
+// Infinity, a string) is none.
+export const limitInForce = value => typeof value === 'number' && Number.isFinite(value) ? value : null
+// A group where this many messages in a row are an AI's, with nobody saying a word in between, stops taking what AIs
+// say there until someone does (group message 401): only an endless loop gets that far. aiStreakLimit (createGroups)
+// sets it; null or Infinity turns it off.
+export const GROUP_AI_STREAK_LIMIT = 200
 export const GOAL_SPEECH_WINDOW_MS = 60 * 60_000
 const GOAL_SPEECH_BLOCKED_LIMIT = 200
 // Conversations whose rounds a goal keeps count of.
@@ -86,6 +99,73 @@ const shownBody = (locale, m) => {
   const marks = marksOf(m)
   return marks.card && Array.isArray(marks.card.elements) ? cardText(marks.card, { locale }) : readBody(locale, marks.event, m.body ?? '')
 }
+const marksObject = m => {
+  const value = marksOf(m)
+  if (typeof value !== 'string') return value || {}
+  try { return JSON.parse(value) || {} } catch { return {} }
+}
+// 群聊人机分道：每条消息落库时就定好去处，记在 marks_json，不靠 AI 自觉。
+// by：谁的手发的，来自请求入口（面板＝human，命令行＝agent）；from_agent 为空不等于真人（命令行没认出 AI、目标事件、决策都是空）。
+// lane：main＝主窗口，给人看；side＝AI 之间的来回，面板以后折成一行、收进右侧。
+// 进主窗口的：面板上发的；等你定；加急；AI 回的那条是面板上发的（看被回复那条，不看 @）；派给真人的活；决策、应用和机器人、搭子自己的话；
+// AI 标了「这条给人看」的（按席位每小时有数，超了照旧进 side）。目标里席位进出、掉线、到期这类记录进 side，点了真人的（邀请）进 main。其余都进 side。
+// thread：这条属于哪件事，按回复链的根认，根是一件活就按活认。say：side 那条的一句人话，AI 自己带，不带取正文第一句。
+export const SAY_LIMIT = 20
+export const FOR_PEOPLE_LIMIT = 100
+export const FOR_PEOPLE_PER_HOUR = 5
+// AI 报进度带「在等什么」（一句话，可带群里另一件任务的编号，面板拿它算「等的那件做完半小时没动转卡住」）；
+// 等你定带最多 3 个选项，人点一个＝以本人名义在那条下面回一条，正文就是选项文字，服务端不另做。
+export const WAIT_LIMIT = 20
+export const OPTIONS_LIMIT = 3
+export const OPTION_LIMIT = 40
+// 正文里写给对方 AI 看的背景从哪一行起（和面板 parseMessageLayers 认的同几种写法），之前的才是给人看的。
+// 逐行认，每条规则只看一行，不跨行回扫。开头的引用块（后面空一行或到头）面板单独画，不算正文。
+const BACKGROUND_HEADS = [
+  /^\s*(?:——+|---+)\s*背景/,
+  /^[ \t]*[#*【\[>]*[ \t]*背景[ \t（(，,：:]*给[^\n]{0,4}(?:AI|[Aa]gent)[^\n]{0,3}看/,
+  /^[ \t]*[#*>]*[ \t]*(?:[【\[（(]给[^\n]{0,4}(?:AI|[Aa]gent)[^\n]{0,3}的背景[】\]）)]|给[^\n]{0,4}(?:AI|[Aa]gent)[^\n]{0,3}的背景[* \t]*[：:])/,
+]
+export const forPeoplePart = body => {
+  const lines = String(body ?? '').trim().split(/\r?\n/)
+  let start = 0
+  while (start < lines.length && /^>/.test(lines[start])) start++
+  if (start && start < lines.length && lines[start].trim()) start = 0
+  const head = lines.findIndex((line, i) => i > start && BACKGROUND_HEADS.some(rule => rule.test(line)))
+  return lines.slice(start, head < 0 ? lines.length : head).join('\n').trim()
+}
+// 第一句：跳过引用行，到第一个句号、问号、叹号、分号（英文句点要后面跟空白或到头，小数和网址不算）或换行为止，截到 SAY_LIMIT 个字，省略号算在里面。
+const sayOf = body => {
+  const line = String(body ?? '').split(/\r?\n/).map(x => x.trim()).find(x => x && !x.startsWith('>')) || ''
+  const sentence = (line.match(/^.*?(?:[。！？；!?;]|\.(?=\s|$))/u)?.[0] || line).trim()
+  const chars = [...sentence]
+  return chars.length > SAY_LIMIT ? `${chars.slice(0, SAY_LIMIT - 1).join('')}…` : sentence
+}
+// 人话里的空白：JS 的 \s 和 Python 的 str.isspace 合起来那一套，命令行按同一套预检（dazi.py SAY_SPACE）。
+export const SAY_SPACE = /[\s\u0085\u001c-\u001f]+/g
+// 上线前的老消息没记 by：按「from_agent 为空、不是搭子、不是目标和决策记录」近似，只用来认被回复的那条。
+const byOf = m => {
+  const marks = marksObject(m)
+  if (marks.by) return marks.by
+  return !m.from_agent && m.from_id !== SYSTEM.id && !marks.goalEvent && !marks.decision && !marks.app && !marks.bot ? 'human' : 'agent'
+}
+export function routeMessage(m, parent, { by, assignees = [], say = '', forPeople = false } = {}) {
+  const marks = marksObject(m)
+  const above = parent ? marksObject(parent) : {}
+  const inherited = above.thread || (parent
+    ? (parent.kind === 'task' ? `task:${parent.id}` : `root:${parent.reply_to_id || parent.id}`)
+    : m.reply_to_id ? `root:${m.reply_to_id}` : '')
+  // 一件活自己就是一件事；只有退回、追加（回的是哪件活里的话）才跟着那件活走。
+  const thread = m.kind === 'task' && !inherited.startsWith('task:') ? `task:${m.id}` : inherited || `root:${m.id}`
+  const hand = by || byOf(m)
+  const lane = marks.goalEvent ? ((m.mentions_json ?? []).length ? 'main' : 'side')
+    : m.from_id === SYSTEM.id || marks.decision || marks.app || marks.bot ? 'main'
+      : hand === 'human' || marks.call || marks.urgent || forPeople ? 'main'
+        : parent && byOf(parent) === 'human' ? 'main'
+          : m.kind === 'task' && assignees.some(p => !p.agent) ? 'main'
+            : 'side'
+  const line = lane === 'side' ? (say || sayOf(m.body)) : ''
+  return { by: hand, lane, thread, ...(lane === 'main' && forPeople ? { forPeople: true } : {}), ...(line ? { say: line } : {}) }
+}
 // 目标里 AI 席位的进出和掉线（加入、退出、掉线、没动静）只是状态：群顶席位栏一直显示着，不用再提醒全群。
 // 这类记录照旧写进群里，首脑的 AI 靠它取事；但不算谁的未读、不当群列表的最新一条，面板也不画成一条消息，
 // 未读不涨，面板就不会为它弹系统通知。按 goalWhat 认，改版前已经写下的老记录也一样不算。
@@ -93,6 +173,12 @@ const PRESENCE_EVENTS = ['join', 'leave', 'offline']
 const presenceEvent = m => PRESENCE_EVENTS.includes(marksOf(m).goalWhat)
 const notPresenceSql = (x = '') =>
   `COALESCE(JSON_UNQUOTE(JSON_EXTRACT(${x}marks_json,'$.goalWhat')),'') NOT IN (${PRESENCE_EVENTS.map(w => `'${w}'`).join(',')})`
+// AI 之间的来回（lane=side，见 routeMessage）也一样：照旧写进群里、AI 读群照拿，但不算谁的未读、不当群列表的最新一条。
+// 只认明确标了 side 的，分道上线前的老消息没有 lane，照旧算。
+const sideLane = m => marksOf(m).lane === 'side'
+const quietMessage = m => presenceEvent(m) || sideLane(m)
+const notQuietSql = (x = '') =>
+  `${notPresenceSql(x)} AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(${x}marks_json,'$.lane')),'')<>'side'`
 const metaOf = g => {
   const value = g.meta_json ?? {}
   if (typeof value !== 'string') return value || {}
@@ -222,6 +308,12 @@ export async function migrateGroups(pool) {
       PRIMARY KEY(message_id,user_id,agent),
       INDEX(user_id,state),
       INDEX(group_id,state))`,
+    // 分道第 4 笔：一份指派「在等什么」（--working 带 --waiting）。搭子新增存储只建新表、不改旧表（11-28），所以不放进
+    // kb_group_task_states；主键和指派一样。没在等就没有这一行：下一次 --working 不带、做完、不做、取消都删掉。
+    `kb_group_task_waits (
+      message_id CHAR(36) NOT NULL, user_id VARCHAR(128) NOT NULL, agent VARCHAR(32) NOT NULL DEFAULT '',
+      group_id CHAR(36) NOT NULL, what VARCHAR(64) NOT NULL, ref CHAR(36), updated_at DATETIME(3) NOT NULL,
+      PRIMARY KEY(message_id,user_id,agent), INDEX(group_id))`,
     `kb_group_notices (
       user_id VARCHAR(128) NOT NULL, message_id CHAR(36) NOT NULL, kind ENUM('mention','task','outcome') NOT NULL,
       group_id CHAR(36) NOT NULL, subject_id VARCHAR(128), created_at DATETIME(3) NOT NULL,
@@ -364,7 +456,7 @@ function sameOrigin(a, b) {
 }
 
 // The latest message a group's list row shows, and its line: one kept as an event is said in the reader's language.
-const lastShown = d => d.messages.reduce((last, m) => !m.recalled_at && !presenceEvent(m) && (!last || m.seq > last.seq) ? m : last, null)
+const lastShown = d => d.messages.reduce((last, m) => !m.recalled_at && !quietMessage(m) && (!last || m.seq > last.seq) ? m : last, null)
 const snippetOf = (locale, event, body) => markdownToPlain(readBody(locale, event, body ?? ''), 100)
 function activity(d, uid, unread, calls = 0, locale = DEFAULT_LOCALE) {
   const pref = prefOf(d, uid)
@@ -385,7 +477,7 @@ function activity(d, uid, unread, calls = 0, locale = DEFAULT_LOCALE) {
 // What Dazi says is not counted as unread for anyone: it reminds exactly those it names (their mention count), and the
 // rest of the project is not to be called over for a conflict that is not theirs.
 function unreadCount(d, uid, seq) {
-  return d.messages.filter(m => !m.recalled_at && m.seq > seq && m.from_id !== uid && m.from_id !== SYSTEM.id && !presenceEvent(m)).length
+  return d.messages.filter(m => !m.recalled_at && m.seq > seq && m.from_id !== uid && m.from_id !== SYSTEM.id && !quietMessage(m)).length
 }
 
 // A seat speaks under its person's name. Whether a message of a seat asks that person something is decided once, when it
@@ -540,9 +632,12 @@ export function createMemoryGroupStore() {
     async visible(uid, projects, ids) {
       return visible(uid, projects, ids).map(d => d.group.id)
     },
-    async jobRefs(uid, { prefix = '', open = false, limit, projects }) {
+    async jobRefs(uid, { prefix = '', open = false, limit, projects, includeAssignee = false }) {
       const matches = []
-      for (const ref of jobsBySender.get(uid) ?? []) {
+      const refs = includeAssignee ? visible(uid, projects ?? []).flatMap(d => d.messages
+        .filter(m => m.kind === 'task' && (m.from_id === uid || d.states.some(s => s.message_id === m.id && s.user_id === uid)))
+        .map(m => ({ groupId: d.group.id, seq: m.seq }))) : jobsBySender.get(uid) ?? []
+      for (const ref of refs) {
         const d = data.get(ref.groupId)
         const m = d.messages[ref.seq - 1]
         if (d.group.dissolved_at || m.recalled_at || !m.id.startsWith(prefix)) continue
@@ -626,6 +721,28 @@ export function createMemoryGroupStore() {
   }
 }
 
+// 「在等什么」在内存里挂在指派记录上（wait_what、wait_ref，不是指派表的列），读库时从 kb_group_task_waits 接上。
+const WAIT_COLUMNS = 'w.what AS wait_what, w.ref AS wait_ref'
+const waitOfState = s => s.wait_what ? { what: s.wait_what, ...(s.wait_ref ? { ref: s.wait_ref } : {}) } : null
+// 写回：哪份指派的「在等」变了，就改 kb_group_task_waits 那一行；没了就删。指派换了 Agent（占位换成接受邀请的那个）时旧主键那行也删。
+async function syncWaits(c, before, after) {
+  const key = (r, agent = r.agent) => JSON.stringify([r.message_id, r.user_id, agent || ''])
+  const old = new Map(before.map(r => [key(r), r]))
+  for (const row of after) {
+    const moved = row._oldAgent !== undefined && (row._oldAgent || '') !== (row.agent || '')
+    const prev = old.get(moved ? key(row, row._oldAgent) : key(row))
+    const was = prev ? waitOfState(prev) : null, now_ = waitOfState(row)
+    if (!moved && JSON.stringify(was) === JSON.stringify(now_)) continue
+    if (was && (moved || !now_)) {
+      await c.execute('DELETE FROM kb_group_task_waits WHERE message_id=? AND user_id=? AND agent=?', [prev.message_id, prev.user_id, prev.agent || ''])
+    }
+    if (now_) {
+      await c.execute(`INSERT INTO kb_group_task_waits (message_id,user_id,agent,group_id,what,ref,updated_at) VALUES (?,?,?,?,?,?,?)
+        ON DUPLICATE KEY UPDATE group_id=VALUES(group_id), what=VALUES(what), ref=VALUES(ref), updated_at=VALUES(updated_at)`,
+      [row.message_id, row.user_id, row.agent || '', row.group_id, now_.what, now_.ref ?? null, now()])
+    }
+  }
+}
 // Preserve one mutable object per key. A later query must not overwrite uncommitted edits.
 async function loadTransaction(c, d, previous) {
   const gid = d.group.id
@@ -650,7 +767,7 @@ async function loadTransaction(c, d, previous) {
     const result = merge('messages', rows)
     if (added.length) {
       const seqs = new Map(added.map(m => [m.id, m.seq]))
-      const states = await query('SELECT * FROM kb_group_task_states WHERE group_id=? AND message_id IN (?)', [
+      const states = await query(`SELECT s.*, ${WAIT_COLUMNS} FROM kb_group_task_states s LEFT JOIN kb_group_task_waits w ON w.message_id=s.message_id AND w.user_id=s.user_id AND w.agent=s.agent WHERE s.group_id=? AND s.message_id IN (?)`, [
         [...seqs.keys()]
       ])
       merge('states', states.map(s => ({ ...s, message_seq: seqs.get(s.message_id) })))
@@ -682,7 +799,8 @@ async function loadTransaction(c, d, previous) {
       const rows = await query('SELECT * FROM kb_group_goals WHERE group_id=? ORDER BY created_at DESC,id DESC LIMIT 1')
       merge('goals', rows)
       if (rows.length) merge('seats', (await c.execute('SELECT * FROM kb_group_goal_seats WHERE goal_id=?', [rows[0].id]))[0])
-      const states = await query("SELECT s.*, m.seq AS message_seq FROM kb_group_task_states s JOIN kb_group_messages m ON m.id=s.message_id WHERE s.group_id=? AND s.state IN ('unread','read','working')")
+      const states = await query(`SELECT s.*, m.seq AS message_seq, ${WAIT_COLUMNS} FROM kb_group_task_states s JOIN kb_group_messages m ON m.id=s.message_id
+        LEFT JOIN kb_group_task_waits w ON w.message_id=s.message_id AND w.user_id=s.user_id AND w.agent=s.agent WHERE s.group_id=? AND s.state IN ('unread','read','working')`)
       merge('states', states)
       await byIds(states.map(state => state.message_id))
       if (what.goalRequest) merge('goals', await query('SELECT * FROM kb_group_goals WHERE group_id=? AND request_id=?', [what.goalRequest]))
@@ -735,7 +853,7 @@ async function loadTransaction(c, d, previous) {
   }
   d.countUnread = async (uid, seq) => {
     const [row] = await query(`SELECT COUNT(*) AS n FROM kb_group_messages
-      WHERE group_id=? AND seq>? AND from_id<>? AND from_id<>? AND recalled_at IS NULL AND ${notPresenceSql()}`, [seq, uid, SYSTEM.id])
+      WHERE group_id=? AND seq>? AND from_id<>? AND from_id<>? AND recalled_at IS NULL AND ${notQuietSql()}`, [seq, uid, SYSTEM.id])
     return Number(row.n)
   }
   // Loaded rather than counted, so a question this transaction has just marked seen is not counted again.
@@ -757,9 +875,9 @@ async function loadTransaction(c, d, previous) {
   merge('members', await query('SELECT * FROM kb_group_members WHERE group_id=?'))
   const latest = await query('SELECT * FROM kb_group_messages WHERE group_id=? AND recalled_at IS NULL ORDER BY seq DESC LIMIT 2')
   // 群列表的最新一条跳过席位状态记录（见 presenceEvent）：最近几条都是状态时，也要带上最新一条真正说的话。
-  const rowPresence = row => presenceEvent({ marks_json: typeof row.marks_json === 'string' ? JSON.parse(row.marks_json) : row.marks_json })
-  const shown = latest.length && latest.every(rowPresence)
-    ? await query(`SELECT * FROM kb_group_messages WHERE group_id=? AND recalled_at IS NULL AND ${notPresenceSql()} ORDER BY seq DESC LIMIT 1`)
+  const rowQuiet = row => quietMessage({ marks_json: typeof row.marks_json === 'string' ? JSON.parse(row.marks_json) : row.marks_json })
+  const shown = latest.length && latest.every(rowQuiet)
+    ? await query(`SELECT * FROM kb_group_messages WHERE group_id=? AND recalled_at IS NULL AND ${notQuietSql()} ORDER BY seq DESC LIMIT 1`)
     : []
   await messages([...latest, ...shown])
   const open = await query("SELECT DISTINCT message_id FROM kb_group_task_states WHERE group_id=? AND state IN ('unread','read','working')")
@@ -768,6 +886,18 @@ async function loadTransaction(c, d, previous) {
   d.hasTasks = Boolean(history.hasTasks)
 }
 
+// 等你定的选项：最多 3 个，每个一句话、不重复；超了直接拒并说清，不替 AI 截。
+function optionsOf(value) {
+  if (value === undefined || value === null) return null
+  if (!Array.isArray(value) || value.some(x => typeof x !== 'string')) throw err('groups.lanes.optionList')
+  const list = value.map(x => x.replace(SAY_SPACE, ' ').trim())
+  if (list.length > OPTIONS_LIMIT) throw err('groups.lanes.optionCount', { max: OPTIONS_LIMIT, count: list.length })
+  if (!list.length || list.some(x => !x)) throw err('groups.lanes.optionEmpty')
+  const long = list.find(x => [...x].length > OPTION_LIMIT)
+  if (long) throw err('groups.lanes.optionLength', { max: OPTION_LIMIT, preview: [...long].slice(0, 10).join('') })
+  if (new Set(list).size !== list.length) throw err('groups.lanes.optionDuplicate')
+  return list
+}
 export function createGroupStore(pool, dedicated) {
   async function insert(c, key, row, onDuplicate = '') {
     const [table, , cols] = defs[key]
@@ -833,12 +963,13 @@ export function createGroupStore(pool, dedicated) {
         await loadTransaction(c, d, previous)
         Object.defineProperty(d, 'connection', { value: c })
         Object.defineProperty(d, 'savedTaskStates', { value: async mid =>
-          (await c.execute('SELECT * FROM kb_group_task_states WHERE group_id=? AND message_id=?', [id, mid]))[0] })
+          (await c.execute(`SELECT s.*, ${WAIT_COLUMNS} FROM kb_group_task_states s LEFT JOIN kb_group_task_waits w ON w.message_id=s.message_id AND w.user_id=s.user_id AND w.agent=s.agent WHERE s.group_id=? AND s.message_id=?`, [id, mid]))[0] })
         const afterWrite = []
         Object.defineProperty(d, 'afterWrite', { value: fn => afterWrite.push(fn) })
         const result = await fn(d, created)
         await sync(c, 'group', [previous.group], [d.group])
         for (const key of ['members', 'messages', 'states', 'notices', 'goals', 'seats']) await sync(c, key, previous[key], d[key])
+        await syncWaits(c, previous.states, d.states)
         for (const record of afterWrite) await record()
         if (!connection) await c.commit()
         return result
@@ -885,9 +1016,11 @@ export function createGroupStore(pool, dedicated) {
         [uid, ...(projects.length ? [projects] : []), uid, uid, ...(ids ? [ids] : [])])
       return rows.map(r => r.id)
     },
-    async jobRefs(uid, { prefix, open, limit, projects }) {
+    async jobRefs(uid, { prefix, open, limit, projects, includeAssignee = false }) {
       const args = [uid]
-      const conditions = ['g.dissolved_at IS NULL', 'm.from_id=?', "m.kind='task'", 'm.recalled_at IS NULL']
+      const sender = includeAssignee ? '(m.from_id=? OR EXISTS (SELECT 1 FROM kb_group_task_states s WHERE s.message_id=m.id AND s.user_id=?))' : 'm.from_id=?'
+      if (includeAssignee) args.push(uid)
+      const conditions = ['g.dissolved_at IS NULL', sender, "m.kind='task'", 'm.recalled_at IS NULL']
       if (prefix) {
         conditions.push('m.id LIKE ?')
         args.push(prefix + '%')
@@ -922,13 +1055,13 @@ export function createGroupStore(pool, dedicated) {
       }
       const [rows] = await pool.query(`SELECT g.*, m.role, m.muted, last.created_at AS lastAt, LEFT(last.body,100) AS lastSnippet, last.marks_json AS lastMarks,
         (SELECT COUNT(*) FROM kb_group_members x WHERE x.group_id=g.id AND x.role<>'project' AND x.left_at IS NULL) AS members,
-        (SELECT COUNT(*) FROM kb_group_messages x WHERE x.group_id=g.id AND x.seq>COALESCE(m.last_read_seq,0) AND x.recalled_at IS NULL AND x.from_id<>? AND x.from_id<>'${SYSTEM.id}' AND ${notPresenceSql('x.')}) AS unread,
+        (SELECT COUNT(*) FROM kb_group_messages x WHERE x.group_id=g.id AND x.seq>COALESCE(m.last_read_seq,0) AND x.recalled_at IS NULL AND x.from_id<>? AND x.from_id<>'${SYSTEM.id}' AND ${notQuietSql('x.')}) AS unread,
         (SELECT COUNT(*) FROM kb_group_notices x WHERE x.group_id=g.id AND x.user_id=? AND x.kind='mention' AND x.read_at IS NULL) AS mentions,
         (SELECT COUNT(*) FROM kb_group_messages x WHERE x.group_id=g.id AND x.from_id=? AND ${callUnseenSql('x.')}) AS calls,
         (SELECT COUNT(*) FROM kb_group_task_states x WHERE x.group_id=g.id AND x.user_id=? AND x.state IN ('unread','read','working')) AS openForMe,
         (SELECT COUNT(*) FROM kb_group_task_states x WHERE x.group_id=g.id AND x.state IN ('unread','read','working')) AS openTotal
         FROM kb_groups g LEFT JOIN kb_group_members m ON m.group_id=g.id AND m.user_id=?
-        LEFT JOIN kb_group_messages last ON last.id=(SELECT x.id FROM kb_group_messages x WHERE x.group_id=g.id AND x.recalled_at IS NULL AND ${notPresenceSql('x.')} ORDER BY x.seq DESC LIMIT 1)
+        LEFT JOIN kb_group_messages last ON last.id=(SELECT x.id FROM kb_group_messages x WHERE x.group_id=g.id AND x.recalled_at IS NULL AND ${notQuietSql('x.')} ORDER BY x.seq DESC LIMIT 1)
         WHERE g.dissolved_at IS NULL AND (${visible.join(' OR ')}) ${all ? '' : 'AND g.settled_at IS NULL AND g.archived_at IS NULL'}
         ORDER BY COALESCE(last.created_at,g.created_at) DESC,g.id`, args)
       // The last line when it is kept as an event goes along, for the list to say it in the reader's words.
@@ -1126,7 +1259,7 @@ function messageView(d, m, me, includeSeatJoined = false) {
     return ({
     id: s.user_id, name: s.user_name, state: s.state, note: s.note,
     ...(s.agent ? {agent:s.agent} : {}),
-    attachments: publicFiles(s.attachments_json), at: s.updated_at,
+    attachments: publicFiles(s.attachments_json), at: s.updated_at, ...(waitOfState(s) ? { wait: waitOfState(s) } : {}),
       ...(includeSeatJoined && s.agent && !joined ? { seatJoined: false } : {}),
   })})
   const count = status => people.filter(s => s.state === status).length
@@ -1151,6 +1284,13 @@ function messageView(d, m, me, includeSeatJoined = false) {
   if (marks.call && !m.recalled_at) Object.assign(view, { seatCall: true, callSeen: Boolean(marks.callSeen), callDone: Boolean(marks.callDone) })
   if (marks.pat) view.pat = marks.pat
   if (marks.urgent) view.urgent = true
+  // 分道：上线前的老消息没有这几样，面板照旧画。
+  if (marks.lane) view.lane = marks.lane
+  if (marks.thread) view.thread = marks.thread
+  if (marks.say && !m.recalled_at) view.say = marks.say
+  if (marks.forPeople) view.forPeople = true
+  if (marks.wait && !m.recalled_at) view.wait = marks.wait
+  if (marks.options && !m.recalled_at) view.options = marks.options
   if (marks.goalEvent) view.goalEvent = marks.goalEvent
   if (marks.goalWhat) view.goalWhat = marks.goalWhat
   if (marks.goalSeat) view.goalSeat = marks.goalSeat
@@ -1241,10 +1381,16 @@ export function createGroups({
   store, identity, accessible = async () => [], projectMembers, projectRosters, cards = async () => new Map(),
   fileMeta, openFile, share, readEntry, rosterTtlMs = 0, accessTtlMs = 0, goalsEnabled = false, allowed = async () => true,
   notifyPersonal = null, speechRoundLimit = GOAL_SPEECH_ROUND_LIMIT, speechPerHourLimit = GOAL_SPEECH_PER_HOUR_LIMIT,
+  // 每个 AI 席位每小时能标几条「这条给人看」（防回到刷屏，可配；Infinity＝不限）。
+  forPeoplePerHour = FOR_PEOPLE_PER_HOUR,
+  aiStreakLimit = GROUP_AI_STREAK_LIMIT,
   joinProject = null,
   // Whose AI is on duty for them now, by user id (duty.mjs): said with the people of a group. One lookup for all of them.
   onDuty = null, onDutyMessage = null,
 }) {
+  const hourlyLimit = limitInForce(speechPerHourLimit)
+  const roundLimit = limitInForce(speechRoundLimit)
+  const streakLimit = limitInForce(aiStreakLimit)
   // allowed: who groups are open to while they are being tried out by a few people. For everyone else the
   // feature reads as switched off: no list, no reminders, and handing a job to several people stays as it was.
   const unavailable = () => appError('GROUP_UNAVAILABLE', 503, null, { key: 'groups.unavailable.forYou' })
@@ -1358,7 +1504,7 @@ export function createGroups({
     return !g.archived_at && role === 'owner' &&
       (g.kind === 'topic' || g.created_by !== SYSTEM.id && g.created_by === uid)
   }
-  async function access(d, me, env, withMembers = true) {
+  async function access(d, me, env, withMembers = true, discussion = false) {
     const g = d.group
     if (g.dissolved_at) {
       if (g.dissolved_by === me.id || metaOf(g).dissolved?.members?.some(p => p.id === me.id)) throw appError('GROUP_DISSOLVED', 404)
@@ -1367,8 +1513,8 @@ export function createGroups({
     const project = env.get(g.project_id)
     // A project's group is for those who reach the project now. Whoever read it once has a row of their own on it (what
     // they last read, whether they muted it); that row is not a way in once they have left the project.
-    if (g.project_id && !project) throw missing()
-    const allMembers = project ? await roster(env, project.project) : d.members.filter(m => !m.left_at).map(m => ({
+    if (g.project_id && !project) throw discussion ? groupDiscussionForbidden() : missing()
+    const allMembers = project ? await (discussion ? freshRoster(project.project) : roster(env, project.project)) : d.members.filter(m => !m.left_at).map(m => ({
       id: m.user_id,
       name: m.user_name,
       role: m.role
@@ -1376,7 +1522,7 @@ export function createGroups({
     const members = project ? withoutRemoved(g, allMembers) : allMembers
     const person = members.find(member => member.id === me.id)
     const role = project ? project.role : person?.role
-    if (!role || project && !person) throw missing()
+    if (!role || project && !person) throw discussion ? groupDiscussionForbidden() : missing()
     if (!withMembers) return { role, canPost: role !== 'viewer' && !g.archived_at }
     if (project) await reconcileRoster(d, project.project, members)
     return { role, project: project?.project, members, ...(project ? { roster: allMembers } : {}), canPost: role !== 'viewer' && !g.archived_at }
@@ -1400,7 +1546,7 @@ export function createGroups({
           await d.load?.({ goal: true })
           return assignments.filter(s => s.user_id === id).every(s => goalAgentTask(d, m, s))
         },
-        parent: m.reply_to_id, parentOwner: parent?.from_id, urgent: marksOf(m).urgent, at: m.created_at,
+        parent: m.reply_to_id, parentOwner: parent?.from_id, urgent: marksOf(m).urgent, at: m.created_at, side: sideLane(m),
         thread: async () => {
           let root = m
           while (root.reply_to_id) {
@@ -1426,11 +1572,11 @@ export function createGroups({
       else await record()
     }
   }
-  async function withGroup(me, id, fn, env, withMembers = true, connection) {
+  async function withGroup(me, id, fn, env, withMembers = true, connection, discussion = false) {
     if (me?.kind !== 'user') throw missing()
     env ??= await environment(me)
     return store.transaction(id, null, async d => {
-      const a = await access(d, me, env, withMembers)
+      const a = await access(d, me, env, withMembers, discussion)
       const after = d.group.last_seq
       const result = await fn(d, a)
       if (onDutyMessage) await captureMessages(d, a, after, connection, result?.message)
@@ -1721,22 +1867,85 @@ export function createGroups({
     }
     return (userId, agent) => bySeat.get(`${userId}:${agent}`) || { count: 0 }
   }
+  // The run of AI messages in a group with nobody saying a word in between (meta_json.aiStreak: { count, since: the seq
+  // of its first message, owners: [{ id, name }] whose AIs spoke in it }). Whose hand it was is what the lanes go by
+  // (marks_json.by, routeMessage): the panel is a person, anything else is their AI, named or not. An AI's message adds
+  // one; a person's ends it, so only a word in the panel lets the AIs go on: one sent by hand on the command line counts
+  // as the AI's. What the system, an app or a bot says, a goal's own events, a dissolution, and a decision's reminder and
+  // result (said for whoever asked, by them or their AI) do neither: byOf calls them all an agent's, so they are set
+  // aside first. Kept only while there is a limit: with none, a count left from before is dropped, so one turned on
+  // again starts from nothing.
+  function trackAiStreak(d, me, m) {
+    const meta = metaOf(d.group)
+    if (streakLimit === null) {
+      if (meta.aiStreak) {
+        const { aiStreak, ...rest } = meta
+        d.group.meta_json = rest
+      }
+      return
+    }
+    const marks = marksObject(m)
+    if (me.id === SYSTEM.id || /^(app|bot):/.test(me.id) || marks.goalEvent || marks.dissolved || marks.decision?.nudge ||
+      marks.decision?.result) return
+    if (marks.by === 'agent') {
+      const prior = meta.aiStreak
+      const owners = prior?.owners ?? []
+      d.group.meta_json = { ...meta, aiStreak: { count: Number(prior?.count || 0) + 1, since: prior?.since ?? m.seq,
+        owners: owners.some(o => o.id === me.id) ? owners : [...owners, { id: me.id, name: me.name }] } }
+      return
+    }
+    if (!meta.aiStreak) return
+    const { aiStreak, ...rest } = meta
+    d.group.meta_json = rest
+  }
+  // Before an AI says anything more in a group whose run of AI messages has reached the limit: the people whose AIs
+  // spoke in that run, and the one whose AI is speaking now, are told once each for the run (the request id, fixed in
+  // length whatever the ids, holds it to one; one that failed is tried again the next time); then it is refused. Not
+  // held: reports (a job handed out is closed by one), and what an AI on duty says (duty-items.mjs): it answers only
+  // what came in, one answer to each, and two duties never answer each other, so with the other AIs held it cannot keep
+  // a loop going; held, a duty's handing a question to its person would be undone with it.
+  async function holdAiStreak(d, me) {
+    if (streakLimit === null) return
+    const streak = metaOf(d.group).aiStreak
+    if (!streak || Number(streak.count || 0) < streakLimit) return
+    const body = systemEvent('groups.lanes.pauseNotice', { group: d.group.name, count: streak.count })
+    for (const person of new Map([...(streak.owners ?? []), { id: me.id, name: me.name }].map(p => [p.id, p])).values()) {
+      if (!notifyPersonal) break
+      try {
+        await notifyPersonal(person, body, `group-ai-pause:${digest([d.group.id, streak.since, person.id])}`)
+      } catch (error) {
+        console.error('[groups] group AI pause notification failed', error)
+      }
+    }
+    throw appError('GROUP_AI_PAUSED', 429, { count: streak.count })
+  }
   async function guardAgentSpeech(d, a, me, input, via, agent, kind, mentioned, preview = false) {
     if (via === 'human' || !agent || !goalsEnabled) return null
     await d.load({ goal: true })
     const context = runningGoalFor(d, me, agent)
     if (!context) return null
     const { goal, seat } = context
+    // Kept count of only while there is a limit on rounds. With none, what was counted before is dropped whenever a seat
+    // speaks, whatever it says, as a person's word drops it (a new epoch, so a notice already sent is not taken for this
+    // one): turned on again, every conversation starts from nothing.
+    if (roundLimit === null) {
+      const stale = guardMeta(d, goal)
+      if (Object.keys(stale.goalSpeech.threads || {}).length) {
+        stale.goalSpeech.epoch = Number(stale.goalSpeech.epoch || 0) + 1
+        stale.goalSpeech.threads = {}
+        if (!preview) persistGoalSpeech(d, stale)
+      }
+    }
     const conversation = kind === 'message' ? await conversationTarget(d, goal, me, agent, input, mentioned) : null
     if (kind !== 'task' && !conversation) return null
     const nowMs = Date.now()
-    const speechForSeat = await loadSeatSpeech(d, goal, nowMs)
-    const recent = speechForSeat(me.id, agent)
+    // Counted only when there is an hourly limit to count against.
+    const recent = hourlyLimit !== null ? (await loadSeatSpeech(d, goal, nowMs))(me.id, agent) : { count: 0 }
     const meta = guardMeta(d, goal)
     const speech = kind === 'task'
       ? { kind: 'task' }
       : { kind: 'conversation', thread: conversation.thread }
-    if (recent.count >= speechPerHourLimit) {
+    if (hourlyLimit !== null && recent.count >= hourlyLimit) {
       // The time as it always read in Chinese (China's clock), in the words of the one refused.
       const nextAt = new Date(recent.firstAt + GOAL_SPEECH_WINDOW_MS).toLocaleString(readerLocale(me), { timeZone: 'Asia/Shanghai' })
       const request = `goal-speech-limit:${goal.id}:${me.id}:${agent}:${Math.floor(nowMs / GOAL_SPEECH_WINDOW_MS)}`
@@ -1755,7 +1964,7 @@ export function createGroups({
       error.goalGuardMeta = { goalId: goal.id, quota: { seatKey, at: nowMs, epoch: Number(meta.goalSpeech.epoch || 0), noticeSent, request, blockedEntry } }
       throw error
     }
-    if (speech.kind === 'conversation') {
+    if (speech.kind === 'conversation' && roundLimit !== null) {
       const key = speech.thread
       const previous = meta.goalSpeech.threads[key] || { count: 0, seats: [], noticed: false }
       const participants = uniqueSeats([
@@ -1763,16 +1972,16 @@ export function createGroups({
         seatRef(me.id, me.name, agent),
         seatRef(conversation.target.id, conversation.target.name, conversation.target.agent)
       ])
-      if (Number(previous.count || 0) >= speechRoundLimit * 2) {
+      if (Number(previous.count || 0) >= roundLimit * 2) {
         const request = `goal-speech-round:${goal.id}:${digest([key, meta.goalSpeech.epoch || 0])}`
         const blockedEntry = { goalId: goal.id, userId: me.id, agent, at: nowMs, kind: 'round', thread: key, request }
         let noticeSent = Boolean(previous.noticed)
         if (!previous.noticed) {
           noticeSent = await notifyGuard(meta, d, goal, participants,
-            systemEvent('groups.event.speechRounds', { title: goal.title, seats: list(participants.map(item => item.name), 'names') }),
+            systemEvent('groups.event.speechRounds', { rounds: roundLimit, title: goal.title, seats: list(participants.map(item => item.name), 'names') }),
             request)
         }
-        const error = appError('GOAL_SPEECH_ROUNDS', 429)
+        const error = appError('GOAL_SPEECH_ROUNDS', 429, { rounds: roundLimit })
         error.goalGuardMeta = {
           goalId: goal.id,
           round: { thread: key, epoch: Number(meta.goalSpeech.epoch || 0), noticeSent, request, blockedEntry }
@@ -1822,15 +2031,15 @@ export function createGroups({
     }
     return out
   }
-  async function writeWithFiles(me, id, items, operation) {
+  async function writeWithFiles(me, id, items, operation, connection) {
     let prepared = []
     if (Array.isArray(items) && items.length) {
-      const check = await withGroup(me, id, (d, a) => operation(d, a, true))
+      const check = await withGroup(me, id, (d, a) => operation(d, a, true), undefined, true, connection, Boolean(connection))
       if (!check.members) return check
       prepared = await prepare(me, check.members, items)
     }
     // Recheck permissions and idempotency after I/O, and share only with intervening arrivals.
-    return withGroup(me, id, (d, a) => operation(d, a, false, prepared))
+    return withGroup(me, id, (d, a) => operation(d, a, false, prepared), undefined, true, connection, Boolean(connection))
   }
 
   function entryBindings(d) {
@@ -1863,7 +2072,20 @@ export function createGroups({
     }
   }
 
-  function append(d, me, data) {
+  // 「这条给人看」按群记在 meta_json：每个席位一小时里用过的时刻。用得上就记一笔并给 true，满了给 false（这条照旧进 side）。
+  function spendForPeople(d, me, agent) {
+    // 按席位数；认不出是哪种 AI 的（自己起的名字、大小写变着写）都记在这个人的同一份里，换个写法领不到新额度。
+    const seat = String(agent || '').trim().toLowerCase()
+    const at = Date.now(), key = `${me.id}:${['claude', 'codex', 'antigravity', 'dsh', 'workbuddy'].includes(seat) ? seat : '*'}`
+    const meta = metaOf(d.group)
+    const kept = Object.fromEntries(Object.entries(meta.forPeople ?? {})
+      .map(([k, list]) => [k, (Array.isArray(list) ? list : []).filter(t => at - t < GOAL_SPEECH_WINDOW_MS)]).filter(([, list]) => list.length))
+    if ((kept[key]?.length ?? 0) >= forPeoplePerHour) return false
+    d.group.meta_json = { ...meta, forPeople: { ...kept, [key]: [...(kept[key] ?? []), at] } }
+    return true
+  }
+
+  function append(d, me, data, route = {}) {
     const m = {
       id: randomUUID(),
       group_id: d.group.id,
@@ -1880,9 +2102,12 @@ export function createGroups({
       marks_json: {},
       ...data
     }
+    const parent = m.reply_to_id ? d.messages.find(x => x.id === m.reply_to_id) : null
+    m.marks_json = { ...marksObject(m), ...routeMessage(m, parent, route) }
     d.messages.push(m)
     d.group.rev++
     if (m.kind !== 'report' && !data.marks_json?.goalEvent && !data.marks_json?.dissolved) d.group.settled_at = null
+    trackAiStreak(d, me, m)
     return m
   }
 
@@ -1939,7 +2164,9 @@ export function createGroups({
       handoff_pending: false,
       note: '',
       attachments_json: [],
-      updated_at: now()
+      updated_at: now(),
+      wait_what: null,
+      wait_ref: null,
     }
     if (m.from_id === p.id && (m.from_agent || '') === agent && agent) {
       row.claimed_at = now()
@@ -1950,8 +2177,30 @@ export function createGroups({
     notice(d, m, p.id, 'task')
     return true
   }
-  async function send(d, a, me, input, preview, prepared, via) {
-    fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'urgent'])
+  // 「在等什么」：一句话，20 字内；可带群里另一件任务的编号（waitRef，要是这个群里的派活消息）。服务端只存，「卡住」由面板算。
+  async function waitOf(d, input, self = null) {
+    const none = v => v === undefined || v === null
+    if (none(input.waiting)) {
+      if (!none(input.waitRef)) throw err('groups.lanes.waitingRefNeedsText')
+      return null
+    }
+    if (typeof input.waiting !== 'string') throw err('groups.lanes.waitingText')
+    const what = input.waiting.replace(SAY_SPACE, ' ').trim()
+    if (!what) throw err('groups.lanes.waitingEmpty')
+    if ([...what].length > WAIT_LIMIT) throw err('groups.lanes.waitingLength', { max: WAIT_LIMIT, count: [...what].length })
+    if (none(input.waitRef)) return { what }
+    if (typeof input.waitRef !== 'string' || !input.waitRef.trim() || input.waitRef.length > 64) throw err('groups.lanes.waitingRefInvalid')
+    const refId = input.waitRef.trim()
+    if (refId === self) throw err('groups.lanes.waitingSelf')
+    // 只在这个群里找（读库也只查这个群），别的群的活找不到。
+    await d.load({ ids: [refId] })
+    const ref = d.messages.find(m => m.id === refId && !m.recalled_at)
+    if (!ref || ref.kind !== 'task') throw err('groups.lanes.waitingOther')
+    return { what, ref: ref.id }
+  }
+  // by：这条是谁的手发的（分道用），默认跟着入口走；null＝说不准（老入口没带），按老办法近似。
+  async function send(d, a, me, input, preview, prepared, via, by = via || (input.fromAgent ? 'agent' : 'human')) {
+    fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'urgent', 'say', 'forPeople', 'waiting', 'waitRef', 'options'])
     if (!a.canPost) throw forbidden()
     const request = string(input.requestId, 128, true)
     const opening = d.group.created_by === me.id && d.group.origin_request_id === request && d.group.origin_message_id
@@ -1965,6 +2214,13 @@ export function createGroups({
       })
       return out
     }
+    // 重放已写下的那条在上面就返回了，这两项只管第一次写。
+    // AI 之间来回那条的一句人话（AI 自己写的；不写就取正文第一句）。进主窗口的用不上，照样收下不存。
+    if (input.say !== undefined && input.say !== null && typeof input.say !== 'string') throw err('groups.lanes.summaryText')
+    const say = String(input.say ?? '').replace(SAY_SPACE, ' ').trim()
+    if ([...say].length > SAY_LIMIT) throw err('groups.lanes.summaryLength', { max: SAY_LIMIT })
+    if (input.forPeople !== undefined && typeof input.forPeople !== 'boolean') throw err('groups.lanes.audience')
+    const options = optionsOf(input.options)
     const kind = input.kind ?? 'message'
     if (input.body !== undefined && input.body !== null && input.card !== undefined && input.card !== null) throw err('groups.invalid.bodyOrCard')
     const card = input.card === undefined || input.card === null ? null : normalizeCard(input.card, { sender: 'person' })
@@ -2007,12 +2263,22 @@ export function createGroups({
     if (input.replyToId) msgOf(d, input.replyToId)
     if (input.attachments !== undefined && !Array.isArray(input.attachments)) throw err('groups.invalid.tooManyFiles')
     const agent = via === 'human' ? null : notReserved(string(input.fromAgent ?? '', 32), 'auth.reserved.agentName') || (via === 'agent' ? 'Agent' : null)
+    // Held as it is counted (trackAiStreak): whatever comes from the command line, named or not.
+    if (by === 'agent') await holdAiStreak(d, me)
     const speech = await guardAgentSpeech(d, a, me, input, via, agent, kind, mentioned, preview)
-    if (preview) return { members: a.members }
-    if (via === 'human' || kind === 'task') await clearGoalSpeechThreads(d, { userId: me.id })
+    // AI 替本人发给大家看的（通知、结论）：给人看的那段要短，细节放背景段；按席位每小时有数，超了照旧算 AI 之间的来回，不拦这条。
+    if (input.forPeople && by !== 'human' && [...forPeoplePart(body)].length > FOR_PEOPLE_LIMIT) {
+      throw err('groups.lanes.mainLength', { max: FOR_PEOPLE_LIMIT })
+    }
+    const wait = await waitOf(d, input)
+    // 是不是问本人的（等你定）在这里就定：选项只收在这一类上，不是就先拒，免得附件传上去了这条却被拒。
     const parent = input.replyToId ? d.messages.find(x => x.id === input.replyToId) : null
     if (agent && kind === 'message' && at.includes(me.id)) await d.load({ goal: true })
     const asks = seatAsks(d, me, { agent, kind, at, parent })
+    if (options && !asks) throw err('groups.lanes.optionsDecision')
+    if (preview) return { members: a.members }
+    const forPeople = Boolean(input.forPeople) && by !== 'human' && spendForPeople(d, me, agent)
+    if (via === 'human' || kind === 'task') await clearGoalSpeechThreads(d, { userId: me.id })
     const m = append(d, me, {
       kind,
       body,
@@ -2024,16 +2290,21 @@ export function createGroups({
         return { id, name, ...(at.includes(id) || at.includes('all') || !agents.length ? {} : { agents }) }
       }),
       attachments_json: await finishSharing(me, a.members, prepared),
-      marks_json: { ...(at.includes('all') ? { all: true } : {}), ...(input.urgent ? { urgent: true } : {}), ...(speech ? { goalSpeech: speech } : {}), ...(asks ? { call: true } : {}), ...(card ? { card } : {}) }
-    })
+      marks_json: { ...(at.includes('all') ? { all: true } : {}), ...(input.urgent ? { urgent: true } : {}), ...(speech ? { goalSpeech: speech } : {}), ...(asks ? { call: true } : {}), ...(card ? { card } : {}),
+        ...(wait ? { wait } : {}), ...(options ? { options } : {}),
+      }
+    }, { by, assignees, say, forPeople })
     if (onDutyMessage && at.includes('all')) {
       // @all is expanded for group receipts. Keep only the explicitly named people for duty classification.
       Object.defineProperty(m, 'dutyMentions', { value: [...named, ...mentionAgents].map(p => p.id) })
     }
     if (via === 'human' && m.reply_to_id) callSeen(msgOf(d, m.reply_to_id), me, true)
+    const side = sideLane(m)
     for (const p of mentioned) {
       // 点自己的某个 Agent 是叫醒它，不给自己记一条 @我。
       if (p.id === me.id && !at.includes(me.id)) continue
+      // AI 之间的来回里只点了某人的席位（没点这个人）：是叫醒那个 AI，不给它的主人记 @我；点了人本人的照记。
+      if (side && !at.includes(p.id) && !at.includes('all')) continue
       if (!prefOf(d, p.id)?.muted || named.some(n => n.id === p.id)) notice(d, m, p.id, 'mention')
     }
     for (const p of assignees) assign(d, m, p)
@@ -2159,6 +2430,8 @@ export function createGroups({
     return made
   }
   const api = {
+    ...createGroupDiscussion({ withGroup, environment, allowed, store, requiredMembers, assign,
+      messageView, holdAiStreak, append, settle, active, marksOf, sayOf, string, conflict, err, now }),
     // A small membership check for integrations. It intentionally uses the same access path as every group
     // operation, so project roster changes, picked members, departures and dissolution are reflected immediately.
     async membership(me, id) {
@@ -2586,7 +2859,7 @@ export function createGroups({
         if (assignment && parent.kind === 'task') {
           if (!active(assignment.state)) { if (silent) return null; throw conflict('groups.conflict.assignmentSettled') }
           Object.assign(assignment, { state: { escalated: 'working', declined: 'declined', replied: 'done' }[state],
-            note: [...(body ?? note ?? '')].slice(0, 1000).join(''), updated_at: now() })
+            note: [...(body ?? note ?? '')].slice(0, 1000).join(''), updated_at: now(), wait_what: null, wait_ref: null })
           for (const n of d.notices.filter(n => n.message_id === parent.id && n.user_id === me.id)) n.read_at ??= now()
         }
         if (!assignment && item.why === 'task') { if (silent) return null; throw conflict('groups.conflict.otherSeat') }
@@ -2596,18 +2869,18 @@ export function createGroups({
         }
         const report = assignment && state !== 'escalated'
         const m = append(d, me, { kind: report ? 'report' : 'message', body, from_agent: mark.agent,
-          reply_to_id: parent.id, marks_json: { duty: mark } })
+          reply_to_id: parent.id, marks_json: { duty: mark } }, { by: 'agent' })
         if (report) notice(d, m, parent.from_id, 'outcome', me.id)
         if (assignment) settle(d)
         return messageView(d, m, me)
       }, undefined, true, connection)
     },
-    async send(me, id, input, via) {
+    async send(me, id, input, via, connection) {
       try {
         return await writeWithFiles(me, id, input.attachments, (d, a, preview, prepared) =>
-          send(d, a, me, input, preview, prepared, via))
+          send(d, a, me, input, preview, prepared, via), connection)
       } catch (error) {
-        if (!error.goalGuardMeta) throw error
+        if (connection || !error.goalGuardMeta) throw error
         await withGroup(me, id, async d => {
           const incoming = error.goalGuardMeta
           await d.load({ goal: true })
@@ -2826,6 +3099,10 @@ export function createGroups({
         if (prior && !marksOf(prior).pat) throw conflict('groups.conflict.requestId')
         if (prior) return { message: messageView(d, prior, me) }
         if (target.id === me.id) throw err('groups.invalid.patSelf')
+        // Whose hand: held and counted alike (trackAiStreak), whatever name came with it, a blank one included.
+        const by = via === 'human' ? 'human' : 'agent'
+        // A group that has stopped taking what AIs say says so first, rather than "pat again later".
+        if (by === 'agent') await holdAiStreak(d, me)
         const at = Date.now()
         const pats = Object.fromEntries(Object.entries(metaOf(d.group).pats ?? {}).filter(([, when]) => at - when < PAT_GAP_MS))
         const key = me.id + '>' + target.id
@@ -2843,7 +3120,7 @@ export function createGroups({
         const m = append(d, me, {
           kind: 'message', body: renderEvent(readerLocale(me), event), request_id: request, from_agent: agent,
           marks_json: { pat: target, event },
-        })
+        }, { by })
         if (seatAgent) touchGoalSeat(d, me.id, seatAgent)
         d.group.settled_at = settled
         return { message: messageView(d, m, me) }
@@ -2888,7 +3165,7 @@ export function createGroups({
         if (!a.canPost && action === 'state') throw appError('GROUP_FORBIDDEN', 403, null, { key: 'groups.task.readOnly' })
         if (!a.canPost) throw forbidden()
         fields(input, {
-          state: ['state', 'note', 'attachments', 'requestId', 'fromAgent'],
+          state: ['state', 'note', 'attachments', 'requestId', 'fromAgent', 'waiting', 'waitRef'],
           assignees: ['add', 'cancel'],
           recall: []
         }[action])
@@ -2915,7 +3192,7 @@ export function createGroups({
             }
           }
           for (const s of d.states) {
-            if (s.message_id === mid && active(s.state)) s.state = 'cancelled'
+            if (s.message_id === mid && active(s.state)) Object.assign(s, { state: 'cancelled', wait_what: null, wait_ref: null })
           }
           for (const n of d.notices) {
             if (n.message_id === mid) n.read_at ??= now()
@@ -2931,8 +3208,7 @@ export function createGroups({
             for (const uid of cancelled) {
               const s = d.states.find(x => x.message_id === mid && x.user_id === uid)
               if (!s || !active(s.state)) throw conflict('groups.conflict.cancelSettled')
-              s.state = 'cancelled'
-              s.updated_at = now()
+              Object.assign(s, { state: 'cancelled', updated_at: now(), wait_what: null, wait_ref: null })
               changed = true
               for (const n of d.notices) {
                 if (n.message_id === mid && n.user_id === uid && n.kind === 'task') n.read_at ??= now()
@@ -2974,6 +3250,7 @@ export function createGroups({
             const note = string(input.note ?? '', 1000)
             const request = string(input.requestId, 128, true)
             if (!['working', 'read', 'done', 'declined'].includes(state)) throw err('groups.invalid.taskState')
+            if (state !== 'working' && (input.waiting != null || input.waitRef != null)) throw err('groups.lanes.workingOnly')
             await d.load({ request: { from: me.id, id: request } })
             const prior = d.messages.find(x => x.from_id === me.id && x.request_id === request)
             if (prior && (prior.kind !== 'report' || prior.reply_to_id !== mid)) throw conflict('groups.conflict.requestUsed')
@@ -2988,10 +3265,12 @@ export function createGroups({
             if (input.attachments !== undefined && !Array.isArray(input.attachments)) throw err('groups.invalid.tooManyFiles')
             const agent = via === 'human' ? null : wantedAgent || 'Agent'
             const agentReport = via !== 'human' && ['working', 'done', 'declined'].includes(state)
+            // 这一次报「还在做」没带就清掉：在等的只看最近一次。做完、不做也清。
+            const wait = await waitOf(d, input, mid)
             if (preview) return { members: a.members }
             const items = await finishSharing(me, a.members, prepared)
             const previousState = s.state
-            Object.assign(s, { state, note, updated_at: now(), attachments_json: items })
+            Object.assign(s, { state, note, updated_at: now(), attachments_json: items, wait_what: wait?.what ?? null, wait_ref: wait?.ref ?? null })
             if (via !== 'human' && wantedAgent) touchGoalSeat(d, me.id, wantedAgent)
             for (const n of d.notices) {
               if (n.message_id === mid && n.user_id === me.id) n.read_at ??= now()
@@ -3007,7 +3286,7 @@ export function createGroups({
                 request_id: request,
                 from_agent: agent,
                 ...(event ? { marks_json: { event } } : {}),
-              })
+              }, { by: via === 'human' ? 'human' : 'agent' })
               notice(d, report, m.from_id, 'outcome', me.id)
             }
             // A real report clears the ledger even when the person, rather than an
@@ -3168,7 +3447,7 @@ export function createGroups({
     goalTransaction(me, id, fn) {
       const run = async (d, access) => {
         await d.load({goal: true})
-        const result = await fn({d, access, loadSeatSpeech: goal => loadSeatSpeech(d, goal, Date.now()), append: (actor, data) => append(d, actor, data), notify: (message, userId, kind = 'mention') => notice(d, message, userId, kind), view: m => messageView(d, m, me), changed: () => { d.group.rev++ }, settle: () => settle(d), renameStateAgent: (state, agent) => { state._oldAgent = state.agent; state.agent = agent }, renameSeatAgent: (seat, agent) => { seat._oldAgent = seat.agent; seat.agent = agent }})
+        const result = await fn({d, access, loadSeatSpeech: goal => loadSeatSpeech(d, goal, Date.now()), append: (actor, data, route) => append(d, actor, data, route), holdAiStreak: actor => holdAiStreak(d, actor), notify: (message, userId, kind = 'mention') => notice(d, message, userId, kind), view: m => messageView(d, m, me), changed: () => { d.group.rev++ }, settle: () => settle(d), renameStateAgent: (state, agent) => { state._oldAgent = state.agent; state.agent = agent }, renameSeatAgent: (seat, agent) => { seat._oldAgent = seat.agent; seat.agent = agent }})
         return result
       }
       // Only the expiry sweep omits the principal.
@@ -3226,7 +3505,7 @@ export function registerGroupRoutes(app, base, groups, principal, source = 'agen
     })
   }
   route('get', '', (me, p, b, q) => groups.list(me, q))
-  route('post', '', (me, p, b) => groups.create(me, b))
+  route('post', '', (me, p, b, q, via) => groups.create(me, b, undefined, via))
   route('get', '/:gid', (me, p, b, q, via) => groups.detail(me, p.gid, q, via))
   route('post', '/:gid/dissolve', (me, p, b) => groups.dissolve(me, p.gid, b))
   route('post', '/:gid/transfer', (me, p, b, q, via) => groups.transfer(me, p.gid, b, via))

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { GOAL_SPEECH_ROUND_LIMIT, GOAL_SPEECH_PER_HOUR_LIMIT, GOAL_SPEECH_WINDOW_MS } from './groups.mjs'
+import { GOAL_SPEECH_WINDOW_MS } from './groups.mjs'
 import { PERSONAL_SPACE_CLIENT } from './knowledge-base-project-store.mjs'
 import { SYSTEM } from './system-identity.mjs'
 import { DEFAULT_LOCALE, appError, t } from './i18n/index.mjs'
@@ -41,6 +41,8 @@ export const DUTY_FIXED_PER_HOUR = 20
 // Once a reply is refused for the hourly limit, the duty is held for this long from then (or until the person answers
 // something, or answers something themself): whatever comes in waits for the person (DUTY_HELD_ASK), with nothing
 // said, nobody told one by one and no agent handed it; the person is told of all of them together (duty-notify.mjs).
+const DUTY_REPLY_ROUND_LIMIT = 3
+const DUTY_REPLY_HOURLY_LIMIT = 20
 export const DUTY_CAP_MS = GOAL_SPEECH_WINDOW_MS
 export const DUTY_HELD_ASK = '这一小时代回到上限了，这件留给你定'
 // Handed to the person by the limit on rounds (or the hourly one) when the leader tried to reply.
@@ -918,8 +920,8 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
           body = words(input.text)
           // Held for the hour from when the limit was reached (cap_at), however many of the replies before it have
           // left the last hour since: the same hour that holds what comes in, so a reply never goes out earlier.
-          const hourly = !decided && (holding || stats.hourly >= GOAL_SPEECH_PER_HOUR_LIMIT)
-          limited = hourly || (!decided && stats.rounds >= GOAL_SPEECH_ROUND_LIMIT)
+          const hourly = !decided && (holding || stats.hourly >= DUTY_REPLY_HOURLY_LIMIT)
+          limited = hourly || (!decided && stats.rounds >= DUTY_REPLY_ROUND_LIMIT)
           // The hourly limit reached: this, and whatever comes in for an hour from now, waits for the person with
           // nothing said and nobody told one by one; the person is told of them together (notifier.capped).
           held = hourly

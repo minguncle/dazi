@@ -8642,6 +8642,42 @@ html.sidebar-collapsed #side-resizer{display:none}
     state.prunedDmIds.add(id)
     if (state.prunedDmIds.size > 200) state.prunedDmIds.delete(state.prunedDmIds.values().next().value)
   }
+  function visibleLaneThreads(detail) {
+    const latest = new Map()
+    const messages = [...(detail.threadRoots || []), ...(detail.openTasks || []), ...(detail.messages || [])]
+    for (const m of messages) {
+      if (!m.thread || m.recalled) continue
+      const older = latest.get(m.thread) || { seq: 0, at: 0 }
+      older.seq = Math.max(older.seq, m.seq || 0)
+      older.at = Math.max(older.at, +new Date(m.sentAt || 0), ...((m.task?.people || []).map(p => +new Date(p.at || 0))))
+      latest.set(m.thread, older)
+    }
+    for (const [id, until] of Object.entries(detail.laneDismissed || {})) {
+      const item = latest.get(id)
+      if (item && item.seq <= until.seq && item.at <= until.at) latest.delete(id)
+    }
+    return latest
+  }
+
+  async function changeLaneVisibility(gid, change) {
+    const result = await api(`groups/${encodeURIComponent(gid)}/lanes/dismiss`, { method: 'POST', body: change })
+    const detail = state.groupDetails.get(gid)
+    if (!detail || Number(result.rev) < (Number(detail.laneDismissRev) || 0)) return
+    detail.laneDismissed = result.laneDismissed
+    detail.laneDismissRev = Number(result.rev)
+    if (state.current === `group:${gid}`) renderDetail()
+    if (!result.opId || !result.on) return
+    const timeLeft = Math.max(0, Math.min(5000, Number(result.undoUntil) - Date.now()))
+    if (!timeLeft) return
+    const item = el('div', { class: 'toast', role: 'status' }, el('span', { text: t(result.scope === 'group' ? 'panel.b.lanes.hiddenGroup' : 'panel.b.lanes.hiddenSelf') }),
+      el('button', { type: 'button', class: 'ghost', text: t('panel.b.lanes.undo'), onclick: guard(async () => {
+        item.remove()
+        await changeLaneVisibility(gid, { threadId: result.threadId, scope: result.scope, opId: result.opId, on: false })
+      }) }))
+    $('toast-host').append(item)
+    setTimeout(() => item.remove(), timeLeft)
+  }
+
   function renderGroupItems(detail, lane) {
     const group = detail.group
     const allKnown = [...(detail.openTasks || []), ...(detail.tasksOnlyMessages || []), ...(detail.messages || [])]
@@ -8658,7 +8694,8 @@ html.sidebar-collapsed #side-resizer{display:none}
     }
 
     const timeline = groupTimelineList(detail, state.groupViewFilter, state.me?.id)
-    const filtered = lane ? timeline.filter(m => (m.lane === 'side') === (lane === 'side')) : timeline
+    const visible = lane === 'side' ? visibleLaneThreads(detail) : null
+    const filtered = lane ? timeline.filter(m => (m.lane === 'side') === (lane === 'side') && (!visible || !m.thread || visible.has(m.thread))) : timeline
 
     const moreNode = lane !== 'side' && state.groupViewFilter === 'all' && detail.hasMore
       ? el('div', { class: 'history-more-wrap' },
@@ -8934,6 +8971,8 @@ html.sidebar-collapsed #side-resizer{display:none}
         callPending ? el('span', { class: 'meta-pill urgent', text: t('panel.b.needsYou') }) : null,
         el('span', { text: when(m.sentAt) }),
         statusBits.length ? el('span', { class: `msg-status${(isTask && m.task?.open === 0) ? ' ok' : ''}`, text: statusBits.join(' · ') }) : null,
+        lane === 'side' && m.thread && !m.recalled ? el('button', { type: 'button', class: 'meta-link', text: t('panel.b.lanes.dismiss'),
+          onclick: guard(() => changeLaneVisibility(group.id, { threadId: m.thread, throughSeq: visible.get(m.thread)?.seq, throughAt: visible.get(m.thread)?.at })) }) : null,
         metaTools)
 
       let replyRef = null
@@ -12363,7 +12402,8 @@ html.sidebar-collapsed #side-resizer{display:none}
         pinHost.replaceChildren(renderGroupPinBar(detail))
       }
 
-      const sideCount = state.groupViewFilter === 'all' ? (detail.messages || []).filter(m => m.lane === 'side' && !m.recalled).length : 0
+      const visibleThreads = visibleLaneThreads(detail)
+      const sideCount = state.groupViewFilter === 'all' ? (detail.messages || []).filter(m => m.lane === 'side' && !m.recalled && (!m.thread || visibleThreads.has(m.thread))).length : 0
       const lanesOpen = Boolean(sideCount && !state.drawerOpen && (state.laneVisibility.get(gid) ?? window.innerWidth >= 1080))
       const toggleLanes = () => {
         state.drawerOpen = false
@@ -14235,6 +14275,10 @@ html.sidebar-collapsed #side-resizer{display:none}
       memberLoadPromise: cur?.memberLoadPromise || null,
     }
 
+    if (Number(cur?.laneDismissRev) > (Number(nextDetail.laneDismissRev) || 0)) {
+      nextDetail.laneDismissRev = cur.laneDismissRev
+      nextDetail.laneDismissed = cur.laneDismissed
+    }
     state.groupDetails.set(groupId, nextDetail)
     syncGroupSummaryFromDetail(nextDetail)
     refreshGroupGoal(groupId, { force: goalSeatsStale(state.groupGoals.get(groupId)?.seats, mergedMessages) })

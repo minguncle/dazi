@@ -91,6 +91,50 @@ const GOAL_SPEECH_THREAD_LIMIT = 200
 const AVATAR_MAX = 150 * 1024
 // Messages kept at the top of a group, for everyone in it. Few on purpose: the bar stays one line high.
 export const PIN_LIMIT = 3
+const LANE_THREAD_ID_RE = /^(?:root|task):[A-Za-z0-9_.:-]{1,64}$/
+const LANE_DISMISS_UNDO_MS = 5000
+function laneThreadIdOf(m, byId) {
+  if (!m) return ''
+  const marks = marksObject(m)
+  if (sideLane(m) && marks.discussionTask) return `task:${marks.discussionTask}`
+  if (marks.thread) return marks.thread
+  let cur = m
+  const seen = new Set()
+  while (cur.reply_to_id && !seen.has(cur.reply_to_id)) {
+    seen.add(cur.id)
+    const parent = byId.get(cur.reply_to_id)
+    if (!parent) return m.kind === 'task' ? `task:${m.id}` : `root:${cur.reply_to_id}`
+    cur = parent
+    const pm = marksObject(cur)
+    const pt = sideLane(cur) && pm.discussionTask ? `task:${pm.discussionTask}` : (pm.thread || '')
+    if (pt) return m.kind === 'task' && !pt.startsWith('task:') ? `task:${m.id}` : pt
+    if (cur.kind === 'task') return `task:${cur.id}`
+  }
+  if (m.kind === 'task' && cur.kind !== 'task') return `task:${m.id}`
+  return `${cur.kind === 'task' ? 'task' : 'root'}:${cur.id}`
+}
+function mergeLaneDismissalRows(rows) {
+  const byThread = new Map()
+  for (const r of rows || []) {
+    const tid = String(r.thread_id || '')
+    if (!tid) continue
+    const seq = Number(r.through_seq) || 0
+    const at = Number(r.through_at) || 0
+    const isGroup = r.scope === '*'
+    const cur = byThread.get(tid) || { star: null, own: null }
+    if (isGroup) cur.star = { seq, at }
+    else cur.own = { seq, at }
+    byThread.set(tid, cur)
+  }
+  const out = {}
+  for (const [tid, { star, own }] of byThread.entries()) {
+    const seq = Math.max(star?.seq || 0, own?.seq || 0)
+    const at = Math.max(star?.at || 0, own?.at || 0)
+    const scope = star && star.seq >= (own?.seq || 0) && star.at >= (own?.at || 0) ? 'group' : 'self'
+    out[tid] = { seq, at, scope }
+  }
+  return out
+}
 const tooOften = (key, params) => appError('GROUP_LIGHT_LIMIT', 429, params, { key })
 const marksOf = m => m.marks_json ?? {}
 // What a message says to this reader: a card in their words (it is drawn from marks.card, the body only keeps the words
@@ -342,6 +386,18 @@ export async function migrateGroups(pool) {
       message_id CHAR(36) NOT NULL, user_id VARCHAR(128) NOT NULL, agent VARCHAR(32) NOT NULL DEFAULT '',
       group_id CHAR(36) NOT NULL, what VARCHAR(64) NOT NULL, ref CHAR(36), updated_at DATETIME(3) NOT NULL,
       PRIMARY KEY(message_id,user_id,agent), INDEX(group_id))`,
+    `kb_group_lane_dismissals (
+      group_id CHAR(36) NOT NULL,
+      thread_id VARCHAR(80) NOT NULL,
+      scope VARCHAR(128) NOT NULL,
+      through_seq BIGINT NOT NULL DEFAULT 0,
+      through_at BIGINT NOT NULL DEFAULT 0,
+      by_id VARCHAR(128) NOT NULL,
+      op_id VARCHAR(64) NOT NULL DEFAULT '',
+      undo_until BIGINT NOT NULL DEFAULT 0,
+      updated_at DATETIME(3) NOT NULL,
+      PRIMARY KEY (group_id, thread_id, scope),
+      INDEX idx_kb_group_lane_dismissals_lookup (group_id, scope))`,
     `kb_group_notices (
       user_id VARCHAR(128) NOT NULL, message_id CHAR(36) NOT NULL, kind ENUM('mention','task','outcome') NOT NULL,
       group_id CHAR(36) NOT NULL, subject_id VARCHAR(128), created_at DATETIME(3) NOT NULL,
@@ -776,6 +832,7 @@ function seatAsks(d, me, { agent, kind, at, parent }) {
 export function createMemoryGroupStore() {
   const data = new Map()
   const uploads = new Map()
+  const laneDismissals = new Map()
   const pictures = new Map()
   const jobsBySender = new Map()
   // A task capture runs outside the group lock. Keep it until successful, including across retries of the send.
@@ -1009,6 +1066,59 @@ export function createMemoryGroupStore() {
       if (picture) pictures.set(id, picture)
       else pictures.delete(id)
     },
+    async listLaneDismissals(gid, uid) {
+      const bag = laneDismissals.get(gid)
+      if (!bag) return {}
+      const rows = []
+      for (const r of bag.values()) {
+        if (r.scope === '*' || r.scope === uid) rows.push(r)
+      }
+      return mergeLaneDismissalRows(rows)
+    },
+    async getLaneDismissalsForThread(gid, threadId, uid) {
+      const bag = laneDismissals.get(gid)
+      if (!bag) return { star: null, own: null }
+      const star = bag.get(`${threadId}\0*`) ?? null
+      const own = bag.get(`${threadId}\0${uid}`) ?? null
+      return { star: star ? { ...star } : null, own: own ? { ...own } : null }
+    },
+    async putLaneDismissal(gid, scope, threadId, record) {
+      let bag = laneDismissals.get(gid)
+      if (!bag) {
+        if (!record) return
+        bag = new Map()
+        laneDismissals.set(gid, bag)
+      }
+      const key = `${threadId}\0${scope}`
+      if (!record) {
+        bag.delete(key)
+        return
+      }
+      bag.set(key, {
+        group_id: gid,
+        thread_id: threadId,
+        scope,
+        through_seq: Number(record.throughSeq) || 0,
+        through_at: Number(record.throughAt) || 0,
+        by_id: String(record.byId || ''),
+        op_id: String(record.opId || ''),
+        undo_until: Number(record.undoUntil) || 0,
+        updated_at: now(),
+      })
+    },
+    async deleteLaneDismissalIfMatch(gid, scope, threadId, { byId, opId = '', nowMs = Date.now() }) {
+      if (!opId) return false
+      const bag = laneDismissals.get(gid)
+      if (!bag) return false
+      const key = `${threadId}\0${scope}`
+      const row = bag.get(key)
+      if (!row) return false
+      if (row.by_id !== byId) return false
+      if (Number(row.undo_until || 0) < nowMs) return false
+      if (row.op_id !== opId) return false
+      bag.delete(key)
+      return true
+    },
     async picture(id) {
       return pictures.get(id)
     },
@@ -1115,6 +1225,66 @@ async function loadTransaction(c, d, previous) {
         FROM kb_group_messages FORCE INDEX (idx_kb_group_messages_goal_activity) WHERE group_id=? AND created_at>=?
         AND from_agent IS NOT NULL AND kind IN ('message','task')`, [new Date(since)])
       return what.goalActivity.countOnly ? rows : messages(rows)
+    }
+    if (what.recentSettledTasks) {
+      const { since, extraTaskIds = [] } = what.recentSettledTasks
+      const recentRows = await query(
+        `SELECT DISTINCT message_id FROM kb_group_task_states
+         WHERE group_id=? AND state IN ('done','declined','cancelled') AND updated_at>=?`,
+        [new Date(since)]
+      )
+      const taskIds = [...new Set([...recentRows.map(r => r.message_id), ...extraTaskIds].filter(Boolean))]
+      if (taskIds.length) {
+        await byIds(taskIds)
+        const threadKeys = taskIds.map(tid => `task:${tid}`)
+        const sideRows = await query(
+          `SELECT m.* FROM kb_group_messages m
+           JOIN (
+             SELECT MAX(seq) AS max_seq
+             FROM kb_group_messages
+             WHERE group_id=? AND recalled_at IS NULL AND (
+               JSON_UNQUOTE(JSON_EXTRACT(marks_json,'$.thread')) IN (?)
+               OR JSON_UNQUOTE(JSON_EXTRACT(marks_json,'$.discussionTask')) IN (?)
+             )
+             GROUP BY COALESCE(
+               NULLIF(JSON_UNQUOTE(JSON_EXTRACT(marks_json,'$.thread')), ''),
+               CONCAT('task:', JSON_UNQUOTE(JSON_EXTRACT(marks_json,'$.discussionTask')))
+             )
+           ) latest ON m.group_id=? AND m.seq=latest.max_seq`,
+          [threadKeys, taskIds, gid]
+        )
+        await messages(sideRows)
+      }
+    }
+    if (what.laneThread) {
+      const { threadId, rootId } = what.laneThread
+      const rows = await query(
+        `SELECT * FROM kb_group_messages WHERE group_id=? AND (
+           id=?
+           OR JSON_UNQUOTE(JSON_EXTRACT(marks_json,'$.thread'))=?
+           OR JSON_UNQUOTE(JSON_EXTRACT(marks_json,'$.discussionTask'))=?
+           OR reply_to_id=?
+         )`,
+        [rootId, threadId, rootId, rootId]
+      )
+      const collected = new Map(rows.map(r => [r.id, r]))
+      let frontier = rows
+        .filter(r => r.id !== rootId && !(r.kind === 'task' && !threadId.startsWith('task:')))
+        .map(r => r.id)
+      for (let depth = 0; depth < 10 && frontier.length; depth++) {
+        const children = await query(
+          'SELECT * FROM kb_group_messages WHERE group_id=? AND reply_to_id IN (?)',
+          [frontier]
+        )
+        const nextFrontier = []
+        for (const r of children) {
+          if (collected.has(r.id)) continue
+          collected.set(r.id, r)
+          if (!(r.kind === 'task' && !threadId.startsWith('task:'))) nextFrontier.push(r.id)
+        }
+        frontier = nextFrontier
+      }
+      await messages([...collected.values()])
     }
     await byIds(what.ids)
     if (what.calls) await messages(await query(`SELECT * FROM kb_group_messages WHERE group_id=? AND from_id=? AND ${callSql()}`, [what.calls]))
@@ -1614,6 +1784,48 @@ export function createGroupStore(pool, dedicated) {
       await pool.query(`INSERT INTO kb_group_avatars (group_id,mime,image,updated_at) VALUES (?,?,?,?)
         ON DUPLICATE KEY UPDATE mime=VALUES(mime), image=VALUES(image), updated_at=VALUES(updated_at)`,
         [id, picture.mime, picture.image, new Date()])
+    },
+    async listLaneDismissals(gid, uid, connection = pool) {
+      const [rows] = await connection.query(
+        "SELECT thread_id, scope, through_seq, through_at, by_id, op_id, undo_until FROM kb_group_lane_dismissals WHERE group_id=? AND scope IN ('*', ?)",
+        [gid, uid]
+      )
+      return mergeLaneDismissalRows(rows)
+    },
+    async getLaneDismissalsForThread(gid, threadId, uid, connection = pool) {
+      const [rows] = await connection.query(
+        "SELECT thread_id, scope, through_seq, through_at, by_id, op_id, undo_until FROM kb_group_lane_dismissals WHERE group_id=? AND thread_id=? AND scope IN ('*', ?)",
+        [gid, threadId, uid]
+      )
+      return {
+        star: rows.find(r => r.scope === '*') ?? null,
+        own: rows.find(r => r.scope === uid) ?? null,
+      }
+    },
+    async putLaneDismissal(gid, scope, threadId, record, connection = pool) {
+      if (!record) {
+        await connection.execute(
+          'DELETE FROM kb_group_lane_dismissals WHERE group_id=? AND thread_id=? AND scope=?',
+          [gid, threadId, scope]
+        )
+        return
+      }
+      await connection.execute(
+        `INSERT INTO kb_group_lane_dismissals (group_id, thread_id, scope, through_seq, through_at, by_id, op_id, undo_until, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           through_seq=VALUES(through_seq), through_at=VALUES(through_at), by_id=VALUES(by_id),
+           op_id=VALUES(op_id), undo_until=VALUES(undo_until), updated_at=VALUES(updated_at)`,
+        [gid, threadId, scope, Number(record.throughSeq) || 0, Number(record.throughAt) || 0, String(record.byId || ''), String(record.opId || ''), Number(record.undoUntil) || 0, now()]
+      )
+    },
+    async deleteLaneDismissalIfMatch(gid, scope, threadId, { byId, opId = '', nowMs = Date.now() }, connection = pool) {
+      if (!opId) return false
+      const [res] = await connection.execute(
+        'DELETE FROM kb_group_lane_dismissals WHERE group_id=? AND thread_id=? AND scope=? AND by_id=? AND op_id=? AND undo_until>=?',
+        [gid, threadId, scope, byId, opId, nowMs]
+      )
+      return Number(res.affectedRows || 0) > 0
     },
     async picture(id) {
       const [[row]] = await pool.query('SELECT mime,image FROM kb_group_avatars WHERE group_id=?', [id])
@@ -3474,6 +3686,11 @@ export function createGroups({
           // Read from the command line, it is the agent that has seen these, not the person.
           if (via === 'agent' && page.filter(m => noteSeen(d, m, me, 'agent')).length) d.group.rev++
         }
+        const laneDismissed = store.listLaneDismissals ? await store.listLaneDismissals(d.group.id, me.id, d.connection) : {}
+        const dismissedTaskIds = Object.keys(laneDismissed).filter(k => k.startsWith('task:')).map(k => k.slice(5))
+        if (!only) {
+          await d.load({ recentSettledTasks: { since: Date.now() - 24 * 60 * 60_000, extraTaskIds: dismissedTaskIds } })
+        }
         const outstanding = new Set(d.states.filter(s => active(s.state)).map(s => s.message_id))
         const openTasks = d.messages.filter(m => !m.recalled_at && outstanding.has(m.id))
           .sort((a, b) => a.seq - b.seq).map(m => messageView(d, m, me))
@@ -3485,7 +3702,38 @@ export function createGroups({
           if (root && !present.has(root)) roots.add(root)
         }
         if (roots.size) await d.load({ ids: [...roots] })
-        const threadRoots = d.messages.filter(m => roots.has(m.id) && !m.recalled_at).map(m => messageView(d, m, me))
+        const pageIds = new Set(page.map(m => m.id))
+        const openTaskIds = new Set(openTasks.map(m => m.id))
+        const extraRootIds = new Set(roots)
+        const recentCutoff = Date.now() - 24 * 60 * 60_000
+        const byIdAll = new Map(d.messages.map(m => [m.id, m]))
+        for (const m of d.messages) {
+          if (m.recalled_at || m.kind !== 'task' || pageIds.has(m.id) || openTaskIds.has(m.id)) continue
+          const lastTaskAt = Math.max(
+            0,
+            +new Date(marksOf(m).settled?.at) || 0,
+            ...d.states.filter(s => s.message_id === m.id).map(s => +new Date(s.updated_at) || 0),
+          )
+          const dis = laneDismissed[`task:${m.id}`]
+          const updatedSinceDismiss = Boolean(dis && lastTaskAt > (Number(dis.at) || 0))
+          if (lastTaskAt >= recentCutoff || updatedSinceDismiss) {
+            extraRootIds.add(m.id)
+            // 若该跨页已结项任务本身是纯人工发起、无 @Agent 且无 Agent 席位，顺手补一条归属它的最新旁道消息，确保右侧栏能识别并复现卡片。
+            const hasAgentTouch = sideLane(m) || (m.mentions_json ?? []).some(p => Array.isArray(p?.agents) && p.agents.length > 0) ||
+              d.states.some(s => s.message_id === m.id && Boolean(s.agent))
+            if (!hasAgentTouch) {
+              const latestSide = [...d.messages]
+                .filter(x => !x.recalled_at && !pageIds.has(x.id) && sideLane(x) && laneThreadIdOf(x, byIdAll) === `task:${m.id}`)
+                .sort((a, b) => b.seq - a.seq)[0]
+              if (latestSide) extraRootIds.add(latestSide.id)
+            }
+          }
+        }
+        const threadRoots = [...extraRootIds]
+          .map(rid => d.messages.find(m => m.id === rid && !m.recalled_at && !pageIds.has(m.id) && !openTaskIds.has(m.id)))
+          .filter(Boolean)
+          .sort((a, b) => a.seq - b.seq)
+          .map(m => messageView(d, m, me))
         const group = await summary(d, a, me)
         return {
           group,
@@ -3500,6 +3748,8 @@ export function createGroups({
           membersMore: a.members.length > offset + 50,
           openTasks,
           threadRoots,
+          laneDismissed,
+          laneDismissRev: Number(d.group.rev),
           messages: page.map(m => messageView(d, m, me)),
           hasMore: more,
           // The faces and their names, in the reader's language (emojis, emojiGroups, emojiOld, emojiQuick).
@@ -3879,6 +4129,107 @@ export function createGroups({
       const picture = set && await store.picture(id)
       if (!picture) throw missing()
       return { name: 'avatar', mime: picture.mime, size: picture.image.length, buffer: picture.image, cache: true }
+    },
+    async dismissLane(me, id, input = {}, via = 'agent') {
+      if (via !== 'human') throw forbidden()
+      fields(input, ['threadId', 'on', 'scope', 'throughSeq', 'throughAt', 'msgIds', 'opId'])
+      const threadId = typeof input.threadId === 'string' ? input.threadId.trim() : ''
+      if (!LANE_THREAD_ID_RE.test(threadId) || threadId.length > 80) throw err('groups.dismiss.thread')
+      if (input.on !== undefined && typeof input.on !== 'boolean') throw err('groups.dismiss.on')
+      const on = input.on !== false
+      const reqScope = input.scope === undefined ? 'auto' : input.scope
+      if (!['auto', 'group', 'self'].includes(reqScope)) throw err('groups.dismiss.scope')
+      const reqOpId = input.opId === undefined || input.opId === null ? '' : string(input.opId, 64, true)
+      const rootId = threadId.slice(threadId.indexOf(':') + 1)
+      const extraIds = Array.isArray(input.msgIds)
+        ? [...new Set(input.msgIds.filter(x => typeof x === 'string' && x.trim() && x.length <= 64).map(x => x.trim()))].slice(0, 30)
+        : []
+      return withGroup(me, id, async (d, a) => {
+        await d.load({ laneThread: { threadId, rootId }, ids: [rootId, ...extraIds], noticesFor: me.id, calls: me.id, goal: true })
+        const byId = new Map(d.messages.map(m => [m.id, m]))
+        const anyRoot = byId.get(rootId) || null
+        const threadMsgs = d.messages.filter(m => !m.recalled_at && (m.id === rootId || laneThreadIdOf(m, byId) === threadId))
+        if (on && !threadMsgs.length) throw missing()
+        if (!on && !anyRoot && !threadMsgs.length) throw missing()
+        const isManager = a.canPost && canPin(d.group, a.role)
+        const threadTaskIds = new Set(threadMsgs.filter(m => m.kind === 'task').map(m => m.id))
+        const involvesMe = threadMsgs.some(m => m.from_id === me.id || (m.mentions_json ?? []).some(p => p.id === me.id)) ||
+          d.states.some(s => threadTaskIds.has(s.message_id) && s.user_id === me.id && s.state !== 'cancelled')
+        const openStates = d.states.filter(s => threadTaskIds.has(s.message_id) && active(s.state))
+        const hasOtherOpenAssignee = openStates.some(s => s.user_id !== me.id)
+        const canGroupDismiss = Boolean(a.canPost && (involvesMe || isManager) && !hasOtherOpenAssignee)
+        const nowMs = Date.now()
+        if (on) {
+          let targetScope
+          if (reqScope === 'self') targetScope = me.id
+          else if (reqScope === 'group') {
+            if (!canGroupDismiss) throw forbidden()
+            targetScope = '*'
+          } else {
+            targetScope = canGroupDismiss ? '*' : me.id
+          }
+          const serverSeq = Math.max(0, ...threadMsgs.map(m => Number(m.seq) || 0))
+          const maxGroupSeq = serverSeq
+          const hasClientSeq = Number.isSafeInteger(input.throughSeq) && input.throughSeq > 0
+          const throughSeq = hasClientSeq ? Math.min(input.throughSeq, maxGroupSeq) : serverSeq
+          const visibleMsgs = threadMsgs.filter(m => Number(m.seq) <= throughSeq)
+          const visibleTaskIds = new Set(visibleMsgs.filter(m => m.kind === 'task').map(m => m.id))
+          const visibleServerAt = Math.max(
+            0,
+            ...visibleMsgs.map(m => +new Date(m.created_at) || 0),
+            ...visibleMsgs.map(m => +new Date(marksOf(m).settled?.at) || 0),
+            ...d.states.filter(s => visibleTaskIds.has(s.message_id)).map(s => +new Date(s.updated_at) || 0),
+          )
+          const maxAllowedAt = nowMs + 5000
+          const hasClientAt = Number.isFinite(Number(input.throughAt)) && Number(input.throughAt) > 0
+          const rawThroughAt = hasClientAt ? Math.floor(Number(input.throughAt)) : visibleServerAt
+          const throughAt = Math.min(rawThroughAt, maxAllowedAt)
+          for (const c of visibleMsgs) {
+            if (callWaiting(c, me.id) && (+new Date(c.created_at) || 0) <= throughAt) seenByPerson(d, a, c, me)
+          }
+          const existingOn = store.getLaneDismissalsForThread
+            ? await store.getLaneDismissalsForThread(d.group.id, threadId, me.id, d.connection)
+            : { star: null, own: null }
+          const curRow = targetScope === '*' ? existingOn.star : existingOn.own
+          if (curRow && Number(curRow.through_seq || 0) >= throughSeq && Number(curRow.through_at || 0) >= throughAt) {
+            const laneDismissed = await store.listLaneDismissals(d.group.id, me.id, d.connection)
+            return { ok: true, already: true, threadId, on: true, scope: targetScope === '*' ? 'group' : 'self', opId: '', undoUntil: 0, rev: Number(d.group.rev), laneDismissed }
+          }
+          const finalSeq = Math.max(Number(curRow?.through_seq || 0), throughSeq)
+          const finalAt = Math.min(Math.max(Number(curRow?.through_at || 0), throughAt), maxAllowedAt)
+          const opId = randomUUID()
+          const undoUntil = nowMs + LANE_DISMISS_UNDO_MS
+          await store.putLaneDismissal(d.group.id, targetScope, threadId, { throughSeq: finalSeq, throughAt: finalAt, byId: me.id, opId, undoUntil }, d.connection)
+          d.group.rev++
+          const laneDismissed = await store.listLaneDismissals(d.group.id, me.id, d.connection)
+          return { ok: true, threadId, on: true, scope: targetScope === '*' ? 'group' : 'self', opId, undoUntil, rev: Number(d.group.rev), laneDismissed }
+        }
+        const existing = store.getLaneDismissalsForThread
+          ? await store.getLaneDismissalsForThread(d.group.id, threadId, me.id, d.connection)
+          : { star: null, own: null }
+        const canUndoGroup = Boolean(a.canPost && (involvesMe || isManager || existing.star?.by_id === me.id))
+        let targetScope
+        if (reqScope === 'self') targetScope = me.id
+        else if (reqScope === 'group') {
+          if (!canUndoGroup) throw forbidden()
+          targetScope = '*'
+        } else {
+          if (reqOpId) {
+            if (existing.star?.op_id === reqOpId) targetScope = '*'
+            else if (existing.own?.op_id === reqOpId) targetScope = me.id
+            else targetScope = canUndoGroup ? '*' : me.id
+          } else {
+            targetScope = (existing.star?.by_id === me.id || canUndoGroup) ? '*' : me.id
+          }
+        }
+        let undone = false
+        if (reqOpId && store.deleteLaneDismissalIfMatch) {
+          undone = await store.deleteLaneDismissalIfMatch(d.group.id, targetScope, threadId, { byId: me.id, opId: reqOpId, nowMs }, d.connection)
+        }
+        if (undone) d.group.rev++
+        const laneDismissed = await store.listLaneDismissals(d.group.id, me.id, d.connection)
+        return { ok: true, undone, threadId, on: false, scope: targetScope === '*' ? 'group' : 'self', rev: Number(d.group.rev), laneDismissed }
+      }, undefined, false)
     },
     mutate(me, id, mid, action, input = {}, via = 'agent') {
       return writeWithFiles(me, id, input.attachments, async (d, a, preview, prepared) => {
@@ -4322,6 +4673,7 @@ export function registerGroupRoutes(app, base, groups, principal, source = 'agen
     const path = action === 'patch' ? '/:gid' : '/:gid/' + action
     route(action === 'patch' ? 'patch' : 'post', path, (me, p, b, q, via) => groups.update(me, p.gid, action, b, via))
   }
+  route('post', '/:gid/lanes/dismiss', (me, p, b, q, via) => groups.dismissLane(me, p.gid, b, via))
   route('post', '/:gid/messages', (me, p, b, q, via) => groups.send(me, p.gid, b, via))
   for (const action of ['state', 'assignees', 'recall', 'settle']) {
     route('post', '/:gid/messages/:mid/' + action, (me, p, b, q, via) => groups.mutate(me, p.gid, p.mid, action, b, via))

@@ -929,3 +929,57 @@ it('a dissolved group has no seat questions left: not counted, not listed, no �
   const { groups } = fixture({ goalsEnabled: true })
   await checkDissolvedSeatCalls({ groups: [groups, groups], goals: createGroupGoals({ groups, enabled: true }), owner: a, other: b })
 })
+
+it('右侧通道 dismissLane：按权限分全群/个人范围、含他人未完成任务不藏全群、水位钳制、撤回与 CLI 拒绝', async () => {
+  const { groups } = fixture({ goalsEnabled: true })
+  const goals = createGroupGoals({ groups, enabled: true })
+  const { group: { id } } = await groups.create(a, { name: '通道收起群', memberIds: [b.id, c.id] })
+  await goals.start(a, id, { title: '目标', doneWhen: '', agent: 'claude', session: 's-a', requestId: 'g-dismiss' })
+  await goals.invite(a, id, { names: [b.id] })
+
+  // 1. 乙发起的普通 AI 串：乙操作默认全群收起，丙（无关普通成员）只能对自己收起、强传 group 报 403
+  const { message: bMsg } = await groups.send(b, id, { body: '同步一下构建进度', fromAgent: 'claude', requestId: 'b-ai-1' }, 'agent')
+  const bTid = bMsg.thread
+  await expect(groups.dismissLane(b, id, { threadId: bTid, on: true }, 'agent')).rejects.toMatchObject({ statusCode: 403 })
+  await expect(groups.dismissLane(c, id, { threadId: bTid, on: true, scope: 'group' }, 'human')).rejects.toMatchObject({ statusCode: 403 })
+
+  const cSelf = await groups.dismissLane(c, id, { threadId: bTid, on: true, throughSeq: 999999, throughAt: Date.now() + 3600_000 }, 'human')
+  expect(cSelf.scope).toBe('self')
+  expect(cSelf.laneDismissed[bTid].scope).toBe('self')
+  // 安全钳制：throughSeq 不超过群最大序号，throughAt 不超过当前时间 + 5000ms
+  const detC = await groups.detail(c, id, { peek: '1' })
+  expect(detC.laneDismissed[bTid].seq).toBeLessThanOrEqual(bMsg.seq)
+  expect(detC.laneDismissed[bTid].at).toBeLessThanOrEqual(Date.now() + 5000)
+  // 仅丙自己隐藏，甲、乙不受影响
+  expect((await groups.detail(a, id, { peek: '1' })).laneDismissed[bTid]).toBeUndefined()
+
+  const bGroup = await groups.dismissLane(b, id, { threadId: bTid, on: true }, 'human')
+  expect(bGroup.scope).toBe('group')
+  expect((await groups.detail(a, id, { peek: '1' })).laneDismissed[bTid]).toMatchObject({ scope: 'group' })
+  // 不带 opId 的撤回不会删除新记录；带正确 opId 在 5 秒内撤回才会删除
+  const bNoOpUndo = await groups.dismissLane(b, id, { threadId: bTid, on: false, scope: 'group' }, 'human')
+  expect(bNoOpUndo.undone).toBe(false)
+  expect((await groups.detail(a, id, { peek: '1' })).laneDismissed[bTid]).toMatchObject({ scope: 'group' })
+  const bUndo = await groups.dismissLane(b, id, { threadId: bTid, on: false, scope: 'group', opId: bGroup.opId }, 'human')
+  expect(bUndo.undone).toBe(true)
+  expect(bUndo.laneDismissed[bTid]).toBeUndefined()
+  expect((await groups.detail(a, id, { peek: '1' })).laneDismissed[bTid]).toBeUndefined()
+
+  // 2. 串内仍有指派给其他同事的未完成任务（哪怕是甲自己发起且甲是群主）：默认自动降为 self，不把别人的活全群藏掉
+  const { message: openTask } = await groups.send(a, id, {
+    kind: 'task', body: '核查线上缓存', assignees: [b.id], fromAgent: 'claude', requestId: 't-open-b',
+  }, 'agent')
+  const tTid = openTask.thread
+  const aDismiss = await groups.dismissLane(a, id, { threadId: tTid, on: true }, 'human')
+  expect(aDismiss.scope).toBe('self')
+  expect((await groups.detail(b, id, { peek: '1' })).laneDismissed[tTid]).toBeUndefined()
+  await expect(groups.dismissLane(a, id, { threadId: tTid, on: true, scope: 'group' }, 'human')).rejects.toMatchObject({ statusCode: 403 })
+
+  // 3. 同串内有本人未读 seatCall 时，dismissLane 顺带将其标为已读（seenByPerson）
+  const { message: call } = await groups.send(a, id, {
+    body: '要不要顺手清缓存？', mentions: [a.id], fromAgent: 'claude', requestId: 'call-in-dismiss',
+  }, 'agent')
+  expect((await groups.detail(a, id, { peek: '1' })).seatCalls.some(m => m.id === call.id)).toBe(true)
+  await groups.dismissLane(a, id, { threadId: call.thread, on: true }, 'human')
+  expect((await groups.detail(a, id, { peek: '1' })).seatCalls.some(m => m.id === call.id)).toBe(false)
+})

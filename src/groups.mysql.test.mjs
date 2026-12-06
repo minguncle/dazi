@@ -479,3 +479,72 @@ databaseTest('MySQL 群提醒 remind：summaries 与 detail 均返回任务树�
       seq: ownerFollow.seq,
     })
   }), 120000)
+
+databaseTest('MySQL 右侧通道 dismissLane（新表 kb_group_lane_dismissals）与 mutate(settle) 双池跨实例一致', () =>
+  withDatabase(async (pools, people, who) => {
+    const [x, y] = pools.map(pool => createGroups({
+      store: createGroupStore(pool),
+      identity: { getUser: async id => who(id) },
+      goalsEnabled: true,
+    }))
+    const [owner, member, third] = people
+    const { group: { id } } = await x.create(owner, { name: '通道落库群', memberIds: [member.id, third.id] })
+    const { message: aiMsg } = await x.send(member, id, { body: '同步流水线日志', fromAgent: 'claude', requestId: 'mysql-lane-1' }, 'agent')
+    const tid = aiMsg.thread
+
+    // 个人级隐藏仅对 third 生效
+    const selfRes = await y.dismissLane(third, id, { threadId: tid, on: true }, 'human')
+    expect(selfRes.scope).toBe('self')
+    expect((await x.detail(third, id, { peek: '1' })).laneDismissed[tid]).toMatchObject({ scope: 'self' })
+    expect((await x.detail(owner, id, { peek: '1' })).laneDismissed[tid]).toBeUndefined()
+
+    // 群主操作全群隐藏，另一个连接池可读到 group 水位；无 opId 撤回不删记录，带 opId 撤回后两池同时清除
+    const groupRes = await x.dismissLane(owner, id, { threadId: tid, on: true }, 'human')
+    expect(groupRes.scope).toBe('group')
+    expect((await y.detail(member, id, { peek: '1' })).laneDismissed[tid]).toMatchObject({ scope: 'group' })
+    const noOpRes = await y.dismissLane(owner, id, { threadId: tid, on: false, scope: 'group' }, 'human')
+    expect(noOpRes.undone).toBe(false)
+    expect((await x.detail(member, id, { peek: '1' })).laneDismissed[tid]).toMatchObject({ scope: 'group' })
+    const undoRes = await y.dismissLane(owner, id, { threadId: tid, on: false, scope: 'group', opId: groupRes.opId }, 'human')
+    expect(undoRes.undone).toBe(true)
+    expect((await x.detail(member, id, { peek: '1' })).laneDismissed[tid]).toBeUndefined()
+
+    // 任务存在他人未完成指派时，群主点收起自动降为 self；结项完成后跨池可见 open=0 且幂等
+    const { message: tMsg } = await x.send(owner, id, {
+      kind: 'task', body: '排查慢查询', assignees: [member.id], fromAgent: 'codex', requestId: 'mysql-settle-1',
+    }, 'agent')
+    const protectRes = await x.dismissLane(owner, id, { threadId: tMsg.thread, on: true }, 'human')
+    expect(protectRes.scope).toBe('self')
+    expect((await y.detail(member, id, { peek: '1' })).laneDismissed[tMsg.thread]).toBeUndefined()
+
+    const settled = await y.mutate(owner, id, tMsg.id, 'settle', { outcome: 'done' }, 'human')
+    expect(settled.message.task.open).toBe(0)
+    expect(settled.message.task.settledOutcome).toBe('done')
+    expect((await x.detail(member, id, { peek: '1' })).openTasks).toEqual([])
+    expect((await x.mutate(owner, id, tMsg.id, 'settle', { outcome: 'done' }, 'human')).already).toBe(true)
+
+    // 【必改 8】中段发言超过 30 条后续回复后，MySQL 仍按完整线程认定参与资格（与内存一致）且支持 opId 撤回校验
+    const { message: longRoot } = await x.send(owner, id, { body: '长线程开头', fromAgent: 'claude', requestId: 'mysql-long-0' }, 'agent')
+    await x.send(third, id, { body: '丙在中段插一句', replyToId: longRoot.id, fromAgent: 'codex', requestId: 'mysql-long-mid' }, 'agent')
+    for (let i = 1; i <= 32; i++) {
+      await x.send(owner, id, { body: `后续回复 ${i}`, replyToId: longRoot.id, fromAgent: 'claude', requestId: `mysql-long-${i}` }, 'agent')
+    }
+    const midDismiss = await y.dismissLane(third, id, { threadId: longRoot.thread, on: true }, 'human')
+    expect(midDismiss.scope).toBe('group')
+    expect(midDismiss.opId).toBeTruthy()
+    const midUndo = await x.dismissLane(third, id, { threadId: longRoot.thread, on: false, opId: midDismiss.opId }, 'human')
+    expect(midUndo.undone).toBe(true)
+    expect((await y.detail(owner, id, { peek: '1' })).laneDismissed[longRoot.thread]).toBeUndefined()
+
+    // 同一群存在多条（>=2）已结项任务且各自带旁道回复时，recentSettledTasks 多 ID 参数绑定正确且能取回各自最新进展
+    const { message: tMsg2 } = await x.send(owner, id, {
+      kind: 'task', body: '第二个已结项任务', assignees: [member.id], fromAgent: 'codex', requestId: 'mysql-settle-2',
+    }, 'agent')
+    await x.send(member, id, { body: '任务1旁道最新进展', replyToId: tMsg.id, fromAgent: 'claude', requestId: 'mysql-side-1' }, 'agent')
+    await x.send(member, id, { body: '任务2旁道最新进展', replyToId: tMsg2.id, fromAgent: 'claude', requestId: 'mysql-side-2' }, 'agent')
+    await y.mutate(owner, id, tMsg2.id, 'settle', { outcome: 'done' }, 'human')
+    const multiDetail = await x.detail(owner, id, { peek: '1', limit: 2 })
+    const bodies = [...(multiDetail.messages || []), ...(multiDetail.threadRoots || [])].map(m => m.body)
+    expect(bodies).toContain('任务1旁道最新进展')
+    expect(bodies).toContain('任务2旁道最新进展')
+  }), 120000)

@@ -1,4 +1,7 @@
 {
+  "groups.dismiss.scope": "作用范围无效",
+  "groups.dismiss.on": "收起开关无效",
+  "groups.dismiss.thread": "线程标识无效",
   "groups.notice.invalid": "人工群通知只适用于独立的文字公告，请另行发送任务、回复、卡片或待决定事项。",
   "groups.settle.outcome": "选择完成或取消。",
   "groups.settle.closed": "任务已经按其他结果结项。",

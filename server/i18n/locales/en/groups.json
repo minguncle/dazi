@@ -1,4 +1,7 @@
 {
+  "groups.dismiss.scope": "Invalid dismissal scope.",
+  "groups.dismiss.on": "Invalid visibility setting.",
+  "groups.dismiss.thread": "Invalid thread identifier.",
   "groups.notice.invalid": "Use a human notice for a standalone announcement without a task, reply, card, or request for a decision.",
   "groups.settle.outcome": "Choose done or cancelled.",
   "groups.settle.closed": "This task was closed with a different outcome.",

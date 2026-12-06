@@ -1,4 +1,8 @@
 {
+  "panel.b.lanes.undo": "Undo",
+  "panel.b.lanes.hiddenGroup": "Hidden for the group",
+  "panel.b.lanes.hiddenSelf": "Hidden for you",
+  "panel.b.lanes.dismiss": "Stop following",
   "panel.b.settle.done": "Confirm task completion",
   "panel.b.settle.cancelled": "Cancel task",
   "panel.b.lanes.title": "AI activity",

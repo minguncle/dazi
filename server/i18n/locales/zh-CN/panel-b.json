@@ -1,4 +1,8 @@
 {
+  "panel.b.lanes.undo": "撤回",
+  "panel.b.lanes.hiddenGroup": "已为全群收起",
+  "panel.b.lanes.hiddenSelf": "已为你收起",
+  "panel.b.lanes.dismiss": "不用跟进",
   "panel.b.settle.done": "确认任务完成",
   "panel.b.settle.cancelled": "取消任务",
   "panel.b.lanes.title": "AI 进展",

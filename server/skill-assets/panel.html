@@ -10819,7 +10819,7 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
       settingsRow(t('panel.c.client.autostart'), mac ? t('panel.c.client.autostartHintMac') : t('panel.c.client.autostartHint'), [toggle('autostart', t('panel.c.client.autostart'))]),
       settingsRow(t('panel.c.client.close'), t('panel.c.client.closeHint'), [choose('close_action', t('panel.c.client.close'), [['tray', t('panel.c.client.closeTray')], ['quit', t('panel.c.client.closeQuit')]])]),
       settingsRow(t('panel.c.client.shortcut'), clientShortcutWords(values.shortcut, mac) ? t('panel.c.client.shortcutHint', { keys: clientShortcutWords(values.shortcut, mac) }) : t('panel.c.client.shortcutNone'), [keyButton]),
-      settingsRow(t('panel.c.client.handoff'), t('panel.c.client.handoffHint'), [choose('handoff_agent', t('panel.c.client.handoff'), CLIENT_AGENTS)]),
+      settingsRow(t('panel.c.client.handoff'), t('panel.c.client.handoffHint'), [choose('handoff_agent', t('panel.c.client.handoff'), got?.handoff_agents?.map(id => [id, AGENT_SHORT[id] || id]) || CLIENT_AGENTS)]),
       ...updateRows,
       ...iconRows,
       el('p', { class: 'settings-sub-label', id: 'client-settings-notify', text: t('panel.c.client.notifyLabel') }),

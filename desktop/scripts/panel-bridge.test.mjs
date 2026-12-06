@@ -431,7 +431,7 @@ test('asked by the floating bar, presses the panel\'s own 转给 AI for that mes
   const page = boot({ nodes })
   const every150 = () => page.intervals.filter(i => i.ms === 150 && i.live)
   // Only a message number and one of the three agents.
-  for (const [badId, badAgent] of [['group:g-1:3:0:1:0', 'claude'], [id + 'x', 'claude'], [id, 'dsh'], [id, ''], ['', 'claude']]) assert.equal(page.window.__zhiyuanShell.handoff(badId, badAgent), false)
+  for (const [badId, badAgent] of [['group:g-1:3:0:1:0', 'claude'], [id + 'x', 'claude'], [id, 'other'], [id, ''], ['', 'claude']]) assert.equal(page.window.__zhiyuanShell.handoff(badId, badAgent), false)
   assert.equal(every150().length, 0)
   // The conversation is not drawn yet: it keeps looking; then the button is there, and it is pressed once.
   assert.equal(page.window.__zhiyuanShell.handoff(id, 'codex'), true)
@@ -481,7 +481,7 @@ test('tells the shell of a hand-over the server took, and of nothing else', asyn
   assert.ok(!JSON.stringify(page.calls).includes('SECRET'))
   // Refused by the server, an agent the client does not start, another address, another method, another site.
   await page.window.fetch(`${BASE}/api/messages/${ID(2)}/handoff`, post('claude'))
-  await page.window.fetch(taken, post('dsh'))
+  await page.window.fetch(taken, post('unsupported'))
   await page.window.fetch(taken, post(42))
   await page.window.fetch(taken, { method: 'POST', body: 'not json' })
   await page.window.fetch(`${BASE}/api/messages/not-a-number/handoff`, post('claude'))

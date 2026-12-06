@@ -921,7 +921,7 @@ fn open_sign_in_window(app: &AppHandle, url: &url::Url, features: tauri::webview
 }
 
 fn is_supported_agent_scheme(scheme: &str) -> bool {
-    matches!(scheme, "claude" | "codex" | "antigravity")
+    wake::handoff_agent(scheme).is_some()
 }
 
 fn bridge_labels() -> serde_json::Value {
@@ -1731,6 +1731,7 @@ impl From<&Settings> for PanelClientValues {
 }
 #[derive(Serialize)]
 struct PanelClientSettings {
+    handoff_agents: &'static [&'static str],
     values: PanelClientValues,
     platform: &'static str,
     version: &'static str,
@@ -1742,7 +1743,7 @@ struct PanelClientSettings {
 fn panel_client_settings(webview: Webview, app: AppHandle, state: tauri::State<'_, SharedSettings>) -> Result<PanelClientSettings, String> {
     ensure_panel(&webview)?;
     let values = PanelClientValues::from(&*state.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?);
-    Ok(PanelClientSettings { values, platform: std::env::consts::OS, version: env!("CARGO_PKG_VERSION"), update: update::channel().map(|_| update_view(&app)) })
+    Ok(PanelClientSettings { handoff_agents: &wake::HANDOFF_AGENTS, values, platform: std::env::consts::OS, version: env!("CARGO_PKG_VERSION"), update: update::channel().map(|_| update_view(&app)) })
 }
 
 /// Whether the panel page may change this setting.

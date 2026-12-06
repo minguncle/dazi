@@ -94,6 +94,13 @@ pub fn external_url(text: &str) -> Option<Url> {
     match url.scheme() {
         "http" | "https" => url.host_str().is_some().then_some(url),
         "claude" | "codex" | "antigravity" => Some(url),
+        "dsh" if url.as_str() == "dsh://open" => Some(url),
+        "workbuddy" if url.host_str() == Some("task") && url.username().is_empty() && url.password().is_none() && url.port().is_none() && url.path().is_empty() && url.fragment().is_none() => {
+            let pairs: Vec<_> = url.query_pairs().collect();
+            let start = pairs.iter().filter(|(k, v)| k == "action" && v == "start").count();
+            let prompt = pairs.iter().filter(|(k, _)| k == "prompt").count();
+            (pairs.len() == 2 && start == 1 && prompt == 1).then_some(url)
+        }
         _ => None,
     }
 }
@@ -685,10 +692,12 @@ mod tests {
         assert_eq!(program, "rundll32.exe");
         assert_eq!(args, ["url.dll,FileProtocolHandler".to_owned(), url.as_str().to_owned()]);
         assert!(args[1].contains("&calc&"), "the address stays whole, in one argument");
+        assert!(external_url("dsh://open").is_some());
+        assert!(external_url("workbuddy://task?action=start&prompt=x").is_some());
         assert!(external_url("antigravity://").is_some());
         assert!(external_url("claude://code/new?q=x").is_some());
         assert!(external_url("codex://threads/new?prompt=x").is_some());
-        for bad in ["", "calc.exe", "C:\\Windows\\System32\\calc.exe", "file:///C:/Windows/System32/calc.exe", "javascript:alert(1)", "ms-settings:", "\\\\server\\share\\x.exe", "https://", "cmd /c calc", "dsh://open"] {
+        for bad in ["", "calc.exe", "C:\\Windows\\System32\\calc.exe", "file:///C:/Windows/System32/calc.exe", "javascript:alert(1)", "ms-settings:", "\\\\server\\share\\x.exe", "https://", "cmd /c calc", "dsh://other", "workbuddy://task?action=other&prompt=x"] {
             assert!(external_url(bad).is_none(), "{bad}");
         }
     }

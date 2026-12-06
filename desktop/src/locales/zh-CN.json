@@ -252,6 +252,7 @@
   "handoff.agentFailed": "交给 {name} 失败：{e}",
   "handoff.agentError": "交给 {name} 没成：{e}",
   "handoff.missingAgent": "没交成：找不到 {name}",
+  "handoff.openManually": "{name} 已打开，在新对话中粘贴通知里的指令。",
   "handoff.draftReady": "{name} 已打开，指令已填好，回车发送",
   "handoff.sent": "已交给 {name} · {done}",
   "handoff.dryRun": "演练：本该把消息交给 {name}（{method}）",

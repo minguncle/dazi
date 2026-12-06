@@ -1402,6 +1402,8 @@ impl Worker {
                     }
                     if p.program.is_some() {
                         (done.clone(), crate::i18n::render("handoff.sent", &[("name", &name), ("done", &done)]))
+                    } else if p.agent == "dsh" {
+                        (done, crate::i18n::render("handoff.openManually", &[("name", &name)]))
                     } else if p.open_url.is_some() {
                         (done, crate::i18n::render("handoff.draftReady", &[("name", &name)]))
                     } else {

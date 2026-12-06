@@ -252,6 +252,7 @@
   "handoff.agentFailed": "Handoff to {name} failed: {e}",
   "handoff.agentError": "Could not hand off to {name}: {e}",
   "handoff.missingAgent": "Handoff failed: {name} was not found",
+  "handoff.openManually": "{name} is open. Paste the instructions from the notification into a new chat.",
   "handoff.draftReady": "{name} opened with a draft. Press Enter to send.",
   "handoff.sent": "Handed to {name} · {done}",
   "handoff.dryRun": "Dry run: hand message to {name} ({method})",

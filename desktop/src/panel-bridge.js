@@ -171,7 +171,7 @@
 
   const MAX_ITEMS = 50, MAX_NAME = 40, MAX_PREVIEW = 40, RESEND_MS = 30000
   const HANDOFF = /\/api\/messages\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\/handoff$/
-  const AGENTS = ['claude', 'codex', 'antigravity']
+  const AGENTS = ['claude', 'codex', 'antigravity', 'workbuddy', 'dsh']
   const HANDOFF_ID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
   const ITEM_ID = /^[A-Za-z0-9_.:-]{1,80}$/
   const cut = (text, max) => Array.from(String(text ?? '')).slice(0, max).join('')

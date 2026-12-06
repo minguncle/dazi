@@ -1136,7 +1136,7 @@ pub fn is_codex_program(p: &Path) -> bool {
 // ---- 一键交给 Agent: the person pressed 转给 AI on a message in the panel ----
 
 /// The three agents a message can be handed to from the client.
-pub const HANDOFF_AGENTS: [&str; 3] = ["claude", "codex", "antigravity"];
+pub const HANDOFF_AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "workbuddy", "dsh"];
 /// The agent of that exact name, or none. Nothing else ever reaches a command line.
 pub fn handoff_agent(name: &str) -> Option<&'static str> {
     HANDOFF_AGENTS.iter().copied().find(|a| *a == name)
@@ -1155,6 +1155,8 @@ pub fn agent_title(agent: &str) -> &'static str {
         "claude" => "Claude",
         "codex" => "Codex",
         "antigravity" => "Antigravity",
+        "workbuddy" => "WorkBuddy",
+        "dsh" => "DeepSeek Harness",
         _ => "Agent",
     }
 }
@@ -1171,7 +1173,7 @@ pub const NOTE_MAX_CHARS: usize = 500;
 /// The note as it is passed on: control characters dropped (line breaks kept), trimmed, cut at the limit. Nothing
 /// left: no note.
 pub fn clean_note(text: &str) -> Option<String> {
-    let kept: String = text.replace("\r\n", "\n").chars().filter(|c| *c == '\n' || !c.is_control()).collect();
+    let kept: String = text.replace("\r\n", "\n").chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).collect();
     let kept = kept.trim();
     (!kept.is_empty()).then(|| kept.chars().take(NOTE_MAX_CHARS).collect())
 }
@@ -1346,6 +1348,20 @@ pub fn build_handoff_plan(agent: &str, id: &str, note: Option<&str>, c: &PlanCtx
             p.open_url = Some(antigravity_prompt_link(&said));
             p.display = crate::i18n::t("handoff.antigravityLink").into();
             p.notify = Some(crate::i18n::render("handoff.antigravityDraft", &[("said", &said)]));
+        }
+        ("workbuddy", _, _) => {
+            let mut link = url::Url::parse("workbuddy://task").expect("valid WorkBuddy URL");
+            link.query_pairs_mut().append_pair("action", "start").append_pair("prompt", &handoff_message(id, note, false));
+            p.open_url = Some(link.as_str().replace('+', "%20"));
+            p.method = "WorkBuddy";
+            p.display = crate::i18n::render("handoff.draftReady", &[("name", &title)]);
+            p.notify = Some(p.display.clone());
+        }
+        ("dsh", _, _) => {
+            p.open_url = Some("dsh://open".into());
+            p.method = "DeepSeek Harness";
+            p.display = crate::i18n::render("handoff.openManually", &[("name", &title)]);
+            p.notify = Some(by_hand);
         }
         _ => p.notify = Some(by_hand),
     }
@@ -2591,10 +2607,19 @@ mod tests {
             assert!(!is_message_id(bad), "{bad}");
             assert!(build_handoff_plan("claude", bad, None, &PlanCtx { claude_bin: Some("claude.exe".into()), ..Default::default() }, Path::new("home")).is_none(), "{bad}");
         }
+        for agent in ["dsh", "workbuddy"] {
+            let plan = build_handoff_plan(agent, MSG, Some("April & May"), &PlanCtx::default(), Path::new("home")).unwrap();
+            let link = url::Url::parse(plan.open_url.as_deref().unwrap()).unwrap();
+            assert_eq!(link.scheme(), agent);
+            assert!(plan.program.is_none());
+            if agent == "workbuddy" {
+                assert!(link.query_pairs().any(|(k, v)| k == "prompt" && v.contains("April & May")));
+            }
+        }
         assert_eq!(handoff_agent("claude"), Some("claude"));
         assert_eq!(handoff_agent("codex"), Some("codex"));
         assert_eq!(handoff_agent("antigravity"), Some("antigravity"));
-        for bad in ["", "Claude", "claude ", "dsh", "cmd", "claude;calc", "../codex"] {
+        for bad in ["", "Claude", "claude ", "unknown", "cmd", "claude;calc", "../codex"] {
             assert!(handoff_agent(bad).is_none(), "{bad}");
             assert!(build_handoff_plan(bad, MSG, None, &PlanCtx::default(), Path::new("home")).is_none(), "{bad}");
         }
@@ -2610,9 +2635,9 @@ mod tests {
         assert_eq!(pick_handoff_agent(None, "codex"), Ok("codex"));
         assert_eq!(pick_handoff_agent(None, "antigravity"), Ok("antigravity"));
         assert_eq!(pick_handoff_agent(None, ""), Ok("claude"));
-        assert_eq!(pick_handoff_agent(None, "dsh"), Ok("claude"));
+        assert_eq!(pick_handoff_agent(None, "dsh"), Ok("dsh"));
         // A name the client cannot start is refused, not quietly swapped for the default.
-        for bad in ["dsh", "", "Claude", "cmd", "claude;calc"] {
+        for bad in ["unknown", "", "Claude", "cmd", "claude;calc"] {
             assert!(pick_handoff_agent(Some(bad), "claude").is_err(), "{bad}");
         }
     }

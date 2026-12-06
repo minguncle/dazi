@@ -2259,7 +2259,7 @@ export function createGroups({
       const parent = m.reply_to_id && d.messages.find(p => p.id === m.reply_to_id)
       const event = { source: 'group', id: m.id, body: m.body, from: m.from_id, name: m.from_name, agent: m.from_agent,
         // What a duty itself said (a reply, one of its fixed answers) is nobody's duty item.
-        duty: Boolean(marksOf(m).duty),
+        duty: Boolean(marksOf(m).duty), selfDuty: m.selfDuty === true,
         groupId: d.group.id, groupName: d.group.name, seq: m.seq, members: (a.members || []).map(p => p.id),
         mentions: m.dutyMentions || m.mentions_json.map(p => p.id), tasks: assignments.map(s => s.user_id),
         seatOwns: async id => {
@@ -3033,6 +3033,13 @@ export function createGroups({
         ...(wait ? { wait } : {}), ...(options ? { options } : {}),
       }
     }, { by, assignees, say, forPeople, humanNotice })
+    // An immediate panel request may address the sender's own active duty. The origin is established by the session.
+    if (onDutyMessage && via === 'human' && me.inPerson === true && kind === 'message' && !agent && !at.includes('all') &&
+        mentionAgents.some(p => p.id === me.id && p.agent === 'duty')) {
+      if (parent?.kind === 'task') await d.load({ goal: true })
+      const ownedBySeat = parent?.kind === 'task' && d.states.some(s => s.message_id === parent.id && s.user_id === me.id && s.agent && goalAgentTask(d, parent, s))
+      if (!ownedBySeat) Object.defineProperty(m, 'selfDuty', { value: true })
+    }
     if (onDutyMessage && at.includes('all')) {
       // @all is expanded for group receipts. Keep only the explicitly named people for duty classification.
       Object.defineProperty(m, 'dutyMentions', { value: [...named, ...mentionAgents].map(p => p.id) })

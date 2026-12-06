@@ -69,6 +69,22 @@ const started = async (svc, input) => {
 }
 
 describe('值守事项 MySQL', () => {
+  dbTest('本人点名值守后两实例只处理新的群消息', () => database(async pool => {
+    const sender = services(pool), receiver = services(pool)
+    await sender.duty.dispatchStart(me)
+    const { group } = await sender.groups.create(peer, { name: '小组', memberIds: [me.id] })
+    const original = await sender.groups.send(peer, group.id, { body: '核对议程', mentions: [me.id], requestId: 'first' }, 'human')
+    const [{ itemId }] = (await receiver.duty.dispatchEvents(me, { wait: 0 })).events
+    await receiver.duty.items.route(me, itemId.slice(0, 8), { agent: 'codex' })
+    const next = { body: '只确认日期', mentionAgents: [{ id: me.id, agent: 'duty' }], replyToId: original.message.id, requestId: 'next' }
+    await sender.groups.send({ ...me, inPerson: true }, group.id, next, 'human')
+    await sender.groups.send({ ...me, inPerson: true }, group.id, next, 'human')
+    const events = (await receiver.duty.dispatchEvents(me, { wait: 0 })).events
+    expect(events.filter(e => e.type === 'duty-cancel').map(e => e.itemId)).toEqual([itemId])
+    expect(events.filter(e => e.type === 'duty')).toHaveLength(1)
+    expect((await receiver.ledger.item(itemId, me.id)).state).toBe('skipped')
+  }), 120000)
+
   dbTest('分发式私聊可交给指定会话了结，心跳不进入事件', () => database(async pool => {
     const dispatcher = services(pool), worker = services(pool)
     const { duty } = await dispatcher.duty.dispatchStart(me)

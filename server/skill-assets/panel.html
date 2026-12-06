@@ -13165,7 +13165,7 @@ html.sidebar-collapsed #side-resizer{display:none}
         if (chips.length) chips.push(el('span', { class: 'composer-ctx-sep', 'aria-hidden': 'true' }))
         const mentionAgentGroup = el('span', { class: 'composer-ctx-group', 'data-role': 'mention-agent-tags' },
           ...mentionAgentList.map(m => {
-            const labelText = t('panel.a.mention.agentLabel', { name: m.name, agent: AGENT_SHORT[m.agent] || m.agent })
+            const labelText = m.id === state.me?.id && m.agent === 'duty' ? t('panel.a.mention.myDuty') : t('panel.a.mention.agentLabel', { name: m.name, agent: AGENT_SHORT[m.agent] || m.agent })
             return el('span', { class: 'meta-pill mention' },
               el('span', { class: 'pill-prefix', text: t('panel.a.composer.mentionPrefix') }),
               el('span', { text: labelText }),
@@ -13514,6 +13514,16 @@ html.sidebar-collapsed #side-resizer{display:none}
           }
           closePops(); syncComposerExtras(); input.focus()
         }, el('strong', { text: t('panel.a.mention.selectAll', { count: candidates.length }) }), el('span', { class: 'who', text: t('panel.a.mention.selectAllHint') }))
+      }
+
+      const ownDutyLabel = t('panel.a.mention.myDuty')
+      if (!isTaskMode && dutyState() === 'on' && (!q || ownDutyLabel.toLowerCase().includes(q) || 'duty'.includes(q))) {
+        addMentionOption(() => {
+          if (!draft.mentionAgents.some(m => m.id === state.me.id && m.agent === 'duty')) {
+            draft.mentionAgents.push({ id: state.me.id, name: state.me.name, agent: 'duty' })
+          }
+          insertMentionToken('@' + ownDutyLabel, { dedupeToken: true })
+        }, el('strong', { text: '@' + ownDutyLabel }))
       }
 
       const goalState = state.groupGoals.get(group.id)

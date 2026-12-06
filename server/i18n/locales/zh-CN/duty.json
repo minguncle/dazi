@@ -1,4 +1,5 @@
 {
+  "duty.note.newOwnerRequest": "已由你在群里的后续请求替代。",
   "duty.dispatch.dmWrongSession": "当前会话需要该事项的钥匙。如果已答复，可以回报处理结果或收起原消息。",
   "duty.note.reportedElsewhere": "本人已在别处回报过这条消息",
   "duty.note.dismissedElsewhere": "本人已收起这条消息",

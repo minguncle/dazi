@@ -62,6 +62,22 @@ async function fixture({ real = false, dies = false, down = null } = {}) {
 }
 
 describe('值守事项', () => {
+  it('只有本人登录面板显式点名自己的值守才产生个人事项', async () => {
+    const f = await fixture()
+    const target = { mentionAgents: [{ id: me.id, agent: 'duty' }] }
+    await f.say('本人已登录', target, { ...me, inPerson: true })
+    const previous = (await f.say('请核对议程', { mentions: [me.id] })).message
+    await f.say('仅确认日期', { ...target, replyToId: previous.id }, { ...me, inPerson: true })
+    await f.say('旧凭证', target, me)
+    await f.say('工具发送', { ...target, fromAgent: 'codex' }, { ...me, inPerson: true })
+    await f.say('全体', { mentions: ['all'] }, { ...me, inPerson: true })
+    await f.duty.saveSettings(me, { excludeGroups: [f.group.id] })
+    await f.say('该群已关闭', target, { ...me, inPerson: true })
+    const items = await f.list()
+    expect(items.filter(m => m.state === 'pending').map(m => m.preview).sort()).toEqual(['仅确认日期', '本人已登录'].sort())
+    expect(items.find(m => m.preview === '请核对议程')?.state).toBe('skipped')
+  })
+
   it('五种来源、开始时间、名单排除和重复投递', async () => {
     const f = await fixture()
     const direct = await f.dm('私信')

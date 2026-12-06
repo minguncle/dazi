@@ -51,6 +51,7 @@ export const DUTY_HELD_ASK = '这一小时代回到上限了，这件留给你�
 export const DUTY_LIMIT_ASK = '到发言上限了，这件要你自己看'
 // The markers above, and the words each reader gets for them; anything else in an ask or a note is the agent's own.
 const SAID = new Map([
+  ['duty.note.newOwnerRequest', 'duty.note.newOwnerRequest'],
   ...Object.values(elsewhereNotes).map(key => [key, key]),
   [DUTY_FOLLOW_ASK, 'duty.ask.follow'], [DUTY_RELEASED_ASK, 'duty.ask.released'], [DUTY_HELD_ASK, 'duty.ask.held'],
   [DUTY_LIMIT_ASK, 'duty.ask.limit'], [GONE.recalled, 'duty.note.recalled'], [GONE.left, 'duty.note.left'], [FOLLOW_GONE, 'duty.note.followGone'],
@@ -261,6 +262,10 @@ export function createSqlDutyItems(pool, dedicated) {
       async item(id, uid) { return (await rows(select + ' WHERE i.id=? AND i.user_id=?', [id, uid]))[0] },
       async byPrefix(duty, uid, prefix) {
         return rows(select + ' WHERE i.duty_id=? AND i.user_id=? AND i.id LIKE ? LIMIT 2', [duty, uid, `${prefix}%`])
+      },
+      async openGroupItem(dutyId, groupId, messageId) {
+        const found = await rows(select + " WHERE i.duty_id=? AND i.source='group' AND i.group_id=? AND i.source_id=? AND i.state IN (?)", [dutyId, groupId, messageId, unfinished])
+        return found[0]
       },
       async openDirect(duty, uid, sourceId) {
         const query = select + " WHERE i.duty_id=? AND i.user_id=? AND i.source='dm' AND i.state IN (?)"
@@ -484,6 +489,9 @@ export function createMemoryDutyItems(sessions) {
     async byPrefix(duty, uid, prefix) {
       return byDuty(duty).filter(r => r.user_id === uid && r.id.startsWith(prefix)).slice(0, 2).map(r => ({ ...r }))
     },
+    async openGroupItem(dutyId, groupId, messageId) {
+      return byDuty(dutyId).find(r => r.source === 'group' && r.group_id === groupId && r.source_id === messageId && unfinished.includes(r.state))
+    },
     async openDirect(duty, uid, sourceId) {
       return byDuty(duty).filter(r => r.user_id === uid && r.source === 'dm' && unfinished.includes(r.state) &&
         (sourceId === undefined || r.source_id === sourceId)).map(r => ({ ...r }))
@@ -560,7 +568,8 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     for (const duty of candidates.sort((a, b) => a.id.localeCompare(b.id))) {
       const owner = duty.user_id
       if (+msg.at < +new Date(duty.started_at) || msg.groupId === duty.group_id) continue
-      if (msg.from === owner) {
+      const selfDuty = msg.source === 'group' && msg.selfDuty === true && !msg.agent && msg.from === owner && msg.mentions?.includes(owner)
+      if (msg.from === owner && !selfDuty) {
         if (ownReply) {
           await ledger.locked(duty.id, async (db, row) => {
             if (!row) return
@@ -578,10 +587,18 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
       // A task handed over in a private conversation is a task as one in a group is.
       const why = msg.source === 'dm' ? msg.task ? 'task' : 'dm' : msg.tasks?.includes(owner) ? 'task' : msg.mentions?.includes(owner) ? 'mention'
         : msg.parentOwner === owner ? 'reply' : watch?.includes(msg.groupId) ? 'watch' : null
-      if (!why) continue
+      if (!why || (msg.side && why === 'watch')) continue
       thread ??= msg.source === 'dm' ? msg.from : await msg.thread()
       await ledger.locked(duty.id, async (db, row, c) => {
         if (row?.state !== 'on') return
+        if (selfDuty && msg.parent) {
+          const prior = await db.openGroupItem(row.id, msg.groupId, msg.parent)
+          if (prior && !prior.owner_answered_at && +new Date(prior.created_at) <= +new Date(msg.at)) {
+            const cancel = isDispatch(row) ? Boolean(await db.routeFor(prior.id)) : handedOver(prior)
+            await db.change(prior, { state: 'skipped', note: 'duty.note.newOwnerRequest', resolved_at: msg.at }, cancel ? 'cancel' : null)
+            await release(db, prior, msg.at)
+          }
+        }
         // The duty reached its hourly limit not long ago: this waits for the person, with the others so kept
         // (DUTY_HELD_ASK), unsaid and untold one by one. Otherwise, the same colleague going on in a conversation where
         // something of theirs still waits for the person: this goes with it, unsaid and untold (DUTY_FOLLOW_ASK), until

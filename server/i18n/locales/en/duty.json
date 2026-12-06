@@ -1,4 +1,5 @@
 {
+  "duty.note.newOwnerRequest": "Replaced by your follow-up request in the group.",
   "duty.dispatch.dmWrongSession": "This session needs the assigned item key. If you already answered, report the outcome or dismiss the original message.",
   "duty.note.reportedElsewhere": "You already reported this message elsewhere.",
   "duty.note.dismissedElsewhere": "You dismissed this message.",

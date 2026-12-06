@@ -312,7 +312,10 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     }
     next()
   })
-  registerGroupRoutes(app, base+'/api', groups, async req => principalOf(await viewer(req)), via, goals)
+  registerGroupRoutes(app, base+'/api', groups, async req => {
+    const user = await viewer(req)
+    return { ...principalOf(user), inPerson: via(req) === 'human' }
+  }, via, goals)
   // Answering what a duty handed the person is their own decision: an agent holding their personal token must not.
   // Nor may it read an item in full there (the whole of a colleague's message and what came before it).
   if (duty) registerDutyRoutes(app, { base: base+'/api', principal: async req => principalOf(await viewer(req)),

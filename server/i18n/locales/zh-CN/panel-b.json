@@ -563,5 +563,7 @@
   "panel.b.lanes.state.evaluating": "正在评估 {assignee} 的交付",
   "panel.b.lanes.round": "第 {count} 次 · {name}",
   "panel.b.lanes.state.declined": "{assignee} 已谢绝",
-  "panel.b.lanes.state.cancelled": "给 {assignee} 的任务已取消"
+  "panel.b.lanes.state.cancelled": "给 {assignee} 的任务已取消",
+  "panel.b.lanes.related": "相关任务 · {task}",
+  "panel.b.lanes.back": "返回上一条线"
 }

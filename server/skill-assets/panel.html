@@ -1677,7 +1677,7 @@ html.sidebar-collapsed #side-resizer{display:none}
     </div>
 
     <dialog id="lane-reader" aria-labelledby="lane-reader-title">
-      <div class="group-lanes-head"><strong id="lane-reader-title" data-i18n="panel.b.lanes.read"></strong><button type="button" class="head-action" id="lane-reader-close" data-i18n="common.action.close"></button></div>
+      <div class="group-lanes-head"><button type="button" id="lane-reader-back" class="meta-link" hidden data-i18n="panel.b.lanes.back"></button><strong id="lane-reader-title" data-i18n="panel.b.lanes.read"></strong><button type="button" class="head-action" id="lane-reader-close" data-i18n="common.action.close"></button></div>
       <button id="lane-reader-older" type="button" class="meta-link" data-i18n="panel.b.timeline.loadOlder" hidden></button>
       <div id="lane-reader-messages"></div>
       <div class="lane-reader-actions"><select id="lane-reader-agent" data-i18n-aria-label="panel.b.lanes.evaluate"></select><button type="button" class="head-action" id="lane-reader-evaluate" data-i18n="panel.b.lanes.evaluate"></button></div>
@@ -8862,7 +8862,15 @@ html.sidebar-collapsed #side-resizer{display:none}
           onclick: guard(() => act('nudge', { threadId, lineKey, userId: m.fromId, stopMessageId: m.id, requestId: makeRequestId(), body: t('panel.b.lanes.reminderBody') })) }) : null,
       ]
     }
-    const snapshot = JSON.stringify([I18N.locale, messages, detail.deliveryEvals, lineAcks, mine, detail.group.canPost])
+    const linkedIds = new Set(messages.flatMap(m => [m.wait?.ref, ...(m.task?.people || []).map(p => p.wait?.ref)]).filter(Boolean))
+    const related = new Map()
+    if (linkedIds.size) {
+      const visible = visibleLaneThreads(detail)
+      for (const m of [...(detail.threadRoots || []), ...(detail.openTasks || []), ...(detail.messages || [])]) {
+        if (linkedIds.has(m.id) && !m.recalled && visible.has(m.thread)) related.set(m.id, m)
+      }
+    }
+    const snapshot = JSON.stringify([I18N.locale, messages, detail.deliveryEvals, lineAcks, mine, detail.group.canPost, [...related.values()]])
     if (body.dataset.snapshot !== snapshot) {
       const article = m => {
         const who = m.fromAgent ? t('panel.b.agentOf', { name: m.from, agent: clientLabel(m.fromAgent) }) : m.from
@@ -8870,7 +8878,17 @@ html.sidebar-collapsed #side-resizer{display:none}
           renderChatBody(parseMessageLayers(m.body).humanBody, { messageId: m.id, attachments: m.attachments, isGroup: true, groupId: dlg.dataset.group, names: m.mentions }),
           renderAttachList(m.id, m.attachments || [], 'lane-read:' + m.id, { isGroup: true, groupId: dlg.dataset.group }), m.verdict ? el('span', { class: 'msg-meta', text: t('panel.b.lanes.' + m.verdict) }) : null,
           detail.deliveryEvals?.[m.id]?.length ? el('span', { class: 'msg-meta', text: t('panel.b.lanes.reviewers', { names: detail.deliveryEvals[m.id].map(row => row.name || row.userId).join(', ') }) }) : null,
-          ...deliveryControls(m), ...controls(m))
+          ...[...new Set([m.wait?.ref, ...(m.task?.people || []).map(p => p.wait?.ref)])].filter(id => related.has(id)).map(id => {
+            const other = related.get(id)
+            return el('button', { type: 'button', class: 'meta-link lane-related', text: t('panel.b.lanes.related', { task: parseMessageLayers(other.body).humanBody }),
+              onclick: () => {
+                if (other.thread !== threadId) {
+                  laneReaderHistory.push({ thread: threadId, scroll: body.scrollTop })
+                  openLaneReader(dlg.dataset.group, other.thread)
+                }
+                $('lane-msg-' + other.id)?.scrollIntoView({ block: 'nearest' })
+              } })
+          }), ...deliveryControls(m), ...controls(m))
       }
       const lines = deliveryLines(messages, lineAcks, detail.deliveryEvals)
       const overviews = lines.map(line => el('details', { class: 'lane-line-rounds', 'data-line': line.task.id + '|' + line.person.id },
@@ -8891,6 +8909,7 @@ html.sidebar-collapsed #side-resizer{display:none}
     return true
   }
 
+  const laneReaderHistory = []
   function openLaneReader(groupId, thread) {
     const dlg = $('lane-reader'), agents = $('lane-reader-agent')
     dlg.dataset.group = groupId
@@ -8898,13 +8917,21 @@ html.sidebar-collapsed #side-resizer{display:none}
     if (!drawLaneReader()) return
     agents.replaceChildren(...myClients().map(id => el('option', { value: id, text: clientLabel(id) })))
     agents.value = preferredAgent()
-    dlg.showModal()
+    $('lane-reader-back').hidden = !laneReaderHistory.length
+    if (!dlg.open) dlg.showModal()
     $('lane-reader-messages').scrollTop = 0
   }
 
+  $('lane-reader-back').addEventListener('click', () => {
+    const previous = laneReaderHistory.pop()
+    if (!previous) return
+    openLaneReader($('lane-reader').dataset.group, previous.thread)
+    $('lane-reader-messages').scrollTop = previous.scroll
+  })
   $('lane-reader-older').addEventListener('click', () => loadOlderGroupMessages($('lane-reader').dataset.group))
   $('lane-reader-close').addEventListener('click', () => $('lane-reader').close())
   $('lane-reader').addEventListener('close', () => {
+    laneReaderHistory.length = 0
     $('lane-reader-messages').replaceChildren()
     delete $('lane-reader-messages').dataset.snapshot
   })

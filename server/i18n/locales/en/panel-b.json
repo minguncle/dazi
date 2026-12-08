@@ -563,5 +563,7 @@
   "panel.b.lanes.state.evaluating": "Reviewing the delivery from {assignee}",
   "panel.b.lanes.round": "Turn {count} · {name}",
   "panel.b.lanes.state.declined": "{assignee} declined",
-  "panel.b.lanes.state.cancelled": "Task for {assignee} cancelled"
+  "panel.b.lanes.state.cancelled": "Task for {assignee} cancelled",
+  "panel.b.lanes.related": "Related task · {task}",
+  "panel.b.lanes.back": "Back to previous thread"
 }

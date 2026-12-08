@@ -1,6 +1,8 @@
 use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex};
-use objc2::{msg_send, runtime::AnyObject, MainThreadMarker};
-use objc2_foundation::{ns_string, NSEdgeInsets, NSPoint, NSRect};
+use std::{cell::RefCell, ptr::NonNull, rc::Rc};
+use objc2::{msg_send, rc::Retained, runtime::{AnyObject, NSObjectProtocol, ProtocolObject}, MainThreadMarker};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSWindow};
+use objc2_foundation::{ns_string, NSActivityOptions, NSProcessInfo, NSUserDefaults, NSEdgeInsets, NSPoint, NSRect};
 use tauri::{AppHandle, Manager};
 
 static TOP_SLOTS: Mutex<Vec<(Option<String>, Option<String>, super::island::TopCutout)>> = Mutex::new(Vec::new());
@@ -10,6 +12,158 @@ static ISLAND_WIN_PT: Mutex<Option<(f64, f64)>> = Mutex::new(None);
 static FLY_DISPATCHED: AtomicBool = AtomicBool::new(false);
 /// 记录悬浮条窗口进入融岛态前的原始 collectionBehavior，脱钩时精确还原，普通无挖孔 Mac 不改动原行为。
 static ISLAND_ORIG_BEHAVIOR: Mutex<Option<usize>> = Mutex::new(None);
+
+// Owned on the polling thread. Ending the activity and releasing its retained token
+// are paired both on hide and on thread exit.
+struct IslandActivity {
+    token: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    notch: bool,
+}
+
+impl Drop for IslandActivity {
+    fn drop(&mut self) {
+        objc2::rc::autoreleasepool(|_| unsafe { NSProcessInfo::processInfo().endActivity(&self.token) });
+    }
+}
+
+thread_local! {
+    static ISLAND_ACTIVITY: RefCell<Option<IslandActivity>> = const { RefCell::new(None) };
+    static NOTCH_INPUT: RefCell<Option<Rc<NotchInput>>> = const { RefCell::new(None) };
+}
+
+pub fn set_island_app_nap_disabled(visible: bool, notch: bool) {
+    ISLAND_ACTIVITY.with_borrow_mut(|slot| {
+        if !visible {
+            *slot = None;
+        } else if slot.as_ref().is_none_or(|activity| activity.notch != notch) {
+            let mut options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep;
+            if !notch { options |= NSActivityOptions::LatencyCritical; }
+            let token = objc2::rc::autoreleasepool(|_| NSProcessInfo::processInfo()
+                .beginActivityWithOptions_reason(options, ns_string!("Dazi floating island")));
+            *slot = Some(IslandActivity { token, notch });
+        }
+    });
+}
+
+// NSEvent delivers both monitors on the main thread. The global monitor observes
+// movement in other apps while our transparent window is passing clicks through.
+struct NotchInput {
+    native: Retained<NSWindow>,
+    web: tauri::WebviewWindow,
+    monitors: Vec<Retained<AnyObject>>,
+}
+
+impl Drop for NotchInput {
+    fn drop(&mut self) {
+        for token in &self.monitors { unsafe { NSEvent::removeMonitor(token) } }
+    }
+}
+
+impl NotchInput {
+    fn install(web: tauri::WebviewWindow) -> Option<Self> {
+        let native = unsafe { Retained::retain(web.ns_window().ok()?.cast::<NSWindow>()) }?;
+        let movement = NSEventMask::MouseMoved | NSEventMask::LeftMouseDragged;
+        let global = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(movement,
+            &block2::RcBlock::new(|_: NonNull<NSEvent>| notch_event(None)));
+        let local = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+            movement | NSEventMask::LeftMouseDown,
+            &block2::RcBlock::new(|event: NonNull<NSEvent>| {
+                notch_event(Some(event.as_ref()));
+                event.as_ptr()
+            }),
+        ) };
+        Some(Self { native, web, monitors: global.into_iter().chain(local).collect() })
+    }
+
+    fn update(&self, event: Option<&NSEvent>, initial: bool) {
+        let point = self.native.mouseLocationOutsideOfEventStream();
+        let cursor = (point.x, super::island::WINDOW_H - point.y);
+        let visible = self.native.isVisible();
+        let (over, changed) = {
+            let Ok(mut rt) = super::ISLAND.lock() else { return };
+            if !rt.strict_hit || !rt.docked || rt.drag_away || rt.user_drag_at.is_some() || rt.flight.is_some() { return; }
+            let over = visible && super::island::on_notch_hit(cursor, (0, 0), rt.hit, rt.notch_drop, 1.);
+            let changed = rt.over != over;
+            rt.over = over;
+            (over, changed)
+        };
+        if changed || initial {
+            self.native.setIgnoresMouseEvents(!over);
+            if over {
+                self.native.setAcceptsMouseMovedEvents(true);
+                self.native.resetCursorRects();
+            }
+            let _ = self.web.eval(format!("window.__islandPointer&&window.__islandPointer({over})"));
+        }
+        // Make the window key on the actual local press before AppKit dispatches it
+        // to the WebView. Hover never takes focus, and the original event is delivered once.
+        if over && event.is_some_and(|e| e.r#type() == NSEventType::LeftMouseDown
+            && e.windowNumber() == self.native.windowNumber()) && !self.native.isKeyWindow() {
+            self.native.makeKeyWindow();
+        }
+    }
+}
+
+fn notch_event(event: Option<&NSEvent>) {
+    if let Some(input) = NOTCH_INPUT.with_borrow(Clone::clone) { input.update(event, false); }
+}
+
+// If either monitor is unavailable, retain a 25ms sampling fallback.
+pub static NOTCH_MONITORED: AtomicBool = AtomicBool::new(false);
+
+pub fn refresh_notch_input(app: &AppHandle, visible: bool) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let enabled = visible && super::ISLAND.lock().is_ok_and(|rt| rt.strict_hit && rt.docked && !rt.drag_away);
+        if !visible { notch_event(None); }
+        let initial = NOTCH_INPUT.with_borrow_mut(|slot| {
+            let installing = enabled && slot.is_none();
+            if !enabled { *slot = None; }
+            else if slot.is_none() {
+                *slot = handle.get_webview_window("island").filter(|web| web.is_visible().unwrap_or(false))
+                    .and_then(NotchInput::install).map(Rc::new);
+            }
+            NOTCH_MONITORED.store(slot.as_ref().is_some_and(|s| s.monitors.len() == 2), Ordering::Relaxed);
+            installing
+        });
+        if let Some(input) = NOTCH_INPUT.with_borrow(Clone::clone) { input.update(None, initial); }
+    });
+}
+
+/// 切换悬浮条窗口鼠标穿透并在接管鼠标时立刻刷新指针区域，消除首次滑入点击无响应和指针延迟变手形问题。
+pub fn set_island_ignore_mouse(app: &AppHandle, ignore: bool) {
+    let on_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if super::ISLAND.lock().is_ok_and(|rt| rt.strict_hit && rt.docked && !rt.drag_away) { return; }
+        let Some(window) = on_main.get_webview_window("island") else { return };
+        let Ok(raw) = window.ns_window() else { return };
+        let ns_window: *mut AnyObject = raw.cast();
+        if ns_window.is_null() {
+            return;
+        }
+        unsafe {
+            let _: () = msg_send![ns_window, setIgnoresMouseEvents: ignore];
+            if !ignore {
+                let _: () = msg_send![ns_window, setAcceptsMouseMovedEvents: true];
+                let _: () = msg_send![ns_window, resetCursorRects];
+            }
+        }
+    });
+}
+
+pub fn natural_scroll_enabled() -> bool {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = ns_string!("com.apple.swipescrolldirection");
+    if defaults.objectForKey(key).is_none() {
+        return true;
+    }
+    defaults.boolForKey(key)
+}
+
+pub fn clear_notch_input() {
+    NOTCH_INPUT.with_borrow_mut(|slot| *slot = None);
+    NOTCH_MONITORED.store(false, Ordering::Relaxed);
+}
 
 /// macOS 顶部灵动岛/刘海融岛态的窗口层级：高于 Menubar (24)、NSStatusWindowLevel (25) 与 macOS 27 MenuBarAgent (26)。
 pub const ISLAND_NOTCH_WINDOW_LEVEL: isize = 27;
@@ -290,7 +444,7 @@ fn compute_top_slots_on_main(app: &AppHandle, _mtm: MainThreadMarker) -> Vec<(Op
                     aux_r.size.width,
                 )
                 .map(|(center_offset_pt, width_pt, safe_top_pt, menu_bar_pt)| {
-                    let max_half = (aux_l.size.width.min(aux_r.size.width) + width_pt * 0.5 - 16.0).max(width_pt * 0.5 + 30.0);
+                    let max_half = (aux_l.size.width.min(aux_r.size.width) + width_pt * 0.5 - 16.0).max(width_pt * 0.5);
                     (center_offset_pt, width_pt, safe_top_pt, menu_bar_pt, max_half)
                 })
             } else {
@@ -414,6 +568,7 @@ pub fn sync_island_window_level_guarded(
         const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
         unsafe {
             let _: () = msg_send![ns_window, setLevel: level];
+            let _: () = msg_send![ns_window, setAcceptsMouseMovedEvents: true];
             if docked_in_notch {
                 let current: usize = msg_send![ns_window, collectionBehavior];
                 if let Ok(mut orig) = ISLAND_ORIG_BEHAVIOR.lock() {

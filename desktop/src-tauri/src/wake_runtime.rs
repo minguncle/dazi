@@ -5872,10 +5872,10 @@ const DISPATCH_STUB: &str = r##"
         let owner = stage.owner();
         let file = stage.home.join(dispatch::ROUTE_MAP_FILE);
         let route = Route { agent: "claude".into(), session: DISPATCH_OLD_SESSION.into(),
-            cwd: stage.cwd.clone(), name: "thread".into(), last_at: ts() - 10.0, owner: owner.clone(), fixed_session_id: true };
+            cwd: stage.cwd.clone(), name: "thread".into(), last_at: ts().floor() - 10.0, owner: owner.clone(), fixed_session_id: true };
         let mut map = dispatch::RouteMap::new();
         map.insert("dm:old".into(), route.clone());
-        map.insert("dm:new".into(), Route { last_at: ts() + 60.0, ..route.clone() });
+        map.insert("dm:new".into(), Route { last_at: ts().ceil() + 60.0, ..route.clone() });
         map.insert("dm:other".into(), Route { owner: "other".into(), ..route });
         dispatch::write_route_map(&file, &map).unwrap();
         let runtime = Runtime::default();

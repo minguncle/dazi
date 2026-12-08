@@ -74,6 +74,10 @@ struct IslandFlight {
 struct IslandRt {
     /// Where the bar is inside the window, as its page last said (logical pixels).
     hit: (f64, f64, f64, f64),
+    /// 老刘海顶部精确命中模式下，下展内容的逻辑范围（为空表示仅顶部收起条可交互）。
+    notch_drop: Option<(f64, f64, f64, f64)>,
+    /// 是否使用老刘海分段无外扩命中。
+    strict_hit: bool,
     /// The mouse is on the bar (so the window takes it); elsewhere it goes through to what is behind.
     over: bool,
     /// The bar is the small pill doing nothing: only then is it told where the mouse is, for its eyes.
@@ -108,7 +112,7 @@ struct IslandRt {
     /// 从下半屏（up=true）起飞前等待页面隐身翻转完成再同步搬窗起飞的待执行飞行。
     pending_fly: Option<IslandFlight>,
 }
-static ISLAND: Mutex<IslandRt> = Mutex::new(IslandRt { hit: (0., 0., 0., 0.), over: false, idle: false, told_cursor: (i32::MIN, i32::MIN), up: false, last_pos: (i32::MIN, i32::MIN), moved_at: None, pending: None, docked: false, drag_away: false, notch_available: false, notch_width: 0., notch_style: "", notch_safe_top: 0., notch_menu_bar: 0., notch_max_half_w: 0., user_drag_at: None, flight: None, pending_fly: None });
+static ISLAND: Mutex<IslandRt> = Mutex::new(IslandRt { hit: (0., 0., 0., 0.), notch_drop: None, strict_hit: false, over: false, idle: false, told_cursor: (i32::MIN, i32::MIN), up: false, last_pos: (i32::MIN, i32::MIN), moved_at: None, pending: None, docked: false, drag_away: false, notch_available: false, notch_width: 0., notch_style: "", notch_safe_top: 0., notch_menu_bar: 0., notch_max_half_w: 0., user_drag_at: None, flight: None, pending_fly: None });
 /// `DAZI_SELFTEST=1`: a copy started only to be checked by a script. Its windows are kept off the screen, it
 /// never takes the focus, and it shows no system notification and asks for no attention (it writes a line to its
 /// log instead), so it does not get in the way of whoever is using the computer.
@@ -801,6 +805,8 @@ fn set_island_enabled(app: &AppHandle, on: bool) -> Result<(), String> {
             let _ = window.hide();
         }
     }
+    #[cfg(target_os = "macos")]
+    mac_island::refresh_notch_input(app, on);
     if let Some(frame) = app.get_webview("chrome") { let _ = frame.eval(format!("window.dispatchEvent(new CustomEvent('shell-setting',{{detail:['island_enabled',{on}]}}))")); }
     Ok(())
 }
@@ -1489,6 +1495,8 @@ struct IslandState {
     theme: String,
     glass: String,
     accent: String,
+    /// 用户选的搭子图形。
+    icon: String,
     count: u32,
     /// The newest five unread.
     items: Vec<panel::InboxItem>,
@@ -1526,23 +1534,30 @@ struct IslandState {
     notch_menu_bar: f64,
     /// 菜单栏左右可用半宽上限（pt）。
     notch_max_half_w: f64,
+    /// 系统“自然滚动”开关（Mac 实时读取，其余平台 true）。
+    natural_scroll: bool,
 }
 
 #[tauri::command]
 fn get_island_state(webview: Webview, app: AppHandle, settings: tauri::State<'_, SharedSettings>, state: tauri::State<'_, SharedPanel>, runtime: tauri::State<'_, Runtime>) -> Result<IslandState, String> {
     ensure_island(&webview)?;
     let update = Some(update_view(&app)).filter(|u| u.ready && !u.version.is_empty()).map(|u| u.version);
-    let (theme, glass, accent, dnd_until, sound, fun, clock) = { let s = settings.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?; (s.theme.clone(), s.glass.clone(), appearance::accent_or_default(&s.accent).to_string(), s.dnd_until, s.notify_sound, s.island_fun, s.clock_reminders) };
+    let (theme, glass, accent, icon, dnd_until, sound, fun, clock) = { let s = settings.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?; (s.theme.clone(), s.glass.clone(), appearance::accent_or_default(&s.accent).to_string(), appearance::icon_or_default(&s.icon).to_string(), s.dnd_until, s.notify_sound, s.island_fun, s.clock_reminders) };
     let status = runtime.status();
     let (up, notch_available, notch_docked, notch_drag_away, notch_width, notch_style, notch_safe_top, notch_menu_bar, notch_max_half_w) = ISLAND
         .lock()
         .map(|rt| (rt.up, rt.notch_available, rt.docked, rt.drag_away, rt.notch_width, rt.notch_style.to_string(), rt.notch_safe_top, rt.notch_menu_bar, rt.notch_max_half_w))
         .unwrap_or((false, false, false, false, 0., String::new(), 0., 0., 0.));
+    #[cfg(target_os = "macos")]
+    let natural_scroll = mac_island::natural_scroll_enabled();
+    #[cfg(not(target_os = "macos"))]
+    let natural_scroll = true;
     let st = state.lock().map_err(|_| crate::i18n::t("panel.stateMissing").to_string())?;
     Ok(IslandState {
         theme,
         glass,
         accent,
+        icon,
         count: st.count,
         items: st.items.iter().take(5).cloned().collect(),
         note: status.island_text(),
@@ -1565,18 +1580,43 @@ fn get_island_state(webview: Webview, app: AppHandle, settings: tauri::State<'_,
         notch_safe_top,
         notch_menu_bar,
         notch_max_half_w,
+        natural_scroll,
     })
 }
 
 /// The floating bar's page says where the bar is inside its window now (it changes shape there). Only that part
 /// of the window takes the mouse.
 #[tauri::command]
-fn island_hit(webview: Webview, x: f64, y: f64, w: f64, h: f64, idle: bool) -> Result<(), String> {
+fn island_hit(
+    webview: Webview,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    idle: bool,
+    strict: Option<bool>,
+    drop_x: Option<f64>,
+    drop_y: Option<f64>,
+    drop_w: Option<f64>,
+    drop_h: Option<f64>,
+) -> Result<(), String> {
     ensure_island(&webview)?;
     let hit = island::checked_hit(x, y, w, h).ok_or(crate::i18n::t("island.bounds"))?;
+    let drop_rect = match (drop_x, drop_y, drop_w, drop_h) {
+        (Some(dx), Some(dy), Some(dw), Some(dh)) => Some(island::checked_hit(dx, dy, dw, dh).ok_or(crate::i18n::t("island.bounds"))?),
+        (None, None, None, None) => None,
+        _ => return Err(crate::i18n::t("island.bounds").to_string()),
+    };
     let mut rt = ISLAND.lock().map_err(|_| crate::i18n::t("island.stateMissing").to_string())?;
+    #[cfg(target_os = "macos")]
+    let refresh_notch = rt.strict_hit || strict == Some(true) || mac_island::NOTCH_MONITORED.load(Ordering::Relaxed);
     rt.hit = hit;
+    rt.strict_hit = strict.unwrap_or(false);
+    rt.notch_drop = if rt.strict_hit { drop_rect } else { None };
     rt.idle = idle;
+    drop(rt);
+    #[cfg(target_os = "macos")]
+    if refresh_notch { mac_island::refresh_notch_input(webview.app_handle(), true); }
     Ok(())
 }
 
@@ -2050,6 +2090,8 @@ fn island_set_notch_docked(webview: Webview, app: AppHandle, settings: tauri::St
             if let Ok(mut rt) = ISLAND.lock() {
                 rt.docked = false;
                 rt.drag_away = false;
+                rt.strict_hit = false;
+                rt.notch_drop = None;
                 rt.up = false;
                 rt.pending = None;
                 rt.pending_fly = None;
@@ -2073,6 +2115,8 @@ fn island_set_notch_docked(webview: Webview, app: AppHandle, settings: tauri::St
         } else if let Ok(mut rt) = ISLAND.lock() {
             rt.docked = false;
             rt.drag_away = false;
+            rt.strict_hit = false;
+            rt.notch_drop = None;
             rt.flight = None;
             rt.pending_fly = None;
             apply_slot_to_rt(&mut rt, None);
@@ -2139,22 +2183,44 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
     let _ = window.set_ignore_cursor_events(true);
     let app = app.clone();
     let mut tick = 0u32;
-    let mut slot_misses = 0u8;
     let mut last_slot_refresh = Instant::now();
+    let mut slot_miss_count: u8 = 0;
     #[cfg(target_os = "macos")]
     let mut main_scale = 0f64;
+    let mut cached_pos = ISLAND.lock().map(|rt| rt.last_pos).unwrap_or((0, 0));
+    let mut cached_scale = window.scale_factor().unwrap_or(2.0).max(0.5);
+    let mut cached_visible = window.is_visible().unwrap_or(true);
     std::thread::spawn(move || loop {
-        let fast_mode = ISLAND
-            .lock()
-            .map(|rt| rt.flight.is_some() || rt.user_drag_at.is_some() || rt.moved_at.is_some())
-            .unwrap_or(false);
-        std::thread::sleep(std::time::Duration::from_millis(if fast_mode { 8 } else { 33 }));
+        let (fast_mode, notch) = ISLAND.lock().map(|rt| (
+            rt.flight.is_some() || rt.user_drag_at.is_some() || rt.moved_at.is_some(),
+            cfg!(target_os = "macos") && rt.strict_hit && rt.docked && !rt.drag_away,
+        )).unwrap_or_default();
+        // Legacy notch movement is event-driven. Keep a slower sample for cursor
+        // warps, visibility changes and when AppKit cannot install a monitor.
+        #[cfg(target_os = "macos")]
+        let monitored = notch && mac_island::NOTCH_MONITORED.load(Ordering::Relaxed);
+        #[cfg(not(target_os = "macos"))]
+        let monitored = false;
+        let interval = if fast_mode { 8 } else if monitored || !cached_visible { 100 } else { 25 };
+        std::thread::sleep(std::time::Duration::from_millis(interval));
         tick = tick.wrapping_add(1);
         let Some(window) = app.get_webview_window("island") else { return };
-        if !window.is_visible().unwrap_or(false) { continue }
-        let (Ok(at), Ok(scale)) = (window.outer_position(), window.scale_factor()) else { continue };
-        let pos = (at.x, at.y);
-        let scale = scale.max(0.5);
+        if fast_mode || notch || !cached_visible || tick % 20 == 1 {
+            cached_visible = window.is_visible().unwrap_or(false);
+        }
+        #[cfg(target_os = "macos")]
+        mac_island::set_island_app_nap_disabled(cached_visible, notch);
+        if !cached_visible { continue; }
+        #[cfg(target_os = "macos")]
+        if notch { mac_island::refresh_notch_input(&app, true); }
+        if fast_mode || tick % 20 == 1 || cached_pos == (0, 0) {
+            if let (Ok(at), Ok(s)) = (window.outer_position(), window.scale_factor()) {
+                cached_pos = (at.x, at.y);
+                cached_scale = s.max(0.5);
+            }
+        }
+        let pos = cached_pos;
+        let scale = cached_scale;
 
         // 1) 推进正在进行的 120Hz 原生窗口弹簧飞行（松手回吸 / 右键飞回 / 解锁滑落）。
         let flight_action = {
@@ -2250,63 +2316,83 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
                 .map(|rt| (rt.docked, rt.moved_at.is_some() || rt.user_drag_at.is_some() || rt.flight.is_some() || rt.pending_fly.is_some(), rt.notch_style, rt.notch_width, rt.notch_menu_bar))
                 .unwrap_or((false, false, "", 0., 0.));
             if !busy_now {
-                slot_misses = if cutout.is_some() { 0 } else { slot_misses.saturating_add(1) };
-                let action = island::reconcile_top_dock(pref, was_docked, cutout.is_some(), slot_misses);
-                if let Some(c) = cutout {
-                    if action != island::TopDockAction::KeepFloat {
-                        let target = island::notch_window_origin_pt(&c);
-                        let cur_pt = (pos.0 as f64 / scale, pos.1 as f64 / scale);
-                        let style_changed = island::notch_style(&c) != prev_style
-                            || (c.width_pt - prev_w).abs() > 0.5
-                            || (c.menu_bar_pt - prev_mb).abs() > 0.5;
-                        let drifted = (cur_pt.0 - target.0).hypot(cur_pt.1 - target.1) > 2.0;
-                        if action == island::TopDockAction::ReDock || style_changed || drifted {
+                if cutout.is_some() {
+                    slot_miss_count = 0;
+                } else {
+                    slot_miss_count = slot_miss_count.saturating_add(1);
+                }
+                match island::reconcile_top_dock(pref, was_docked, cutout.is_some(), slot_miss_count) {
+                    island::TopDockAction::KeepDocked => {
+                        if let Some(c) = cutout {
+                            let target = island::notch_window_origin_pt(&c);
+                            let cur_pt = (pos.0 as f64 / scale, pos.1 as f64 / scale);
+                            let style_changed = island::notch_style(&c) != prev_style
+                                || (c.width_pt - prev_w).abs() > 0.5
+                                || (c.menu_bar_pt - prev_mb).abs() > 0.5;
+                            let drifted = (cur_pt.0 - target.0).hypot(cur_pt.1 - target.1) > 2.0;
+                            if style_changed || drifted {
+                                let to = place_island_at_notch(&app, &window, &c);
+                                if let Ok(mut rt) = ISLAND.lock() {
+                                    rt.last_pos = to;
+                                    rt.up = false;
+                                    apply_slot_to_rt(&mut rt, Some(&c));
+                                }
+                                let _ = window.eval("window.__islandRefresh&&window.__islandRefresh()");
+                            } else if let Ok(mut rt) = ISLAND.lock() {
+                                apply_slot_to_rt(&mut rt, Some(&c));
+                            }
+                        }
+                    }
+                    island::TopDockAction::ReDock => {
+                        if let Some(c) = cutout {
                             let to = place_island_at_notch(&app, &window, &c);
                             if let Ok(mut rt) = ISLAND.lock() {
                                 rt.docked = true;
                                 rt.drag_away = false;
-                                rt.last_pos = to;
                                 rt.up = false;
+                                rt.last_pos = to;
+                                rt.moved_at = None;
+                                rt.user_drag_at = None;
                                 apply_slot_to_rt(&mut rt, Some(&c));
                             }
                             let _ = window.eval("window.__islandRefresh&&window.__islandRefresh()");
-                        } else if let Ok(mut rt) = ISLAND.lock() {
-                            apply_slot_to_rt(&mut rt, Some(&c));
                         }
-                    } else if let Ok(mut rt) = ISLAND.lock() {
-                        apply_slot_to_rt(&mut rt, Some(&c));
                     }
-                } else if action == island::TopDockAction::FallbackFloat {
-                    if let Some(monitor) = app.primary_monitor().ok().flatten().or_else(|| window.current_monitor().ok().flatten()) {
-                        let a = monitor.work_area();
-                        let work = island::Rect { x: a.position.x, y: a.position.y, w: a.size.width as i32, h: a.size.height as i32 };
-                        let mscale = monitor.scale_factor();
-                        let anchor = island::default_anchor(work, mscale);
-                        let to = island::origin(anchor, false, mscale);
-                        sync_island_level(&app, false);
-                        let actual = move_island_to_monitor_physical(&window, to, mscale);
+                    island::TopDockAction::FallbackFloat => {
+                        if let Some(monitor) = app.primary_monitor().ok().flatten().or_else(|| window.current_monitor().ok().flatten()) {
+                            let a = monitor.work_area();
+                            let work = island::Rect { x: a.position.x, y: a.position.y, w: a.size.width as i32, h: a.size.height as i32 };
+                            let mscale = monitor.scale_factor();
+                            let anchor = island::default_anchor(work, mscale);
+                            let to = island::origin(anchor, false, mscale);
+                            sync_island_level(&app, false);
+                            let actual = move_island_to_monitor_physical(&window, to, mscale);
+                            if let Ok(mut rt) = ISLAND.lock() {
+                                rt.docked = false;
+                                rt.drag_away = false;
+                                rt.strict_hit = false;
+                                rt.notch_drop = None;
+                                rt.up = false;
+                                rt.last_pos = actual;
+                                apply_slot_to_rt(&mut rt, None);
+                            }
+                            let _ = window.eval("window.__islandRefresh&&window.__islandRefresh()");
+                        }
+                    }
+                    island::TopDockAction::KeepFloat => {
                         if let Ok(mut rt) = ISLAND.lock() {
-                            rt.docked = false;
-                            rt.drag_away = false;
-                            rt.up = false;
-                            rt.last_pos = actual;
-                            apply_slot_to_rt(&mut rt, None);
+                            apply_slot_to_rt(&mut rt, cutout.as_ref());
                         }
-                        let _ = window.eval("window.__islandRefresh&&window.__islandRefresh()");
-                    }
-                } else if !was_docked {
-                    if let Ok(mut rt) = ISLAND.lock() {
-                        apply_slot_to_rt(&mut rt, None);
                     }
                 }
             }
         }
 
         // 3) 鼠标穿透命中与眼睛跟随。
-        let cursor = app.cursor_position().ok();
+        let cursor = if notch { None } else { app.cursor_position().ok() };
         #[cfg(target_os = "macos")]
         let cursor = {
-            if tick % 30 == 1 || main_scale <= 0. { main_scale = app.primary_monitor().ok().flatten().map(|m| m.scale_factor()).unwrap_or(scale); }
+            if !notch && (tick % 30 == 1 || main_scale <= 0.) { main_scale = app.primary_monitor().ok().flatten().map(|m| m.scale_factor()).unwrap_or(scale); }
             cursor.map(|c| tauri::PhysicalPosition::new(c.x / main_scale * scale, c.y / main_scale * scale))
         };
         let (mut let_through, mut tell, mut settle, mut start_snap_back) = (None, Vec::new(), None, false);
@@ -2318,15 +2404,22 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
         };
         {
             let Ok(mut rt) = ISLAND.lock() else { return };
-            if let Some(cursor) = cursor {
-                let over = island::on_bar((cursor.x, cursor.y), pos, rt.hit, scale);
+            // A mode switch can occur during the sleep. Only one path owns a notch edge.
+            if let Some(cursor) = cursor.filter(|_| !(cfg!(target_os = "macos") && rt.strict_hit && rt.docked && !rt.drag_away)) {
+                let over = if rt.strict_hit {
+                    island::on_notch_hit((cursor.x, cursor.y), pos, rt.hit, rt.notch_drop, scale)
+                } else {
+                    island::on_bar((cursor.x, cursor.y), pos, rt.hit, scale)
+                };
+                let at_px = (cursor.x.round() as i32, cursor.y.round() as i32);
                 if over != rt.over {
                     rt.over = over;
+                    rt.told_cursor = at_px;
                     let_through = Some(!over);
-                    tell.push(format!("window.__islandPointer&&window.__islandPointer({over})"));
+                    let (cx, cy) = island::cursor_in_window((cursor.x, cursor.y), pos, scale);
+                    tell.push(format!("window.__islandPointer&&window.__islandPointer({over},{cx},{cy})"));
                 }
-                let at_px = (cursor.x.round() as i32, cursor.y.round() as i32);
-                if rt.idle && tick % 4 == 0 && at_px != rt.told_cursor {
+                if rt.idle && !rt.strict_hit && tick % 4 == 0 && at_px != rt.told_cursor {
                     rt.told_cursor = at_px;
                     let (x, y) = island::cursor_in_window((cursor.x, cursor.y), pos, scale);
                     tell.push(format!("window.__islandCursor&&window.__islandCursor({x},{y})"));
@@ -2366,7 +2459,12 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
                 }
             }
         }
-        if let Some(through) = let_through { let _ = window.set_ignore_cursor_events(through); }
+        if let Some(through) = let_through {
+            #[cfg(target_os = "macos")]
+            mac_island::set_island_ignore_mouse(&app, through);
+            #[cfg(not(target_os = "macos"))]
+            let _ = window.set_ignore_cursor_events(through);
+        }
         for script in tell { let _ = window.eval(script); }
 
         if start_snap_back {
@@ -3061,6 +3159,8 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if window.label() == "island" && matches!(event, WindowEvent::Destroyed) { mac_island::clear_notch_input(); }
             #[cfg(windows)]
             if matches!(event, WindowEvent::ThemeChanged(_)) {
                 let theme = window.app_handle().state::<SharedSettings>().lock().ok().map(|s| s.theme.clone());

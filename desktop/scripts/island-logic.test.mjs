@@ -283,8 +283,99 @@ test('top cutout docked mode skips cross-pill acts and picks right menu wording'
   assert.ok(poolDocked.includes('coffee') && poolDocked.includes('sprout'))
   assert.equal(L.notchMenuText(true, 'island'), '解锁位置（自由拖动）')
   assert.equal(L.notchMenuText(false, 'island'), '固定回顶部灵动岛')
-  assert.equal(L.notchMenuText(true, 'notch'), '解锁位置（自由拖动）')
+  assert.equal(L.notchMenuText(true, 'notch'), '脱离刘海自由拖动')
+  assert.equal(L.notchMenuText(true, 'notch', true), '解锁位置（自由拖动）')
   assert.equal(L.notchMenuText(false, 'notch'), '固定回顶部刘海栏')
   assert.equal(L.notchMenuText(true, 'menubar'), '解锁位置（自由拖动）')
   assert.equal(L.notchMenuText(false, 'menubar'), '固定回屏幕顶部')
+})
+
+test('notch icons use a shipped Dazi mark for every accent and legacy icon preference', () => {
+  for (const accent of ['blue', 'teal', 'violet', 'olive', 'graphite']) {
+    for (const icon of ['pill', 'note', 'box', 'crystal', 'unknown']) {
+      const file = L.notchLogoPath(icon, accent)
+      assert.equal(file, L.markPath('pill', accent))
+      assert.ok(fs.existsSync(new URL('../src/' + file, import.meta.url)))
+    }
+  }
+  assert.equal(L.notchLogoPath(null, 'unknown'), 'brand/marks/pill-blue-dark.png')
+})
+
+test('notch badge and highlighted handoff text retain small-text contrast in every palette', () => {
+  const css = fs.readFileSync(new URL('../src/island.html', import.meta.url), 'utf8')
+  const luminance = hex => hex.match(/../g).map(pair => parseInt(pair, 16) / 255)
+    .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)
+  const pairs = [...css.matchAll(/--nb-bg: #([0-9A-F]{6}); --nb-fg: #([0-9A-F]{6})/gi)]
+  assert.equal(pairs.length, 6) // five accents plus the crystal olive variant
+  for (const [, bg, fg] of pairs) assert.ok((luminance(fg) + 0.05) / (luminance(bg) + 0.05) >= 4.5, bg)
+})
+
+test('notchRight resolves priority across unread, dnd, working and flush idle', () => {
+  assert.equal(L.notchRight({ count: 3, dnd: false, working: 'codex', assistants: 2 }), 'count')
+  assert.equal(L.notchRight({ count: 3, dnd: true, working: 'codex', assistants: 2 }), 'dnd-count')
+  assert.equal(L.notchRight({ count: 0, dnd: true, working: 'codex', assistants: 2 }), 'dnd')
+  assert.equal(L.notchRight({ count: 0, dnd: false, working: 'claude', assistants: 2 }), 'working')
+  assert.equal(L.notchRight({ count: 0, dnd: false, working: null, assistants: 2 }), 'flush')
+  assert.equal(L.notchRight({ count: 0, dnd: false, working: null, assistants: 0 }), 'flush')
+  assert.equal(L.notchRight(null), 'flush')
+})
+
+test('notchLayout computes flush 217 idle, right-grown 249/253, expanded 300, and narrow menu-bar retreat', () => {
+  const flush14 = plain(L.notchLayout({ cut: 185, safeTop: 32, rightKind: 'flush', view: 'idle', maxHalfW: 660 }))
+  assert.deepEqual(flush14, { cut: 185, left: 32, right: 0, w: 217, x: -16, iconSize: 20, radius: 10 })
+
+  const grown14 = plain(L.notchLayout({ cut: 185, safeTop: 32, badgeW: 18, rightKind: 'count', view: 'idle', maxHalfW: 660 }))
+  assert.deepEqual(grown14, { cut: 185, left: 32, right: 32, w: 249, x: 0, iconSize: 20, radius: 10 })
+
+  const widened = plain(L.notchLayout({ cut: 185, safeTop: 32, badgeW: 26, rightKind: 'count', view: 'idle', maxHalfW: 660 }))
+  assert.deepEqual(widened, { cut: 185, left: 32, right: 36, w: 253, x: 2, iconSize: 20, radius: 10 })
+
+  for (const view of ['peek', 'open', 'menu']) {
+    const expanded = plain(L.notchLayout({ cut: 185, safeTop: 32, rightKind: 'count', view, maxHalfW: 660 }))
+    assert.deepEqual(expanded, { cut: 185, left: 57.5, right: 57.5, w: 300, x: 0, iconSize: 20, radius: 0 })
+  }
+
+  const m16 = plain(L.notchLayout({ cut: 188, safeTop: 37, rightKind: 'flush', view: 'idle', maxHalfW: 660 }))
+  assert.deepEqual(m16, { cut: 188, left: 32, right: 0, w: 220, x: -16, iconSize: 21, radius: 10 })
+
+  // Extremely tight menu bar: budget = floor(120 - 92.5 - 4) = 23
+  const tight = plain(L.notchLayout({ cut: 185, safeTop: 32, badgeW: 28, rightKind: 'count', view: 'idle', maxHalfW: 120 }))
+  assert.deepEqual(tight, { cut: 185, left: 23, right: 23, w: 231, x: 0, iconSize: 20, radius: 10 })
+
+  // Too narrow for wings -> drops gracefully to 0
+  const cramped = plain(L.notchLayout({ cut: 185, safeTop: 32, badgeW: 18, rightKind: 'count', view: 'idle', maxHalfW: 112 }))
+  assert.deepEqual(cramped, { cut: 185, left: 0, right: 0, w: 185, x: 0, iconSize: 20, radius: 10 })
+})
+
+test('notch hit rectangles follow the measured surface through opening, reversal and menu resizing', () => {
+  const frame = (left, width, height) => L.notchHitFrame({ left, top: 10, width, height }, 32)
+  assert.deepEqual(plain(frame(75.5, 217, 32)), { x: 75.5, y: 10, w: 217, h: 32, drop: null })
+  for (const [x, w, h] of [[72, 235, 34.5], [61, 267, 71], [50, 300, 120], [50, 300, 325], [69, 250, 45]]) {
+    const { drop, ...top } = plain(frame(x, w, h))
+    assert.equal(top.x, drop.x)
+    assert.equal(top.w, drop.w)
+    assert.equal(top.y + top.h, drop.y)
+    assert.equal(drop.y + drop.h, 10 + h)
+  }
+  assert.equal(L.formatDndUntil(0), '勿扰中')
+  const until = new Date(2026, 11, 7, 15, 30).getTime() / 1000
+  assert.equal(L.formatDndUntil(until), '勿扰至 15:30')
+  const morning = new Date(2027, 0, 1, 8)
+  assert.equal(L.formatDndUntil(+morning / 1000, new Date(2026, 11, 31, 23)), '勿扰到明早 8 点')
+  assert.equal(L.formatDndUntil(+morning / 1000, new Date(2027, 0, 1, 1)), '勿扰至 08:00')
+})
+
+test('notchDiff triggers animation only on real changes across flush/count/working/dnd', () => {
+  const base = { count: 0, dnd: false, working: null, rightKind: 'flush', alertSeq: 1 }
+  assert.deepEqual(plain(L.notchDiff(null, { ...base, count: 2, rightKind: 'count' })), { kind: 'none' })
+  assert.deepEqual(plain(L.notchDiff(base, base)), { kind: 'none' })
+  assert.deepEqual(plain(L.notchDiff(base, { ...base, count: 1, rightKind: 'count', alertSeq: 2 })), { kind: 'first-unread' })
+  assert.deepEqual(plain(L.notchDiff({ ...base, count: 1, rightKind: 'count' }, { ...base, count: 2, rightKind: 'count', alertSeq: 3 })), { kind: 'count-up' })
+  assert.deepEqual(plain(L.notchDiff({ ...base, count: 2, rightKind: 'count' }, { ...base, count: 0, rightKind: 'flush' })), { kind: 'cleared' })
+  assert.deepEqual(plain(L.notchDiff(base, { ...base, working: 'codex', rightKind: 'working' })), { kind: 'work-start' })
+  assert.deepEqual(plain(L.notchDiff({ ...base, working: 'codex', rightKind: 'working' }, base)), { kind: 'work-end' })
+  assert.deepEqual(plain(L.notchDiff({ ...base, working: 'codex', rightKind: 'working' }, { ...base, working: 'codex', count: 1, rightKind: 'count', alertSeq: 4 })), { kind: 'first-unread' })
+  assert.deepEqual(plain(L.notchDiff(base, { ...base, dnd: true, rightKind: 'dnd' })), { kind: 'dnd-fade' })
+  assert.deepEqual(plain(L.notchDiff({ ...base, dnd: true, count: 1, rightKind: 'dnd-count' }, { ...base, dnd: true, count: 3, rightKind: 'dnd-count' })), { kind: 'quiet-count' })
 })

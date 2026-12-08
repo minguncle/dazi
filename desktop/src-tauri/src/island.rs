@@ -139,6 +139,43 @@ pub fn notch_style(cutout: &TopCutout) -> &'static str {
     }
 }
 
+/// 连续丢失顶部槽位多少拍（每秒一拍）才回退自由悬浮，避免休眠唤醒或外接屏切换的瞬时抖动误脱钩。
+pub const SLOT_MISS_THRESHOLD: u8 = 3;
+
+/// 1 秒屏幕拓扑巡检对顶部停靠态的状态转移决策。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopDockAction {
+    KeepDocked,
+    ReDock,
+    FallbackFloat,
+    KeepFloat,
+}
+
+/// 结合持久化固定偏好、当前停靠态与瞬时丢槽计数决定巡检动作：
+/// - 有可用槽位时：若此前处于停靠态则保持；若此前意外脱钩且用户未手动解锁（`None`/`Some(true)`），立即自动归位；
+/// - 仅当用户显式解锁（`Some(false)`）时尊重自由态；
+/// - 无槽位时，连续丢失达到 `SLOT_MISS_THRESHOLD` 才回退自由悬浮，过滤瞬时空列表抖动。
+pub fn reconcile_top_dock(pinned_pref: Option<bool>, was_docked: bool, has_slot: bool, consecutive_misses: u8) -> TopDockAction {
+    let want_docked = pinned_pref.unwrap_or(true);
+    if has_slot {
+        if was_docked {
+            TopDockAction::KeepDocked
+        } else if want_docked {
+            TopDockAction::ReDock
+        } else {
+            TopDockAction::KeepFloat
+        }
+    } else if was_docked {
+        if consecutive_misses >= SLOT_MISS_THRESHOLD {
+            TopDockAction::FallbackFloat
+        } else {
+            TopDockAction::KeepDocked
+        }
+    } else {
+        TopDockAction::KeepFloat
+    }
+}
+
 /// 结合持久化偏好与屏幕硬件，决定当前是否应固定在顶部：
 /// 全系 Mac（灵动岛、老刘海、无挖孔屏与外接大屏）未手动解锁时默认开启（true）；Windows 无顶部槽位恒为 false。
 pub fn default_notch_docked(saved_pref: Option<bool>, cutout: Option<&TopCutout>) -> bool {
@@ -272,65 +309,44 @@ pub fn on_bar(cursor: (f64, f64), window: (i32, i32), hit: (f64, f64, f64, f64),
     x >= left && x < right && y >= top && y < bottom
 }
 
+/// 老刘海顶部固定态的分段精确命中：
+/// 顶部条不做 6pt 外扩，避免截走紧邻两翼的系统菜单栏；展开态通过 `drop` 接管下展卡片，
+/// 卡片上沿无外扩但可由调用方从顶栏底边无缝衔接，左右和底边保留 2pt 容差防滑出闪烁。
+pub fn on_notch_hit(
+    cursor: (f64, f64),
+    window: (i32, i32),
+    top: (f64, f64, f64, f64),
+    drop: Option<(f64, f64, f64, f64)>,
+    scale: f64,
+) -> bool {
+    let (x, y) = (cursor.0 - window.0 as f64, cursor.1 - window.1 as f64);
+    let in_top = x >= top.0 * scale
+        && x < (top.0 + top.2) * scale
+        && y >= (top.1 - 2.0) * scale
+        && y < (top.1 + top.3) * scale;
+    if in_top {
+        return true;
+    }
+    if let Some(d) = drop {
+        const DROP_MARGIN: f64 = 2.;
+        let in_drop = x >= (d.0 - DROP_MARGIN) * scale
+            && x < (d.0 + d.2 + DROP_MARGIN) * scale
+            && y >= d.1 * scale
+            && y < (d.1 + d.3 + DROP_MARGIN) * scale;
+        if in_drop {
+            return true;
+        }
+    }
+    false
+}
+
 /// The mouse's place in the window's own (logical) pixels, whole numbers: what the bar's eyes look towards.
 pub fn cursor_in_window(cursor: (f64, f64), window: (i32, i32), scale: f64) -> (i32, i32) {
     (((cursor.0 - window.0 as f64) / scale).round() as i32, ((cursor.1 - window.1 as f64) / scale).round() as i32)
 }
 
-/// 连续丢失顶部槽位多少拍（每秒一拍）才回退自由悬浮，避免休眠唤醒或外接屏切换的瞬时抖动误脱钩。
-pub const SLOT_MISS_THRESHOLD: u8 = 3;
-
-/// 1 秒屏幕拓扑巡检对顶部停靠态的状态转移决策。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TopDockAction {
-    KeepDocked,
-    ReDock,
-    FallbackFloat,
-    KeepFloat,
-}
-
-/// 结合持久化固定偏好、当前停靠态与瞬时丢槽计数决定巡检动作：
-/// - 有可用槽位时：若此前处于停靠态则保持；若此前意外脱钩且用户未手动解锁（`None`/`Some(true)`），立即自动归位；
-/// - 仅当用户显式解锁（`Some(false)`）时尊重自由态；
-/// - 无槽位时，连续丢失达到 `SLOT_MISS_THRESHOLD` 才回退自由悬浮，过滤瞬时空列表抖动。
-pub fn reconcile_top_dock(pinned_pref: Option<bool>, was_docked: bool, has_slot: bool, consecutive_misses: u8) -> TopDockAction {
-    let want_docked = pinned_pref.unwrap_or(true);
-    if has_slot {
-        if was_docked {
-            TopDockAction::KeepDocked
-        } else if want_docked {
-            TopDockAction::ReDock
-        } else {
-            TopDockAction::KeepFloat
-        }
-    } else if was_docked {
-        if consecutive_misses >= SLOT_MISS_THRESHOLD {
-            TopDockAction::FallbackFloat
-        } else {
-            TopDockAction::KeepDocked
-        }
-    } else {
-        TopDockAction::KeepFloat
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn top_dock_reconcile_ignores_transient_blips_and_redocks_unless_unlocked() {
-        // 停靠中瞬时丢槽 1~2 拍不脱钩，达到阈值才回退自由态
-        assert_eq!(reconcile_top_dock(None, true, false, 1), TopDockAction::KeepDocked);
-        assert_eq!(reconcile_top_dock(None, true, false, 2), TopDockAction::KeepDocked);
-        assert_eq!(reconcile_top_dock(None, true, false, SLOT_MISS_THRESHOLD), TopDockAction::FallbackFloat);
-        // 槽位恢复且用户未手动解锁：自动吸回顶部
-        assert_eq!(reconcile_top_dock(None, false, true, 0), TopDockAction::ReDock);
-        assert_eq!(reconcile_top_dock(Some(true), false, true, 0), TopDockAction::ReDock);
-        // 用户显式解锁：槽位恢复后依旧保持自由悬浮
-        assert_eq!(reconcile_top_dock(Some(false), false, true, 0), TopDockAction::KeepFloat);
-        // 停靠中有槽保持；Windows 无槽未固定保持自由
-        assert_eq!(reconcile_top_dock(None, true, true, 0), TopDockAction::KeepDocked);
-        assert_eq!(reconcile_top_dock(None, false, false, 5), TopDockAction::KeepFloat);
-    }
     use super::*;
     const WORK: Rect = Rect { x: 0, y: 0, w: 1920, h: 1040 };
     #[test]
@@ -404,6 +420,47 @@ mod tests {
         assert!(checked_hit(20., 10., 360., 430.).is_some());
         for bad in [(f64::NAN, 0., 1., 1.), (0., 0., f64::INFINITY, 1.), (-1., 0., 10., 10.), (0., 0., 500., 10.), (300., 0., 200., 10.), (0., 400., 10., 100.)] {
             assert!(checked_hit(bad.0, bad.1, bad.2, bad.3).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn notch_segmented_hit_passes_adjacent_menubar_through_and_bridges_drop_card() {
+        let win = (556, 0);
+        // 顶部 241pt 居于 400pt 窗口中央：x=79.5..320.5, y=10..42
+        let top = (79.5, 10., 241., 32.);
+        let drop = (20., 42., 360., 260.);
+        // 顶部条左、右 1px 外的菜单栏与耳尖外侧必须穿透
+        assert!(!on_notch_hit((556. + 78.5, 20.), win, top, Some(drop), 1.));
+        assert!(!on_notch_hit((556. + 321.5, 20.), win, top, Some(drop), 1.));
+        // 即使卡片已展开，顶部左右透明菜单栏区依旧穿透
+        assert!(!on_notch_hit((556. + 30., 24.), win, top, Some(drop), 1.));
+        assert!(!on_notch_hit((556. + 370., 24.), win, top, Some(drop), 1.));
+        // 顶栏本体与下展卡片（含屏幕顶边 2pt 容差及交界 seam）连续命中
+        assert!(on_notch_hit((556. + 80., 24.), win, top, Some(drop), 1.));
+        assert!(on_notch_hit((556. + 200., 9.), win, top, None, 1.));
+        assert!(!on_notch_hit((556. + 78.5, 9.), win, top, None, 1.));
+        assert!(on_notch_hit((556. + 200., 42.), win, top, Some(drop), 1.));
+        assert!(on_notch_hit((556. + 30., 120.), win, top, Some(drop), 1.));
+        // 2x Retina 缩放一致
+        assert!(!on_notch_hit((556. + 78. * 2., 40.), win, top, None, 2.));
+        assert!(on_notch_hit((556. + 85. * 2., 40.), win, top, None, 2.));
+    }
+
+    #[test]
+    fn notch_hit_tracks_the_visible_edge_and_seam_during_growth_and_reversal() {
+        for scale in [1.0, 2.0] {
+            for (x, w, body) in [(75.5, 217., 0.), (70.25, 238., 12.5),
+                                  (50., 300., 98.), (50., 300., 310.), (64.5, 258., 38.)] {
+                let top = (x, EDGE, w, 32.);
+                let drop = (body > 0.).then_some((x, EDGE + 32., w, body));
+                let hit = |px: f64, py: f64| on_notch_hit((px * scale, py * scale), (0, 0), top, drop, scale);
+                assert!(hit(x, EDGE - 2.));
+                assert!(!hit(x + w, EDGE));
+                assert!(!hit(x - 0.5, EDGE + 20.));
+                assert!(hit(x + 1., EDGE + 31.5));
+                assert_eq!(hit(x + 1., EDGE + 32.), body > 0.);
+                assert!(!hit(x + 1., EDGE + 32. + body + 2.));
+            }
         }
     }
 
@@ -511,5 +568,21 @@ mod tests {
         }
         assert!(usettled, "upper-to-lower spring should settle smoothly");
         assert_eq!(up, upper_target);
+    }
+
+    #[test]
+    fn top_dock_reconcile_ignores_transient_blips_and_redocks_unless_unlocked() {
+        // 停靠中瞬时丢槽 1~2 拍不脱钩，达到阈值才回退自由态
+        assert_eq!(reconcile_top_dock(None, true, false, 1), TopDockAction::KeepDocked);
+        assert_eq!(reconcile_top_dock(None, true, false, 2), TopDockAction::KeepDocked);
+        assert_eq!(reconcile_top_dock(None, true, false, SLOT_MISS_THRESHOLD), TopDockAction::FallbackFloat);
+        // 槽位恢复且用户未手动解锁：自动吸回顶部
+        assert_eq!(reconcile_top_dock(None, false, true, 0), TopDockAction::ReDock);
+        assert_eq!(reconcile_top_dock(Some(true), false, true, 0), TopDockAction::ReDock);
+        // 用户显式解锁：槽位恢复后依旧保持自由悬浮
+        assert_eq!(reconcile_top_dock(Some(false), false, true, 0), TopDockAction::KeepFloat);
+        // 停靠中有槽保持；Windows 无槽未固定保持自由
+        assert_eq!(reconcile_top_dock(None, true, true, 0), TopDockAction::KeepDocked);
+        assert_eq!(reconcile_top_dock(None, false, false, 5), TopDockAction::KeepFloat);
     }
 }

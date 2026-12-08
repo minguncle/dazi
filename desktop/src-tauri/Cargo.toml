@@ -37,8 +37,8 @@ tauri-plugin-single-instance = "2"
 # and clearing the main view's website data with a completion to wait for (退出登录, 改用扫码登录).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDate", "NSSet", "NSGeometry", "NSString", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSWindow", "block2", "NSApplication", "NSResponder", "NSImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSUserDefaults", "NSData", "NSDate", "NSSet", "NSGeometry", "NSString", "objc2-core-foundation"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "block2"] }
 block2 = { version = "0.6.2", default-features = false, features = ["std"] }
 

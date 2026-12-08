@@ -104,7 +104,7 @@ test('the idle pill: the eyes are in the middle when nothing follows them', () =
   assert.ok(css.includes(`.isle:not(.plain) .act:not(.on) + .moon { margin-left: ${gap}px; }`))
   assert.ok(css.includes(`.isle:not(.plain):not(.dnd) .act:not(.on) ~ .count { margin-left: ${gap}px; }`))
   // The order in the row these rules rely on: eyes, the stage, the moon, the number.
-  assert.match(css, /<div class="layer l-idle"><img class="mark" alt="" src="brand\/marks\/pill-blue-dark\.png"><span class="eyes">.*?<\/span><span class="act" id="act"><\/span><svg class="moon".*?<\/svg><span class="count" id="count" hidden><\/span><\/div>/)
+  assert.match(css, /<div class="layer l-idle"><span class="mark"><img class="mark-img"[^>]*>.*?<\/span><span class="eyes">.*?<\/span><span class="act" id="act"><\/span><svg class="moon".*?<\/svg><span class="count" id="count" hidden><\/span><\/div>/)
 })
 
 test('a new version is said only once it is downloaded and checked, in a strip with two buttons', () => {

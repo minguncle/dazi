@@ -186,18 +186,91 @@
   // The line in the bar's menu.
   function updateMenuText(version) { return version ? t('update.ready', { version }) : ''; }
   // 顶部固定态右键菜单项文案：已固定统一显示「解锁位置（自由拖动）」，未固定按当前 Mac 屏幕形态显示对应固定文案。
-  function notchMenuText(docked, style) {
-    if (docked) return t('island.dock.unlock');
+  function notchMenuText(docked, style, dragAway) {
+    if (docked) return style === 'notch' && !dragAway ? t('island.notch.undock') : t('island.dock.unlock');
     if (style === 'notch') return t('island.dock.notch');
     if (style === 'menubar') return t('island.dock.menubar');
     return t('island.dock.dynamic');
+  }
+  function markPath(icon, accent) {
+    var color = ['blue', 'teal', 'violet', 'olive', 'graphite'].includes(accent) ? accent : 'blue';
+    return 'brand/marks/pill-' + color + '-dark.png';
+  }
+  function notchLogoPath(icon, accent) { return markPath(icon, accent); }
+  function notchRight(s) {
+    var x = s || {};
+    if (x.count > 0 && x.dnd) return 'dnd-count';
+    if (x.count > 0) return 'count';
+    if (x.dnd) return 'dnd';
+    if (x.working) return 'working';
+    return 'flush';
+  }
+  function notchLayout(s) {
+    var x = s || {};
+    var cut = Math.max(0, Math.ceil(Number(x.cut) || 185));
+    var safeTop = Number(x.safeTop) || 32;
+    var badgeW = Number(x.badgeW) || 0;
+    var maxHalfW = Number(x.maxHalfW) || 0;
+    var view = x.view || 'idle';
+    var rightKind = x.rightKind || 'flush';
+    var iconSize = safeTop >= 35 ? 21 : 20;
+    var radius = view === 'idle' ? 10 : 0;
+    var budget = maxHalfW > 0 ? Math.max(0, Math.floor(maxHalfW - cut / 2 - 4)) : Infinity;
+
+    if (view !== 'idle') {
+      var openWing = (Math.max(300, cut + 64) - cut) / 2;
+      var ow = budget >= 24 ? Math.min(openWing, budget) : 0;
+      return { cut: cut, left: ow, right: ow, w: ow + cut + ow, x: 0, iconSize: iconSize, radius: radius };
+    }
+    var left = budget >= iconSize ? Math.min(32, budget) : 0;
+    var needR = 0;
+    if (rightKind === 'count' || rightKind === 'dnd-count') {
+      needR = badgeW > 24 ? Math.ceil(badgeW + 10) : 32;
+    } else if (rightKind === 'working' || rightKind === 'dnd') {
+      needR = 32;
+    }
+    var right = needR > 0 && budget >= 20 ? Math.min(needR, budget) : 0;
+    return { cut: cut, left: left, right: right, w: left + cut + right, x: (right - left) / 2, iconSize: iconSize, radius: radius };
+  }
+  function formatDndUntil(sec, now) {
+    if (!(sec > 0)) return t('island.notch.quiet');
+    var d = new Date(sec * 1000);
+    if (isNaN(d.getTime())) return t('island.notch.quiet');
+    var tomorrow = new Date(now == null ? Date.now() : now);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    tomorrow.setHours(8, 0, 0, 0);
+    if (d.getTime() === tomorrow.getTime()) return t('dnd.morning');
+    return t('island.notch.quietUntil', { time: ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) });
+  }
+  // Bounding box of the single painted surface, in the same logical points as
+  // NSWindow. Only the drop has a hit margin; the menu-bar edges stay exact.
+  function notchHitFrame(rect, topHeight) {
+    var h = Math.min(topHeight, rect.height);
+    var body = rect.height - h;
+    return { x: rect.left, y: rect.top, w: rect.width, h: h,
+      drop: body > 0 ? { x: rect.left, y: rect.top + h, w: rect.width, h: body } : null };
+  }
+  function notchDiff(prev, next) {
+    if (!prev || !next) return { kind: 'none' };
+    var pDnd = Boolean(prev.dnd), nDnd = Boolean(next.dnd);
+    if (pDnd !== nDnd) return { kind: 'dnd-fade' };
+    var pCount = Math.max(0, Number(prev.count) || 0);
+    var nCount = Math.max(0, Number(next.count) || 0);
+    if (nDnd) return nCount !== pCount ? { kind: 'quiet-count' } : { kind: 'none' };
+    if (pCount === 0 && nCount > 0) return { kind: 'first-unread' };
+    if (pCount > 0 && nCount > pCount) return { kind: 'count-up' };
+    if (pCount > 0 && nCount === 0) return { kind: 'cleared' };
+    var pWork = Boolean(prev.working), nWork = Boolean(next.working);
+    if (!pWork && nWork && next.rightKind === 'working') return { kind: 'work-start' };
+    if (pWork && !nWork && nCount === 0) return { kind: 'work-end' };
+    return { kind: 'none' };
   }
 
   root.IslandLogic = {
     greeting: greeting, idleLine: idleLine, eyeOffset: eyeOffset, shouldSleep: shouldSleep, comesNear: comesNear, clickAction: clickAction,
     nextLine: nextLine, clockDue: clockDue, clockWords: clockWords, sleptBetween: sleptBetween, dayKey: dayKey, handledToday: handledToday,
     handledPlusOne: handledPlusOne, canAct: canAct, actKind: actKind, actFits: actFits, actPool: actPool, pickAct: pickAct, actLog: actLog, actLogPlus: actLogPlus, sproutStage: sproutStage, actDelayMs: actDelayMs, rowTime: rowTime, canHandOff: canHandOff, resultWords: resultWords,
-    updateWords: updateWords, canSayUpdate: canSayUpdate, updateMenuText: updateMenuText, notchMenuText: notchMenuText, UPDATE_PEEK_MS: UPDATE_PEEK_MS,
+    updateWords: updateWords, canSayUpdate: canSayUpdate, updateMenuText: updateMenuText, notchMenuText: notchMenuText, markPath: markPath, notchLogoPath: notchLogoPath, notchRight: notchRight, notchLayout: notchLayout, notchHitFrame: notchHitFrame, notchDiff: notchDiff, formatDndUntil: formatDndUntil, UPDATE_PEEK_MS: UPDATE_PEEK_MS,
     LINES: LINES, ACT_NAMES: ACT_NAMES, ACT_AGAIN_MS: ACT_AGAIN_MS, SLEEP_AFTER_MS: SLEEP_AFTER_MS, NEAR_PX: NEAR_PX, CLICK_DELAY_MS: CLICK_DELAY_MS, CLOCK_WINDOW_MIN: CLOCK_WINDOW_MIN, RESUME_QUIET_MS: RESUME_QUIET_MS,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

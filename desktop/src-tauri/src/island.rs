@@ -277,8 +277,60 @@ pub fn cursor_in_window(cursor: (f64, f64), window: (i32, i32), scale: f64) -> (
     (((cursor.0 - window.0 as f64) / scale).round() as i32, ((cursor.1 - window.1 as f64) / scale).round() as i32)
 }
 
+/// 连续丢失顶部槽位多少拍（每秒一拍）才回退自由悬浮，避免休眠唤醒或外接屏切换的瞬时抖动误脱钩。
+pub const SLOT_MISS_THRESHOLD: u8 = 3;
+
+/// 1 秒屏幕拓扑巡检对顶部停靠态的状态转移决策。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopDockAction {
+    KeepDocked,
+    ReDock,
+    FallbackFloat,
+    KeepFloat,
+}
+
+/// 结合持久化固定偏好、当前停靠态与瞬时丢槽计数决定巡检动作：
+/// - 有可用槽位时：若此前处于停靠态则保持；若此前意外脱钩且用户未手动解锁（`None`/`Some(true)`），立即自动归位；
+/// - 仅当用户显式解锁（`Some(false)`）时尊重自由态；
+/// - 无槽位时，连续丢失达到 `SLOT_MISS_THRESHOLD` 才回退自由悬浮，过滤瞬时空列表抖动。
+pub fn reconcile_top_dock(pinned_pref: Option<bool>, was_docked: bool, has_slot: bool, consecutive_misses: u8) -> TopDockAction {
+    let want_docked = pinned_pref.unwrap_or(true);
+    if has_slot {
+        if was_docked {
+            TopDockAction::KeepDocked
+        } else if want_docked {
+            TopDockAction::ReDock
+        } else {
+            TopDockAction::KeepFloat
+        }
+    } else if was_docked {
+        if consecutive_misses >= SLOT_MISS_THRESHOLD {
+            TopDockAction::FallbackFloat
+        } else {
+            TopDockAction::KeepDocked
+        }
+    } else {
+        TopDockAction::KeepFloat
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn top_dock_reconcile_ignores_transient_blips_and_redocks_unless_unlocked() {
+        // 停靠中瞬时丢槽 1~2 拍不脱钩，达到阈值才回退自由态
+        assert_eq!(reconcile_top_dock(None, true, false, 1), TopDockAction::KeepDocked);
+        assert_eq!(reconcile_top_dock(None, true, false, 2), TopDockAction::KeepDocked);
+        assert_eq!(reconcile_top_dock(None, true, false, SLOT_MISS_THRESHOLD), TopDockAction::FallbackFloat);
+        // 槽位恢复且用户未手动解锁：自动吸回顶部
+        assert_eq!(reconcile_top_dock(None, false, true, 0), TopDockAction::ReDock);
+        assert_eq!(reconcile_top_dock(Some(true), false, true, 0), TopDockAction::ReDock);
+        // 用户显式解锁：槽位恢复后依旧保持自由悬浮
+        assert_eq!(reconcile_top_dock(Some(false), false, true, 0), TopDockAction::KeepFloat);
+        // 停靠中有槽保持；Windows 无槽未固定保持自由
+        assert_eq!(reconcile_top_dock(None, true, true, 0), TopDockAction::KeepDocked);
+        assert_eq!(reconcile_top_dock(None, false, false, 5), TopDockAction::KeepFloat);
+    }
     use super::*;
     const WORK: Rect = Rect { x: 0, y: 0, w: 1920, h: 1040 };
     #[test]

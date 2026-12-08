@@ -30,7 +30,7 @@ export const RECIPIENTS_MAX = 100
 const BODY_MAX = 4000, ATTACH_MAX = 10, NOTE_MAX = 1000
 export const MESSAGE_KINDS = ['task', 'message']
 export const MESSAGE_OUTCOMES = ['done', 'declined']
-export const AGENTS = ['claude', 'codex', 'dsh', 'antigravity', 'workbuddy']
+export const AGENTS = ['claude', 'codex', 'dsh', 'antigravity', 'workbuddy', 'doubao']
 // How long one conversation keeps an unread message to itself. Past that it was not dealt with there (the session
 // never started, the person said "later"), and the next conversation to ask brings it up again.
 export const HOLD_MS = 30 * 60 * 1000
@@ -39,7 +39,7 @@ const LIST_MAX = 100, OPEN_SCAN = 200
 // A plain message answers a task only in the sitting the task was read in; later than this it is its own subject.
 // Said back to a task, these only say it arrived, not that anything was done.
 const ACK = /^(?:.?|\d+|收到了?|已收到|好的?|好嘞|好滴|行|可以|嗯+|哦+|了解|明白|知道了|ok(?:ay)?|got it|roger|棒|赞|谢谢|感谢|辛苦了?)[\s。.!！~～]*$/iu
-const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', dsh: 'DeepSeek Harness', antigravity: 'Antigravity', workbuddy: 'WorkBuddy' }
+const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', dsh: 'DeepSeek Harness', antigravity: 'Antigravity', workbuddy: 'WorkBuddy', doubao: 'Doubao' }
 const SELF = ['自己', '我', '我自己', 'me', 'self']
 
 export const appFileOf = file => ({ fileId: file.fileId, name: file.fileName ?? file.title ?? 'file', size: Number(file.fileSize) || 0 })
@@ -128,7 +128,7 @@ export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage
       await onDutyMessage?.(captured(saved, toLocale), connection)
       return saved
     },
-    async list(userId, { box = 'inbox', unread = false, unannounced = false, limit = 20, agent, peer, q } = {}) {
+    async list(userId, { box = 'inbox', unread = false, unannounced = false, limit = 20, agent, peer, q, delivery } = {}) {
       const words = String(q ?? '').toLowerCase()
       // A message to oneself has one owner: removed from either side, it is gone from both.
       const received = r => r.toId === userId && !r.toDeletedAt, sentByMe = r => r.fromId === userId && !r.fromDeletedAt && !(r.toId === r.fromId && r.toDeletedAt)
@@ -138,6 +138,10 @@ export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage
         .filter(r => !peer || other(r)[0] === peer || String(other(r)[1] ?? '').includes(peer))
         .filter(r => !words || `${r.body}\n${r.outcomeNote ?? ''}`.toLowerCase().includes(words))
         // What is meant for one agent is brought up by that agent only; the rest by whichever the person talks to first.
+        .filter(r => !delivery || (r.toAgent ? r.toAgent === agent :
+          (!delivery.primaryAgent || delivery.primaryAgent === agent) && (!delivery.dutyActive ||
+           r.fromId === SYSTEM.id || r.fromId === r.toId || /^(app|bot):/.test(r.fromId) ||
+           r.marks?.duty || delivery.excludePeople.includes(r.fromId))))
         .filter(r => (!unread || (!r.readAt && !r.outcome)) && (!unannounced || (!r.announcedAt && !r.outcome && (!r.toAgent || r.toAgent === agent)))).sort((a, b) => b.createdAt - a.createdAt).slice(0, limit).map(r => ({ ...r }))
     },
     async searchDirect(userId, { q, limit = 25 } = {}) {
@@ -200,6 +204,15 @@ export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage
     },
     async byRequest(fromId, requestId) { const row = rows.find(item => item.fromId === fromId && item.requestId === requestId); return row ? { ...row } : null },
     async countFromToSince(fromId, toId, day) { const start = new Date(`${day}T00:00:00+08:00`); return rows.filter(row => row.fromId === fromId && row.toId === toId && row.createdAt >= start).length },
+    async claimAnnouncements(userId, ids, agent) {
+      const claimed = new Set()
+      for (const row of rows) {
+        if (row.toId !== userId || !ids.includes(row.id) || row.announcedAt || row.outcome || (row.toAgent && row.toAgent !== agent)) continue
+        row.announcedAt = now()
+        claimed.add(row.id)
+      }
+      return claimed
+    },
     async announced(userId, ids) { for (const r of rows) if (r.toId === userId && ids.includes(r.id) && !r.announcedAt) r.announcedAt = now() },
     async dismiss(userId, id) { const r = find(id); if (r?.toId === userId) { r.dismissedAt ??= now(); r.announcedAt ??= r.dismissedAt } },
     // by: whose eyes. An agent reading it for its person is not the person having seen it; that is kept apart.
@@ -376,7 +389,7 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false 
       else if (capture) await onDutyMessage(captured(saved, toLocale), pool)
       return saved
     },
-    async list(userId, { box = 'inbox', unread = false, unannounced = false, limit = 20, agent, peer, q } = {}) {
+    async list(userId, { box = 'inbox', unread = false, unannounced = false, limit = 20, agent, peer, q, delivery } = {}) {
       const like = text => `%${String(text).replace(/[\\%_]/g, '\\$&')}%`
       // A message to oneself has one owner: removed from either side, it is gone from both.
       const sentByMe = 'from_id=? AND from_deleted_at IS NULL AND NOT (to_id=from_id AND to_deleted_at IS NOT NULL)'
@@ -384,6 +397,17 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false 
       const args = box === 'all' ? [userId, userId] : [userId]
       if (unread) where.push('read_at IS NULL AND outcome IS NULL')
       if (unannounced) { where.push('announced_at IS NULL AND outcome IS NULL AND (to_agent IS NULL OR to_agent=?)'); args.push(String(agent ?? '')) }
+      if (delivery) {
+        const ordinary = delivery.primaryAgent && delivery.primaryAgent !== agent ? 'FALSE' : delivery.dutyActive
+          ? `(from_id=? OR from_id=to_id OR from_id LIKE 'app:%' OR from_id LIKE 'bot:%' OR JSON_EXTRACT(marks_json, '$.duty') IS NOT NULL${delivery.excludePeople.length ? ' OR from_id IN (?)' : ''})`
+          : 'TRUE'
+        where.push(`(to_agent=? OR (to_agent IS NULL AND ${ordinary}))`)
+        args.push(agent ?? '')
+        if (delivery.dutyActive && ordinary !== 'FALSE') {
+          args.push(SYSTEM.id)
+          if (delivery.excludePeople.length) args.push(delivery.excludePeople)
+        }
+      }
       // The other person, by id or by part of the name the message carries.
       if (peer && box === 'all') { where.push('((from_id=? AND (to_id=? OR to_name LIKE ?)) OR (from_id<>? AND (from_id=? OR from_name LIKE ?)))'); args.push(userId, peer, like(peer), userId, peer, like(peer)) }
       else if (peer) { where.push(box === 'sent' ? '(to_id=? OR to_name LIKE ?)' : '(from_id=? OR from_name LIKE ?)'); args.push(peer, like(peer)) }
@@ -562,6 +586,15 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false 
     },
     async byRequest(fromId, requestId) { const [rows] = await pool.query('SELECT * FROM kb_messages WHERE from_id=? AND request_id=? LIMIT 1', [fromId, requestId]); return rows[0] ? view(rows[0]) : null },
     async countFromToSince(fromId, toId, day) { const [rows] = await pool.query('SELECT COUNT(*) n FROM kb_messages WHERE from_id=? AND to_id=? AND created_at>=?', [fromId, toId, new Date(`${day}T00:00:00+08:00`)]); return Number(rows[0]?.n || 0) },
+    async claimAnnouncements(userId, ids, agent) {
+      const claimed = new Set()
+      for (const id of ids) {
+        const [result] = await pool.execute(`UPDATE kb_messages SET announced_at=? WHERE id=? AND to_id=?
+          AND announced_at IS NULL AND outcome IS NULL AND to_deleted_at IS NULL AND (to_agent IS NULL OR to_agent=?)`, [new Date(), id, userId, agent])
+        if (result.affectedRows) claimed.add(id)
+      }
+      return claimed
+    },
     async announced(userId, ids) { if (ids.length) await pool.query('UPDATE kb_messages SET announced_at=? WHERE to_id=? AND id IN (?) AND announced_at IS NULL', [new Date(), userId, ids]) },
     async dismiss(userId, id) { const at = new Date(); await pool.query('UPDATE kb_messages SET dismissed_at=COALESCE(dismissed_at,?), announced_at=COALESCE(announced_at,?) WHERE id=? AND to_id=?', [at, at, id, userId]) },
     // by: whose eyes. An agent reading it for its person is not the person having seen it; that is kept apart.
@@ -743,7 +776,7 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false 
  * `identity.listUsers({ q })` finds people; `share(scope, uri, person)` lets the recipient read an attached entry and
  * answers what it is ({ uri, title, project, fileId?, fileName? }); `openFile(fileId)` hands back an original.
  */
-export function createMessages({ store, identity, share, openFile, keptFile, org, groups: groupService, appEvents = null, onDutySettled = null }) {
+export function createMessages({ delivery = null, store, identity, share, openFile, keptFile, org, groups: groupService, appEvents = null, onDutySettled = null }) {
   // The principal as it came, with the language it reads in (locale, seenLocale): what is said back to it, and the
   // system's own words in its messages, are in that language (readerLocale).
   const mine = principal => {
@@ -957,6 +990,20 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
     ...(row.dismissedAt && !row.taskId ? { settledElsewhere: 'dismissed' } : MESSAGE_OUTCOMES.includes(row.outcome) ? { settledElsewhere: 'reported' } : {}),
   })
   const discussionWrite = (fn, connection) => store.discussionTransaction ? store.discussionTransaction(fn, connection) : fn(store)
+  const routing = (me, agent, prefs) => prefs ?? delivery?.(me, agent)
+  const forDirect = (row, prefs, agent) => {
+    const target = row.toAgent
+    if (target) return target === agentOf(agent)
+    if (prefs?.primaryAgent && prefs.primaryAgent !== agentOf(agent)) return false
+    return !prefs?.dutyActive || row.fromId === SYSTEM.id || prefs.excludePeople.includes(row.fromId) ||
+      row.fromId === row.toId || row.marks?.duty || row.fromId.startsWith('app:') || row.fromId.startsWith('bot:')
+  }
+  const forGroup = (prefs, agent) => (row, targets) => {
+    if (targets.length) return targets.includes(agentOf(agent))
+    if (prefs?.primaryAgent && prefs.primaryAgent !== agentOf(agent)) return false
+    return !prefs?.dutyActive || row.dutyExempt || row.fromId === SYSTEM.id ||
+      prefs.excludePeople.includes(row.fromId) || prefs.excludeGroups.includes(row.groupId)
+  }
   return {
     ...createDirectDiscussion({ store, mine, answered, stateOf, view, awaited, discussionWrite,
       bodyMax: BODY_MAX, noteMax: NOTE_MAX }),
@@ -1127,33 +1174,42 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
      * With open, only what still needs this person: unread messages, and tasks neither reported on nor answered.
      * `peer` (a name or an id) keeps to one person, `q` to messages with those words in them or in how they ended.
      */
-    async inbox(principal, { unread = false, announce = false, limit, agent, open = false, peer, q, holder, includeGroups=true } = {}) {
+    async inbox(principal, { unread = false, announce = false, limit, agent, open = false, peer, q, holder, includeGroups=true, prefs } = {}) {
       const me = mine(principal), want = listOptions({ limit, peer, q }, open ? 50 : 20)
-      const listed = await store.list(me.id, { box: 'inbox', unread, unannounced: announce, ...want, limit: announce ? 5 : open ? OPEN_SCAN : want.limit, agent: AGENTS.includes(String(agent ?? '').toLowerCase()) ? String(agent).toLowerCase() : undefined })
+      const deliveryPrefs = announce ? await routing(me, agent, prefs) : null
+      const listed = await store.list(me.id, { box: 'inbox', unread, unannounced: announce,
+        ...(deliveryPrefs && (deliveryPrefs.primaryAgent || deliveryPrefs.dutyActive) ? { delivery: deliveryPrefs } : {}), ...want, limit: announce ? 5 : open ? OPEN_SCAN : want.limit, agent: AGENTS.includes(String(agent ?? '').toLowerCase()) ? String(agent).toLowerCase() : undefined })
       // What the person put away is no longer asked about; only the full list (neither open, unread nor announce) shows it.
-      const rows = announce || open || unread ? listed.filter(r => !r.dismissedAt) : listed
+      let rows = announce || open || unread ? listed.filter(r => !r.dismissedAt) : listed
+      if (announce && deliveryPrefs && store.claimAnnouncements) {
+        const ids = await store.claimAnnouncements(me.id, rows.map(row => row.id), agentOf(agent))
+        rows = rows.filter(row => ids.has(row.id))
+      }
       if (announce && rows.length) {
         for (const row of rows.filter(infoMessage)) {
           await store.read(me.id, row.id)
           const updated = await store.get(row.id)
           if (updated) Object.assign(row, updated)
         }
-        await store.announced(me.id, rows.map(r => r.id))
+        if (!deliveryPrefs || !store.claimAnnouncements) await store.announced(me.id, rows.map(r => r.id))
       }
       await answered(rows, store, me.id)
       const lang = readerLocale(me)
       const direct = await Promise.all((open ? rows.filter(needsMe).slice(0, want.limit) : rows).map(r => viewFor(r, me.id, lang)))
       if (!groupService || !includeGroups) return direct
-      const grouped = (await groupService.inbox(me,{unread,claim:announce,holder})).filter(m=>(!peer||[m.from,m.fromId].includes(peer)) && (!q||m.body.includes(q)))
+      const grouped = (await groupService.inbox(me,{unread,claim:announce,holder, ...(deliveryPrefs ? { deliver: forGroup(deliveryPrefs, agent) } : {})})).filter(m=>(!peer||[m.from,m.fromId].includes(peer)) && (!q||m.body.includes(q)))
       return [...direct,...grouped].sort((a,b)=>+new Date(b.sentAt)-new Date(a.sentAt)).slice(0,announce?direct.length+grouped.length:want.limit)
     },
     /**
      * What this person was told of and still has not opened. The agent says so again every time they talk to it, until
      * it is read: one mention is lost in a long run of work. A message for one agent waits for that agent alone.
      */
-    async waiting(principal, { agent, except = [] } = {}) {
+    async waiting(principal, { agent, except = [], prefs } = {}) {
       const me = mine(principal), who = AGENTS.includes(String(agent ?? '').toLowerCase()) ? String(agent).toLowerCase() : undefined
-      const rows = (await store.list(me.id, { box: 'inbox', unread: true, limit: 50 })).filter(r => !infoMessage(r) && !r.dismissedAt && r.announcedAt && !except.includes(r.id) && (!r.toAgent || r.toAgent === who))
+      const deliveryPrefs = await routing(me, agent, prefs)
+      const rows = (await store.list(me.id, { box: 'inbox', unread: true, limit: 50, agent: who,
+        ...(deliveryPrefs && (deliveryPrefs.primaryAgent || deliveryPrefs.dutyActive) ? { delivery: deliveryPrefs } : {}),
+      })).filter(r => !infoMessage(r) && !r.dismissedAt && r.announcedAt && !except.includes(r.id) && (!r.toAgent || r.toAgent === who))
       const lang = readerLocale(me)
       return { total: rows.length, messages: await Promise.all(rows.slice(0, 5).map(r => viewFor(r, me.id, lang))) }
     },
@@ -1163,8 +1219,10 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
      * 'elsewhere' and says so in one line. The hold ends when the message is read, or by itself after HOLD_MS, so a
      * message whose session never started comes up again. What the person handed to an agent is not held: it is done.
      */
-    async hold(principal, list, { agent, session, now = Date.now() } = {}) {
+    async hold(principal, list, { agent, session, prefs, now = Date.now() } = {}) {
       const me = mine(principal), id = String(session ?? '').trim()
+      const deliveryPrefs = await routing(me, agent, prefs)
+      if (deliveryPrefs) list = list.filter(row => row.groupId || forDirect(row, deliveryPrefs, agent))
       if (!id || !store.hold) return list
       const holder = `${AGENTS.includes(String(agent ?? '').toLowerCase()) ? String(agent).toLowerCase() : 'agent'}:${id}`.slice(0, 160)
       const held = []
@@ -1243,10 +1301,12 @@ export function createMessages({ store, identity, share, openFile, keptFile, org
      * Each ending is claimed before it is told, so two conversations asking at the same moment do not both get it.
      * That a message was read is not news for the conversation; the panel shows it.
      */
-    async updates(principal, {holder} = {}) {
+    async updates(principal, {holder, agent, prefs} = {}) {
       const me = mine(principal), rows = []
+      const deliveryPrefs = await routing(me, agent, prefs)
+      if (deliveryPrefs?.primaryAgent && deliveryPrefs.primaryAgent !== agentOf(agent)) return []
       for (const r of await store.untold(me.id)) if (await store.claim(me.id, r.id, r.outcomeAt)) rows.push(r)
-      const grouped=groupService ? (await groupService.inbox(me,{claim:true,outcomes:true,holder})).map(m=>({id:m.id,groupId:m.groupId,groupName:m.groupName,task:{id:m.job.id,total:m.job.total,done:m.job.done,declined:m.job.declined,working:m.job.working,read:m.job.read,unread:m.job.unread},to:m.from,event:m.event,body:m.taskBody,note:m.body,at:m.sentAt,results:m.attachments.length})) : []
+      const grouped=groupService ? (await groupService.inbox(me,{claim:true,outcomes:true,holder, ...(deliveryPrefs ? { deliver: forGroup(deliveryPrefs, agent) } : {})})).map(m=>({id:m.id,groupId:m.groupId,groupName:m.groupName,task:{id:m.job.id,total:m.job.total,done:m.job.done,declined:m.job.declined,working:m.job.working,read:m.job.read,unread:m.job.unread},to:m.from,event:m.event,body:m.taskBody,note:m.body,at:m.sentAt,results:m.attachments.length})) : []
       if (!rows.length) return grouped
       // News of one part of a job says how far the whole job has got.
       const jobs = new Map(), lang = readerLocale(me)

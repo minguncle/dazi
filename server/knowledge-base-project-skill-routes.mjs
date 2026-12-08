@@ -34,7 +34,7 @@ export function registerProjectSkillDownloadRoutes(app,{access,store,platformApi
   }))
   app.post('/api/kb-projects/:projectId/skill/rotate',route(async(req,res)=>{bodyFields(req.body||{},[]);const project=await store.rotate(req.params.projectId);res.json({rotated:true,credentialEpoch:project.credentialEpoch})}))
 }
-export function registerProjectSkillRoutes(app,{access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,scheduledMessages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,taskThreads=null,factConflicts,diagnostics,events,identity,parents}) {
+export function registerProjectSkillRoutes(app,{agentPrefs=null,access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,scheduledMessages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,taskThreads=null,factConflicts,diagnostics,events,identity,parents}) {
   const base='/api/kb-projects/:projectId/skill-api'
   // Words in the request's language (docs/i18n.md): an appError a module threw is said in it, an older error keeps its words.
   const fail=(res,error)=>{
@@ -68,6 +68,10 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
   app.get(`${base}/libraries`,read((_req,s)=>access.publicScope(s)))
   // 统一上下文查询（context-api.mjs）：本项目目录 + 公司通用；taxonomy 不依赖 OV
   registerGroupRoutes(app,base+'/context',groups,async req=>(await scopeFor(req)).principal,'agent',goals)
+  if (agentPrefs) {
+    app.get(base+'/context/agent-prefs', read((_req, s) => agentPrefs.get(s.principal)))
+    app.put(base+'/context/agent-prefs', read((req, s) => agentPrefs.put(s.principal, req.body)))
+  }
   if (duty) registerDutyRoutes(app, { base: base+'/context', principal: async req => (await scopeFor(req)).principal, duty, requireSkillVersion: true, via: 'agent' })
   registerDecisionRoutes(app,base+'/context',decisions,async req=>(await scopeFor(req)).principal,'agent',async req=>{const scope=await scopeFor(req);if(scope.principal?.kind==='user'&&scope.project?.client===PERSONAL_SPACE_CLIENT)return scope;throw appError('PERSONAL_SPACE_REQUIRED',409,null,{key:'files.personalSpaceRequired.files'})})
   registerTaskThreadRoutes(app, base+'/context', taskThreads, async req => (await scopeFor(req)).principal, 'agent')
@@ -211,7 +215,7 @@ export function registerProjectSkillRoutes(app,{access,resources,operations,writ
         const holder=[req.body?.agent??'agent',req.body?.sessionId??''].join(':').slice(0,160)
         const fresh=req.body?.messages===true&&messages?await messages.inbox(s.principal,{announce:true,agent:req.body?.agent,holder}).catch(()=>[]):[]
         // What was told before and is still unread goes along every time, until it is read.
-        const inbox=req.body?.messages===true&&messages?{messages:fresh,messagesWaiting:await messages.waiting(s.principal,{agent:req.body?.agent,except:fresh.map(m=>m.id)}).catch(()=>({total:0,messages:[]})),messageUpdates:await messages.updates(s.principal,{holder}).catch(()=>[])}:{}
+        const inbox=req.body?.messages===true&&messages?{messages:fresh,messagesWaiting:await messages.waiting(s.principal,{agent:req.body?.agent,except:fresh.map(m=>m.id)}).catch(()=>({total:0,messages:[]})),messageUpdates:await messages.updates(s.principal,{holder,agent:req.body?.agent}).catch(()=>[])}:{}
         // A client that says it honours holds gets each unread message marked: its own to offer, or already offered by another conversation.
         if(req.body?.holds===true&&messages?.hold&&req.body?.sessionId){
           const by={agent:req.body?.agent,session:String(req.body.sessionId).slice(0,128)}

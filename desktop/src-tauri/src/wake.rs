@@ -80,12 +80,40 @@ pub fn parse_tasklist_csv(text: &str) -> HashMap<u32, String> {
 #[allow(dead_code)]
 pub struct ClaudeLive {
     pub session_id: String,
-    pub pid: u32,
+    pub pid: Option<u32>,
     pub cwd: PathBuf,
     pub status: String,
 }
+/// Parses `claude agents --json` (both `interactive` entries with `pid`/`status` and `background` entries with
+/// `state` and no `pid`). Returns `None` only when the output itself is not a JSON array.
 pub fn parse_claude_agents(json: &str) -> Option<Vec<ClaudeLive>> {
-    serde_json::from_str(json).ok()
+    let entries: Vec<serde_json::Value> = serde_json::from_str(json).ok()?;
+    let mut live = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(session_id) = entry["sessionId"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let status = if let Some(s) = entry["status"].as_str().filter(|s| !s.is_empty()) {
+            s.to_owned()
+        } else if let Some(state) = entry["state"].as_str().filter(|s| !s.is_empty()) {
+            match state {
+                "stopped" | "failed" => continue,
+                "done" | "idle" | "blocked" => "idle".to_owned(),
+                _ => "busy".to_owned(),
+            }
+        } else {
+            continue;
+        };
+        let pid = entry["pid"].as_u64().and_then(|n| u32::try_from(n).ok());
+        let cwd = entry["cwd"].as_str().map(PathBuf::from).unwrap_or_default();
+        live.push(ClaudeLive {
+            session_id: session_id.to_owned(),
+            pid,
+            cwd,
+            status,
+        });
+    }
+    Some(live)
 }
 #[derive(Default)]
 pub struct Probe {
@@ -637,6 +665,7 @@ pub fn wide_allow(user: &Path) -> Option<String> {
 pub struct PlanCtx {
     pub codex_bin: Option<PathBuf>,
     pub claude_bin: Option<PathBuf>,
+    pub doubao_bin: Option<PathBuf>,
     pub claude_cwd: Option<PathBuf>,
     /// The Codex session's own folder; without it codex runs where the client happens to be.
     pub codex_cwd: Option<PathBuf>,
@@ -1136,7 +1165,7 @@ pub fn is_codex_program(p: &Path) -> bool {
 // ---- 一键交给 Agent: the person pressed 转给 AI on a message in the panel ----
 
 /// The three agents a message can be handed to from the client.
-pub const HANDOFF_AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "workbuddy", "dsh"];
+pub const HANDOFF_AGENTS: [&str; 6] = ["claude", "codex", "antigravity", "workbuddy", "dsh", "doubao"];
 /// The agent of that exact name, or none. Nothing else ever reaches a command line.
 pub fn handoff_agent(name: &str) -> Option<&'static str> {
     HANDOFF_AGENTS.iter().copied().find(|a| *a == name)
@@ -1156,6 +1185,7 @@ pub fn agent_title(agent: &str) -> &'static str {
         "codex" => "Codex",
         "antigravity" => "Antigravity",
         "workbuddy" => "WorkBuddy",
+        "doubao" => "Doubao",
         "dsh" => "DeepSeek Harness",
         _ => "Agent",
     }
@@ -1363,6 +1393,23 @@ pub fn build_handoff_plan(agent: &str, id: &str, note: Option<&str>, c: &PlanCtx
             p.display = crate::i18n::render("handoff.openManually", &[("name", &title)]);
             p.notify = Some(by_hand);
         }
+        ("doubao", _, _) => {
+            if let Some(bin) = &c.doubao_bin {
+                p.program = Some(bin.clone());
+                p.args = vec!["-p".into(), handoff_message(id, note, is_batch(bin))];
+                p.cwd = Some(cwd.into());
+                p.method = "doubao -p";
+                p.display = crate::i18n::render("handoff.draftReady", &[("name", &title)]);
+                #[cfg(target_os = "macos")]
+                {
+                    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| cwd.to_path_buf());
+                    let path = doubao_child_path(bin, &std::env::var("PATH").unwrap_or_default(), &home);
+                    p.env.push(("PATH".into(), path));
+                }
+            } else {
+                p.notify = Some(by_hand);
+            }
+        }
         _ => p.notify = Some(by_hand),
     }
     Some(p)
@@ -1477,6 +1524,18 @@ impl Limiter {
 pub fn slept(prev: f64, now: f64, interval: u64) -> bool {
     now - prev > (3. * interval as f64).max(120.)
 }
+fn is_doubao_cli(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
+}
+
 pub fn find_on_path(name: &str, path_var: &str, pathext: &str) -> Option<PathBuf> {
     // On Windows a program is found by its name plus an extension; elsewhere by its name alone.
     let mut exts = if cfg!(windows) { vec![".exe".to_owned(), ".cmd".into()] } else { vec![String::new()] };
@@ -1489,7 +1548,7 @@ pub fn find_on_path(name: &str, path_var: &str, pathext: &str) -> Option<PathBuf
     for dir in std::env::split_paths(path_var).filter(|p| p.is_absolute()) {
         for e in &exts {
             let p = dir.join(format!("{name}{e}"));
-            if p.is_file() {
+            if (name != "doubao" && p.is_file()) || (name == "doubao" && p.is_absolute() && is_doubao_cli(&p)) {
                 return Some(p);
             }
         }
@@ -1527,6 +1586,19 @@ pub fn search_path(path_var: &str, home: &Path, add_usual_dirs: bool) -> String 
     }
     dirs.join(":")
 }
+#[cfg(target_os = "macos")]
+fn doubao_child_path(bin: &Path, path_var: &str, home: &Path) -> String {
+    let mut path = search_path(path_var, home, true);
+    if let Some(dir) = bin.parent().filter(|dir| dir.is_absolute()) {
+        let dir = dir.to_string_lossy();
+        if !path.split(':').any(|entry| entry == dir) {
+            path.push(':');
+            path.push_str(&dir);
+        }
+    }
+    path
+}
+
 /// Detects which of `HANDOFF_AGENTS` are actually installed on this machine, checking both CLI binaries on
 /// `search_path` and standard macOS `.app` bundles / Windows install paths. Pure helper for unit tests.
 fn split_win_path_entries(raw: &str) -> Vec<PathBuf> {
@@ -1619,6 +1691,7 @@ pub fn detect_installed_agents_with(
             "workbuddy" => has_bin(if is_win { &["workbuddy", "WorkBuddy.exe"] } else { &["workbuddy"] })
                 || has_mac_app(&["WorkBuddy.app"])
                 || has_win_app(&["Programs\\WorkBuddy\\WorkBuddy.exe", "WorkBuddy\\WorkBuddy.exe"]),
+            "doubao" => has_bin(&["doubao"]),
             "dsh" => has_bin(if is_win { &["dsh", "DeepSeek Harness.exe"] } else { &["dsh"] })
                 || has_mac_app(&["DeepSeek Harness.app"])
                 || has_win_app(&["Programs\\DeepSeek Harness\\DeepSeek Harness.exe", "DeepSeek Harness\\DeepSeek Harness.exe"]),
@@ -3137,6 +3210,35 @@ mod tests {
         assert_eq!(p[&123], "App, Inc.exe");
         assert!(parse_claude_agents("{}").is_none());
         assert!(parse_claude_agents("[]").unwrap().is_empty());
+        let mixed = r#"[
+            {"id":"698d6eb0","cwd":"/Users/me","kind":"background","sessionId":"bg-blocked","state":"blocked"},
+            {"id":"11111111","cwd":"/Users/me/work","kind":"background","sessionId":"bg-running","state":"running"},
+            {"id":"22222222","cwd":"/Users/me/work","kind":"background","sessionId":"bg-done","state":"done"},
+            {"id":"33333333","cwd":"/Users/me/work","kind":"background","sessionId":"bg-idle","state":"idle"},
+            {"id":"44444444","cwd":"/Users/me/work","kind":"background","sessionId":"bg-stopped","state":"stopped"},
+            {"id":"55555555","cwd":"/Users/me/work","kind":"background","sessionId":"bg-failed","state":"failed"},
+            {"pid":12621,"cwd":"/Users/me/dev","kind":"interactive","sessionId":"int-busy","status":"busy"},
+            {"pid":22971,"kind":"interactive","sessionId":"int-idle","status":"idle"},
+            {"kind":"background","state":"running"},
+            {"kind":"background","sessionId":"no-state"}
+        ]"#;
+        let parsed = parse_claude_agents(mixed).expect("mixed array should parse");
+        let by_id: HashMap<&str, &ClaudeLive> =
+            parsed.iter().map(|c| (c.session_id.as_str(), c)).collect();
+        assert_eq!(by_id.len(), 6);
+        assert_eq!(by_id["bg-blocked"].status, "idle");
+        assert_eq!(by_id["bg-blocked"].pid, None);
+        assert_eq!(by_id["bg-running"].status, "busy");
+        assert_eq!(by_id["bg-done"].status, "idle");
+        assert_eq!(by_id["bg-idle"].status, "idle");
+        assert!(!by_id.contains_key("bg-stopped"));
+        assert!(!by_id.contains_key("bg-failed"));
+        assert_eq!(by_id["int-busy"].pid, Some(12621));
+        assert_eq!(by_id["int-busy"].cwd, PathBuf::from("/Users/me/dev"));
+        assert_eq!(by_id["int-busy"].status, "busy");
+        assert_eq!(by_id["int-idle"].pid, Some(22971));
+        assert_eq!(by_id["int-idle"].cwd, PathBuf::new());
+        assert_eq!(by_id["int-idle"].status, "idle");
         assert!(!slept(0., 120., 30));
         assert!(slept(0., 121., 30));
         assert!(!slept(0., 180., 60));

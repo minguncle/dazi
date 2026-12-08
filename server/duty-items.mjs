@@ -18,6 +18,7 @@ const unfinished = ['pending', 'claimed', 'escalated']
 // Why an item's original can no longer be told of, as the item's note keeps it. These notes, and the asks below, are
 // what the system writes into an item: they are kept as these markers (code and the SQL compare some of them, and rows
 // from before hold the same), and every reader gets them in their own language (SAID, view).
+const DUTY_STOPPED_NOTE = 'duty.note.stoppedUnfinished'
 const elsewhereNotes = { reported: 'duty.note.reportedElsewhere', dismissed: 'duty.note.dismissedElsewhere' }
 const itemPrefix = /^[0-9a-f-]{8,35}$/i
 const GONE = { recalled: '原消息已撤回', left: '已不在这个群' }
@@ -52,6 +53,7 @@ export const DUTY_LIMIT_ASK = '到发言上限了，这件要你自己看'
 // The markers above, and the words each reader gets for them; anything else in an ask or a note is the agent's own.
 const SAID = new Map([
   ['duty.note.newOwnerRequest', 'duty.note.newOwnerRequest'],
+  [DUTY_STOPPED_NOTE, DUTY_STOPPED_NOTE],
   ...Object.values(elsewhereNotes).map(key => [key, key]),
   [DUTY_FOLLOW_ASK, 'duty.ask.follow'], [DUTY_RELEASED_ASK, 'duty.ask.released'], [DUTY_HELD_ASK, 'duty.ask.held'],
   [DUTY_LIMIT_ASK, 'duty.ask.limit'], [GONE.recalled, 'duty.note.recalled'], [GONE.left, 'duty.note.left'], [FOLLOW_GONE, 'duty.note.followGone'],
@@ -299,6 +301,13 @@ export function createSqlDutyItems(pool, dedicated) {
       async close(id, patch) {
         await c.query("UPDATE kb_duty_sessions SET state='off', ? WHERE id=? AND state<>'off'", [patch, id])
       },
+      async skipOnClose(id, at) {
+        await c.query(`UPDATE kb_duty_items i
+          LEFT JOIN kb_duty_item_delivery e ON e.item_id=i.id
+          LEFT JOIN kb_duty_routes r ON r.item_id=i.id AND r.duty_id=i.duty_id AND r.item_id<>r.duty_id
+          SET i.state='skipped',i.resolved_at=?,i.note=?,e.delivery_event=IF(r.item_id IS NULL,NULL,'cancel')
+          WHERE i.duty_id=? AND i.state IN ('pending','claimed')`, [at, DUTY_STOPPED_NOTE, id])
+      },
       async counts(id) {
         const result = empty()
         if (!id) return result
@@ -514,6 +523,14 @@ export function createMemoryDutyItems(sessions) {
           (r.group_id ? r.group_id === i.group_id : r.from_id === i.from_id)) }
     },
     close: (id, patch) => sessions.close(id, patch),
+    async skipOnClose(id, at) {
+      for (const row of byDuty(id)) {
+        if (row.state !== 'pending' && row.state !== 'claimed') continue
+        const route = routes.get(row.id)
+        const delivery_event = route?.duty_id === id && route.item_id !== id ? 'cancel' : null
+        Object.assign(row, { state: 'skipped', resolved_at: at, note: DUTY_STOPPED_NOTE, delivery_event })
+      }
+    },
     async counts(id) {
       const result = empty()
       for (const r of byDuty(id)) { const k = countKey(r); if (k in result) result[k]++ }
@@ -1009,8 +1026,8 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
         const goal = dispatch ? { running: true } : await ownGoal(duty, +at, c)
         if (!goal) throw notLead()
         if (!goal.running) {
-          await closeLocked(db, duty, 'goal_closed', '', null, locale)
-          return { ended: true }
+          const { endedAt } = await closeLocked(db, duty, 'goal_closed', '', null, locale)
+          return { ended: true, endedAt }
         }
         const stats = await db.speech(r, new Date(+at - GOAL_SPEECH_WINDOW_MS))
         const holding = capped(duty, at)
@@ -1070,7 +1087,10 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
       return { item: view({ ...r, ...patch }, locale), kept: view({ ...r, ...patch }), limited, follows, held, reached }
     }, null, !owner && action !== 'skip' ? source?.group_id : null)
     // Reject after commit so the close and its summary survive the error response.
-    if (result.ended) throw appError('DUTY_ENDED', 409)
+    if (result.ended) {
+      await skipOnClose(latest.id, result.endedAt)
+      throw appError('DUTY_ENDED', 409)
+    }
     // One put with another is told of with that one; one the hourly limit kept, with the others so kept. Except one
     // refused within that hour: someone asked for something sensitive, which the person is told of on its own and at
     // once all the same (and once more in the hour's summary, notifier.capped).
@@ -1144,13 +1164,25 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
   // agent's side, the notice of that to the person is kept owed with it (stop_notice_pending: how many nobody had
   // taken), until it went out (duty.mjs stop, else the minute check in duty-notify.mjs). The summary is kept as words,
   // in `locale`: the language of the duty's person when it was turned off.
-  async function stop(id, reason, added, expectedGoalId = null, locale = DEFAULT_LOCALE) {
-    return ledger.locked(id, (db, row) => closeLocked(db, row, reason, added, expectedGoalId, locale))
+  async function skipOnClose(id, at) {
+    if (!at) return
+    try { await ledger.skipOnClose(id, at) }
+    catch (error) { log('[duty] unfinished item cleanup failed: ' + (error?.code || 'ERROR')) }
+  }
+  async function stop(id, reason, added, expectedGoalId = null, locale = DEFAULT_LOCALE, at = null) {
+    const { endedAt, ...result } = await ledger.locked(id, (db, row) => closeLocked(db, row, reason, added, expectedGoalId, locale, at))
+    await skipOnClose(id, endedAt)
+    return result
   }
 
-  async function closeLocked(db, row, reason, added, expectedGoalId = null, locale = DEFAULT_LOCALE) {
+  async function closeLocked(db, row, reason, added, expectedGoalId = null, locale = DEFAULT_LOCALE, at = null) {
+    if (!row || row.state === 'off' || expectedGoalId && row.goal_id !== expectedGoalId) return { summary: row?.summary, closed: false }
     const id = row.id
-    if (row.state === 'off' || expectedGoalId && row.goal_id !== expectedGoalId) return { summary: row.summary, closed: false }
+    if (reason === 'not_started') {
+      if (row.state !== 'starting') return { summary: row.summary, closed: false }
+      await db.close(id, { end_reason: reason, ended_at: at, summary: '' })
+      return { summary: '', closed: true, endedAt: at }
+    }
     const n = await db.counts(id), tally = await db.tally(id)
     // Only what there was. What the person answered and the leader never said is said apart, last: nobody says it
     // now, so the person is to. That there was nothing new is said only when there was no item at all.
@@ -1160,8 +1192,9 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     if (tally.answered) said.push(t(locale, 'duty.summary.answered', { count: Number(tally.answered) }))
     const closing = tally.total ? t(locale, 'duty.summary.counts', { counts: said.join(t(locale, 'duty.summary.separator')) }) : t(locale, 'duty.summary.empty')
     const summary = added ? t(locale, 'duty.summary.withNote', { summary: closing, note: added }) : closing
-    await db.close(id, { end_reason: reason, ended_at: new Date(now()), summary, stop_notice_pending: reason === 'agent' ? n.pending : null })
-    return { summary, closed: true, counts: n }
+    const endedAt = new Date(now())
+    await db.close(id, { end_reason: reason, ended_at: endedAt, summary, stop_notice_pending: reason === 'agent' ? n.pending : null })
+    return { summary, closed: true, counts: n, endedAt }
   }
   return { capture, settledElsewhere, statusHolding, leadFor, proves, wait, dispatchEvents, route, check, list, detail, act, stop, stillVisible, ready: id => ledger.ready(id), counts: id => ledger.counts(id) }
 }

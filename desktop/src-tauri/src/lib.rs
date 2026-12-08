@@ -1050,7 +1050,7 @@ fn open_sign_in_window(app: &AppHandle, url: &url::Url, features: tauri::webview
 }
 
 fn is_supported_agent_scheme(scheme: &str) -> bool {
-    wake::handoff_agent(scheme).is_some()
+    scheme != "doubao" && wake::handoff_agent(scheme).is_some()
 }
 
 fn bridge_labels() -> serde_json::Value {
@@ -1151,7 +1151,7 @@ fn apply_setting(app: &AppHandle, key: &str, value: String) -> Result<(), String
     match key {
         "autostart" => { let enabled = value == "true"; update_autostart(&app.config().identifier, enabled)?; settings.autostart = enabled; }
         "close_action" if value == "tray" || value == "quit" => settings.close_action = value,
-        "glass" if matches!(value.as_str(), "soft" | "regular" | "clear") => settings.glass = value,
+        "glass" if matches!(value.as_str(), "soft" | "regular" | "clear") || value.parse::<u8>().is_ok_and(|level| level <= 100) => settings.glass = value,
         "theme" if value == "light" || value == "dark" || value == "system" => settings.theme = value,
         "accent" if appearance::is_accent(&value) => settings.accent = value,
         "icon" if appearance::is_icon(&value) => settings.icon = appearance::icon_or_default(&value).into(),
@@ -2139,6 +2139,7 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
     let _ = window.set_ignore_cursor_events(true);
     let app = app.clone();
     let mut tick = 0u32;
+    let mut slot_misses = 0u8;
     let mut last_slot_refresh = Instant::now();
     #[cfg(target_os = "macos")]
     let mut main_scale = 0f64;
@@ -2249,17 +2250,21 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
                 .map(|rt| (rt.docked, rt.moved_at.is_some() || rt.user_drag_at.is_some() || rt.flight.is_some() || rt.pending_fly.is_some(), rt.notch_style, rt.notch_width, rt.notch_menu_bar))
                 .unwrap_or((false, false, "", 0., 0.));
             if !busy_now {
+                slot_misses = if cutout.is_some() { 0 } else { slot_misses.saturating_add(1) };
+                let action = island::reconcile_top_dock(pref, was_docked, cutout.is_some(), slot_misses);
                 if let Some(c) = cutout {
-                    if was_docked {
+                    if action != island::TopDockAction::KeepFloat {
                         let target = island::notch_window_origin_pt(&c);
                         let cur_pt = (pos.0 as f64 / scale, pos.1 as f64 / scale);
                         let style_changed = island::notch_style(&c) != prev_style
                             || (c.width_pt - prev_w).abs() > 0.5
                             || (c.menu_bar_pt - prev_mb).abs() > 0.5;
                         let drifted = (cur_pt.0 - target.0).hypot(cur_pt.1 - target.1) > 2.0;
-                        if style_changed || drifted {
+                        if action == island::TopDockAction::ReDock || style_changed || drifted {
                             let to = place_island_at_notch(&app, &window, &c);
                             if let Ok(mut rt) = ISLAND.lock() {
+                                rt.docked = true;
+                                rt.drag_away = false;
                                 rt.last_pos = to;
                                 rt.up = false;
                                 apply_slot_to_rt(&mut rt, Some(&c));
@@ -2271,7 +2276,7 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
                     } else if let Ok(mut rt) = ISLAND.lock() {
                         apply_slot_to_rt(&mut rt, Some(&c));
                     }
-                } else if was_docked {
+                } else if action == island::TopDockAction::FallbackFloat {
                     if let Some(monitor) = app.primary_monitor().ok().flatten().or_else(|| window.current_monitor().ok().flatten()) {
                         let a = monitor.work_area();
                         let work = island::Rect { x: a.position.x, y: a.position.y, w: a.size.width as i32, h: a.size.height as i32 };
@@ -2289,8 +2294,10 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
                         }
                         let _ = window.eval("window.__islandRefresh&&window.__islandRefresh()");
                     }
-                } else if let Ok(mut rt) = ISLAND.lock() {
-                    apply_slot_to_rt(&mut rt, None);
+                } else if !was_docked {
+                    if let Ok(mut rt) = ISLAND.lock() {
+                        apply_slot_to_rt(&mut rt, None);
+                    }
                 }
             }
         }

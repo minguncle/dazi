@@ -161,5 +161,7 @@
   "messages.fileIndex.skip.noSpace": "发件人没有个人空间",
   "messages.fileIndex.skip.unsupported": "这种文件转不出文字",
   "messages.fileIndex.notShared": "没分享给 {people}",
-  "messages.fileIndex.shareFailure": "{name}：{reason}"
+  "messages.fileIndex.shareFailure": "{name}：{reason}",
+  "messages.error.PREFS_PERSONAL": "请使用个人账号设置 AI。",
+  "messages.error.PREFS_INVALID": "请选择该设置支持的 AI。"
 }

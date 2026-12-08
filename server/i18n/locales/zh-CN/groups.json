@@ -167,5 +167,10 @@
   "groups.reaction.party": "恭喜",
   "groups.reaction.eyes": "在看",
   "groups.reaction.muscle": "加油",
-  "groups.reaction.smile": "开心"
+  "groups.reaction.smile": "开心",
+  "groups.error.GROUP_INVITE_RESTRICTED": "该群仅允许负责人邀请成员。",
+  "groups.invalid.inviteSetting": "请选择有效的邀请权限。",
+  "groups.line.invalid": "请选择本条线内的消息。",
+  "groups.line.progress": "对方已回应，无需催办。",
+  "groups.line.cooldown": "已发过提醒，30 分钟后可再次催办。"
 }

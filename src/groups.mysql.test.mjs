@@ -548,3 +548,55 @@ databaseTest('MySQL 右侧通道 dismissLane（新表 kb_group_lane_dismissals�
     expect(bodies).toContain('任务1旁道最新进展')
     expect(bodies).toContain('任务2旁道最新进展')
   }), 120000)
+
+databaseTest('MySQL 催办卡与线上的「知道了」：催办标记存进 marks、只算被催人的 @我、别人未读不涨（SQL 口径）、限流跨池；知道了存新表 kb_group_line_acks 双池可见', () =>
+  withDatabase(async (pools, people, who) => {
+    const [x, y] = pools.map(pool => createGroups({ store: createGroupStore(pool), identity: { getUser: async id => who(id) } }))
+    const [owner, member, third] = people
+    const { group: { id } } = await x.create(owner, { name: '催办落库群', memberIds: [member.id, third.id] })
+    const { message: task } = await x.send(owner, id, { kind: 'task', body: '出一版方案', assignees: [member.id], requestId: 'mysql-n-task' }, 'human')
+    const { message: said } = await y.send(member, id, { body: '在做了', replyToId: task.id, requestId: 'mysql-n-said' }, 'human')
+    for (const p of people) await x.update(p, id, 'read', { seq: said.seq }, 'human')
+    const threadId = `task:${task.id}`, lineKey = `${member.id}|`
+    const input = { userId: member.id, body: '这条线等你回一下。', threadId, lineKey, stopMessageId: said.id, since: Date.now() - 3600_000, requestId: 'mysql-n-1' }
+    const { message: card } = await x.nudge(owner, id, input, 'human')
+    expect(card.nudge).toMatchObject({ target: { id: member.id }, thread: threadId, lineKey, stopId: said.id })
+    // 另一个池读得到催办标记
+    expect((await y.detail(third, id, { peek: '1' })).messages.find(m => m.id === card.id).nudge.lineKey).toBe(lineKey)
+    // 群列表走 SQL 数未读：被催的人只多一条 @我，旁人都不涨
+    const row = async (g, p) => (await g.list(p)).groups.find(r => r.id === id)
+    const target = await row(y, member), bystander = await row(y, third)
+    expect([target.unread, target.mentions]).toEqual([0, 1])
+    expect([bystander.unread, bystander.mentions]).toEqual([0, 0])
+    // 同一条线 30 分钟一次：另一个池也拦
+    await expect(y.nudge(owner, id, { ...input, requestId: 'mysql-n-2' }, 'human')).rejects.toMatchObject({ code: 'GROUP_LIGHT_LIMIT' })
+    // 旁人不能替别人催（走数据库按事取消息和指派来核）
+    await expect(y.nudge(third, id, { ...input, requestId: 'mysql-n-3' }, 'human')).rejects.toMatchObject({ statusCode: 403 })
+    // 老表一列没多
+    const [cols] = await pools[0].query("SHOW COLUMNS FROM kb_group_messages LIKE 'nudge'")
+    expect(cols).toHaveLength(0)
+
+    // 知道了：只有线主能点；x 池写、y 池读；存在新表里
+    await expect(x.lineAck(owner, id, { threadId, lineKey, throughSeq: card.seq }, 'human')).rejects.toMatchObject({ statusCode: 403 })
+    const ack = await x.lineAck(member, id, { threadId, lineKey, throughSeq: card.seq }, 'human')
+    expect(ack.lineAcks[threadId][lineKey]).toMatchObject({ seq: card.seq, byId: member.id })
+    expect((await y.detail(owner, id, { peek: '1' })).lineAcks[threadId][lineKey].seq).toBe(card.seq)
+    // 手动勾一件（这件事里派活人补的一句）：派活人在 y 池勾，x 池读得到；取消后只剩整条线那一行
+    const { message: more } = await x.send(owner, id, { body: '另外注意口径', replyToId: said.id, requestId: 'mysql-n-more' }, 'human')
+    const item = await y.lineAck(owner, id, { threadId, lineKey, itemId: more.id }, 'human')
+    expect(item.lineAcks[threadId][lineKey].items[more.id]).toMatchObject({ byId: owner.id })
+    expect((await x.detail(third, id, { peek: '1' })).lineAcks[threadId][lineKey]).toMatchObject({ seq: card.seq, items: { [more.id]: { byId: owner.id } } })
+    // 别的事里的消息（催办卡自己是另一件事）不能勾到这条线上：走数据库按事取消息来核
+    await expect(y.lineAck(owner, id, { threadId, lineKey, itemId: card.id }, 'human')).rejects.toMatchObject({ statusCode: 400 })
+    await x.lineAck(owner, id, { threadId, lineKey, itemId: more.id, on: false }, 'human')
+    // 看过了：派活人在 x 池点，y 池读得到；线主不能替点；和「知道了」在同一张表里另占一行，不改表
+    await expect(y.lineAck(member, id, { threadId, lineKey, seen: true, throughSeq: said.seq }, 'human')).rejects.toMatchObject({ statusCode: 403 })
+    await expect(y.lineAck(third, id, { threadId, lineKey, seen: true, throughSeq: said.seq }, 'human')).rejects.toMatchObject({ statusCode: 403 })
+    // 看到的位置得是线主在这件事里说的一句：派活人自己那句不认（走数据库按事取消息来核）
+    await expect(x.lineAck(owner, id, { threadId, lineKey, seen: true, throughSeq: more.seq }, 'human')).rejects.toMatchObject({ statusCode: 400 })
+    const seen = await x.lineAck(owner, id, { threadId, lineKey, seen: true, throughSeq: said.seq }, 'human')
+    expect(seen.lineAcks[threadId][lineKey]).toMatchObject({ seq: card.seq, byId: member.id, items: {}, seen: { [owner.id]: { seq: said.seq } } })
+    expect((await y.detail(third, id, { peek: '1' })).lineAcks[threadId][lineKey].seen).toMatchObject({ [owner.id]: { seq: said.seq } })
+    const [rows] = await pools[0].query('SELECT thread_id, line_key, item_id, user_id FROM kb_group_line_acks WHERE group_id=? ORDER BY item_id', [id])
+    expect(rows).toEqual([{ thread_id: threadId, line_key: lineKey, item_id: '', user_id: member.id }, { thread_id: threadId, line_key: lineKey, item_id: `@seen:${owner.id}`, user_id: owner.id }])
+  }), 120000)

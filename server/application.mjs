@@ -1,3 +1,4 @@
+import { createAgentPrefs, createAgentPrefsStore, migrateAgentPrefs } from './agent-prefs.mjs'
 import express from 'express'
 import { resolveListenAddress } from './listen-config.mjs'
 import multer from 'multer'
@@ -280,6 +281,7 @@ if (objectStoreConfig.enabled) await migrateObjectUploads(pool)
 const objectStore = createObjectStore(objectStoreConfig, { maxBytes: (Number(process.env.DAZI_MESSAGE_FILE_MAX_MB) || 500) * 1024 * 1024, mimeOf: fileMime, uploads: createObjectUploadRecords(pool) })
 if (objectStore) console.info(JSON.stringify({ event: 'object-store.on', bucket: objectStore.bucket, prefix: objectStore.prefix, origin: objectStore.origin }))
 await migrateMessages(pool)
+await migrateAgentPrefs(pool)
 await migrateScheduledMessages(pool)
 // Group uploads and membership are shared by both HTTP instances.
 // Groups are on wherever DAZI_GROUPS_ENABLED says so ('true', 'false', 'pilot'). Unset, the configuration's default
@@ -425,7 +427,8 @@ if (dutyEnabled) scheduleBackground(() => drain.every(60_000, async () => { awai
 const appCallbacks = createAppCallbacks({ apps, store: createAppCallbackStore(pool), track: work => { void drain.track(work) },
   stillOwed: event => event.type === 'message.reply' ? messages.appReplyLive(event.messageId, event.appId)
     : event.type === 'message.mention' ? (groups ? groups.appMentionLive(event.messageId, event.appId) : false) : true })
-const messages = createMessages({ groups, appEvents: appCallbacks,
+const agentPrefs = createAgentPrefs({ store: createAgentPrefsStore(pool), duty })
+const messages = createMessages({ groups, appEvents: appCallbacks, delivery: agentPrefs.read,
   onDutySettled: (me, id, reason) => dutyService?.items.settledElsewhere(me, id, reason),
   store: groupMessageStore, identity: identityStore, org: orgStore,
   share: (scope, uri, person) => projectContext.attachFor(scope, uri, person),
@@ -696,6 +699,7 @@ const projectParents = createProjectParents({
   rosters: groupProjectRosters,
 })
 const panel = registerPanelRoutes(app, {
+  agentPrefs,
   parents: projectParents, apps, appCallbacks,
   groups, goals, decisions, taskThreads, agents: agentProfiles,
   duty,
@@ -710,6 +714,7 @@ await migrateProjectDirectory(pool)
 await releaseStartupLock()
 const projectDirectory = createProjectDirectory({ store: createListingStore(pool), identity: identityStore, org: orgStore, policy: accessPolicy, projects: liveProjects, messages, createProject: input => kbProjectStore.create(input) })
 registerProjectSkillRoutes(app, {
+  agentPrefs,
   parents: projectParents,
   memory, goals, decisions,
   duty,

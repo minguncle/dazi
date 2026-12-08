@@ -715,5 +715,8 @@
   "panel.c.wire.openInTab": "新标签打开",
   "panel.c.wire.imageName": "图片",
   "panel.c.agent.avatarUploaded": "头像已上传，点保存生效",
-  "panel.c.session.signedOut": "已退出登录。"
+  "panel.c.session.signedOut": "已退出登录。",
+  "panel.c.prefs.primaryAgent": "默认处理消息和任务的 AI",
+  "panel.c.prefs.dutyAgent": "默认值守 AI",
+  "panel.c.prefs.agentAuto": "自动选择"
 }

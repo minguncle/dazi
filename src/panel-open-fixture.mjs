@@ -1,3 +1,4 @@
+import { createAgentPrefs, createMemoryAgentPrefsStore } from '../server/agent-prefs.mjs'
 // A whole 搭子 in memory, put together the way application.mjs does it: local accounts (one per person, made the first
 // time the test uses that person's word, then signed in with its password like the home page does), the identity
 // routes, the panel, messages and groups. Used by the tests that check what someone who only signed in on the web can
@@ -66,7 +67,8 @@ export async function openPanelFixture({ people, port = 0, before = null, object
   let stamped = 0
   const ascending = () => { stamped = Math.max(Date.now(), stamped + 1); return new Date(stamped) }
   const messageStore = createMemoryMessageStore({ now: ascending, ...(duty ? { onDutyMessage } : {}) })
-  const messages = createMessages({ store: messageStore, identity, org, groups,
+  const agentPrefs = createAgentPrefs({ store: createMemoryAgentPrefsStore(), duty: { deliveryStatus: me => dutyService?.deliveryStatus(me) } })
+  const messages = createMessages({ delivery: agentPrefs.read, store: messageStore, identity, org, groups,
     share: async (_scope, uri) => ({ uri, title: '条目' }), keptFile: async (_scope, id) => ({ fileId: id, fileName: '文件', fileSize: 1 }), ...messageOptions })
   const goalService = typeof goals === 'function' ? await goals({ identity, org, kb, agents, groups, messages })
     : goals ?? (duty ? createGroupGoals({ groups, enabled: true, stepMs: 5, dutyItems: () => dutyService?.items, onGoalClosed: goal => dutyService?.goalClosed(goal) }) : null)
@@ -87,6 +89,7 @@ export async function openPanelFixture({ people, port = 0, before = null, object
       return map
     } })
   panel = registerPanelRoutes(app, {
+    agentPrefs,
     parents, conflicts, decisions: decisionsEnabled ? createDecisions({ enabled: true, store: createMemoryDecisionStore(), messages, messageStore, groups, identity }) : null,
     store: panelStore, webSessions: sessions, identity, identityRoutes, policy, messages, groups, goals: goalService, duty: dutyService, agents,
     context: context ?? { keepFile: async () => { throw Object.assign(new Error('本机演示不存文件'), { statusCode: 503 }) } }, objectStore, fileStore,

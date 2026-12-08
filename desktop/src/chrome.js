@@ -26,7 +26,10 @@
     const theme = values?.theme || 'system'
     const dark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-    document.documentElement.dataset.glass = values?.glass || 'regular'
+    const glass = values?.glass
+    const level = /^\d{1,3}$/.test(glass) ? Math.min(100, Number(glass)) : ({ soft: 0, clear: 100 }[glass] ?? 50)
+    document.documentElement.dataset.glass = String(level)
+    document.documentElement.style.setProperty('--glass-alpha', String(1 - level * .0022))
     document.documentElement.dataset.accent = S.accentOf(values?.accent)
     // The mark follows the client's own light or dark, which may differ from the system's.
     $('brandMark').src = S.markSrc(values?.icon, values?.accent, dark)

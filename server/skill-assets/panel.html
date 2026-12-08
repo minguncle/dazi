@@ -1531,6 +1531,10 @@ dialog#decision-dialog{width:min(560px,94vw)}
 .settings-tabs button[aria-selected="true"]{color:var(--ink);background:var(--stage);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.12)}
 .settings-content{width:100%;display:block}
 .settings-lead{display:flex;justify-content:space-between;align-items:center;gap:14px;margin:0 0 6px;font-size:13.5px;color:var(--ink-3);line-height:1.7}
+.settings-links{display:flex;justify-content:flex-end;gap:12px;margin-bottom:12px}
+.profile-choice{display:grid;gap:6px;padding:8px;color:var(--ink-2);font-size:12px}
+.profile-choice select{max-width:100%}
+@media(max-width:540px){.settings-tabs{gap:2px;overflow-x:auto;flex-wrap:nowrap}.settings-tabs button{flex-shrink:0}}
 .settings-row{display:flex;align-items:center;gap:12px;padding:15px 0;border-bottom:1px solid var(--hairline);min-height:64px}
 .settings-row-main{flex:1;min-width:0}.settings-row-main strong,.settings-row-main span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.settings-row-main strong{font-size:14.5px;font-weight:550;color:var(--ink)}.settings-row-main span{color:var(--ink-3);font-size:12.5px;margin-top:1px}
 .settings-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
@@ -1577,7 +1581,7 @@ dialog#decision-dialog{width:min(560px,94vw)}
 .mini-path{border-radius:14px;box-shadow:inset 0 0 0 1px var(--hairline-strong);padding:14px 14px 14px 16px;display:flex;flex-direction:column;gap:10px;min-width:0}.prompt-box{background:var(--surface);border-radius:12px;padding:10px 12px;font-size:12.5px;line-height:1.75;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}.mini-path-desc{font-size:12.5px;color:var(--ink-3);line-height:1.65}.mini-path-row{display:flex;align-items:center;gap:8px;margin-top:auto;flex-wrap:wrap}.onboard-status .onboard-pulse{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--amber);margin-right:8px;vertical-align:1px;animation:onboard-pulse 1.6s ease infinite}@keyframes onboard-pulse{0%{box-shadow:0 0 0 0 var(--amber-soft)}100%{box-shadow:0 0 0 8px transparent}}
 .welcome{padding-top:48px}.welcome .onboard-lead{margin-bottom:22px}.welcome-try{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.welcome-later{margin-top:44px;padding-top:26px;border-top:1px solid var(--hairline)}.welcome-later h3{display:flex;align-items:center;gap:8px;margin:0 0 6px;font-size:15px;font-weight:600}.welcome-later>p{margin:0 0 16px;color:var(--ink-2);font-size:13.5px;line-height:1.75}.welcome-later .tag-later{font-size:11.5px;font-weight:500;padding:1px 8px;border-radius:999px;background:var(--surface);color:var(--ink-3)}.welcome-later .onboard-status{display:block;margin-top:12px}.welcome .onboard-foot{margin-top:32px}
 .connected-note{max-width:460px;margin:0 auto 4px;padding:14px 16px;border-radius:14px;box-shadow:inset 0 0 0 1px var(--hairline-strong);background:var(--stage);text-align:left;display:grid;gap:6px;color:var(--ink-2);font-size:13px;line-height:1.7}.connected-note strong{display:flex;align-items:center;gap:8px;color:var(--ink);font-size:14px}.connected-note strong::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--teal);flex:none}.connected-note ul{margin:0;padding-left:18px}.connected-note .meta-link{justify-self:end}
-.sidebar-bottom #profile-trigger[aria-pressed="true"]{background:var(--selected);color:var(--ink)}
+.sidebar-bottom #settings-trigger[aria-pressed="true"]{background:var(--selected);color:var(--ink)}
 .accent-pick{display:flex;gap:10px;align-items:center}
 /* 设置 › 客户端 › 图标: the four marks side by side, each a picture with its name under it; the chosen one is ringed in the 主题色. */
 .icon-pick{display:flex;gap:4px;align-items:stretch}
@@ -1596,21 +1600,16 @@ html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
 .accent-pick button[aria-pressed="true"]{outline:2px solid var(--ink-3);outline-offset:2px}
 .accent-pick button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
 @media (max-width:700px){.settings-view{width:100%;padding:26px 18px 80px}.settings-head{align-items:flex-start;margin-bottom:20px}.settings-tabs{width:100%;margin-left:0}.settings-inline-form{align-items:stretch;flex-direction:column}.settings-inline-form button{align-self:flex-start}#settings-back{display:grid}.onboard{padding:36px 18px 72px}.onboard-foot{align-items:flex-start;flex-direction:column}}
-html{--glass-surface:rgba(250,250,252,.86);--glass-strength:20px}
-html[data-glass="clear"]{--glass-surface:rgba(250,250,252,.72);--glass-strength:32px}
-html[data-glass="soft"]{--glass-surface:var(--elevated);--glass-strength:0px}
-html[data-theme="dark"]:not([data-glass="soft"]){--glass-surface:rgba(28,28,32,.9)}
-html[data-theme="dark"][data-glass="clear"]{--glass-surface:rgba(28,28,32,.78)}
-@media(prefers-color-scheme:dark){
- html[data-theme="auto"]:not([data-glass="soft"]){--glass-surface:rgba(28,28,32,.9)}
- html[data-theme="auto"][data-glass="clear"]{--glass-surface:rgba(28,28,32,.78)}
-}
+html{--glass-tint:250,250,252;--glass-alpha:.86;--glass-strength:12px;--glass-surface:rgba(var(--glass-tint),var(--glass-alpha))}
+html[data-theme="dark"]{--glass-tint:28,28,32}
+@media(prefers-color-scheme:dark){html[data-theme="auto"]{--glass-tint:28,28,32}}
 @supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
  .sidebar,#lane-reader,#global-search-dialog,.group-lanes-head{background:var(--glass-surface);-webkit-backdrop-filter:blur(var(--glass-strength));backdrop-filter:blur(var(--glass-strength))}
  .sidebar{border-radius:12px;box-shadow:inset 0 0 0 1px var(--hairline)}
 }
 html[data-native-material="macos"],html[data-native-material="macos"] body,html[data-native-material="macos"] .app{background:transparent}
 @media(prefers-reduced-transparency:reduce){
+ html #image-lightbox::backdrop{background:var(--elevated);backdrop-filter:none;-webkit-backdrop-filter:none}
  html .app .sidebar,html #lane-reader,html #global-search-dialog,html .group-lanes-head{background:var(--elevated);-webkit-backdrop-filter:none;backdrop-filter:none}
 }
 #lane-reader{width:min(680px,calc(100vw - 32px));max-height:min(86vh,800px)}
@@ -1707,9 +1706,11 @@ html.sidebar-collapsed #side-resizer{display:none}
     </div>
 
     <div class="sidebar-bottom">
+      <button id="settings-trigger" class="icon-btn" type="button" data-i18n-title="panel.a.shell.settings" data-i18n-aria-label="panel.a.shell.settings"></button>
       <div class="profile-menu-wrap">
         <button id="profile-trigger" class="icon-btn" title="" aria-label="" data-i18n-title="panel.a.shell.prefsTitle" data-i18n-aria-label="panel.a.shell.settingsMenu" aria-expanded="false"></button>
         <div id="profile-menu" class="profile-menu" hidden>
+          <label id="profile-agent-pref" class="profile-choice" hidden><span data-i18n="panel.c.prefs.primaryAgent"></span><select></select></label>
           <button id="open-settings" type="button" data-i18n="panel.a.shell.settings"></button>
           <button id="theme-cycle" type="button" data-i18n="panel.a.shell.menu.theme"></button>
           <button id="open-agent-edit" type="button" data-i18n="panel.a.shell.menu.agentCard"></button>
@@ -1764,14 +1765,16 @@ html.sidebar-collapsed #side-resizer{display:none}
           <button id="settings-back" type="button" class="icon-btn chat-back" aria-label="" data-i18n-aria-label="panel.a.shell.backToChats"></button>
           <h2 data-i18n="panel.a.shell.settings"></h2>
           <nav class="settings-tabs" id="settings-tabs" role="tablist" aria-label="" data-i18n-aria-label="panel.a.shell.settings.tabs">
-            <button type="button" role="tab" data-settings-tab="projects" aria-selected="true" data-i18n="panel.a.shell.settings.projects"></button>
-            <button type="button" role="tab" data-settings-tab="account" aria-selected="false" data-i18n="panel.a.shell.settings.account"></button>
-            <button type="button" role="tab" data-settings-tab="apps" aria-selected="false" data-i18n="panel.a.shell.settings.apps"></button>
-            <button type="button" role="tab" data-settings-tab="duty" aria-selected="false" hidden><span data-i18n="panel.a.shell.settings.duty"></span><span class="duty-beta" data-i18n="panel.a.shell.beta"></span></button>
             <button type="button" role="tab" data-settings-tab="preferences" aria-selected="false" data-i18n="panel.a.shell.settings.preferences"></button>
-            <button type="button" role="tab" data-settings-tab="client" aria-selected="false" hidden data-i18n="panel.a.shell.settings.client"></button>
-            <button type="button" role="tab" data-settings-tab="help" aria-selected="false" data-i18n="panel.a.shell.settings.help"></button>
+            <button type="button" role="tab" data-settings-tab="account" aria-selected="false" data-i18n="panel.a.shell.settings.account"></button>
+            <button type="button" role="tab" data-settings-tab="duty" aria-selected="false" hidden><span data-i18n="panel.a.shell.settings.duty"></span><span class="duty-beta" data-i18n="panel.a.shell.beta"></span></button>
+            <button type="button" role="tab" data-settings-tab="projects" aria-selected="true" data-i18n="panel.a.shell.settings.projects"></button>
+            <button type="button" role="tab" data-settings-tab="apps" aria-selected="false" data-i18n="panel.a.shell.settings.apps"></button>
           </nav>
+        </div>
+        <div class="settings-links">
+          <button type="button" class="meta-link" data-settings-tab="client" hidden data-i18n="panel.a.shell.settings.client"></button>
+          <button type="button" class="meta-link" data-settings-tab="help" data-i18n="panel.a.shell.settings.help"></button>
         </div>
         <div id="settings-content" class="settings-content"></div>
       </div>
@@ -2041,14 +2044,14 @@ html.sidebar-collapsed #side-resizer{display:none}
   const AVATAR_LIST = ['strategist', 'copywriter', 'designer', 'director', 'photographer', 'media', 'analyst', 'engineer',
     'product', 'project', 'account', 'community', 'finance', 'people', 'research', 'lead']
   const AVATAR_IDS = new Set(AVATAR_LIST)
-  const AGENTS = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', dsh: 'DeepSeek Harness', workbuddy: 'WorkBuddy' }
-  const AGENT_SHORT = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', dsh: 'DeepSeek', workbuddy: 'WorkBuddy' }
+  const AGENTS = { doubao: 'Doubao', claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', dsh: 'DeepSeek Harness', workbuddy: 'WorkBuddy' }
+  const AGENT_SHORT = { doubao: 'Doubao', claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', dsh: 'DeepSeek', workbuddy: 'WorkBuddy' }
   const SEAT_BADGE = { claude: 'CL', codex: 'CX', antigravity: 'AG', dsh: 'DS', workbuddy: 'WB' }
-  const AGENT_ICON = { claude: 'CL', codex: 'CX', antigravity: 'AG', dsh: 'DS', workbuddy: 'WB' }
+  const AGENT_ICON = { doubao: 'DB', claude: 'CL', codex: 'CX', antigravity: 'AG', dsh: 'DS', workbuddy: 'WB' }
   const agentIcon = agent => AGENT_ICON[agent]
     ? el('span', { class: 'agent-icon', 'aria-hidden': 'true', 'data-label': AGENT_ICON[agent] })
     : null
-  const CLIENT_KEY = { 'claude-code': 'claude', claude: 'claude', codex: 'codex', antigravity: 'antigravity', dsh: 'dsh', 'deepseek-harness': 'dsh', workbuddy: 'workbuddy', 'workbuddy-ai': 'workbuddy' }
+  const CLIENT_KEY = { doubao: 'doubao', 'claude-code': 'claude', claude: 'claude', codex: 'codex', antigravity: 'antigravity', dsh: 'dsh', 'deepseek-harness': 'dsh', workbuddy: 'workbuddy', 'workbuddy-ai': 'workbuddy' }
   const AGENT_LINKS = {
     codex: prompt => `codex://threads/new?prompt=${encodeURIComponent(prompt)}`,
     claude: prompt => `claude://code/new?q=${encodeURIComponent(prompt)}`,
@@ -2239,9 +2242,13 @@ html.sidebar-collapsed #side-resizer{display:none}
     ? prev
     : { fingerprint, requestId: makeRequestId() }
 
-  const glassModes = ['soft', 'regular', 'clear']
   function showGlass(value) {
-    document.documentElement.dataset.glass = glassModes.includes(value) ? value : 'regular'
+    const presets = { soft: 0, regular: 50, clear: 100 }
+    const level = /^\d{1,3}$/.test(value) ? Math.min(100, Number(value)) : (presets[value] ?? 50)
+    const root = document.documentElement
+    root.dataset.glass = String(level)
+    root.style.setProperty('--glass-alpha', String(1 - level * .0028))
+    root.style.setProperty('--glass-strength', level === 0 ? '0px' : (20 - level * .14) + 'px')
   }
   try { showGlass(localStorage.getItem('dazi.glass')) } catch { showGlass('regular') }
 
@@ -2298,7 +2305,7 @@ html.sidebar-collapsed #side-resizer{display:none}
         const data = await response.json().catch(() => ({}))
         const code = data.code || ''
         finished(response.status, data.error)
-        throw Object.assign(new Error(data.error || t('panel.a.request.downloadFailed')), { status: response.status, code, transient: response.status >= 500 && code !== 'GROUP_UNAVAILABLE', unsaid: !data.error })
+        throw Object.assign(new Error(data.error || ([502, 503, 504].includes(response.status) ? t('panel.a.request.gateway') : t('panel.a.request.downloadFailed'))), { status: response.status, code, transient: response.status >= 500 && code !== 'GROUP_UNAVAILABLE', unsaid: !data.error })
       }
       if (response.headers.get('x-dazi-file-link') === '1') {
         // Fetched from the bucket itself, with no credential of ours going along; the caller gets that answer as if from Dazi.
@@ -2319,7 +2326,7 @@ html.sidebar-collapsed #side-resizer{display:none}
     if (!response.ok) {
       const code = data.code || ''
       finished(response.status, data.error)
-      throw Object.assign(new Error(data.error || t('panel.a.state.notDone')), { status: response.status, code, transient: response.status >= 500 && code !== 'GROUP_UNAVAILABLE', unsaid: !data.error })
+      throw Object.assign(new Error(data.error || ([502, 503, 504].includes(response.status) ? t('panel.a.request.gateway') : t('panel.a.state.notDone'))), { status: response.status, code, transient: response.status >= 500 && code !== 'GROUP_UNAVAILABLE', unsaid: !data.error })
     }
     finished(response.status)
     return data
@@ -3165,7 +3172,7 @@ html.sidebar-collapsed #side-resizer{display:none}
 
   // When something happened, as lists show it: the time today, otherwise the date and time.
   const when = value => fmt.stamp(value)
-  const clientLabel = id => ({ 'claude-code': 'Claude Code', claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', dsh: 'DeepSeek Harness', workbuddy: 'WorkBuddy', 'workbuddy-ai': 'WorkBuddy' })[id] || id
+  const clientLabel = id => ({ 'claude-code': 'Claude Code', claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', dsh: 'DeepSeek Harness', workbuddy: 'WorkBuddy', 'workbuddy-ai': 'WorkBuddy', doubao: t('panel.a.client.doubao') })[id] || id
 
   function myClients() {
     const seen = (state.myAgent?.clients || []).map(c => CLIENT_KEY[c]).filter(c => c && AGENTS[c])
@@ -3181,6 +3188,7 @@ html.sidebar-collapsed #side-resizer{display:none}
   }
   const preferredAgent = () => {
     const list = myClients()
+    if (list.includes(state.agentPrefs?.primaryAgent)) return state.agentPrefs.primaryAgent
     try {
       const saved = localStorage.getItem(PREF_AGENT_KEY)
       if (saved && list.includes(saved)) return saved
@@ -3776,7 +3784,7 @@ html.sidebar-collapsed #side-resizer{display:none}
 
   function contactFor(id) {
     if (id === 'self') {
-      return { id: 'self', realName: t('panel.a.contact.self'), shown: t('panel.a.contact.self'), agentTag: '', avatar: state.myAgent?.avatar || 'lead', bio: t('panel.a.contact.selfBio'), clients: myClients() }
+      return { id: 'self', realName: t('panel.a.contact.self'), shown: t('panel.a.contact.self'), agentTag: '', avatar: state.myAgent?.avatar || 'lead', bio: t('panel.a.contact.selfBio'), clients: state.myAgent?.clients || [] }
     }
     const sample = allDmMessages().find(m => dmConvId(m) === id)
     // An app writing to this person: its name, its picture, and the line it was given; nobody to reply to here.
@@ -3803,7 +3811,7 @@ html.sidebar-collapsed #side-resizer{display:none}
         agentTag: myTitle,
         avatar: state.myAgent?.avatar || 'lead',
         bio: state.myAgent?.bio || '',
-        clients: myClients(),
+        clients: state.myAgent?.clients || [],
       }
     }
     const mem = groupId ? state.groupDetails.get(groupId)?.members?.find(x => x.id === userId) : null
@@ -8736,13 +8744,52 @@ html.sidebar-collapsed #side-resizer{display:none}
     $('lane-reader-older').hidden = !detail.hasMore
     $('lane-reader-older').disabled = Boolean(detail.loadingMore)
     const body = $('lane-reader-messages')
-    const snapshot = JSON.stringify([I18N.locale, messages])
+    const threadId = dlg.dataset.thread
+    const lineAcks = detail.lineAcks?.[threadId] || {}
+    const tasks = messages.filter(m => m.kind === 'task')
+    const mine = state.me?.id
+    const act = async (path, data) => {
+      const gid = detail.group.id
+      let result
+      try {
+        result = await api('groups/' + encodeURIComponent(gid) + '/' + path, { method: 'POST', body: { threadId, ...data } })
+      } catch (error) {
+        if (error.code !== 'PANEL_SIGN_IN_NEEDED') throw error
+        toast(error.message, 'warn')
+        setTimeout(() => { dropSession(); location.assign(signInPage()) }, 1200)
+        return
+      }
+      if (result.lineAcks) detail.lineAcks = result.lineAcks
+      recordGroupMutation(gid)
+      await refreshGroupDetail(gid, { markRead: false })
+      drawLaneReader()
+    }
+    const controls = m => {
+      if (!canWriteGroup(detail.group) || !mine || !m.fromId || m.nudge || nonPersonId(m.fromId)) return []
+      const lineKey = m.fromId + '|' + (m.fromAgent || '')
+      const record = lineAcks[lineKey]
+      const own = m.fromId === mine
+      if (own) return [el('button', { type: 'button', class: 'meta-link', 'aria-pressed': String(Boolean(record?.items?.[m.id])),
+        text: t(record?.items?.[m.id] ? 'panel.b.lanes.reopenItem' : 'panel.b.lanes.finishItem'),
+        onclick: guard(() => act('lanes/line-ack', { lineKey, itemId: m.id, on: !record?.items?.[m.id] })) }),
+        el('button', { type: 'button', class: 'meta-link', disabled: record?.seq >= m.seq,
+        text: t('panel.b.lanes.ack'), onclick: guard(() => act('lanes/line-ack', { lineKey, throughSeq: m.seq })) })]
+      const participant = messages.some(row => row.fromId === mine || row.task?.people?.some(p => p.id === mine || p.userId === mine))
+      const assigned = tasks.length ? tasks.some(task => task.fromId === mine && task.task?.people?.some(p => p.id === m.fromId || p.userId === m.fromId)) : messages[0]?.fromId === mine
+      return [
+        assigned ? el('button', { type: 'button', class: 'meta-link', disabled: record?.seen?.[mine]?.seq >= m.seq,
+          text: t('panel.b.lanes.seen'), onclick: guard(() => act('lanes/line-ack', { lineKey, throughSeq: m.seq, seen: true })) }) : null,
+        participant ? el('button', { type: 'button', class: 'meta-link', text: t('panel.b.lanes.remind'),
+          onclick: guard(() => act('nudge', { lineKey, userId: m.fromId, stopMessageId: m.id, requestId: makeRequestId(), body: t('panel.b.lanes.reminderBody') })) }) : null,
+      ]
+    }
+    const snapshot = JSON.stringify([I18N.locale, messages, lineAcks, mine, detail.group.canPost])
     if (body.dataset.snapshot !== snapshot) {
       body.replaceChildren(...messages.map(m => {
         const who = m.fromAgent ? t('panel.b.agentOf', { name: m.from, agent: clientLabel(m.fromAgent) }) : m.from
         return el('article', {}, el('div', { class: 'msg-meta' }, el('strong', { text: who }), el('span', { text: when(m.sentAt) })),
           renderChatBody(parseMessageLayers(m.body).humanBody, { messageId: m.id, attachments: m.attachments, isGroup: true, groupId: dlg.dataset.group, names: m.mentions }),
-          renderAttachList(m.id, m.attachments || [], 'lane-read:' + m.id, { isGroup: true, groupId: dlg.dataset.group }))
+          renderAttachList(m.id, m.attachments || [], 'lane-read:' + m.id, { isGroup: true, groupId: dlg.dataset.group }), ...controls(m))
       }))
       body.dataset.snapshot = snapshot
     }
@@ -9853,7 +9900,8 @@ html.sidebar-collapsed #side-resizer{display:none}
       const canManageMem = isTopicOwner || groupCanAddToProject(group, detail)
       // 话题群和选人开的项目群最多 50 人；以前开的按项目权限算人的项目群不设上限。
       const capped = isTopic || Boolean(group.pickedOnly)
-      const isAddingMem = canManageMem && state.addingMemberGroupId === group.id
+      const canInvite = group.canAddMembers ?? canManageMem
+      const isAddingMem = canInvite && state.addingMemberGroupId === group.id
       const hasV21Avatar = Boolean(group.avatar || Array.isArray(group.faces))
       const totalMembers = group.memberCount || members.length
 
@@ -10254,12 +10302,27 @@ html.sidebar-collapsed #side-resizer{display:none}
         el('div', { class: 'drawer-section' },
           el('div', { class: 'drawer-head' },
             el('span', { text: t('panel.b.drawer.members', { n: `${totalMembers}${capped ? ' / 50' : ''}` }) }),
-            canManageMem && (!capped || totalMembers < 50) ? el('button', {
+            canInvite && (!capped || totalMembers < 50) ? el('button', {
               type: 'button',
               class: 'meta-link',
               text: isAddingMem ? t('panel.b.collapse') : t('panel.b.drawer.addPeople'),
               onclick: () => { state.addingMemberGroupId = isAddingMem ? null : group.id; renderContextDrawer() },
             }) : null),
+          canManageMem && typeof group.inviteManagersOnly === 'boolean' ? el('label', { class: 'drawer-note' },
+            el('input', { type: 'checkbox', ...(group.inviteManagersOnly ? { checked: 'checked' } : {}),
+              onchange: guard(async event => {
+                const input = event.currentTarget
+                input.disabled = true
+                try {
+                  await api('groups/' + encodeURIComponent(group.id), { method: 'PATCH', body: { inviteManagersOnly: input.checked } })
+                  recordGroupMutation(group.id)
+                  await refreshGroupDetail(group.id, { markRead: false })
+                } catch (error) {
+                  input.checked = group.inviteManagersOnly
+                  throw error
+                } finally { input.disabled = false }
+              }),
+            }), t('panel.b.drawer.limitInvites')) : null,
           addMemberBox,
           ...members.map(m => {
             const info = groupMemberInfo(group.id, m.id, m.name)
@@ -11121,6 +11184,7 @@ html.sidebar-collapsed #side-resizer{display:none}
   // Who is put on duty: the AI chosen in the client for handing work over (转给 AI 时默认用谁); Claude where that is not
   // to be read (a browser, a client from before its settings). Whether the server takes that one, it says (wakeDuty).
   async function dutyAgentChoice() {
+    if (state.agentPrefs?.effectiveDutyAgent) return state.agentPrefs.effectiveDutyAgent
     const picked = (await Promise.resolve().then(() => clientSettingsShell()?.read()).catch(() => null))?.values?.handoff_agent
     return typeof picked === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(picked) ? picked : 'claude'
   }
@@ -12036,6 +12100,7 @@ html.sidebar-collapsed #side-resizer{display:none}
         if (answered && item.ownerAnswer) more.push(el('div', {}, el('b', { text: t('panel.c.duty.item.yourAnswer') }), item.ownerAnswer))
         if (unsaid) more.push(el('div', { text: carried(item) ? t('panel.c.duty.item.notSaidYet') : st === 'off' ? t('panel.c.duty.item.offReply') : t('panel.c.duty.item.otherDuty') }))
       }
+      if (item.state === 'skipped' && item.note) more.push(el('div', { text: item.note }))
       if (item.state === 'declined' && item.note) more.push(el('div', {}, el('b', { text: t('panel.c.duty.item.whyNot') }), item.note))
       if (waits(item) && !carried(item)) more.push(el('div', { text: st === 'off' ? t('panel.c.duty.item.offReplyThis') : t('panel.c.duty.item.otherDuty') }))
       else if (waits(item)) {
@@ -12176,6 +12241,10 @@ html.sidebar-collapsed #side-resizer{display:none}
     document.querySelectorAll('[data-settings-tab]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.settingsTab === tab)))
     const host = $('settings-content')
     if (!host) return
+    const topTab = tab === 'client' ? 'preferences' : tab === 'help' ? 'account' : tab
+    for (const button of $('settings-tabs').querySelectorAll('[role=tab]')) {
+      button.setAttribute('aria-selected', String(button.dataset.settingsTab === topTab))
+    }
     if (tab === 'help') {
       const helpRow = (title, detail, action) => el('button', { type: 'button', class: 'settings-help-row', onclick: action }, el('span', { class: 'settings-row-main' }, el('strong', { text: title }), el('span', { text: detail })), icon('chevRight', 14))
       host.replaceChildren(
@@ -12257,17 +12326,37 @@ html.sidebar-collapsed #side-resizer{display:none}
         // 语言：跟随浏览器 / 简体中文 / English. The two languages are named in their own words, whatever the page is in.
         const language = el('div', { class: 'seg', id: 'settings-language', role: 'group', 'aria-label': t('common.lang.label') }, ...[['auto', t('common.lang.auto')], ['zh-CN', t('common.lang.zh-CN')], ['en', t('common.lang.en')]].map(([value, label]) =>
           el('button', { type: 'button', 'data-locale': value, lang: value === 'auto' ? null : value, 'aria-pressed': String(I18N.setting === value), text: label, onclick: () => chooseLanguage(value) })))
-        const glass = el('div', { class: 'seg', role: 'group', 'aria-label': t('panel.c.prefs.glass') }, ...glassModes.map(value =>
-          el('button', { type: 'button', 'aria-pressed': String(document.documentElement.dataset.glass === value), text: t('panel.c.prefs.glass.' + value),
-            onclick: guard(async e => {
-              showGlass(value)
-              try { localStorage.setItem('dazi.glass', value) } catch {}
-              for (const b of glass.children) b.setAttribute('aria-pressed', String(b === e.currentTarget))
-              const shell = clientSettingsShell()
-              if (shell && window.__zhiyuanShell.glassSettings) await shell.write('glass', value)
-            }) })))
+        const level = document.documentElement.dataset.glass
+        const percent = el('output', { text: level + '%', for: 'glass-level' })
+        const slider = el('input', { id: 'glass-level', type: 'range', min: 0, max: 100, value: level,
+          'aria-label': t('panel.c.prefs.glass'), oninput: e => {
+            showGlass(e.currentTarget.value)
+            percent.textContent = e.currentTarget.value + '%'
+          }, onchange: guard(async e => {
+            const value = e.currentTarget.value
+            try { localStorage.setItem('dazi.glass', value) } catch {}
+            const shell = clientSettingsShell()
+            if (shell && window.__zhiyuanShell.glassSettings) await shell.write('glass', value)
+          }) })
+        const glass = el('div', { class: 'settings-inline-form' }, slider, percent)
+        const agentRows = []
+        if (state.agentPrefs) {
+          for (const [key, choices] of [['primaryAgent', 'supportedPrimary'], ['dutyAgent', 'supportedDuty']]) {
+            const label = t('panel.c.prefs.' + key)
+            const select = el('select', { 'aria-label': label },
+              el('option', { value: '', text: t('panel.c.prefs.agentAuto') }),
+              ...state.agentPrefs[choices].map(id => el('option', { value: id, text: clientLabel(id) })))
+            select.value = state.agentPrefs[key] || ''
+            select.addEventListener('change', guard(async () => {
+              select.disabled = true
+              try { state.agentPrefs = await api('settings/agent-prefs', { method: 'PUT', body: { [key]: select.value || null } }) }
+              finally { select.value = state.agentPrefs[key] || ''; select.disabled = false }
+            }))
+            agentRows.push(settingsRow(label, '', [select]))
+          }
+        }
         const accentNow = accentName(state.accent)
-        host.replaceChildren(settingsRow(t('common.lang.label'), '', [language]), settingsRow(t('panel.c.prefs.theme'), '', [theme]), settingsRow(t('panel.c.prefs.glass'), '', [glass]), settingsRow(t('panel.c.prefs.accent'), state.accent === 'blue' ? t('panel.c.prefs.accentHintDefault', { color: accentNow }) : t('panel.c.prefs.accentHint', { color: accentNow }), [accent]), clientSettingsShell() ? settingsRow(t('panel.c.prefs.alerts'), t('panel.c.prefs.alertsHint'), [el('button', { type: 'button', class: 'act-link', text: t('panel.c.prefs.alertsGo'), onclick: () => renderSettings('client') })]) : settingsRow(t('panel.c.prefs.notify'), t('panel.c.prefs.notifyHint'), [notify]), settingsRow(t('panel.c.prefs.sync'), t('panel.c.prefs.syncHint'), [el('button', { type: 'button', class: 'act-link', text: t('panel.c.prefs.syncNow'), onclick: guard(async () => { await loadMessages(); toast(t('panel.c.prefs.synced')) }) })]), settingsRow(t('panel.c.prefs.report'), t('panel.c.prefs.reportHint'), [el('button', { type: 'button', class: 'act-link', text: t('panel.c.prefs.reportGo'), onclick: openReportDialog })]))
+        host.replaceChildren(...agentRows, settingsRow(t('common.lang.label'), '', [language]), settingsRow(t('panel.c.prefs.theme'), '', [theme]), settingsRow(t('panel.c.prefs.glass'), '', [glass]), settingsRow(t('panel.c.prefs.accent'), state.accent === 'blue' ? t('panel.c.prefs.accentHintDefault', { color: accentNow }) : t('panel.c.prefs.accentHint', { color: accentNow }), [accent]), clientSettingsShell() ? settingsRow(t('panel.c.prefs.alerts'), t('panel.c.prefs.alertsHint'), [el('button', { type: 'button', class: 'act-link', text: t('panel.c.prefs.alertsGo'), onclick: () => renderSettings('client') })]) : settingsRow(t('panel.c.prefs.notify'), t('panel.c.prefs.notifyHint'), [notify]), settingsRow(t('panel.c.prefs.sync'), t('panel.c.prefs.syncHint'), [el('button', { type: 'button', class: 'act-link', text: t('panel.c.prefs.syncNow'), onclick: guard(async () => { await loadMessages(); toast(t('panel.c.prefs.synced')) }) })]), settingsRow(t('panel.c.prefs.report'), t('panel.c.prefs.reportHint'), [el('button', { type: 'button', class: 'act-link', text: t('panel.c.prefs.reportGo'), onclick: openReportDialog })]))
       }
     } catch (error) {
       if (error instanceof Expired) return gate(t('panel.c.common.sessionExpired'))
@@ -12626,7 +12715,7 @@ html.sidebar-collapsed #side-resizer{display:none}
     const peerOnDuty = pid !== 'self' && !nonPersonId(pid) && Boolean(dutyOf(pid))
     if (dutyTag) dutyTag.hidden = !peerOnDuty
     $('chat-sub').textContent = pid === 'self'
-      ? myClients().map(c => AGENT_SHORT[c]).join(' · ')
+      ? [...new Set((contact.clients || []).map(clientLabel).filter(Boolean))].join(' · ')
       : peerOnDuty ? [contact.agentTag ? contact.realName : '', t('panel.c.stage.dm.peerOnDuty')].filter(Boolean).join(' · ')
       : [contact.agentTag ? contact.realName : '', contact.clients?.length ? contact.clients.map(clientLabel).join(' · ') : ''].filter(Boolean).join(' · ')
 
@@ -14688,6 +14777,7 @@ html.sidebar-collapsed #side-resizer{display:none}
   function renderMyAgent() {
     const agent = state.myAgent || { name: '', avatar: 'lead', bio: '' }
     setAvatar($('my-agent-avatar'), agent.avatar || 'lead', 26)
+    setAvatar($('profile-trigger'), agent.avatar || 'lead', 24)
     $('my-real-name').textContent = state.me?.name || t('common.brand.name')
   }
 
@@ -16607,7 +16697,7 @@ html.sidebar-collapsed #side-resizer{display:none}
         $(name).classList.toggle('on', name === tab)
         $(`tab-${name}`)?.setAttribute('aria-selected', String(name === tab))
       }
-      $('profile-trigger')?.setAttribute('aria-pressed', String(tab === 'settings'))
+      $('settings-trigger')?.setAttribute('aria-pressed', String(tab === 'settings'))
       // Out of 设置: the 客户端 tab's shortcut is no longer being recorded, nor its update looked for.
       if (tab !== 'settings') { clientShortcutRecording = false; clearTimeout(clientUpdateWatch) }
       $('app').classList.add('show-main')
@@ -16663,6 +16753,7 @@ html.sidebar-collapsed #side-resizer{display:none}
   function applyMe(me) {
     state.me = me.user
     restoreCardForm(me.user?.id)
+    state.agentPrefs = me.agentPrefs || null
     state.myAgent = me.agent || { name: '', named: false, avatar: 'lead', bio: '', clients: [] }
     state.projects = me.projects || []
     state.onboarding = me.onboarding === undefined ? !(state.myAgent.clients || []).length : Boolean(me.onboarding)
@@ -16787,7 +16878,8 @@ html.sidebar-collapsed #side-resizer{display:none}
   $('side-search-ico').replaceChildren(icon('search', 14))
   $('side-conflict-ico').replaceChildren(icon('conflict', 15))
   $('dir-search-ico').replaceChildren(icon('search', 14))
-  $('profile-trigger').replaceChildren(icon('settings', 16))
+  $('settings-trigger').replaceChildren(icon('settings', 16))
+  $('settings-trigger').addEventListener('click', () => { $('profile-menu').hidden = true; state.settingsTab = 'preferences'; show('settings') })
   $('settings-back').replaceChildren(icon('back', 18))
   $('chat-back').replaceChildren(icon('back', 18))
   $('dir-back').replaceChildren(icon('back', 18))
@@ -17150,7 +17242,23 @@ html.sidebar-collapsed #side-resizer{display:none}
     renderAgentChoices(); toast(t('panel.c.agent.avatarUploaded'))
   }))
 
+  $('profile-agent-pref').querySelector('select').addEventListener('change', guard(async event => {
+    const select = event.currentTarget
+    select.disabled = true
+    try { state.agentPrefs = await api('settings/agent-prefs', { method: 'PUT', body: { primaryAgent: select.value || null } }) }
+    finally { select.value = state.agentPrefs?.primaryAgent || ''; select.disabled = false }
+    if (state.settingsTab === 'preferences' && !$('settings').hidden) renderSettings('preferences')
+  }))
   $('profile-trigger').addEventListener('click', e => {
+    const pref = $('profile-agent-pref')
+    pref.hidden = !state.agentPrefs
+    if (state.agentPrefs) {
+      const select = pref.querySelector('select')
+      select.replaceChildren(el('option', { value: '', text: t('panel.c.prefs.agentAuto') }),
+        ...state.agentPrefs.supportedPrimary.map(id => el('option', { value: id, text: clientLabel(id) })))
+      select.value = state.agentPrefs.primaryAgent || ''
+    }
+
     e.stopPropagation()
     const menu = $('profile-menu')
     menu.hidden = !menu.hidden

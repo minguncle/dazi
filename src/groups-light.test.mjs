@@ -276,3 +276,170 @@ it('draws a card in each reader\'s language, in the conversation and on the grou
   expect((await g.list(b, { all: true })).groups.find(row => row.id === id).lastSnippet).toBe('周报（第 48 周） 进度：80%；风险：无')
   expect((await g.list(english, { all: true })).groups.find(row => row.id === id).lastSnippet).toBe('周报 (第 48 周) 进度: 80%; 风险: 无')
 })
+
+it('催一下：发一条带催办标记的主窗口消息，只给被催的人记一条 @我，别人未读不涨、群列表最新一条不变；同一条线 30 分钟一次', async () => {
+  const g = fixture(), id = await room(g)
+  const job = (await g.send(a, id, say({ kind: 'task', body: '出一版方案', assignees: [b.id] }), 'human')).message
+  const last = (await g.send(b, id, say({ body: '在做了', replyToId: job.id }), 'human')).message
+  // 都读到最新，方便看谁的未读涨了
+  for (const p of [a, b, c]) await g.update(p, id, 'read', { seq: last.seq }, 'human')
+  const before = (await g.list(c)).groups[0]
+  const requestId = randomUUID()
+  const lineKey = `${b.id}|`, threadId = `task:${job.id}`
+  const input = { userId: b.id, body: '乙，这条线等你回一下。', threadId, lineKey, stopMessageId: last.id, since: Date.now() - 40 * 60_000, requestId }
+  const { message } = await g.nudge(a, id, input, 'human')
+  expect(message).toMatchObject({ kind: 'message', body: '乙，这条线等你回一下。', lane: 'main', by: 'human', mentions: [{ id: b.id, name: b.name }] })
+  expect(message.nudge).toMatchObject({ target: { id: b.id, name: b.name }, thread: threadId, lineKey, stopId: last.id, stopSeq: last.seq })
+  expect(message.nudge.since).toBeLessThan(Date.now() - 39 * 60_000)
+  // 同一个请求编号再来一次：还是那一条
+  expect((await g.nudge(a, id, input, 'human')).message.id).toBe(message.id)
+  // 被催的人：@我 多一条，普通未读不涨；旁人：都不涨，群列表最新一条还是之前那句
+  const target = (await g.list(b)).groups[0]
+  expect([target.unread, target.mentions]).toEqual([0, 1])
+  const bystander = (await g.list(c)).groups[0]
+  expect([bystander.unread, bystander.mentions]).toEqual([0, 0])
+  expect(bystander.lastSnippet).toBe(before.lastSnippet)
+  // 催一下不是活：不把做完的群翻回来，也不成一件新活
+  expect(message.task).toBeUndefined()
+  // 同一件事里同一个人 30 分钟内再催被拦，换个线的编号也一样（限流按「这件事＋被催的人」）
+  expect(await code(g.nudge(a, id, { ...input, requestId: randomUUID() }, 'human'))).toBe('GROUP_LIGHT_LIMIT')
+  expect(await code(g.nudge(a, id, { ...input, lineKey: `${b.id}|claude`, requestId: randomUUID() }, 'human'))).toBe('GROUP_LIGHT_LIMIT')
+  // 旁人不能替别人催；也不能催不在这件事里的人
+  expect(await code(g.nudge(c, id, { ...input, requestId: randomUUID() }, 'human'))).toBe('GROUP_FORBIDDEN')
+  expect(await code(g.nudge(a, id, { ...input, userId: c.id, lineKey: `${c.id}|`, requestId: randomUUID() }, 'human'))).toBe('GROUP_FORBIDDEN')
+  // 被催的人反过来催派活的人可以（他俩都在这件事里）
+  expect((await g.nudge(b, id, { ...input, userId: a.id, body: '甲，我交的这版等你看一下。', requestId: randomUUID() }, 'human')).message.nudge.target.id).toBe(a.id)
+  // AI 不代发；不能催自己、催群外的人；话不能空；事要说清、得是这个群里真有的
+  expect(await code(g.nudge(a, id, { ...input, lineKey: 'x|', requestId: randomUUID() }, 'agent'))).toBe('GROUP_FORBIDDEN')
+  expect(await code(g.nudge(a, id, { ...input, userId: a.id, lineKey: `${a.id}|`, requestId: randomUUID() }, 'human'))).toBe('GROUP_INVALID')
+  expect(await code(g.nudge(a, id, { ...input, userId: e.id, lineKey: `${e.id}|`, requestId: randomUUID() }, 'human'))).toBe('GROUP_INVALID')
+  expect(await code(g.nudge(a, id, { ...input, body: '  ', lineKey: 'y|', requestId: randomUUID() }, 'human'))).toBe('GROUP_INVALID')
+  expect(await code(g.nudge(a, id, { ...input, threadId: 'whatever', lineKey: 'z|', requestId: randomUUID() }, 'human'))).toBe('GROUP_INVALID')
+  expect(await code(g.nudge(a, id, { ...input, threadId: `task:${randomUUID()}`, requestId: randomUUID() }, 'human'))).toBe('GROUP_INVALID')
+  // 拿群里一条普通回复的编号冒充一件事：不认（限流也就绕不过去）
+  expect(await code(g.nudge(a, id, { ...input, threadId: `task:${last.id}`, requestId: randomUUID() }, 'human'))).toBe('GROUP_INVALID')
+  expect(await code(g.nudge(a, id, { ...input, threadId: `root:${last.id}`, requestId: randomUUID() }, 'human'))).toBe('GROUP_INVALID')
+  // 停在哪条认不出（不是这件事里的消息）：照发，不带那条，等待起点照旧
+  const job2 = (await g.send(a, id, say({ kind: 'task', body: '另一件', assignees: [c.id] }), 'human')).message
+  const loose = (await g.nudge(a, id, { ...input, threadId: `task:${job2.id}`, lineKey: `${c.id}|`, userId: c.id, stopMessageId: last.id, requestId: randomUUID() }, 'human')).message
+  expect(loose.nudge.stopId).toBeUndefined()
+  expect(loose.nudge.since).toBe(input.since)
+  // 小框开着的时候对方已经回了（催的人那边还没刷新）：服务端不催
+  const job3 = (await g.send(a, id, say({ kind: 'task', body: '第三件', assignees: [b.id] }), 'human')).message
+  const ask = (await g.send(a, id, say({ body: '到哪了', replyToId: job3.id }), 'human')).message
+  await g.send(b, id, say({ body: '快了', replyToId: ask.id }), 'human')
+  const stale = { ...input, threadId: `task:${job3.id}`, stopMessageId: ask.id, requestId: randomUUID() }
+  expect(await code(g.nudge(a, id, stale, 'human'))).toBe('GROUP_CONFLICT')
+  // 对方点过「知道了」也一样不催
+  const job4 = (await g.send(a, id, say({ kind: 'task', body: '第四件', assignees: [c.id] }), 'human')).message
+  const fyi = (await g.send(a, id, say({ body: '知会一下', replyToId: job4.id }), 'human')).message
+  await g.lineAck(c, id, { threadId: `task:${job4.id}`, lineKey: `${c.id}|`, throughSeq: fyi.seq }, 'human')
+  expect(await code(g.nudge(a, id, { ...input, userId: c.id, threadId: `task:${job4.id}`, lineKey: `${c.id}|`, stopMessageId: fyi.id, requestId: randomUUID() }, 'human'))).toBe('GROUP_CONFLICT')
+})
+
+it('一条线上的「知道了」：只有线主本人能点，记到看到的那一条，群详情带回来；后点的盖前面的', async () => {
+  const g = fixture(), id = await room(g)
+  const job = (await g.send(a, id, say({ kind: 'task', body: '出一版方案', assignees: [b.id] }), 'human')).message
+  const more = (await g.send(a, id, say({ body: '另外注意口径', replyToId: job.id }), 'human')).message
+  const threadId = `task:${job.id}`, lineKey = `${b.id}|claude`
+  expect((await g.detail(a, id, { peek: '1' })).lineAcks).toEqual({})
+  // 别人（派活人、旁人）点不了
+  expect(await code(g.lineAck(a, id, { threadId, lineKey, throughSeq: more.seq }, 'human'))).toBe('GROUP_FORBIDDEN')
+  expect(await code(g.lineAck(c, id, { threadId, lineKey, throughSeq: more.seq }, 'human'))).toBe('GROUP_FORBIDDEN')
+  const res = await g.lineAck(b, id, { threadId, lineKey, throughSeq: more.seq }, 'human')
+  expect(res.lineAcks).toEqual({ [threadId]: { [lineKey]: { seq: more.seq, at: expect.any(Number), byId: b.id, items: {} } } })
+  // 群里别人看到的也是这一笔
+  expect((await g.detail(c, id, { peek: '1' })).lineAcks[threadId][lineKey].seq).toBe(more.seq)
+  // 写大了只记到群里最新那条；后点的盖前面的
+  const again = await g.lineAck(b, id, { threadId, lineKey, throughSeq: more.seq + 999 }, 'human')
+  expect(again.lineAcks[threadId][lineKey].seq).toBe(more.seq)
+  expect(again.rev).toBeGreaterThan(res.rev)
+  // 只往后记：拿旧状态点一次更小的，不把位置拉回去
+  expect((await g.lineAck(b, id, { threadId, lineKey, throughSeq: job.seq }, 'human')).lineAcks[threadId][lineKey].seq).toBe(more.seq)
+  // AI 入口不能代点（知道了、勾掉一件都是）
+  expect(await code(g.lineAck(b, id, { threadId, lineKey, throughSeq: more.seq }, 'agent'))).toBe('GROUP_FORBIDDEN')
+  expect(await code(g.lineAck(b, id, { threadId, lineKey, itemId: more.id }))).toBe('GROUP_FORBIDDEN')
+  expect(await code(g.lineAck(b, id, { threadId, lineKey, throughSeq: 0 }, 'human'))).toBe('GROUP_INVALID')
+  expect(await code(g.lineAck(b, id, { threadId: 'nope', lineKey, throughSeq: 1 }, 'human'))).toBe('GROUP_INVALID')
+
+  // 手动把一件勾成了结：线主和说这句话的人能勾，旁人不能；取消就没了；整条线的「知道了」不受影响
+  expect(await code(g.lineAck(c, id, { threadId, lineKey, itemId: more.id }, 'human'))).toBe('GROUP_FORBIDDEN')
+  const byGiver = await g.lineAck(a, id, { threadId, lineKey, itemId: more.id }, 'human')
+  expect(byGiver).toMatchObject({ itemId: more.id, on: true })
+  expect(byGiver.lineAcks[threadId][lineKey]).toMatchObject({ seq: more.seq, byId: b.id, items: { [more.id]: { byId: a.id, at: expect.any(Number) } } })
+  expect((await g.lineAck(b, id, { threadId, lineKey, itemId: more.id }, 'human')).lineAcks[threadId][lineKey].items[more.id].byId).toBe(b.id)
+  const off = await g.lineAck(a, id, { threadId, lineKey, itemId: more.id, on: false }, 'human')
+  expect(off.on).toBe(false)
+  expect(off.lineAcks[threadId][lineKey]).toMatchObject({ seq: more.seq, items: {} })
+  // 只勾过件、没点过知道了的线：seq 是 0
+  const other = `${c.id}|`
+  expect((await g.lineAck(a, id, { threadId, lineKey: other, itemId: more.id }, 'human')).lineAcks[threadId][other]).toMatchObject({ seq: 0, byId: '', items: { [more.id]: { byId: a.id } } })
+  // 别的事里的消息不能勾到这条线上
+  const elseJob = (await g.send(a, id, say({ kind: 'task', body: '别的事', assignees: [b.id] }), 'human')).message
+  expect(await code(g.lineAck(a, id, { threadId, lineKey, itemId: elseJob.id }, 'human'))).toBe('GROUP_INVALID')
+  // 不是这个群的消息、乱写的开关都拒
+  expect(await code(g.lineAck(a, id, { threadId, lineKey, itemId: randomUUID() }, 'human'))).toBe('GROUP_INVALID')
+  expect(await code(g.lineAck(a, id, { threadId, lineKey, itemId: more.id, on: 'yes' }, 'human'))).toBe('GROUP_INVALID')
+
+  // 线的编号乱写的都拒：没有「人|AI」的形状、和对象原型同名的
+  for (const bad of ['__proto__', 'constructor', 'nope', '|claude']) expect(await code(g.lineAck(a, id, { threadId, lineKey: bad, itemId: more.id }, 'human'))).toBe('GROUP_INVALID')
+  expect({}.seen).toBeUndefined()
+
+  // 看过了：线主回了一句、又在这件事里插了一句话的旁人 c 也在
+  const back = (await g.send(b, id, say({ body: '都按你说的改了', replyToId: job.id }), 'human')).message
+  const aside = (await g.send(c, id, say({ body: '我插一句', replyToId: job.id }), 'human')).message
+  const seenInput = { threadId, lineKey, seen: true, throughSeq: back.seq }
+  // 只有给这条线派过活的人本人能点：线主不能替点，在这件事里说过话的旁人也不能，AI 不能代点
+  expect(await code(g.lineAck(b, id, seenInput, 'human'))).toBe('GROUP_FORBIDDEN')
+  expect(await code(g.lineAck(c, id, seenInput, 'human'))).toBe('GROUP_FORBIDDEN')
+  expect(await code(g.lineAck(a, id, seenInput, 'agent'))).toBe('GROUP_FORBIDDEN')
+  // 派活人点别人的线（c 没被派这件事）也不行
+  expect(await code(g.lineAck(a, id, { ...seenInput, lineKey: `${c.id}|` }, 'human'))).toBe('GROUP_FORBIDDEN')
+  // 看到的位置得是线主在这件事里真说过的一句：自己的话、旁人的话、别的事里的话、超出去的序号、乱写的值都拒
+  for (const seq of [more.seq, aside.seq, elseJob.seq, back.seq + 99999, 0]) expect(await code(g.lineAck(a, id, { ...seenInput, throughSeq: seq }, 'human'))).toBe('GROUP_INVALID')
+  expect(await code(g.lineAck(a, id, { ...seenInput, seen: false }, 'human'))).toBe('GROUP_INVALID')
+  expect(await code(g.lineAck(a, id, { ...seenInput, on: true }, 'human'))).toBe('GROUP_INVALID')
+  expect(await code(g.lineAck(a, id, { ...seenInput, itemId: more.id }, 'human'))).toBe('GROUP_INVALID')
+  expect(await code(g.lineAck(a, id, { threadId, lineKey, itemId: '@seen' }, 'human'))).toBe('GROUP_INVALID')
+  expect((await g.detail(c, id, { peek: '1' })).lineAcks[threadId][lineKey].seen).toBeUndefined()
+  // 记下来：另放一项 seen，不动线主的「知道了」和勾掉的件；群详情带回来
+  const seen = await g.lineAck(a, id, seenInput, 'human')
+  expect(seen).toMatchObject({ ok: true, seen: true, threadId, lineKey })
+  expect(seen.itemId).toBeUndefined()
+  expect(seen.lineAcks[threadId][lineKey]).toEqual({ seq: more.seq, at: expect.any(Number), byId: b.id, items: {}, seen: { [a.id]: { seq: back.seq, at: expect.any(Number) } } })
+  expect((await g.detail(c, id, { peek: '1' })).lineAcks[threadId][lineKey].seen).toEqual({ [a.id]: { seq: back.seq, at: expect.any(Number) } })
+  // 只往后记：线主又回一句、看到新的那句之后，拿旧位置再点不往回拉
+  const back2 = (await g.send(b, id, say({ body: '再补一句', replyToId: job.id }), 'human')).message
+  expect((await g.lineAck(a, id, { ...seenInput, throughSeq: back2.seq }, 'human')).lineAcks[threadId][lineKey].seen[a.id].seq).toBe(back2.seq)
+  expect((await g.lineAck(a, id, seenInput, 'human')).lineAcks[threadId][lineKey].seen[a.id].seq).toBe(back2.seq)
+  // 追加派活：c 后来也给 b 派了这件事里的活，c 能点自己的「看过了」，和 a 的各记各的，互不改动
+  await g.send(c, id, say({ kind: 'task', body: '顺手把编号对一下', replyToId: job.id, assignees: [b.id] }), 'human')
+  const both = await g.lineAck(c, id, seenInput, 'human')
+  expect(both.lineAcks[threadId][lineKey].seen).toEqual({ [a.id]: { seq: back2.seq, at: expect.any(Number) }, [c.id]: { seq: back.seq, at: expect.any(Number) } })
+  // 线主催派活人看他回的话：派活人已经点过「看过了」，服务端不催
+  const nudgeSeen = { userId: a.id, body: '我回了，等你看一下', threadId, lineKey, stopMessageId: back2.id, requestId: randomUUID() }
+  expect(await code(g.nudge(b, id, nudgeSeen, 'human'))).toBe('GROUP_CONFLICT')
+  // 同一件事两条线：只看过乙线，丙线的线主照常能催（不拿乙线的「看过了」挡丙线）
+  const duo = (await g.send(a, id, say({ kind: 'task', body: '两个人各出一版', assignees: [b.id, c.id] }), 'human')).message
+  const duoThread = `task:${duo.id}`
+  await g.send(a, id, say({ body: '都注意口径', replyToId: duo.id }), 'human')
+  const cBack = (await g.send(c, id, say({ body: '丙改好了', replyToId: duo.id }), 'human')).message
+  const bBack = (await g.send(b, id, say({ body: '乙改好了', replyToId: duo.id }), 'human')).message
+  expect(cBack.seq).toBeLessThan(bBack.seq)
+  await g.lineAck(a, id, { threadId: duoThread, lineKey: `${b.id}|`, seen: true, throughSeq: bBack.seq }, 'human')
+  expect((await g.nudge(c, id, { userId: a.id, body: '我回了，等你看一下', threadId: duoThread, lineKey: `${c.id}|`, stopMessageId: cBack.id, requestId: randomUUID() }, 'human')).message.mentions.map(p => p.id)).toEqual([a.id])
+  expect(await code(g.nudge(b, id, { userId: a.id, body: '我回了，等你看一下', threadId: duoThread, lineKey: `${b.id}|`, stopMessageId: bBack.id, requestId: randomUUID() }, 'human'))).toBe('GROUP_CONFLICT')
+  // 给自己派活（自己的 AI 那条线）：本人能点自己这条线的「看过了」
+  const own = (await g.send(a, id, say({ kind: 'task', body: '我自己的 AI 做一下', assignees: [a.id] }), 'human')).message
+  const ownBack = (await g.send(a, id, say({ body: '做好了', replyToId: own.id, fromAgent: 'claude' }), 'agent')).message
+  expect((await g.lineAck(a, id, { threadId: `task:${own.id}`, lineKey: `${a.id}|claude`, seen: true, throughSeq: ownBack.seq }, 'human')).lineAcks[`task:${own.id}`][`${a.id}|claude`].seen[a.id]).toMatchObject({ seq: ownBack.seq })
+  // 同一个人两个 AI 席位各一条线：另一个席位说的话不算这条线上的，不能拿来记「看过了」；看过一条线也不挡另一条线的催办
+  const two = (await g.send(a, id, say({ kind: 'task', body: '两个席位各出一版', assignees: [b.id] }), 'human')).message
+  const twoThread = `task:${two.id}`
+  await g.send(a, id, say({ body: '都注意口径', replyToId: two.id }), 'human')
+  const byClaude = (await g.send(b, id, say({ body: 'Claude 这版好了', replyToId: two.id, fromAgent: 'claude' }), 'agent')).message
+  const byCodex = (await g.send(b, id, say({ body: 'Codex 这版好了', replyToId: two.id, fromAgent: 'codex' }), 'agent')).message
+  expect(await code(g.lineAck(a, id, { threadId: twoThread, lineKey: `${b.id}|claude`, seen: true, throughSeq: byCodex.seq }, 'human'))).toBe('GROUP_INVALID')
+  await g.lineAck(a, id, { threadId: twoThread, lineKey: `${b.id}|codex`, seen: true, throughSeq: byCodex.seq }, 'human')
+  expect((await g.nudge(b, id, { userId: a.id, body: '我回了，等你看一下', threadId: twoThread, lineKey: `${b.id}|claude`, stopMessageId: byClaude.id, requestId: randomUUID() }, 'human')).message.mentions.map(p => p.id)).toEqual([a.id])
+})

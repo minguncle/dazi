@@ -161,5 +161,7 @@
   "messages.fileIndex.skip.noSpace": "The sender has no personal space.",
   "messages.fileIndex.skip.unsupported": "No text can be made of this kind of file.",
   "messages.fileIndex.notShared": "Not shared with {people}.",
-  "messages.fileIndex.shareFailure": "{name}: {reason}"
+  "messages.fileIndex.shareFailure": "{name}: {reason}",
+  "messages.error.PREFS_PERSONAL": "Sign in with a personal account to change AI preferences.",
+  "messages.error.PREFS_INVALID": "Choose a supported AI for this setting."
 }

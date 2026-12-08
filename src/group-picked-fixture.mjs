@@ -53,9 +53,13 @@ export const pickedCases = {
     expect(await r.stamp(viewer)).toBe(quiet)
     expect((await r.list(member, {all:true})).groups.map(x => [x.id, x.memberCount])).toEqual([[group.id, 2]])
     expect(await r.inbox(member, {unread:true})).toHaveLength(1)
-    // 负责人在群详情里看到能拉谁：项目里还没进群的人。别人看不到这份名单。
+    // 负责人和群内可写成员默认都能在群详情里看到项目里还没进群的人（只读成员看不到）；负责人设为仅负责人可拉后，普通成员不再看到这份名单。
     expect((await r.detail(owner, group.id)).addable).toEqual([{id:viewer.id, name:viewer.name}])
+    expect((await r.detail(member, group.id)).addable).toEqual([{id:viewer.id, name:viewer.name}])
+    await g.update(owner, group.id, 'patch', {inviteManagersOnly:true})
     expect(await r.detail(member, group.id)).not.toHaveProperty('addable')
+    await expect(g.update(member, group.id, 'members', {add:[viewer.id]})).rejects.toMatchObject({statusCode:403, code:'GROUP_INVITE_RESTRICTED'})
+    await g.update(owner, group.id, 'patch', {inviteManagersOnly:false})
 
     // 丁 刚进项目：不会自己进群，负责人拉了才进。
     roles.set(newcomer.id, 'member')

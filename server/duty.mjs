@@ -621,7 +621,8 @@ export function createDuty({
     const at = now()
     if (row.state === 'starting') {
       if (at - +new Date(row.requested_at) <= DUTY_START_TIMEOUT_MS) return { row }
-      await store.close(row.id, { ended_at: new Date(at), end_reason: 'not_started', summary: '' }, 'starting')
+      if (items) await items.stop(row.id, 'not_started', '', null, undefined, new Date(at))
+      else await store.close(row.id, { ended_at: new Date(at), end_reason: 'not_started', summary: '' }, 'starting')
       return { row: await store.byId(row.id) }
     }
     if (isDispatch(row)) {
@@ -977,6 +978,14 @@ export function createDuty({
     }
   }
 
+  async function deliveryStatus(me) {
+    if (!await availableFor(me)) return null
+    const { row } = await reconcile(await store.latest(me.id), me)
+    if (stateOf(row) !== 'on') return null
+    const { excludeGroups } = normalizeSettings(await store.settings(me.id))
+    return { agent: isDispatch(row) ? 'claude' : row.agent, dispatch: isDispatch(row), excludePeople: [], excludeGroups }
+  }
+
   async function settings(me) {
     await must(me)
     return settingsView(me, normalizeSettings(await store.settings(me.id)))
@@ -1095,7 +1104,7 @@ export function createDuty({
     return count
   }
 
-  return { items, availableFor, get, request, start, stop, ...(items ? { dispatchStart, dispatchStop, dispatchEvents } : {}), settings, saveSettings, resetSettings, onDutyFor, goalClosed, tick }
+  return { items, availableFor, deliveryStatus, get, request, start, stop, ...(items ? { dispatchStart, dispatchStop, dispatchEvents } : {}), settings, saveSettings, resetSettings, onDutyFor, goalClosed, tick }
 }
 
 // The header a duty's leader proves itself with: the key duty/start handed it.

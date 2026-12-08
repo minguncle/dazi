@@ -715,5 +715,8 @@
   "panel.c.wire.openInTab": "Open in new tab",
   "panel.c.wire.imageName": "image",
   "panel.c.agent.avatarUploaded": "Picture uploaded. Press Save to use it.",
-  "panel.c.session.signedOut": "You've signed out."
+  "panel.c.session.signedOut": "You've signed out.",
+  "panel.c.prefs.primaryAgent": "Default AI for messages and tasks",
+  "panel.c.prefs.dutyAgent": "Preferred duty AI",
+  "panel.c.prefs.agentAuto": "Automatic"
 }

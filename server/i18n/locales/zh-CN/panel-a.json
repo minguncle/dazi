@@ -416,12 +416,12 @@
   "panel.a.shell.selectionGroup": "拉群协同",
   "panel.a.shell.selectionSend": "发消息",
   "panel.a.shell.settings": "设置",
-  "panel.a.shell.settings.account": "账号",
+  "panel.a.shell.settings.account": "AI 与账号",
   "panel.a.shell.settings.apps": "应用",
   "panel.a.shell.settings.client": "客户端",
   "panel.a.shell.settings.duty": "值守",
   "panel.a.shell.settings.help": "帮助",
-  "panel.a.shell.settings.preferences": "偏好",
+  "panel.a.shell.settings.preferences": "通用",
   "panel.a.shell.settings.projects": "项目与成员",
   "panel.a.shell.settings.tabs": "设置分类",
   "panel.a.shell.settingsMenu": "设置菜单",
@@ -477,5 +477,7 @@
   "panel.a.upload.uploading": "上传中…",
   "panel.a.upload.uploadingShort": "上传中",
   "panel.a.upload.wait": "文件上传中，请稍候",
-  "panel.a.urgent": "加急"
+  "panel.a.urgent": "加急",
+  "panel.a.request.gateway": "服务暂时未响应，请稍后再试。",
+  "panel.a.client.doubao": "豆包"
 }

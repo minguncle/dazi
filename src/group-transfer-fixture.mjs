@@ -36,11 +36,12 @@ export const transferCases = {
     await g.send(owner, group.id, { body: '仍在群里', requestId: 'owner-message' })
     await g.update(member, group.id, 'patch', { name: '新群名' })
     await expect(g.update(owner, group.id, 'patch', { name: '不允许' })).rejects.toMatchObject({ statusCode: 403 })
-    // 拉人、移人跟着群主走：新群主能做，原群主不能了。
+    // 移人跟着群主走：新群主能移，原群主不能了；原群主在全员可拉时仍能拉人，设为仅管理员可拉后只有新群主能拉。
     await expect(g.update(owner, group.id, 'members', { remove: [other.id] })).rejects.toMatchObject({ statusCode: 403 })
     await g.update(member, group.id, 'members', { remove: [other.id] })
     expect((await r.detail(member, group.id)).members.map(p => p.id).sort()).toEqual([owner.id, member.id].sort())
-    await expect(g.update(owner, group.id, 'members', { add: [other.id] })).rejects.toMatchObject({ statusCode: 403 })
+    await g.update(member, group.id, 'patch', { inviteManagersOnly: true })
+    await expect(g.update(owner, group.id, 'members', { add: [other.id] })).rejects.toMatchObject({ statusCode: 403, code: 'GROUP_INVITE_RESTRICTED' })
     await g.update(member, group.id, 'members', { add: [other.id] })
     expect(Object.fromEntries((await r.detail(member, group.id)).members.map(p => [p.id, p.role])))
       .toEqual({ [owner.id]: 'member', [member.id]: 'owner', [other.id]: 'member' })

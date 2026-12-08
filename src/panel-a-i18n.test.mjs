@@ -81,7 +81,7 @@ test('the frame of the panel comes in English: menu, tabs, filters, dialogs and 
   expect(texts('#profile-menu button')).toEqual(['Settings', 'Switch between light and dark', 'Edit my agent card', 'Sync latest messages', 'Turn on notifications', 'Send a log', 'Sign out'])
   expect(texts('#side-filters .side-filter-btn')).toEqual(['All', 'Unread', 'Tasks'])
   expect(texts('.nav-links button')).toEqual(['Chats', 'People', 'Library'])
-  expect(texts('#settings-tabs button')).toEqual(['Projects & members', 'Account', 'Apps', `${en('panel.a.shell.settings.duty')}${en('panel.a.shell.beta')}`, 'Preferences', 'Desktop app', 'Help'])
+  expect(texts('#settings-tabs button')).toEqual(['General', 'AI and account', `${en('panel.a.shell.settings.duty')}${en('panel.a.shell.beta')}`, 'Projects & members', 'Apps'])
   expect(document.getElementById('gate-text').textContent).toBe('This link has already been used or has expired.')
   expect(document.getElementById('gate-login').textContent).toBe('Sign in')
   expect(document.getElementById('conversation-search').getAttribute('placeholder')).toBe('Search people, groups or messages…')

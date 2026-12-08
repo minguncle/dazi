@@ -61,6 +61,20 @@ async function fixture({ real = false, dies = false, down = null } = {}) {
   return { old, duty, sessions, ledger, groupStore, groups, goals, dmStore, messages, started, key, group, dm, say, wait, list, act, notifier, notices, told, log }
 }
 
+describe('closing duty items', () => {
+  it('marks unfinished items with the closing time and keeps existing outcomes', async () => {
+    const f = await fixture()
+    await f.dm('first')
+    await f.dm('second')
+    const [pending, resolved] = f.sessions.itemRows
+    await f.ledger.change(resolved, { state: 'skipped', note: 'already handled' }, null)
+    await f.duty.stop(me)
+    const ended = await f.sessions.byId(f.started.duty.id)
+    expect(pending).toMatchObject({ state: 'skipped', note: 'duty.note.stoppedUnfinished', resolved_at: ended.ended_at })
+    expect(resolved.note).toBe('already handled')
+  })
+})
+
 describe('值守事项', () => {
   it('只有本人登录面板显式点名自己的值守才产生个人事项', async () => {
     const f = await fixture()
@@ -1790,8 +1804,9 @@ describe('四审：目标关闭后的对外动作', () => {
     })
     expect(await f.messages.sent(me)).toEqual([])
     expect(await f.dmStore.get(task.id)).toEqual(original)
-    expect(await f.ledger.item(event.itemId, me.id)).toEqual(item)
-    expect(await f.sessions.byId(f.started.duty.id)).toMatchObject({
+    const ended = await f.sessions.byId(f.started.duty.id)
+    expect(await f.ledger.item(event.itemId, me.id)).toEqual({ ...item, state: 'skipped', resolved_at: ended.ended_at, note: 'duty.note.stoppedUnfinished' })
+    expect(ended).toMatchObject({
       state: 'off', end_reason: 'goal_closed', summary: '值守已关：没人接 1',
     })
     expect(f.notifier.escalated).not.toHaveBeenCalled()

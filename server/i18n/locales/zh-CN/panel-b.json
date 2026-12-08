@@ -542,5 +542,12 @@
   "panel.b.drawer.sentTask": "我派出的任务",
   "panel.b.drawer.awaitingMe": "待我回应",
   "panel.b.drawer.allClosed": "全部事项已闭环",
-  "panel.b.drawer.sharedDocs": "往来文档 ({count})"
+  "panel.b.drawer.sharedDocs": "往来文档 ({count})",
+  "panel.b.drawer.limitInvites": "仅负责人可邀请成员",
+  "panel.b.lanes.ack": "知道了",
+  "panel.b.lanes.seen": "看过了",
+  "panel.b.lanes.remind": "催一下",
+  "panel.b.lanes.reminderBody": "请更新一下这条线的进展。",
+  "panel.b.lanes.finishItem": "勾掉这一件",
+  "panel.b.lanes.reopenItem": "重新打开这一件"
 }

@@ -834,12 +834,12 @@ test('a refusal is in the language of whoever is told it, under the same code, a
   // The error's own message, for logs, is the English words.
   expect(error.message).toBe(errorMessage(error, 'en'))
   expect(errorMessage(await messages.send(en, { to: '赵六' }).catch(e => e), 'en')).toBe('A message needs some text or an attachment.')
-  expect(errorMessage(await messages.send(en, { to: '自己', body: 'x', agent: 'gpt' }).catch(e => e), 'en')).toBe('agent can only be claude, codex, dsh, antigravity, workbuddy.')
+  expect(errorMessage(await messages.send(en, { to: '自己', body: 'x', agent: 'gpt' }).catch(e => e), 'en')).toBe('agent can only be claude, codex, dsh, antigravity, workbuddy, doubao.')
   // The same refusal for someone who reads Chinese.
   const zh = await messages.send(scope('li', '李四'), { to: '重名', body: 'x' }).catch(e => e)
   expect(zh.code).toBe('MESSAGE_RECIPIENT_AMBIGUOUS')
   expect(errorMessage(zh, 'zh-CN')).toBe('有多位叫「重名」的同事，请改用用户 ID：z2、z3')
-  expect(errorMessage(await messages.send(scope('li', '李四'), { to: '自己', body: 'x', agent: 'gpt' }).catch(e => e), 'zh-CN')).toBe('agent 只能是 claude、codex、dsh、antigravity、workbuddy')
+  expect(errorMessage(await messages.send(scope('li', '李四'), { to: '自己', body: 'x', agent: 'gpt' }).catch(e => e), 'zh-CN')).toBe('agent 只能是 claude、codex、dsh、antigravity、workbuddy、doubao')
   // A job for one's own agent comes back from "your Codex", in the sender's language.
   const job = await messages.send(en, { to: 'me', body: 'run the tests', agent: 'codex' })
   await messages.report(en.principal, job.id, { outcome: 'done', note: 'all green' })

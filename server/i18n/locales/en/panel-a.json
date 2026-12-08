@@ -416,12 +416,12 @@
   "panel.a.shell.selectionGroup": "Start a group",
   "panel.a.shell.selectionSend": "Message",
   "panel.a.shell.settings": "Settings",
-  "panel.a.shell.settings.account": "Account",
+  "panel.a.shell.settings.account": "AI and account",
   "panel.a.shell.settings.apps": "Apps",
   "panel.a.shell.settings.client": "Desktop app",
   "panel.a.shell.settings.duty": "Duty",
   "panel.a.shell.settings.help": "Help",
-  "panel.a.shell.settings.preferences": "Preferences",
+  "panel.a.shell.settings.preferences": "General",
   "panel.a.shell.settings.projects": "Projects & members",
   "panel.a.shell.settings.tabs": "Settings sections",
   "panel.a.shell.settingsMenu": "Settings menu",
@@ -477,5 +477,7 @@
   "panel.a.upload.uploading": "Uploading…",
   "panel.a.upload.uploadingShort": "Uploading",
   "panel.a.upload.wait": "Files are still uploading. Please wait.",
-  "panel.a.urgent": "Urgent"
+  "panel.a.urgent": "Urgent",
+  "panel.a.request.gateway": "The service is not responding. Try again shortly.",
+  "panel.a.client.doubao": "Doubao"
 }

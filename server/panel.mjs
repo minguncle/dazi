@@ -167,7 +167,7 @@ const reactionsVersion = async () => reactionVersion ??= createHash('sha256').up
  * `identity` finds tokens and users; `policy.accessible(user)` lists what a person can open; `scopeFor(project, principal)`
  * builds the scope the context layer works in; `context` and `messages` are the same services the Skill uses.
  */
-export function registerPanelRoutes(app, { store, identity, identityRoutes = null, parents = null, policy, scopeFor, context, messages, groups, goals, duty = null, decisions = null, taskThreads = null, agents, publicBase, locate, diagnostics, events, conflicts, login = null, webSessions = null, accountOf = null, panelAppUrl = null, fileStore = null, objectStore = null, fileMeta = null, uploadDir = join(tmpdir(), 'dazi-panel-uploads'), log = console.error, changesWaitMs = 25000, changesStepMs = 2000, apps = null, appCallbacks = null }) {
+export function registerPanelRoutes(app, { agentPrefs = null, store, identity, identityRoutes = null, parents = null, policy, scopeFor, context, messages, groups, goals, duty = null, decisions = null, taskThreads = null, agents, publicBase, locate, diagnostics, events, conflicts, login = null, webSessions = null, accountOf = null, panelAppUrl = null, fileStore = null, objectStore = null, fileMeta = null, uploadDir = join(tmpdir(), 'dazi-panel-uploads'), log = console.error, changesWaitMs = 25000, changesStepMs = 2000, apps = null, appCallbacks = null }) {
   // The gateway lets a module's own Skill namespace through untouched and leaves its guarding to the module; the panel
   // lives there under a project id no project has, so adding it needs no change to the gateway. These routes must be
   // registered before the project Skill routes, whose guard would otherwise ask every request here for a credential.
@@ -321,6 +321,10 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
   if (duty) registerDutyRoutes(app, { base: base+'/api', principal: async req => principalOf(await viewer(req)),
     owner: async req => principalOf(await inPerson(req, 'auth.inPerson.dutyAnswer')),
     reader: async req => principalOf(await inPerson(req, 'auth.inPerson.dutyRead')), duty, via })
+  if (agentPrefs) {
+    app.get(base+'/api/settings/agent-prefs', route(async req => agentPrefs.get(principalOf(await viewer(req)))))
+    app.put(base+'/api/settings/agent-prefs', route(async req => agentPrefs.put(principalOf(await viewer(req)), req.body)))
+  }
   if (apps) registerAppPanelRoutes(app, base+'/api', apps, viewer, appCallbacks)
   registerTaskThreadRoutes(app, base+'/api', taskThreads, async req => principalOf(await viewer(req)), via)
   registerDecisionRoutes(app, base+'/api', decisions, async req => principalOf(await viewer(req)), via, async req => ownSpace(await viewer(req)))
@@ -483,7 +487,7 @@ export function registerPanelRoutes(app, { store, identity, identityRoutes = nul
     const login = accountOf ? (await accountOf(user.id).catch(() => null))?.login ?? null : null
     // `locale`: the person's language setting (auto, zh-CN or en). A page sent before it knew who was looking (a session
     // of the tab's own) turns to that language when it is one of the two.
-    return { user: { id: user.id, name: user.name, isAdmin: Boolean(user.isAdmin), ...(login ? { login } : {}) }, ...(agent ? { agent, onboarding } : {}), projects: (await reachWithSpace(user)).map(r => ({ id: r.project.id, name: personalSpaceLabel(r.project, localeOf(req), user.name), role: r.role, personal: r.project.client === PERSONAL_CLIENT, ...placementFields(r) })), locale: userSetting(user) }
+    return { user: { id: user.id, name: user.name, isAdmin: Boolean(user.isAdmin), ...(login ? { login } : {}) },  ...(agentPrefs ? { agentPrefs: await agentPrefs.get(principalOf(user)) } : {}), ...(agent ? { agent, onboarding } : {}), projects: (await reachWithSpace(user)).map(r => ({ id: r.project.id, name: personalSpaceLabel(r.project, localeOf(req), user.name), role: r.role, personal: r.project.client === PERSONAL_CLIENT, ...placementFields(r) })), locale: userSetting(user) }
   }))
   // The language setting from the panel's settings (docs/i18n.md): kept with the account, and in this browser's
   // dazi_lang cookie so the next page it opens is in that language from the start.

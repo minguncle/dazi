@@ -206,8 +206,8 @@ describe('值守事项 MySQL', () => {
     const status = await a.duty.get(me)
     expect(status.state).toBe('off')
     expect(status.counts).toMatchObject({ replied: 3, escalated: 1, declined: 0 })
-    expect(status.counts.skipped + status.counts.pending).toBe(1)
-    expect(status.duty.summary).toBe(`值守已关：代回 3，等你定 1，${status.counts.skipped ? '不用回 1' : '没人接 1'}`)
+    expect(status.counts).toMatchObject({ skipped: 1, pending: 0 })
+    expect(status.duty.summary).toBe(`值守已关：代回 3，等你定 1，${skipped.status === 'fulfilled' ? '不用回 1' : '没人接 1'}`)
   }), 120000)
 
   dbTest('评审 P0-7：两个实例的两个会话同时开值守，只有一个首脑；目标和值守行一致，胜出的能取到私信', () => database(async pool => {
@@ -577,7 +577,7 @@ describe('终审 MySQL', () => {
 })
 
 describe('复审后的值守存储 MySQL', () => {
-  dbTest('关闭回调失败后，另一实例拒绝代回并提交小结，原任务和事项不变', () => database(async pool => {
+  dbTest('关闭回调失败后，另一实例拒绝代回并提交小结，原任务保留、值守事项结束', () => database(async pool => {
     const a = services(pool), b = services(pool)
     const start = await started(a, { ...lead, requestId: 'close-before-reply' })
     const task = await a.send('请确定时间')
@@ -592,8 +592,9 @@ describe('复审后的值守存储 MySQL', () => {
     })
     expect(await a.messages.sent(me)).toHaveLength(0)
     expect(await a.dm.get(task.id)).toEqual(original)
-    expect(await a.ledger.item(item.id, me.id)).toEqual(item)
-    expect(await a.sessions.byId(start.duty.id)).toMatchObject({
+    const ended = await a.sessions.byId(start.duty.id)
+    expect(await a.ledger.item(item.id, me.id)).toEqual({ ...item, state: 'skipped', resolved_at: ended.ended_at, note: 'duty.note.stoppedUnfinished' })
+    expect(ended).toMatchObject({
       state: 'off', end_reason: 'goal_closed', summary: '值守已关：没人接 1',
     })
   }), 120000)

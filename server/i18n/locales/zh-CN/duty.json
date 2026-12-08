@@ -146,5 +146,6 @@
   "duty.notice.cappedDeclined.one": "\n另有 {count} 件有人要过敏感的东西，AI 没做。",
   "duty.notice.cappedDeclined.other": "\n另有 {count} 件有人要过敏感的东西，AI 没做。",
   "duty.notice.credentialHidden": "（涉及凭证，已隐藏）",
-  "duty.notice.recordOnly": "去值守记录页看"
+  "duty.notice.recordOnly": "去值守记录页看",
+  "duty.note.stoppedUnfinished": "值守关了，没办完"
 }

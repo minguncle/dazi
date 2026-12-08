@@ -542,5 +542,12 @@
   "panel.b.drawer.sentTask": "A task I gave",
   "panel.b.drawer.awaitingMe": "Waiting for me",
   "panel.b.drawer.allClosed": "Everything is wrapped up",
-  "panel.b.drawer.sharedDocs": "Shared documents ({count})"
+  "panel.b.drawer.sharedDocs": "Shared documents ({count})",
+  "panel.b.drawer.limitInvites": "Only managers can invite members",
+  "panel.b.lanes.ack": "Acknowledge",
+  "panel.b.lanes.seen": "Mark as reviewed",
+  "panel.b.lanes.remind": "Remind",
+  "panel.b.lanes.reminderBody": "Please share an update on this thread.",
+  "panel.b.lanes.finishItem": "Mark item complete",
+  "panel.b.lanes.reopenItem": "Reopen item"
 }

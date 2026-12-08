@@ -146,5 +146,6 @@
   "duty.notice.cappedDeclined.one": "\nBesides these, {count} item asked for something sensitive, which the AI didn't do.",
   "duty.notice.cappedDeclined.other": "\nBesides these, {count} items asked for something sensitive, which the AI didn't do.",
   "duty.notice.credentialHidden": "(hidden: it looks like a credential)",
-  "duty.notice.recordOnly": "See the duty record"
+  "duty.notice.recordOnly": "See the duty record",
+  "duty.note.stoppedUnfinished": "Duty ended before this item was finished."
 }

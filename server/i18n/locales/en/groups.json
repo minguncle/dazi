@@ -167,5 +167,10 @@
   "groups.reaction.party": "Congrats",
   "groups.reaction.eyes": "Looking",
   "groups.reaction.muscle": "Go for it",
-  "groups.reaction.smile": "Happy"
+  "groups.reaction.smile": "Happy",
+  "groups.error.GROUP_INVITE_RESTRICTED": "Only group managers can invite members.",
+  "groups.invalid.inviteSetting": "Choose a valid invitation setting.",
+  "groups.line.invalid": "Choose a message from this thread.",
+  "groups.line.progress": "This person has already responded.",
+  "groups.line.cooldown": "A reminder has already been sent. Try again in 30 minutes."
 }

@@ -1520,7 +1520,9 @@ impl Worker {
                 .map(|v| {
                     v.into_iter()
                         .map(|c| {
-                            self.cwds.insert(c.session_id.clone(), c.cwd.clone());
+                            if !c.cwd.as_os_str().is_empty() {
+                                self.cwds.insert(c.session_id.clone(), c.cwd.clone());
+                            }
                             (c.session_id.clone(), c)
                         })
                         .collect()
@@ -3160,7 +3162,7 @@ pub fn start(app: AppHandle, home: PathBuf, user: PathBuf) {
             let jobs = r.due_handoffs(Instant::now());
             if !jobs.is_empty() {
                 let dry = s.wake_dry_run || env::var("DAZI_WAKE_DRY_RUN").as_deref() == Ok("1");
-                let mut ctx = PlanCtx { codex_bin: bin("codex"), claude_bin: claude_bin(), ..Default::default() };
+                let mut ctx = PlanCtx { codex_bin: bin("codex"), claude_bin: claude_bin(), doubao_bin: bin("doubao"), ..Default::default() };
                 ctx.codex_skip_git = ctx.codex_bin.as_deref().is_some_and(|p| w.codex_skips_git(p));
                 let mut status = r.status();
                 for mut job in jobs {

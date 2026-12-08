@@ -3,6 +3,7 @@ import { expect, it } from 'vitest'
 import { createAgentPrefs, createMemoryAgentPrefsStore } from '../server/agent-prefs.mjs'
 import { createMessages, createMemoryMessageStore } from '../server/messages.mjs'
 import { createGroups, createMemoryGroupStore } from '../server/groups.mjs'
+import { createMemoryMessageOrigins, createReplyRoutes } from '../server/message-origins.mjs'
 import { SYSTEM } from '../server/system-identity.mjs'
 
 const user = id => ({ kind: 'user', id, name: id })
@@ -70,4 +71,25 @@ it('keeps skipped group mentions in the panel and claims them once duty yields',
   prefs.excludeGroups = [group.id]
   expect(await messages.inbox(me, { announce: true, agent: 'claude', prefs })).toEqual([])
   expect(await messages.inbox(me, { announce: true, agent: 'codex', prefs })).toEqual([expect.objectContaining({ id: message.id })])
+})
+
+it('routes direct replies, task reports and group replies to the sender’s own conversation', async () => {
+  const origins = createMemoryMessageOrigins()
+  const store = createMemoryMessageStore({ origins })
+  const groups = createGroups({ store: createMemoryGroupStore(), identity, origins })
+  const messages = createMessages({ store, identity, groups, origins })
+  const routes = createReplyRoutes({ origins, messages, groups })
+  const from = { fromAgent: 'codex', fromSession: 'thread', fromCwd: '/work' }
+  const sent = await messages.send({ principal: me }, { to: peer.id, body: '任务', kind: 'task', ...from })
+  const reply = await messages.send({ principal: peer }, { to: me.id, replyToId: sent.id, body: '收到' })
+  await store.outcome(peer.id, sent.id, 'done', '交付')
+  const { group } = await groups.create(me, { name: '本组', memberIds: [peer.id, other.id] })
+  const original = await groups.send(me, group.id, { body: '话题', requestId: 'a', ...from }, 'agent')
+  const groupReply = await groups.send(peer, group.id, { body: '回复', requestId: 'b', replyToId: original.message.id }, 'human')
+  const ids = [sent.id, reply.id, groupReply.message.id]
+  expect(await routes(me, { ids })).toEqual(expect.arrayContaining(ids.map(messageId => expect.objectContaining({
+    messageId, origin: { agent: 'codex', session: 'thread', cwd: '/work' },
+  }))))
+  expect(await routes(other, { ids })).toEqual([])
+  expect(await routes(me, { since: new Date(0) })).toHaveLength(3)
 })

@@ -27,6 +27,7 @@ fn keys_of(value: &serde_json::Value) -> HashSet<String> {
 }
 fn item() -> DispatchItem {
     DispatchItem {
+        original_id: None, origin_session: None,
         item_id: ITEM.into(),
         item_key: KEY.into(),
         thread_key: THREAD.into(),

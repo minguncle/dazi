@@ -609,7 +609,7 @@ export function registerPanelRoutes(app, { agentPrefs = null, store, identity, i
     const { attach, files, scopeOf: from } = await carried(user, req.body)
     return messages.send(files.length ? await ownSpace(user) : { principal: me }, {
       fromAgent: req.body?.fromAgent || req.get('X-Dazi-Agent'),
-      to: req.body?.to, body: req.body?.body, card: req.body?.card, agent: req.body?.agent, kind: req.body?.kind, departments: req.body?.departments, shared:req.body?.shared, requestId:req.body?.requestId,
+      to: req.body?.to, body: req.body?.body, card: req.body?.card, agent: req.body?.agent, kind: req.body?.kind, departments: req.body?.departments, shared:req.body?.shared, requestId:req.body?.requestId, replyToId:req.body?.replyToId,
       ...(attach.length ? { attach } : {}), ...(files.length ? { files } : {}),
     }, { scopeOf: from, via: via(req) })
   }))

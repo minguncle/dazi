@@ -469,6 +469,8 @@
       return invoke('panel_duty_dispatch', {
         item: {
           itemId: String(item?.itemId),
+          ...(typeof item?.originalId === 'string' && typeof item?.originSession === 'string'
+            ? { originalId: item.originalId, originSession: item.originSession } : {}),
           itemKey: String(item?.itemKey),
           threadKey: String(item?.threadKey),
           agent: String(item?.agent),

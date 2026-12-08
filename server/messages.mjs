@@ -1,3 +1,4 @@
+import { messageOrigin } from './message-origins.mjs'
 /**
  * Messages between colleagues: a note, a handover, a hello, with entries of Dazi attached. A message sits in the
  * recipient's inbox until their agent tells them (once) and they open it; an attached entry is shared with them so
@@ -110,23 +111,37 @@ function captured(row, locale) {
 }
 const memoryRecallLocks = new WeakMap()
 
-export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage } = {}) {
+export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage, origins } = {}) {
   const rows = [], touches = new Map()
   const find = id => rows.find(r => r.id === id)
   return {
     ...createMemoryDiscussionStore(rows, now),
     // quiet: said without asking for anyone's attention (a pat). It is never unread and no agent brings it up.
     // toLocale: the language of the person it is for, for what is handed on to their duty (captured); not kept.
-    async add({ quiet, toLocale, ...row }, connection) {
+    async add({ quiet, toLocale, origin, ...row }, connection) {
       if (row.requestId) {
         const existing = rows.find(item => item.fromId === row.fromId && item.requestId === row.requestId)
         if (existing) return { ...existing }
       }
       const at = now()
+      await origins?.add(row.fromId, row.id, origin, connection)
       rows.push({ toAgent: null, fromAgent: null, taskId: null, marks: {}, ...row, ...EMPTY, createdAt: at, ...(quiet ? { readAt: at, announcedAt: at } : {}) })
       const saved = { ...rows.at(-1) }
       await onDutyMessage?.(captured(saved, toLocale), connection)
       return saved
+    },
+    async replyCandidates(userId, { ids, since, reports }) {
+      const matches = (id, at, outcome) => ids.includes(id) || Boolean(since && +at >= +since && (!reports || outcome))
+      return rows.flatMap(row => {
+        const replyTo = row.marks?.replyToId
+        if (row.toId === userId && row.fromId !== userId && replyTo && !row.toDeletedAt && matches(row.id, row.createdAt, false)) {
+          return [{ messageId: row.id, originalId: replyTo, fromId: row.fromId, at: row.createdAt }]
+        }
+        if (row.fromId === userId && row.outcome && !row.fromDeletedAt && matches(row.id, row.outcomeAt, true)) {
+          return [{ messageId: row.id, originalId: row.id, fromId: row.toId, at: row.outcomeAt, outcome: row.outcome }]
+        }
+        return []
+      })
     },
     async list(userId, { box = 'inbox', unread = false, unannounced = false, limit = 20, agent, peer, q, delivery } = {}) {
       const words = String(q ?? '').toLowerCase()
@@ -341,7 +356,7 @@ export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage
 const STAMP_FIELDS = ['createdAt', 'readAt', 'outcomeAt', 'handedAt', 'workingAt', 'fromDeletedAt', 'toDeletedAt', 'marksAt', 'outcomeSeenAt']
 
 // inTransaction: `pool` is one connection inside a transaction that is already open (the duty path below).
-export function createMessageStore(pool, onDutyMessage, { inTransaction = false } = {}) {
+export function createMessageStore(pool, onDutyMessage, { inTransaction = false, origins } = {}) {
   const marksIn = text => { try { return JSON.parse(text || '{}') ?? {} } catch { return {} } }
   const view = r => ({ id: r.id, fromId: r.from_id, fromName: r.from_name, toId: r.to_id, toName: r.to_name, body: r.body,
     attachments: (() => { try { return JSON.parse(r.attachments_json || '[]') } catch { return [] } })(), toAgent: r.to_agent ?? null, fromAgent: r.from_agent ?? null, createdAt: r.created_at, announcedAt: r.announced_at, readAt: r.read_at,
@@ -350,16 +365,16 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false 
     fromDeletedAt: r.from_deleted_at ?? null, toDeletedAt: r.to_deleted_at ?? null,
     marks: marksIn(r.marks_json), readBy: r.read_by ?? null, seenAt: r.seen_at ?? null, marksAt: r.marks_at ?? null, outcomeSeenAt: r.outcome_seen_at ?? null, requestId: r.request_id ?? null, dismissedAt: r.dismissed_at ?? null })
   return {
-    ...createSqlDiscussionStore(pool, view, c => createMessageStore(c, onDutyMessage, { inTransaction: true })),
+    ...createSqlDiscussionStore(pool, view, c => createMessageStore(c, onDutyMessage, { inTransaction: true, origins })),
     // quiet: said without asking for anyone's attention (a pat). It is never unread and no agent brings it up.
     // toLocale: the language of the person it is for, for what is handed on to their duty (captured); not kept.
-    async add({ quiet, toLocale, ...row }, onInserted) {
+    async add({ quiet, toLocale, origin, ...row }, onInserted) {
       const capture = onDutyMessage && row.fromId !== SYSTEM.id && !/^(?:app|bot):/.test(row.fromId)
-      if (capture && !inTransaction) {
+      if ((capture || origin && origins) && !inTransaction) {
         const c = await pool.getConnection()
         try {
           await c.beginTransaction()
-          const saved = await createMessageStore(c, null, { inTransaction: true }).add({ quiet, ...row }, msg => onDutyMessage(captured(msg, toLocale), c))
+          const saved = await createMessageStore(c, null, { inTransaction: true, origins }).add({ quiet, origin, ...row }, capture ? msg => onDutyMessage(captured(msg, toLocale), c) : undefined)
           await c.commit()
           return saved
         } catch (error) {
@@ -385,9 +400,24 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false 
         throw error
       }
       const saved = { toAgent: null, fromAgent: null, taskId: null, marks: {}, ...row, ...EMPTY, createdAt: at, ...(quiet ? { readAt: at, announcedAt: at } : {}) }
+      await origins?.add(row.fromId, row.id, origin, pool)
       if (onInserted) await onInserted(saved)
       else if (capture) await onDutyMessage(captured(saved, toLocale), pool)
       return saved
+    },
+    async replyCandidates(userId, { ids, since, reports }) {
+      const byId = ids.length ? 'm.id IN (?)' : 'FALSE'
+      const byTime = column => since ? `m.${column}>=?` : 'FALSE'
+      const replies = `SELECT m.id AS messageId,o.message_id AS originalId,m.from_id AS fromId,m.created_at AS eventAt,NULL AS outcome
+        FROM kb_messages m JOIN kb_message_origins o ON o.message_id=JSON_UNQUOTE(JSON_EXTRACT(m.marks_json,'$.replyToId'))
+        WHERE o.user_id=? AND m.to_id=? AND m.from_id<>m.to_id AND m.to_deleted_at IS NULL AND (${byId} OR ${reports ? 'FALSE' : byTime('created_at')})`
+      const outcomes = `SELECT m.id AS messageId,o.message_id AS originalId,m.to_id AS fromId,m.outcome_at AS eventAt,m.outcome
+        FROM kb_message_origins o JOIN kb_messages m ON m.id=o.message_id
+        WHERE o.user_id=? AND m.from_id=? AND m.from_deleted_at IS NULL AND m.outcome IS NOT NULL AND (${byId} OR ${byTime('outcome_at')})`
+      const idArgs = ids.length ? [ids] : []
+      const [rows] = await pool.query(`${replies} UNION ALL ${outcomes} ORDER BY eventAt DESC LIMIT 100`,
+        [userId, userId, ...idArgs, ...(since && !reports ? [since] : []), userId, userId, ...idArgs, ...(since ? [since] : [])])
+      return rows.map(({ eventAt, ...row }) => ({ ...row, at: eventAt }))
     },
     async list(userId, { box = 'inbox', unread = false, unannounced = false, limit = 20, agent, peer, q, delivery } = {}) {
       const like = text => `%${String(text).replace(/[\\%_]/g, '\\$&')}%`
@@ -717,7 +747,7 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false 
         const [locked] = await conn.query('SELECT * FROM kb_messages WHERE id=? FOR UPDATE', [id])
         if (!locked[0]) return { status: 'gone' }
         const cur = view(locked[0])
-        const txStore = createMessageStore(conn, onDutyMessage, { inTransaction: true })
+        const txStore = createMessageStore(conn, onDutyMessage, { inTransaction: true, origins })
         const lockedBetween = async (a, b, since) => {
           const [rs] = await conn.query(
             'SELECT * FROM kb_messages WHERE ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?)) AND created_at>=? ORDER BY created_at ASC, id ASC LOCK IN SHARE MODE',
@@ -1059,7 +1089,7 @@ export function createMessages({ delivery = null, store, identity, share, openFi
      * message as `marks.event` and put into words for whoever reads it (system-events.mjs). The body kept with it is
      * the words in the sender's language: the caller's `body`, or, without one, made here from the event.
      */
-    async send(scope, { to, body, card, attach, files, agent, fromAgent, kind, departments, shared, requestId } = {}, { scopeOf, event, via, discussionPeople, connection } = {}) {
+    async send(scope, { to, body, card, attach, files, agent, fromAgent, kind, departments, shared, requestId, replyToId, fromSession, fromCwd } = {}, { scopeOf, event, via, discussionPeople, connection } = {}) {
       const me = mine(scope.principal), lang = readerLocale(me)
       const notice = isEvent(event) ? event : null
       if (notice && (body === undefined || body === null || body === '')) body = renderEvent(lang, notice)
@@ -1099,12 +1129,12 @@ export function createMessages({ delivery = null, store, identity, share, openFi
       const wanted = namesOf(to)
       const isSelf = name => SELF.includes(name.toLowerCase()) || name === me.id || name === me.name
       const recipient = name => discussionPeople?.find(p => p.id === name) ?? pickUser(me, name)
-      const save = async (db, row) => {
+      const save = async (db, row, replyTo) => {
         const record = {
         id: randomUUID(), fromId: me.id, fromName: me.name, body: text, toAgent, fromAgent: sentFrom, ...row,
-          ...marked, ...(discussionPeople ? { marks: { ...carried, thread: `task:${row.taskId}` } } : {}),
+          ...marked, ...(replyTo ? { marks: { ...carried, replyToId: replyTo } } : {}), ...(discussionPeople ? { marks: { ...carried, thread: `task:${row.taskId}` } } : {}),
         }
-        return db.add({ ...record, toLocale: await readsIn({ id: row.toId }, record) })
+        return db.add({ ...record, origin: via === 'human' ? null : messageOrigin(sentFrom, fromSession, fromCwd), toLocale: await readsIn({ id: row.toId }, record) })
       }
       const write = fn => discussionPeople ? discussionWrite(fn, connection) : fn(store)
       if (wanted.length > 1 || groups.length) {
@@ -1161,7 +1191,9 @@ export function createMessages({ delivery = null, store, identity, share, openFi
       for (const uri of uris) attachments.push(toSelf ? { uri, title: decodeURIComponent(uri.replace(/\/+$/, '').split('/').pop()).replace(/^\d{4}-\d{2}-\d{2}_/, '') } : await share(scopeOf?.(uri) ?? scope, uri, person))
       // A task for one person is still a task: it has its id, and shows among the jobs the sender handed out.
       const taskId = asked === 'task' ? randomUUID() : null
-      const saved = await write(db => save(db, { toId: person.id, toName: person.name, attachments: [...attachments, ...kept], taskId }))
+      const answering = !toSelf && typeof replyToId === 'string' && replyToId && replyToId.length <= 64 ? await store.get(replyToId) : null
+      const replyTo = answering && answering.toId === me.id && answering.fromId === person.id && !answering.toDeletedAt ? answering.id : null
+      const saved = await write(db => save(db, { toId: person.id, toName: person.name, attachments: [...attachments, ...kept], taskId }, replyTo))
       let openTasks
       if ((asked === null || asked === 'message') && !toSelf) {
         const pending = await answered(await store.list(me.id, { box: 'inbox', peer: person.id, limit: OPEN_SCAN }), store, me.id)
@@ -1174,6 +1206,9 @@ export function createMessages({ delivery = null, store, identity, share, openFi
      * With open, only what still needs this person: unread messages, and tasks neither reported on nor answered.
      * `peer` (a name or an id) keeps to one person, `q` to messages with those words in them or in how they ended.
      */
+    async replyCandidates(principal, query) {
+      return store.replyCandidates(mine(principal).id, query)
+    },
     async inbox(principal, { unread = false, announce = false, limit, agent, open = false, peer, q, holder, includeGroups=true, prefs } = {}) {
       const me = mine(principal), want = listOptions({ limit, peer, q }, open ? 50 : 20)
       const deliveryPrefs = announce ? await routing(me, agent, prefs) : null

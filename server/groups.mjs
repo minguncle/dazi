@@ -1,3 +1,4 @@
+import { messageOrigin } from './message-origins.mjs'
 import { randomUUID, createHash } from 'node:crypto'
 import { UPGRADE_TEXT, sendStoredFile } from './file-store.mjs'
 import { riskMark } from './message-risk.mjs'
@@ -1007,6 +1008,15 @@ export function createMemoryGroupStore() {
         }
       }).sort((a, b) => b.lastAt - a.lastAt || a.id.localeCompare(b.id))
     },
+    async replyCandidates(uid, { ids, since, reports }) {
+      return [...data.values()].filter(d => !d.group.dissolved_at).flatMap(d => {
+        const owned = new Set(d.messages.filter(m => m.from_id === uid).map(m => m.id))
+        return d.messages.filter(m => m.from_id !== uid && !m.recalled_at && owned.has(m.reply_to_id) &&
+          (ids.includes(m.id) || (since && +m.created_at >= +since && (!reports || m.kind === 'report'))))
+          .map(m => ({ messageId: m.id, originalId: m.reply_to_id, fromId: m.from_id, groupId: m.group_id, at: m.created_at,
+            outcome: m.kind === 'report' ? marksOf(m).reportMeta?.state : null }))
+      })
+    },
     async inboxGroups(uid, { unread, claim, outcomes }) {
       return [...data.values()].filter(d => !d.group.dissolved_at && (!d.group.project_id || !outOfGroup(d.group, uid)) && (
         d.notices.some(n => n.user_id === uid && !n.read_at && (n.kind === 'outcome') === outcomes) ||
@@ -1711,6 +1721,19 @@ export function createGroupStore(pool, dedicated) {
         }
       })
     },
+    async replyCandidates(uid, { ids, since, reports }) {
+      const byId = ids.length ? 'm.id IN (?)' : 'FALSE'
+      const byTime = since ? `m.created_at>=?${reports ? " AND m.kind='report'" : ''}` : 'FALSE'
+      const [rows] = await pool.query(`SELECT m.id AS messageId,o.message_id AS originalId,m.from_id AS fromId,m.group_id AS groupId,m.created_at AS eventAt,
+        CASE WHEN m.kind='report' THEN JSON_UNQUOTE(JSON_EXTRACT(m.marks_json,'$.reportMeta.state')) END AS outcome
+        FROM kb_message_origins o JOIN kb_group_messages p ON p.id=o.message_id COLLATE utf8mb4_bin
+        JOIN kb_group_messages m ON m.group_id=p.group_id AND m.reply_to_id=p.id
+        JOIN kb_groups g ON g.id=m.group_id
+        WHERE o.user_id=? AND p.from_id=? AND m.from_id<>? AND g.dissolved_at IS NULL AND m.recalled_at IS NULL
+        AND (${byId} OR (${byTime})) ORDER BY m.created_at DESC LIMIT 100`,
+      [uid, uid, uid, ...(ids.length ? [ids] : []), ...(since ? [since] : [])])
+      return rows.map(({ eventAt, ...row }) => ({ ...row, at: eventAt }))
+    },
     async inboxGroups(uid, { unread, claim, outcomes }) {
       const kinds = outcomes ? ['outcome'] : ['mention', 'task']
       const args = [uid, kinds, uid, uid]
@@ -2217,7 +2240,7 @@ function markRead(d, me, seq, canWork, shown = []) {
 }
 
 export function createGroups({
-  store, identity, accessible = async () => [], projectMembers, projectRosters, cards = async () => new Map(),
+  store, origins = null, identity, accessible = async () => [], projectMembers, projectRosters, cards = async () => new Map(),
   fileMeta, openFile, share, readEntry, rosterTtlMs = 0, accessTtlMs = 0, goalsEnabled = false, allowed = async () => true,
   notifyPersonal = null, speechRoundLimit = GOAL_SPEECH_ROUND_LIMIT, speechPerHourLimit = GOAL_SPEECH_PER_HOUR_LIMIT,
   // 每个 AI 席位每小时能标几条「这条给人看」（防回到刷屏，可配；Infinity＝不限）。
@@ -3077,7 +3100,7 @@ export function createGroups({
     throw deny()
   }
   async function send(d, a, me, input, preview, prepared, via, by = via || (input.fromAgent ? 'agent' : 'human')) {
-    fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'mentionApps', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'urgent', 'say', 'forPeople', 'humanNotice', 'waiting', 'waitRef', 'options', 'verdict'])
+    fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'mentionApps', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'fromSession', 'fromCwd', 'urgent', 'say', 'forPeople', 'humanNotice', 'waiting', 'waitRef', 'options', 'verdict'])
     if (!a.canPost) throw forbidden()
     const request = string(input.requestId, 128, true)
     const opening = d.group.created_by === me.id && d.group.origin_request_id === request && d.group.origin_message_id
@@ -3214,6 +3237,7 @@ export function createGroups({
     }
     const includeSeatJoined = assignees.some(p => p.agent)
     if (includeSeatJoined) await d.load({ goal: true })
+    if (!preview && via !== 'human') await origins?.add(me.id, m.id, messageOrigin(agent, input.fromSession, input.fromCwd), d.connection)
     const out = { message: messageView(d, m, me, includeSeatJoined) }
     // What the apps named are handed once the message is written (api.send, after the transaction): this message only.
     if (mentionApps.length) out[APP_MENTIONS] = { apps: mentionApps, groupId: d.group.id, groupName: d.group.name, messageId: m.id, user: { id: me.id, name: me.name },
@@ -4862,6 +4886,18 @@ export function createGroups({
         const view = messageView(d, m, me)
         return taskOnly ? job(view) : view
       })
+    },
+    async replyCandidates(me, query) {
+      user(me)
+      if (!await allowed(me)) return []
+      const candidates = await store.replyCandidates(me.id, query)
+      const byGroup = new Map()
+      for (const row of candidates) {
+        if (!byGroup.has(row.groupId)) byGroup.set(row.groupId, [])
+        byGroup.get(row.groupId).push(row)
+      }
+      const visible = await each(me, (d) => byGroup.get(d.group.id), { candidates: [...byGroup.keys()], withMembers: false })
+      return visible.flat()
     },
     async inbox(me, { unread = false, claim = false, holder = '', outcomes = false, deliver } = {}) {
       user(me)

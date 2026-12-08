@@ -915,6 +915,7 @@ struct Worker {
     waiting_items: VecDeque<WaitingItem>,
     dispatch_reclaimed_at: Option<Instant>,
     dispatch_copy_originals: HashMap<PathBuf, HashSet<String>>,
+    dispatch_echo_sessions: HashMap<PathBuf, HashSet<String>>,
     dispatch_gate_checks: HashMap<(PathBuf, PathBuf), (Instant, GateCheck)>,
 }
 impl Worker {
@@ -1830,6 +1831,15 @@ impl Worker {
                 copied_from = Some(original);
                 (DispatchResult::done(agent, How::Resumed), Some(route))
             }
+            Ok(DispatchDelivery::ResumedOrigin(session)) => {
+                let copy = job.item.origin_session.as_deref() != Some(session.as_str());
+                let mut result = DispatchResult::done(agent, if copy { How::New } else { How::Resumed });
+                if copy {
+                    result.message = crate::i18n::t("handoff.echoCopy").replace("{session}", &session);
+                }
+                self.dispatch_echo_sessions.entry(job.home.clone()).or_default().insert(session);
+                (result, None)
+            }
             Ok(DispatchDelivery::Already) => (DispatchResult::done(agent, How::Already), None),
             Ok(DispatchDelivery::Unsure) => (DispatchResult::done(agent, How::Unsure), None),
             Ok(DispatchDelivery::Queued { full })
@@ -1991,7 +2001,7 @@ impl Worker {
         let map = dispatch::read_route_map(&home.join(dispatch::ROUTE_MAP_FILE));
         let mapped_route = map.get(&thread).filter(|route| route.agent == agent);
         let route = mapped_route.filter(|route| &route.owner == owner);
-        if python.is_some() {
+        if python.is_some() && attempt.job.item.origin_session.is_none() {
             dispatch::bound_session_allows(check, route)?;
         }
         if behind {
@@ -2001,7 +2011,73 @@ impl Worker {
         if agent == "claude" {
             let program = duty.claude.as_deref().ok_or("not_found")?;
             let mut listing = self.dispatch_listing(attempt, program, duty.probe);
+            let item = &attempt.job.item;
+            let active = |worker: &mut Self, listing: Option<&str>| {
+                if let Some(json) = listing {
+                    worker.prune_echo_sessions(home, json);
+                }
+                let mapped = listing
+                    .and_then(|json| dispatch::active_sessions(&map, json))
+                    .unwrap_or_else(|| {
+                        map.values().filter(|route| route.agent == "claude").count()
+                    });
+                let originals = worker
+                    .dispatch_copy_originals
+                    .get(home)
+                    .into_iter()
+                    .flatten();
+                let echoes = worker.dispatch_echo_sessions.get(home);
+                let unmapped = |session: &str| !map.values().any(|route| {
+                    route.agent == "claude" && route.session == session
+                });
+                mapped
+                    + echoes.into_iter().flatten().filter(|session| unmapped(session)).count()
+                    + originals
+                        .filter(|session| {
+                            dispatch::claude_liveness(listing, session) != Liveness::Stopped
+                                && unmapped(session)
+                                && !echoes.is_some_and(|echoes| echoes.contains(*session))
+                        })
+                        .count()
+            };
+            if let (Some(original), Some(session)) = (item.original_id.as_deref(), item.origin_session.as_deref()) {
+                let other_owner = map.values().any(|r| r.agent == agent && r.session == session && &r.owner != owner);
+                let bound = attempt.check.as_ref().and_then(|c| c.session.as_deref());
+                let eligible = !other_owner && bound.is_none_or(|bound| bound == session);
+                let cwd = eligible.then(|| dispatch::sent_origin_dir(home, &attempt.job.user, original, session)).flatten();
+                if let Some(cwd) = cwd {
+                    let busy = dispatch::claude_liveness(listing.as_deref(), session) == Liveness::Busy;
+                    if busy && !expired {
+                        return Ok(DispatchDelivery::Queued { full: false });
+                    }
+                    if !busy {
+                        if active(self, listing.as_deref()) >= dispatch::DISPATCH_ACTIVE_MAX {
+                            return Ok(DispatchDelivery::Queued { full: true });
+                        }
+                        let verified = match python.take() {
+                            Some(python) => python,
+                            None => self.verify_dispatch_item(attempt, duty, vault)?,
+                        };
+                        // A queued item can acquire a server binding between the probe and this verification.
+                        let bound = attempt.check.as_ref().and_then(|c| c.session.as_deref());
+                        if bound.is_none_or(|bound| bound == session) {
+                            let context = ClaudeDispatch { means: duty, program, vault };
+                            if let Some(outcome) = self.resume_origin_claude(attempt, context, verified, session, &cwd)? {
+                                return Ok(outcome);
+                            }
+                            python = Some(self.verify_dispatch_item(attempt, duty, vault)?);
+                            listing = self.dispatch_listing(attempt, program, duty.probe);
+                        } else {
+                            python = Some(verified);
+                        }
+                    }
+                }
+                attempt.notes.push("原对话未能续接，回到事项原有分发路径".into());
+            }
             let route = route.filter(|route| route.fixed_session_id);
+            if python.is_some() && item.origin_session.is_some() {
+                dispatch::bound_session_allows(attempt.check.as_ref().ok_or("failed")?, route)?;
+            }
             let live = route.map_or(Liveness::Stopped, |route| {
                 dispatch::claude_liveness(listing.as_deref(), &route.session)
             });
@@ -2023,28 +2099,7 @@ impl Worker {
             if decision == DispatchDecision::Queue && !expired {
                 return Ok(DispatchDelivery::Queued { full: false });
             }
-            let active = |worker: &Self, listing: Option<&str>| {
-                let mapped = listing
-                    .and_then(|json| dispatch::active_sessions(&map, json))
-                    .unwrap_or_else(|| {
-                        map.values().filter(|route| route.agent == "claude").count()
-                    });
-                let originals = worker
-                    .dispatch_copy_originals
-                    .get(home)
-                    .into_iter()
-                    .flatten();
-                mapped
-                    + originals
-                        .filter(|session| {
-                            dispatch::claude_liveness(listing, session) != Liveness::Stopped
-                                && !map.values().any(|route| {
-                                    route.agent == "claude"
-                                        && route.session.as_str() == session.as_str()
-                                })
-                        })
-                        .count()
-            };
+
             if !matches!(decision, DispatchDecision::ResumeAfterStop(_))
                 && active(self, listing.as_deref()) >= dispatch::DISPATCH_ACTIVE_MAX
             {
@@ -2092,7 +2147,7 @@ impl Worker {
                     if !attempt.job.still_signed_in() {
                         return Err("not_signed_in");
                     }
-                    self.resume_dispatch_claude(attempt, program, route)
+                    self.resume_dispatch_claude(attempt, program, &route.session, &route.cwd, &dispatch::claude_item_resume_args(&route.session, &attempt.job.item.item_id))
                 } else {
                     attempt
                         .notes
@@ -2431,11 +2486,53 @@ fn dispatch_agents(
         }
     }
 
+    fn resume_origin_claude(
+        &self,
+        attempt: &mut DispatchAttempt<'_>,
+        context: ClaudeDispatch<'_>,
+        python: &Path,
+        session: &str,
+        cwd: &Path,
+    ) -> Result<Option<DispatchDelivery>, &'static str> {
+        let ClaudeDispatch { program, vault, .. } = context;
+        // A personal conversation must never replace a routed session's current item key.
+        let item = &attempt.job.item;
+        let dir = attempt.log.with_file_name("duty-echo");
+        let settings = dispatch::owned_item_settings_path(&dir.join("settings"), &attempt.job.owner, &item.item_id);
+        let prompt = dispatch::item_message(&item.item_id);
+        let fit = duty_resume_fit(program, vault, &settings, session, &prompt);
+        let Some(rules) = fit.rules else {
+            attempt.notes.push(fit.note());
+            return Ok(None);
+        };
+        let args = duty_resume_args(vault, &settings, rules, session, &prompt);
+        if !attempt.job.still_signed_in() {
+            return Err("not_signed_in");
+        }
+        Self::write_dispatch_settings(attempt, vault, python, &settings)?;
+        attempt.method = "claude --bg --resume";
+        let (outcome, _) = self.resume_dispatch_claude(attempt, program, session, cwd, &args);
+        // A personal conversation stays outside the duty route map and its idle-stop lifecycle.
+        Ok(match outcome {
+            ResumeOutcome::Same => Some(DispatchDelivery::ResumedOrigin(session.into())),
+            ResumeOutcome::Copy(session) => Some(DispatchDelivery::ResumedOrigin(session)),
+            ResumeOutcome::Unsure => Some(DispatchDelivery::Unsure),
+            ResumeOutcome::NotDelivered => {
+                if let Err(error) = remove_dispatch_settings(&settings) {
+                    attempt.notes.push(format!("清理未投递回音的设置文件：{error}"));
+                }
+                None
+            }
+        })
+    }
+
     fn resume_dispatch_claude(
         &self,
         attempt: &mut DispatchAttempt<'_>,
         program: &Path,
-        route: &Route,
+        session: &str,
+        cwd: &Path,
+        args: &[String],
     ) -> (ResumeOutcome, Option<String>) {
         let job = attempt.job;
         // With captured output Claude cannot attach interactively. The caller stops a mapped idle
@@ -2444,7 +2541,7 @@ fn dispatch_agents(
             agent: "claude".into(),
             duty: true,
             dispatch: true,
-            cwd: Some(route.cwd.clone()),
+            cwd: Some(cwd.to_owned()),
             ..Default::default()
         };
         let deadline = attempt
@@ -2453,7 +2550,7 @@ fn dispatch_agents(
         let reply = self.run_dispatch_cli(
             program,
             plan,
-            &dispatch::claude_item_resume_args(&route.session, &job.item.item_id),
+            args,
             &job.home,
             deadline,
         );
@@ -2483,7 +2580,7 @@ fn dispatch_agents(
             attempt.notes.push("Claude 续接时未返回可识别的会话编号".into());
             return (ResumeOutcome::Unsure, None);
         };
-        if route.session.get(..8) == Some(short_id) {
+        if session.get(..8) == Some(short_id) {
             return (ResumeOutcome::Same, None);
         }
         match self.lookup_dispatch_session(attempt, program, short_id) {
@@ -2904,6 +3001,7 @@ fn dispatch_agents(
         let page = match result.how {
             Some(How::Resumed) if is_copy => format!("值守事项已续接到 {title} 的副本。"),
             Some(How::Resumed) => format!("值守事项已续回 {title} 原会话。"),
+            Some(How::New) if !result.message.is_empty() => result.message.clone(),
             Some(How::New) => format!("值守事项已交给 {title} 新会话。"),
             Some(How::Queued) if !result.message.is_empty() => result.message.clone(),
             Some(How::Queued) => format!("{title} 原会话暂时接不了，这件事排着等它。"),
@@ -2965,6 +3063,15 @@ fn dispatch_agents(
         );
     }
 
+    fn prune_echo_sessions(&mut self, home: &Path, agents_json: &str) {
+        if let Some(sessions) = self.dispatch_echo_sessions.get_mut(home) {
+            dispatch::retain_running_echoes(sessions, agents_json);
+            if sessions.is_empty() {
+                self.dispatch_echo_sessions.remove(home);
+            }
+        }
+    }
+
     fn reclaim_dispatch_sessions(
         &mut self,
         home: &Path,
@@ -2993,7 +3100,7 @@ fn dispatch_agents(
             .map(|(key, _)| (key.clone(), None))
             .collect();
         let deadline = began + DISPATCH_RECLAIM_LIMIT;
-        let has_originals = self.dispatch_copy_originals.contains_key(home);
+        let has_originals = self.dispatch_copy_originals.contains_key(home) || self.dispatch_echo_sessions.contains_key(home);
         let program = if candidates.len() < DISPATCH_RECLAIM_MAX
             && (has_originals
                 || map
@@ -3006,6 +3113,7 @@ fn dispatch_agents(
         };
         if let Some(program) = &program {
             if let Ok(json) = self.dispatch_agents(program, home, deadline) {
+                self.prune_echo_sessions(home, &json);
                 let remaining = DISPATCH_RECLAIM_MAX - candidates.len();
                 candidates.extend(
                     dispatch::idle_to_reclaim(&map, &json, now)
@@ -3503,6 +3611,7 @@ impl DispatchAttempt<'_> {
 enum DispatchDelivery {
     New(Route),
     Resumed(Route),
+    ResumedOrigin(String),
     Copied { route: Route, original: String },
     Queued { full: bool },
     Already,
@@ -5632,7 +5741,7 @@ mod tests {
             ..route
         };
         let (outcome, listing) =
-            worker.resume_dispatch_claude(&mut attempt, &program, &missing_cwd);
+            worker.resume_dispatch_claude(&mut attempt, &program, &missing_cwd.session, &missing_cwd.cwd, &dispatch::claude_item_resume_args(&missing_cwd.session, DISPATCH_TEST_ITEM));
         assert_eq!(outcome, ResumeOutcome::NotDelivered);
         assert!(listing.is_none());
         assert!(stage.calls().is_empty());
@@ -5778,17 +5887,30 @@ const DISPATCH_STUB: &str = r##"
                         }
                         write("stopped", &args[1]);
                     }
-                    "--bg" if args[1] == "--resume" => {
-                        write("settings-at-resume.json", &settings());
+                    "--bg" if args.iter().any(|arg| arg == "--resume") => {
+                        let index = args.iter().position(|arg| arg == "--resume").unwrap();
+                        let session = &args[index + 1];
+                        assert_eq!(args.len(), index + 3);
+                        let current_settings = args.iter().position(|arg| arg == "--settings")
+                            .map(|index| fs::read_to_string(&args[index + 1]).unwrap())
+                            .unwrap_or_else(settings);
+                        write("settings-at-resume.json", &current_settings);
                         let _ = fs::remove_file(dir.join("resumed-session.txt"));
                         if exists("resume-timeout") {
                             thread::sleep(Duration::from_secs(30));
+                        }
+                        if args.iter().any(|arg| arg == "--settings") {
+                            write("origin-resume-cwd.txt", env::current_dir().unwrap().to_str().unwrap());
+                            if exists("fail-origin-resume") {
+                                eprintln!("original session is unavailable");
+                                std::process::exit(17);
+                            }
                         }
                         if exists("fail-resume.txt") {
                             eprintln!("resume-failure {}", read("fail-resume.txt"));
                             std::process::exit(17);
                         }
-                        let original = &args[2][..8];
+                        let original = &session[..8];
                         if exists("resume-copy") {
                             let copy = read("resume-copy");
                             let short = &copy[..8];
@@ -5796,7 +5918,7 @@ const DISPATCH_STUB: &str = r##"
                             eprintln!("note: session {original} is already running, so this started a copy as {short}.");
                             println!("backgrounded · {short} · 搭子");
                         } else {
-                            write("resumed-session.txt", &args[2]);
+                            write("resumed-session.txt", session);
                             eprintln!("note: woke session {original} with its saved options (--settings, -n).");
                             if !exists("resume-no-id") {
                                 println!("backgrounded · {original} · 搭子");
@@ -5864,6 +5986,48 @@ const DISPATCH_STUB: &str = r##"
         home: PathBuf,
         cwd: PathBuf,
         log: PathBuf,
+    }
+
+    #[test]
+    fn echo_requires_a_local_send_by_this_account_and_replays_only_once() {
+        let stage = DispatchStage::new("original-conversation");
+        let mut worker = Worker::default();
+        let mut status = WakeStatus::default();
+        let mut echo = stage.item("claude", DISPATCH_TEST_ITEM, &"a".repeat(64));
+        let user = echo.job.user.clone();
+        let cwd = user.join("work");
+        fs::create_dir_all(&cwd).unwrap();
+        let dir = stage.home.join("sent-origins");
+        fs::create_dir(&dir).unwrap();
+        let session = DISPATCH_OLD_SESSION;
+        let original = DISPATCH_MESSAGE;
+        echo.job.item.original_id = Some(original.into());
+        echo.job.item.origin_session = Some(session.into());
+        let path = dir.join(format!("{original}.json"));
+        let record = |account: &str, platform: &str, folder: &Path| {
+            fs::write(&path, serde_json::json!({ "user": account, "platform": platform,
+                "session": session, "cwd": folder }).to_string()).unwrap();
+        };
+        for (account, platform, folder) in [
+            ("other", "https://test.example", cwd.as_path()),
+            ("first-user", "https://other.example", cwd.as_path()),
+            ("first-user", "https://test.example", stage.cwd.as_path()),
+        ] {
+            record(account, platform, folder);
+            assert!(dispatch::sent_origin_dir(&stage.home, &user, original, session).is_none());
+        }
+        record("first-user", "https://test.example", &cwd);
+        assert_eq!(dispatch::sent_origin_dir(&stage.home, &user, original, session), cwd.canonicalize().ok());
+        assert!(dispatch::sent_origin_dir(&stage.home, &user, "../other", session).is_none());
+        assert!(dispatch::sent_origin_dir(&stage.home, &user, original, DISPATCH_COPY_SESSION).is_none());
+        stage.write("resume-copy", DISPATCH_COPY_SESSION);
+        let result = stage.send(&mut worker, &mut status, echo.clone());
+        assert_eq!(result.how, Some(How::New));
+        assert!(result.message.contains(DISPATCH_COPY_SESSION), "{result:?}");
+        assert!(worker.dispatch_echo_sessions[&stage.home].contains(DISPATCH_COPY_SESSION));
+        assert!(dispatch::read_route_map(&stage.map_path()).is_empty());
+        assert_eq!(stage.send(&mut worker, &mut status, echo).how, Some(How::Already));
+        fs::remove_dir_all(&stage.dir).unwrap();
     }
 
     #[test]
@@ -6038,6 +6202,7 @@ const DISPATCH_STUB: &str = r##"
             WaitingItem {
                 job: DispatchJob {
                     item: DispatchItem {
+                        original_id: None, origin_session: None,
                         item_id: item_id.into(),
                         item_key: key.into(),
                         agent: agent.into(),

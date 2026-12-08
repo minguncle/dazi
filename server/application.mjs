@@ -1,3 +1,4 @@
+import { createMessageOrigins, createReplyRoutes, migrateMessageOrigins } from './message-origins.mjs'
 import { createAgentPrefs, createAgentPrefsStore, migrateAgentPrefs } from './agent-prefs.mjs'
 import express from 'express'
 import { resolveListenAddress } from './listen-config.mjs'
@@ -281,6 +282,7 @@ if (objectStoreConfig.enabled) await migrateObjectUploads(pool)
 const objectStore = createObjectStore(objectStoreConfig, { maxBytes: (Number(process.env.DAZI_MESSAGE_FILE_MAX_MB) || 500) * 1024 * 1024, mimeOf: fileMime, uploads: createObjectUploadRecords(pool) })
 if (objectStore) console.info(JSON.stringify({ event: 'object-store.on', bucket: objectStore.bucket, prefix: objectStore.prefix, origin: objectStore.origin }))
 await migrateMessages(pool)
+await migrateMessageOrigins(pool)
 await migrateAgentPrefs(pool)
 await migrateScheduledMessages(pool)
 // Group uploads and membership are shared by both HTTP instances.
@@ -355,7 +357,8 @@ const goalsEnabled = goalsSetting === 'true' || goalsSetting === 'pilot'
 const dutySetting = dutySwitch(process.env.DAZI_DUTY_ENABLED, { goals: goalsEnabled, log: line => console.warn(line) })
 const dutyEnabled = dutySetting !== 'off'
 const onDutyMessage = dutyEnabled ? (msg, c) => dutyService.items.capture(msg, c) : null
-const groupMessageStore = createMessageStore(pool, onDutyMessage)
+const origins = createMessageOrigins(pool)
+const groupMessageStore = createMessageStore(pool, onDutyMessage, { origins })
 // 值守 is made after the groups and the goals it is built on, which both tell it things: set once it exists.
 let dutyService = null
 // What Dazi tells one person on their own. `body` is the words, or an event (system-events.mjs) that is put into words
@@ -371,6 +374,7 @@ const notifyPersonal = async (person, body, requestId, options = {}) => {
   })
 }
 const groups = groupsEnabled ? createGroups({
+  origins,
   goalsEnabled,
   rosterTtlMs:30_000, accessTtlMs:15_000,
   store:createGroupStore(pool,connectDedicated),identity:identityStore,accessible:groupProjects,projectRosters:groupProjectRosters,
@@ -408,6 +412,7 @@ const dutyNotifier = createDutyNotifier({
   visible: (owner, item) => dutyService ? dutyService.items.stillVisible(owner.id, item.id) : false,
 })
 const duty = dutyService = createDuty({
+  replyRoutes: (...args) => replyRoutes(...args),
   store: dutyStore, notifier: dutyNotifier, groups, goals, enabled: dutyEnabled,
   itemStore: createSqlDutyItems(pool, connectDedicated), messages: () => messages,
   ...(dutySetting === 'pilot' ? { allowed: groupPilot } : {}),
@@ -444,6 +449,7 @@ const messages = createMessages({ groups, appEvents: appCallbacks, delivery: age
 const taskThreads = groupsEnabled ? createTaskThreads({
   store: createTaskThreadStore(pool, connectDedicated), groups, messages, identity: identityStore,
 }) : null
+const replyRoutes = createReplyRoutes({ origins, messages, groups })
 const scheduledMessages = createScheduledMessages({
   store: createScheduledStore(pool), messages, identity: identityStore,
   notify: notifyPersonal,
@@ -714,6 +720,7 @@ await migrateProjectDirectory(pool)
 await releaseStartupLock()
 const projectDirectory = createProjectDirectory({ store: createListingStore(pool), identity: identityStore, org: orgStore, policy: accessPolicy, projects: liveProjects, messages, createProject: input => kbProjectStore.create(input) })
 registerProjectSkillRoutes(app, {
+  replyRoutes,
   agentPrefs,
   parents: projectParents,
   memory, goals, decisions,

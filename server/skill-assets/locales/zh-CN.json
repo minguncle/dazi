@@ -973,5 +973,7 @@
   "cli.help.dutyPref": "值守优先使用的 AI，follow 表示跟随支持值守的默认 AI",
   "cli.group.verdictHelp": "回复交付消息时给结论，配合 --reply-to 使用。",
   "cli.group.verdictReply": "--verdict 需要指定 --reply-to。",
-  "cli.group.verdictUnavailable": "服务端暂不支持交付结论，本次只发送回复。"
+  "cli.group.verdictUnavailable": "服务端暂不支持交付结论，本次只发送回复。",
+  "cli.group.originSession": "指定发出消息的会话编号。",
+  "cli.group.replyId": "回复收到的私信编号。"
 }

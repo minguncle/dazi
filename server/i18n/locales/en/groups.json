@@ -179,5 +179,7 @@
   "groups.delivery.missing": "The delivery is missing or has been recalled.",
   "groups.delivery.switch": "The review toggle must be true or false.",
   "groups.delivery.name": "The reviewing agent must have a text name.",
-  "groups.delivery.length": "The reviewing agent name can contain up to 32 characters."
+  "groups.delivery.length": "The reviewing agent name can contain up to 32 characters.",
+  "groups.reply.ids": "Provide at most 100 valid message IDs.",
+  "groups.reply.time": "Provide a valid time."
 }

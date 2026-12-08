@@ -350,6 +350,39 @@ def resolve_access(config_path=None, project=None, opener=None, search_scope=Non
     return platform_url(package.get('platformApiBaseUrl')), clean_secret(package.get('credential'), t('cli.core.label.projectCredential')), pid, 'project'
 
 
+def outgoing_origin(agent, explicit_session=None):
+    session_keys = {
+        'claude': ('CLAUDE_CODE_HOST_SESSION_ID', 'CLAUDE_CODE_SESSION_ID'),
+        'codex': ('CODEX_THREAD_ID',),
+        'antigravity': ('ANTIGRAVITY_CONVERSATION_ID',),
+        'workbuddy': ('CODEBUDDY_SESSION_ID',),
+        'dsh': ('DSH_SESSION_ID',),
+    }
+    session = explicit_session or next((os.environ[key] for key in session_keys.get(agent, ()) if os.environ.get(key)), None)
+    return {'fromSession': session, 'fromCwd': os.getcwd()} if agent and session else {}
+
+
+
+def record_sent_origin(result, payload):
+    session = payload.get('fromSession')
+    if not session or payload.get('fromAgent') != 'claude' or os.environ.get('DAZI_TOKEN'):
+        return result
+    message = result.get('message', result) if isinstance(result, dict) else {}
+    mid = message.get('id', '') if isinstance(message, dict) else ''
+    if not isinstance(mid, str) or not re.fullmatch(r'[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}', mid):
+        return result
+    try:
+        credentials = load_credentials()
+        user = (credentials.get('user') or {}).get('id')
+        platform = credentials.get('platformApiBaseUrl')
+        if user and platform:
+            _write_json_unlocked(home() / 'sent-origins' / (mid + '.json'),
+                                 {'user': user, 'platform': platform, 'session': session, 'cwd': payload['fromCwd']}, private=True)
+    except (OSError, ValueError):
+        pass  # Sending already succeeded. A missing local record uses normal duty routing.
+    return result
+
+
 def sending_agent():
     # What the Doubao watcher and its tasks do is Doubao's, wherever this Skill happens to be installed: never a Codex
     # or Claude seat's, and never the person speaking for themselves.
@@ -3645,15 +3678,18 @@ class ContextClient:
     def delete(self, uri):
         return self.call('delete', 'POST', {'uri': uri})
 
-    def send_message(self, to, body=None, attach=(), agent=None, from_agent=None, files=(), kind=None, departments=(), shared=False, request_id=None, card=None):
+    def send_message(self, to, body=None, attach=(), agent=None, from_agent=None, files=(), kind=None, departments=(), shared=False, request_id=None, card=None, from_session=None, reply_to=None):
         payload = {**({'shared': True, 'requestId': request_id or os.urandom(16).hex()} if shared else {}), **({'to': to} if to else {}), 'attach': list(attach),
                    **({'files': list(files)} if files else {}), **({'agent': agent} if agent else {}), **({'fromAgent': from_agent} if from_agent else {}),
                    **({'kind': kind} if kind else {}), **({'departments': list(departments)} if departments else {})}
+        payload.update(outgoing_origin(from_agent, from_session))
+        if reply_to:
+            payload['replyToId'] = reply_to
         if card is None:
             payload['body'] = body or ''
         else:
             payload['card'] = card
-        return self.call('messages', 'POST', payload)
+        return record_sent_origin(self.call('messages', 'POST', payload), payload)
 
     def keep_message_file(self, path):
         """A local file for a message: kept as it is, at once; the message names it by the returned fileId."""
@@ -4818,6 +4854,8 @@ def group_command(client, args):
     sender = sending_agent()
     if sender:
         body['fromAgent'] = sender
+        if cmd == 'group-send':
+            body.update(outgoing_origin(sender, getattr(args, 'from_session', None)))
     if waiting is not None:
         body['waiting'] = waiting
     if wait_ref is not None:
@@ -4880,7 +4918,7 @@ def group_command(client, args):
                 body['humanNotice'] = True
         else:
             print(t('cli.lanes.legacy'), file=sys.stderr)
-    return client.call(base + '/messages', 'POST', body)
+    return record_sent_origin(client.call(base + '/messages', 'POST', body), body)
 
 
 SAY_SPACE = r'[\s\ufeff]+'
@@ -5514,6 +5552,8 @@ def main(argv=None):
     sd.add_argument('--file', action='append', default=[], help=t('cli.help.sendFile'))
     sd.add_argument('--card', help=t('cli.help.card'))
     sd.add_argument('--separate', action='store_true', help=t('cli.help.separate'))
+    sd.add_argument('--from-session', help=t('cli.group.originSession'))
+    sd.add_argument('--reply-to', help=t('cli.group.replyId'))
     sd.add_argument('--request-id', help=t('cli.help.sendRequestId'))
     sd.add_argument('--at', help=t('cli.scheduled.at'))
     sc = sub.add_parser('scheduled', help=t('cli.scheduled.list'))
@@ -5635,12 +5675,13 @@ def main(argv=None):
             gp.add_argument('--say', help=t('cli.lanes.sayHelp'))
             gp.add_argument('--for-people', action='store_true', help=t('cli.lanes.peopleHelp'))
             gp.add_argument('--human-notice', action='store_true', help=t('cli.lanes.noticeHelp'))
-            gp.add_argument('--verdict', choices=['accept', 'revise', '收下', '要改'], help=t('cli.group.verdictHelp'))
+            gp.add_argument('--verdict', metavar='{accept,revise}', choices=['accept', 'revise', '收下', '要改'], help=t('cli.group.verdictHelp'))
             gp.add_argument('--options', action='append', help=t('cli.lanes.optionsHelp'))
         if cmd == 'group-send':
             gp.add_argument('body', nargs='?', default='')
             gp.add_argument('--at', help=t('cli.help.at', agents=t('cli.core.listSeparator').join(AGENT_DISPLAY_NAMES)))
             gp.add_argument('--task', action='store_true')
+            gp.add_argument('--from-session', help=t('cli.group.originSession'))
             gp.add_argument('--reply-to')
             gp.add_argument('--urgent', action='store_true', help=t('cli.help.urgent'))
             gp.add_argument('--agent', choices=list(AGENT_DISPLAY_NAMES))
@@ -6030,7 +6071,7 @@ def main(argv=None):
         elif args.command == 'scheduled-cancel':
             result = client.call('messages/scheduled/' + quote(args.scheduled_id, safe='') + '/cancel', 'POST', {})
         elif args.command == 'send' and args.at is not None:
-            if args.file or args.attach or args.card is not None or args.department or args.separate or args.request_id is not None:
+            if args.file or args.attach or args.card is not None or args.department or args.separate or args.request_id is not None or args.from_session or args.reply_to:
                 raise ValueError(t('cli.scheduled.textOnly'))
             sender = sending_agent()
             payload = {'to': args.to, 'body': args.body, 'sendAt': args.at}
@@ -6059,7 +6100,7 @@ def main(argv=None):
                       len(set(split_people(args.to))) > 1 and client.capabilities().get('groups', {}).get('available'))
             if shared:
                 print(t('cli.main.sharedGroupFiles') if attach or kept else t('cli.main.sharedGroup'), file=sys.stderr)
-            result = client.send_message(args.to, None if card is not None else args.body, attach, args.agent, sender, kept, args.kind, args.department, shared, args.request_id, card)
+            result = client.send_message(args.to, None if card is not None else args.body, attach, args.agent, sender, kept, args.kind, args.department, shared, args.request_id, card, args.from_session, args.reply_to)
         elif args.command == 'tasks' and not args.mine:
             result = client.tasks(open_only=not args.all, limit=args.limit)
         elif args.command in (*TASK_THREAD_WRITES, 'tasks', 'task'):

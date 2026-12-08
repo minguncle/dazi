@@ -179,5 +179,7 @@
   "groups.delivery.missing": "要给结论的那条消息不在这个群里，或已经撤回",
   "groups.delivery.switch": "评估开关无效",
   "groups.delivery.name": "评估用的 Agent 名字无效",
-  "groups.delivery.length": "评估用的 Agent 名字最多 32 个字符"
+  "groups.delivery.length": "评估用的 Agent 名字最多 32 个字符",
+  "groups.reply.ids": "一次最多查询 100 条消息，请检查消息编号。",
+  "groups.reply.time": "请填写有效的查询时间。"
 }

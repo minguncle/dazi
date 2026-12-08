@@ -374,5 +374,6 @@
   "island.notch.unsaved": "位置未保存",
   "island.notch.unsavedDetail": "下次重启可能恢复旧位置",
   "island.notch.dndOff": "关闭勿扰",
-  "island.notch.urgentSound": "强提醒声音"
+  "island.notch.urgentSound": "强提醒声音",
+  "handoff.echoCopy": "回复已在 Claude 的新会话继续处理（{session}）。"
 }

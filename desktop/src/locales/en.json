@@ -374,5 +374,6 @@
   "island.notch.unsaved": "Position not saved",
   "island.notch.unsavedDetail": "The previous position may return on restart.",
   "island.notch.dndOff": "Turn off Do Not Disturb",
-  "island.notch.urgentSound": "Urgent alert sound"
+  "island.notch.urgentSound": "Urgent alert sound",
+  "handoff.echoCopy": "Reply continued in a new Claude session ({session})."
 }

@@ -11448,7 +11448,8 @@ html.sidebar-collapsed #side-resizer{display:none}
     }
     const bridge = dutyDispatchBridge()
     let pick
-    try { pick = state.agentPrefs?.effectiveDutyAgent ? await bridge.pick(threadKey, state.agentPrefs.effectiveDutyAgent) : await bridge.pick(threadKey) } catch { return retry() }
+    const origin = event.originalId && event.origin?.agent === 'claude' && event.origin.session ? event.origin : null
+    try { pick = origin ? await bridge.pick(threadKey, origin.agent) : state.agentPrefs?.effectiveDutyAgent ? await bridge.pick(threadKey, state.agentPrefs.effectiveDutyAgent) : await bridge.pick(threadKey) } catch { return retry() }
     if (!dutyDispatchCurrent(run)) return
     if (pick?.ok === false) return fail(pick.message)
     if (!pick?.ok || !pick.agent) return retry()
@@ -11469,7 +11470,8 @@ html.sidebar-collapsed #side-resizer{display:none}
     const messageId = event.messageId ?? item?.messageId
     const from = event.from?.name ?? item?.fromName
     try {
-      const delivered = await bridge.dispatch({ itemId, itemKey, threadKey, agent, messageId, from, preview: event.preview ?? item?.preview })
+      const delivered = await bridge.dispatch({ itemId, itemKey, threadKey, agent, messageId, from, preview: event.preview ?? item?.preview,
+        ...(origin && agent === origin.agent ? { originalId: event.originalId, originSession: origin.session } : {}) })
       if (delivered?.ok === false) {
         if (!dutyDispatchCurrent(run)) return
         const message = delivered?.message
@@ -13914,6 +13916,7 @@ html.sidebar-collapsed #side-resizer{display:none}
             to: isSelf ? 'self' : contact.realName,
             body: bodyText,
             kind: isSelf ? 'task' : subKind,
+            ...(subQuote?.replyId && !isSelf ? { replyToId: subQuote.replyId } : {}),
             ...(targetAgent ? { agent: targetAgent } : {}),
             ...(entries.length ? { attach: entries.map(e => e.uri) } : {}),
             ...(files.length ? { files: files.map(f => f.fileId) } : {}),

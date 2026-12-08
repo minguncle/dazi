@@ -539,7 +539,7 @@ function normalizeSettings(row) {
  */
 export function createDuty({
   store, groups = null, goals = null, enabled = false, allowed = async () => true, now = () => Date.now(),
-  itemStore = null, messages = () => null, notifier = null,
+  itemStore = null, messages = () => null, notifier = null, replyRoutes = null,
   commandUsage = dutyCommandUsage, log = line => console.info(line),
   personOf = async id => ({ kind: 'user', id, name: id }),
 } = {}) {
@@ -750,14 +750,26 @@ export function createDuty({
     })
     if (on === 'taken_over') return { ...off, dutyId: row.id, state: 'taken_over', message: dutyTakenOver(readerLocale(me)) }
     if (!on) return off
+    const rules = replyRoutes ? normalizeSettings(await store.settings(me.id)) : null
     for (;;) {
       // A long poll may read several times. Resume from the start of the read that returned these events.
       const cursor = new Date(now()).toISOString()
       const events = await items.dispatchEvents(me, row, after, device ?? null)
       if (events === 'taken_over') return { ...off, dutyId: row.id, cursor, state: 'taken_over', message: dutyTakenOver(readerLocale(me)) }
       if (!events) return { ...off, cursor }
+      const eventIds = new Set(events.map(event => event.messageId).filter(Boolean))
+      const routed = replyRoutes ? await replyRoutes(me, { ids: [...eventIds], since: after ?? row.started_at, reports: true, excludePeople: rules.excludePeople, excludeGroups: rules.excludeGroups }) : []
+      const byId = new Map(routed.map(route => [route.messageId, route]))
+      const enriched = events.map(event => {
+        const route = byId.get(event.messageId)
+        return route && event.type !== 'duty-cancel' ? { ...event, originalId: route.originalId, origin: route.origin } : event
+      })
+      // Standalone reports have no duty item key. Keep them visible here while ordinary updates claim delivery.
+      for (const route of routed) {
+        if (route.outcome && !eventIds.has(route.messageId)) enriched.push({ type: 'task-report', ...route })
+      }
       const remaining = deadline - performance.now()
-      if (events.length || remaining <= 0) return { on: true, dutyId: row.id, events, cursor }
+      if (enriched.length || remaining <= 0) return { on: true, dutyId: row.id, events: enriched, cursor }
       await new Promise(resolve => setTimeout(resolve, Math.min(1000, remaining)))
     }
   }

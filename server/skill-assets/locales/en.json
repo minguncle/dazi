@@ -973,5 +973,7 @@
   "cli.help.dutyPref": "Preferred duty AI (follow uses the default when supported)",
   "cli.group.verdictHelp": "Review a delivery with --reply-to.",
   "cli.group.verdictReply": "Use --reply-to to identify the delivery.",
-  "cli.group.verdictUnavailable": "This server supports regular replies only. Sending the reply without a verdict."
+  "cli.group.verdictUnavailable": "This server supports regular replies only. Sending the reply without a verdict.",
+  "cli.group.originSession": "ID of the conversation sending the message.",
+  "cli.group.replyId": "ID of the direct message being answered."
 }

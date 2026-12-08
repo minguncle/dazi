@@ -1,3 +1,4 @@
+import { replyQuery } from './message-origins.mjs'
 import { registerTaskThreadRoutes } from './task-threads.mjs'
 import { registerGroupRoutes } from './groups.mjs'
 import { registerDecisionRoutes } from './decisions.mjs'
@@ -34,7 +35,7 @@ export function registerProjectSkillDownloadRoutes(app,{access,store,platformApi
   }))
   app.post('/api/kb-projects/:projectId/skill/rotate',route(async(req,res)=>{bodyFields(req.body||{},[]);const project=await store.rotate(req.params.projectId);res.json({rotated:true,credentialEpoch:project.credentialEpoch})}))
 }
-export function registerProjectSkillRoutes(app,{agentPrefs=null,access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,scheduledMessages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,taskThreads=null,factConflicts,diagnostics,events,identity,parents}) {
+export function registerProjectSkillRoutes(app,{agentPrefs=null,replyRoutes=null,access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,scheduledMessages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,taskThreads=null,factConflicts,diagnostics,events,identity,parents}) {
   const base='/api/kb-projects/:projectId/skill-api'
   // Words in the request's language (docs/i18n.md): an appError a module threw is said in it, an older error keeps its words.
   const fail=(res,error)=>{
@@ -68,6 +69,7 @@ export function registerProjectSkillRoutes(app,{agentPrefs=null,access,resources
   app.get(`${base}/libraries`,read((_req,s)=>access.publicScope(s)))
   // 统一上下文查询（context-api.mjs）：本项目目录 + 公司通用；taxonomy 不依赖 OV
   registerGroupRoutes(app,base+'/context',groups,async req=>(await scopeFor(req)).principal,'agent',goals)
+  if (replyRoutes) app.get(`${base}/context/reply-routes`, read(async (req, s) => ({ routes: await replyRoutes(s.principal, replyQuery(req.query)) })))
   if (agentPrefs) {
     app.get(base+'/context/agent-prefs', read((_req, s) => agentPrefs.get(s.principal)))
     app.put(base+'/context/agent-prefs', read((req, s) => agentPrefs.put(s.principal, req.body)))
@@ -282,7 +284,7 @@ export function registerProjectSkillRoutes(app,{agentPrefs=null,access,resources
       }))
       app.post(`${base}/context/messages/files/uploads/:uploadId/abort`,read(async(req,s)=>{access.requireWrite?.(s);requireFileStore();return fileStore.abort(req.params.uploadId,uploadOwner(s))}))
       app.post(`${base}/context/messages`,read(async(req,s)=>{
-        const input=bodyFields(req.body||{},['to','body','card','attach','files','agent','fromAgent','kind','departments','shared','requestId'])
+        const input=bodyFields(req.body||{},['to','body','card','attach','files','agent','fromAgent','kind','departments','shared','requestId','replyToId','fromSession','fromCwd'])
         const fromAgent = input.fromAgent || req.get('X-Dazi-Agent')
         const sent = await messages.send(s, { ...input, fromAgent }, { via: 'agent', scopeOf: await homes(req,s,input.attach) })
         // Where the sender sees whether it was read and how it ended.

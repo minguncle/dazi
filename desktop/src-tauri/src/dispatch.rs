@@ -50,6 +50,10 @@ pub fn thread_key_ok(key: &str) -> bool {
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct DispatchItem {
+    #[serde(default)]
+    pub original_id: Option<String>,
+    #[serde(default)]
+    pub origin_session: Option<String>,
     pub item_id: String,
     pub item_key: String,
     pub thread_key: String,
@@ -91,6 +95,29 @@ pub fn check_item(item: &DispatchItem) -> Result<(), &'static str> {
         return Err("bad_input");
     }
     Ok(())
+}
+
+pub fn origin_cwd(path: &Path, user: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || path.components().any(|part| part == std::path::Component::ParentDir) {
+        return None;
+    }
+    let user = user.canonicalize().ok()?;
+    let cwd = path.canonicalize().ok()?;
+    (cwd.starts_with(user) && cwd.is_dir()).then_some(cwd)
+}
+
+/// Only a message sent by this signed-in user on this computer can reopen a conversation.
+pub fn sent_origin_dir(home: &Path, user: &Path, original_id: &str, session: &str) -> Option<PathBuf> {
+    if !is_message_id(original_id) || !is_message_id(session) { return None }
+    let file = home.join("sent-origins").join(format!("{original_id}.json"));
+    let record: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    let saved = fs::read_to_string(home.join("credentials.json")).ok()?;
+    let signed_in: Value = serde_json::from_str(saved.trim_start_matches('\u{feff}')).ok()?;
+    let uid = signed_in["user"]["id"].as_str()?;
+    let platform = signed_in["platformApiBaseUrl"].as_str()?;
+    if record["platform"].as_str() != Some(platform) { return None }
+    if record["user"].as_str() != Some(uid) || record["session"].as_str() != Some(session) { return None }
+    origin_cwd(Path::new(record["cwd"].as_str()?), user)
 }
 
 pub fn pick_agent(
@@ -393,6 +420,14 @@ fn listed_liveness(agents: &[Value], session: &str) -> Liveness {
             }),
         _ => Liveness::Busy,
     }
+}
+
+pub fn retain_running_echoes(sessions: &mut HashSet<String>, agents_json: &str) {
+    let Some(agents) = claude_agents(agents_json) else { return };
+    sessions.retain(|session| agents.iter().any(|agent| {
+        agent["sessionId"].as_str() == Some(session)
+            && claude_agent_status(agent).is_some_and(|status| status != "idle")
+    }));
 }
 
 pub fn active_sessions(map: &RouteMap, agents_json: &str) -> Option<usize> {

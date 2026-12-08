@@ -8749,7 +8749,7 @@ html.sidebar-collapsed #side-resizer{display:none}
   }
 
   function deliveryLines(messages, acknowledgments, evaluations) {
-    const rows = messages.filter(m => !m.recalled && !m.nudge && !m.system && !m.goalEvent)
+    const rows = messages.filter(m => !m.recalled && !m.nudge && !m.system && !m.goalEvent && !m.marks?.duty)
     const tasks = rows.filter(m => m.kind === 'task')
     const root = rows.find(m => m.thread === 'task:' + m.id || m.thread === 'root:' + m.id)
     const taskIds = new Set(tasks.map(m => m.id))

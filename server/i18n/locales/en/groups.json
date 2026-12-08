@@ -172,5 +172,12 @@
   "groups.invalid.inviteSetting": "Choose a valid invitation setting.",
   "groups.line.invalid": "Choose a message from this thread.",
   "groups.line.progress": "This person has already responded.",
-  "groups.line.cooldown": "A reminder has already been sent. Try again in 30 minutes."
+  "groups.line.cooldown": "A reminder has already been sent. Try again in 30 minutes.",
+  "groups.delivery.owner": "Only the person who assigned this work or their AI can review it.",
+  "groups.delivery.invalid": "Choose accept or revise.",
+  "groups.delivery.reply": "Reply to the delivery you want to review.",
+  "groups.delivery.missing": "The delivery is missing or has been recalled.",
+  "groups.delivery.switch": "The review toggle must be true or false.",
+  "groups.delivery.name": "The reviewing agent must have a text name.",
+  "groups.delivery.length": "The reviewing agent name can contain up to 32 characters."
 }

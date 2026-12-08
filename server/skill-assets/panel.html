@@ -8752,17 +8752,40 @@ html.sidebar-collapsed #side-resizer{display:none}
       const gid = detail.group.id
       let result
       try {
-        result = await api('groups/' + encodeURIComponent(gid) + '/' + path, { method: 'POST', body: { threadId, ...data } })
+        result = await api('groups/' + encodeURIComponent(gid) + '/' + path, { method: 'POST', body: data })
       } catch (error) {
         if (error.code !== 'PANEL_SIGN_IN_NEEDED') throw error
         toast(error.message, 'warn')
         setTimeout(() => { dropSession(); location.assign(signInPage()) }, 1200)
         return
       }
+      if (result.deliveryEvals) detail.deliveryEvals = result.deliveryEvals
       if (result.lineAcks) detail.lineAcks = result.lineAcks
       recordGroupMutation(gid)
       await refreshGroupDetail(gid, { markRead: false })
       drawLaneReader()
+    }
+    const byId = new Map(messages.map(row => [row.id, row]))
+    const canReview = message => {
+      const seen = new Set()
+      let row = message
+      while (row && !seen.has(row.id)) {
+        if (row.kind === 'task') return row.fromId === mine
+        if (!row.replyToId) return row.kind !== 'report' && row.fromId === mine
+        seen.add(row.id)
+        row = byId.get(row.replyToId)
+      }
+      return false
+    }
+    const deliveryControls = m => {
+      if (!canWriteGroup(detail.group) || !mine || !m.replyToId || m.nudge || m.verdict || m.fromId === mine || !canReview(m)) return []
+      const reviewers = detail.deliveryEvals?.[m.id] || []
+      const on = reviewers.some(row => row.userId === mine)
+      const verdict = value => act('messages', { replyToId: m.id, verdict: value, body: t('panel.b.lanes.' + value), requestId: makeRequestId() })
+      return [
+        ...['accept', 'revise'].map(value => el('button', { type: 'button', class: 'meta-link', text: t('panel.b.lanes.' + value), onclick: guard(() => verdict(value)) })),
+        el('button', { type: 'button', class: 'meta-link', 'aria-pressed': String(on), text: t('panel.b.lanes.' + (on ? 'stopReview' : 'startReview')), onclick: guard(() => act('messages/' + encodeURIComponent(m.id) + '/eval', { on: !on })) }),
+      ]
     }
     const controls = m => {
       if (!canWriteGroup(detail.group) || !mine || !m.fromId || m.nudge || nonPersonId(m.fromId)) return []
@@ -8771,25 +8794,27 @@ html.sidebar-collapsed #side-resizer{display:none}
       const own = m.fromId === mine
       if (own) return [el('button', { type: 'button', class: 'meta-link', 'aria-pressed': String(Boolean(record?.items?.[m.id])),
         text: t(record?.items?.[m.id] ? 'panel.b.lanes.reopenItem' : 'panel.b.lanes.finishItem'),
-        onclick: guard(() => act('lanes/line-ack', { lineKey, itemId: m.id, on: !record?.items?.[m.id] })) }),
+        onclick: guard(() => act('lanes/line-ack', { threadId, lineKey, itemId: m.id, on: !record?.items?.[m.id] })) }),
         el('button', { type: 'button', class: 'meta-link', disabled: record?.seq >= m.seq,
-        text: t('panel.b.lanes.ack'), onclick: guard(() => act('lanes/line-ack', { lineKey, throughSeq: m.seq })) })]
+        text: t('panel.b.lanes.ack'), onclick: guard(() => act('lanes/line-ack', { threadId, lineKey, throughSeq: m.seq })) })]
       const participant = messages.some(row => row.fromId === mine || row.task?.people?.some(p => p.id === mine || p.userId === mine))
       const assigned = tasks.length ? tasks.some(task => task.fromId === mine && task.task?.people?.some(p => p.id === m.fromId || p.userId === m.fromId)) : messages[0]?.fromId === mine
       return [
         assigned ? el('button', { type: 'button', class: 'meta-link', disabled: record?.seen?.[mine]?.seq >= m.seq,
-          text: t('panel.b.lanes.seen'), onclick: guard(() => act('lanes/line-ack', { lineKey, throughSeq: m.seq, seen: true })) }) : null,
+          text: t('panel.b.lanes.seen'), onclick: guard(() => act('lanes/line-ack', { threadId, lineKey, throughSeq: m.seq, seen: true })) }) : null,
         participant ? el('button', { type: 'button', class: 'meta-link', text: t('panel.b.lanes.remind'),
-          onclick: guard(() => act('nudge', { lineKey, userId: m.fromId, stopMessageId: m.id, requestId: makeRequestId(), body: t('panel.b.lanes.reminderBody') })) }) : null,
+          onclick: guard(() => act('nudge', { threadId, lineKey, userId: m.fromId, stopMessageId: m.id, requestId: makeRequestId(), body: t('panel.b.lanes.reminderBody') })) }) : null,
       ]
     }
-    const snapshot = JSON.stringify([I18N.locale, messages, lineAcks, mine, detail.group.canPost])
+    const snapshot = JSON.stringify([I18N.locale, messages, detail.deliveryEvals, lineAcks, mine, detail.group.canPost])
     if (body.dataset.snapshot !== snapshot) {
       body.replaceChildren(...messages.map(m => {
         const who = m.fromAgent ? t('panel.b.agentOf', { name: m.from, agent: clientLabel(m.fromAgent) }) : m.from
         return el('article', {}, el('div', { class: 'msg-meta' }, el('strong', { text: who }), el('span', { text: when(m.sentAt) })),
           renderChatBody(parseMessageLayers(m.body).humanBody, { messageId: m.id, attachments: m.attachments, isGroup: true, groupId: dlg.dataset.group, names: m.mentions }),
-          renderAttachList(m.id, m.attachments || [], 'lane-read:' + m.id, { isGroup: true, groupId: dlg.dataset.group }), ...controls(m))
+          renderAttachList(m.id, m.attachments || [], 'lane-read:' + m.id, { isGroup: true, groupId: dlg.dataset.group }), m.verdict ? el('span', { class: 'msg-meta', text: t('panel.b.lanes.' + m.verdict) }) : null,
+          detail.deliveryEvals?.[m.id]?.length ? el('span', { class: 'msg-meta', text: t('panel.b.lanes.reviewers', { names: detail.deliveryEvals[m.id].map(row => row.name || row.userId).join(', ') }) }) : null,
+          ...deliveryControls(m), ...controls(m))
       }))
       body.dataset.snapshot = snapshot
     }

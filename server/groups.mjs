@@ -69,6 +69,7 @@ const design = (name, items, locale) => ({
 /** The faces as the pickers lay them out, named in `locale`: what a group's detail answers with. */
 export const emojiDesign = locale => ({ emojis: LEGACY_EMOJIS, emojiGroups: [design('groups.reaction.section', FACES, locale)], emojiOld: design('', OLD_FACES, locale), emojiQuick: EMOJI_QUICK })
 export const AGENT_LIGHT_PER_DAY = 5
+export const DELIVERY_EVAL_TTL_MS = 30 * 60_000
 export const NUDGE_GAP_MS = 30 * 60_000
 export const PAT_GAP_MS = 10 * 60_000
 // No limit on the rounds two seats go on one question, on a goal or on duty (group message 401, 12-03): what stops a
@@ -387,6 +388,16 @@ export async function migrateGroups(pool) {
       message_id CHAR(36) NOT NULL, user_id VARCHAR(128) NOT NULL, agent VARCHAR(32) NOT NULL DEFAULT '',
       group_id CHAR(36) NOT NULL, what VARCHAR(64) NOT NULL, ref CHAR(36), updated_at DATETIME(3) NOT NULL,
       PRIMARY KEY(message_id,user_id,agent), INDEX(group_id))`,
+    `kb_group_delivery_evals (
+      group_id CHAR(36) NOT NULL,
+      message_id CHAR(36) NOT NULL,
+      user_id VARCHAR(128) NOT NULL,
+      user_name VARCHAR(128) NOT NULL,
+      agent VARCHAR(32) NOT NULL DEFAULT '',
+      started_at BIGINT NOT NULL,
+      updated_at DATETIME(3) NOT NULL,
+      PRIMARY KEY (group_id, message_id, user_id),
+      INDEX idx_kb_group_delivery_evals_recent (group_id, started_at))`,
     `kb_group_line_acks (
       group_id CHAR(36) NOT NULL,
       thread_id VARCHAR(80) NOT NULL,
@@ -844,6 +855,7 @@ function seatAsks(d, me, { agent, kind, at, parent }) {
 export function createMemoryGroupStore() {
   const data = new Map()
   const uploads = new Map()
+  const deliveryEvals = new Map()
   const lineAcks = new Map()
   const laneDismissals = new Map()
   const pictures = new Map()
@@ -1078,6 +1090,31 @@ export function createMemoryGroupStore() {
     async setPicture(id, picture) {
       if (picture) pictures.set(id, picture)
       else pictures.delete(id)
+    },
+    async putDeliveryEval(gid, messageId, userId, record) {
+      let bag = deliveryEvals.get(gid)
+      const key = `${messageId}\0${userId}`
+      if (!record) {
+        bag?.delete(key)
+        return
+      }
+      if (!bag) deliveryEvals.set(gid, bag = new Map())
+      bag.set(key, {
+        group_id: gid, message_id: messageId, user_id: userId,
+        user_name: String(record.userName || ''), agent: String(record.agent || ''),
+        started_at: Number(record.startedAt) || 0, updated_at: now(),
+      })
+    },
+    async pruneDeliveryEvals(gid, beforeMs) {
+      const bag = deliveryEvals.get(gid)
+      if (!bag) return
+      for (const [key, row] of bag) if (row.started_at < beforeMs) bag.delete(key)
+    },
+    async listDeliveryEvals(gid, sinceMs) {
+      const bag = deliveryEvals.get(gid)
+      if (!bag) return []
+      return [...bag.values()].filter(row => row.started_at >= sinceMs)
+        .sort((x, y) => x.started_at - y.started_at || (x.user_id < y.user_id ? -1 : x.user_id > y.user_id ? 1 : 0)).map(row => ({ ...row }))
     },
     async putLineAck(gid, threadId, lineKey, itemId, record) {
       let bag = lineAcks.get(gid)
@@ -1811,6 +1848,28 @@ export function createGroupStore(pool, dedicated) {
         ON DUPLICATE KEY UPDATE mime=VALUES(mime), image=VALUES(image), updated_at=VALUES(updated_at)`,
         [id, picture.mime, picture.image, new Date()])
     },
+    async putDeliveryEval(gid, messageId, userId, record, connection = pool) {
+      if (!record) {
+        await connection.execute('DELETE FROM kb_group_delivery_evals WHERE group_id=? AND message_id=? AND user_id=?', [gid, messageId, userId])
+        return
+      }
+      await connection.execute(
+        `INSERT INTO kb_group_delivery_evals (group_id, message_id, user_id, user_name, agent, started_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE user_name=VALUES(user_name), agent=VALUES(agent), started_at=VALUES(started_at), updated_at=VALUES(updated_at)`,
+        [gid, messageId, userId, String(record.userName || ''), String(record.agent || ''), Number(record.startedAt) || 0, now()]
+      )
+    },
+    async pruneDeliveryEvals(gid, beforeMs, connection = pool) {
+      await connection.execute('DELETE FROM kb_group_delivery_evals WHERE group_id=? AND started_at<?', [gid, beforeMs])
+    },
+    async listDeliveryEvals(gid, sinceMs, connection = pool) {
+      const [rows] = await connection.query(
+        'SELECT message_id, user_id, user_name, agent, started_at FROM kb_group_delivery_evals WHERE group_id=? AND started_at>=? ORDER BY started_at, user_id',
+        [gid, sinceMs]
+      )
+      return rows
+    },
     async putLineAck(gid, threadId, lineKey, itemId, record, connection = pool) {
       if (!record) {
         await connection.execute('DELETE FROM kb_group_line_acks WHERE group_id=? AND thread_id=? AND line_key=? AND item_id=?', [gid, threadId, lineKey, itemId])
@@ -1890,6 +1949,12 @@ const lineAckView = rows => {
   }
   return out
 }
+const deliveryEvalView = rows => {
+  const out = {}
+  for (const r of rows) (out[r.message_id] ??= []).push({ userId: r.user_id, name: r.user_name, agent: r.agent || '', at: Number(r.started_at) })
+  return out
+}
+
 const publicFiles = items => items.map(({ sharedWith, ...file }) => file)
 
 // Who a message was meant for: the people it reminded and the people it gave work to, never its sender.
@@ -2040,6 +2105,7 @@ function messageView(d, m, me, includeSeatJoined = false) {
   if (marks.apps?.length && !m.recalled_at) view.mentionApps = marks.apps.map(app => ({ id: app.id, name: app.name }))
   // The seat asks its person: decided when it was sent. callSeen: shown to that person; callDone: 已阅 or answered by them.
   if (marks.call && !m.recalled_at) Object.assign(view, { seatCall: true, callSeen: Boolean(marks.callSeen), callDone: Boolean(marks.callDone) })
+  if (marks.verdict && !m.recalled_at) view.verdict = marks.verdict
   if (marks.nudge && !m.recalled_at) view.nudge = marks.nudge
   if (marks.pat) view.pat = marks.pat
   if (marks.urgent) view.urgent = true
@@ -2985,8 +3051,33 @@ export function createGroups({
     return { what, ref: ref.id }
   }
   // by：这条是谁的手发的（分道用），默认跟着入口走；null＝说不准（老入口没带），按老办法近似。
+  async function verdictAllowed(d, me, replyToId) {
+    const deny = () => appError('GROUP_FORBIDDEN', 403, {}, { key: 'groups.delivery.owner' })
+    await d.load({ ids: [replyToId] })
+    const first = d.messages.find(m => m.id === replyToId)
+    if (!first || first.recalled_at) throw err('groups.delivery.missing')
+    const seen = new Set()
+    let cur = first
+    while (true) {
+      seen.add(cur.id)
+      if (cur.kind === 'task' && !cur.recalled_at) {
+        if (cur.from_id === me.id) return
+        throw deny()
+      }
+      const up = cur.reply_to_id
+      if (!up) break
+      if (seen.has(up)) throw deny()
+      await d.load({ ids: [up] })
+      const next = d.messages.find(m => m.id === up)
+      if (!next) throw deny()
+      cur = next
+    }
+    // 链上没有派活消息：只认链顶那条的发起人，且链顶不能是别人替结的回报（回报不是发起）。
+    if (!cur.recalled_at && cur.kind !== 'report' && cur.from_id === me.id) return
+    throw deny()
+  }
   async function send(d, a, me, input, preview, prepared, via, by = via || (input.fromAgent ? 'agent' : 'human')) {
-    fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'mentionApps', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'urgent', 'say', 'forPeople', 'humanNotice', 'waiting', 'waitRef', 'options'])
+    fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'mentionApps', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'urgent', 'say', 'forPeople', 'humanNotice', 'waiting', 'waitRef', 'options', 'verdict'])
     if (!a.canPost) throw forbidden()
     const request = string(input.requestId, 128, true)
     const opening = d.group.created_by === me.id && d.group.origin_request_id === request && d.group.origin_message_id
@@ -3007,6 +3098,9 @@ export function createGroups({
     if ([...say].length > SAY_LIMIT) throw err('groups.lanes.summaryLength', { max: SAY_LIMIT })
     if (input.forPeople !== undefined && typeof input.forPeople !== 'boolean') throw err('groups.lanes.audience')
     if (input.humanNotice !== undefined && typeof input.humanNotice !== 'boolean') throw err('groups.lanes.audience')
+    const verdict = input.verdict === undefined || input.verdict === null ? null : input.verdict
+    if (verdict !== null && !['accept', 'revise'].includes(verdict)) throw err('groups.delivery.invalid')
+    if (verdict && !input.replyToId) throw err('groups.delivery.reply')
     const options = optionsOf(input.options)
     const kind = input.kind ?? 'message'
     if (input.body !== undefined && input.body !== null && input.card !== undefined && input.card !== null) throw err('groups.invalid.bodyOrCard')
@@ -3055,6 +3149,7 @@ export function createGroups({
     // 加急 is a mark on the message and on its reminder. It does not get past anyone's 免打扰.
     if (input.urgent !== undefined && typeof input.urgent !== 'boolean') throw err('groups.invalid.urgent')
     if (input.urgent && !mentioned.some(p => p.id !== me.id) && !assignees.length) throw err('groups.invalid.urgentNobody')
+    if (verdict) await verdictAllowed(d, me, input.replyToId)
     if (input.replyToId) msgOf(d, input.replyToId)
     if (input.attachments !== undefined && !Array.isArray(input.attachments)) throw err('groups.invalid.tooManyFiles')
     const agent = via === 'human' ? null : notReserved(string(input.fromAgent ?? '', 32), 'auth.reserved.agentName') || (via === 'agent' ? 'Agent' : null)
@@ -3089,7 +3184,7 @@ export function createGroups({
       attachments_json: await finishSharing(me, a.members, prepared),
       marks_json: { ...(at.includes('all') ? { all: true } : {}), ...(input.urgent ? { urgent: true } : {}), ...(speech ? { goalSpeech: speech } : {}), ...(asks ? { call: true } : {}), ...(card ? { card } : {}),
         ...(mentionApps.length ? { apps: mentionApps.map(({ id, name }) => ({ id, name })) } : {}),
-        ...(wait ? { wait } : {}), ...(options ? { options } : {}),
+        ...(wait ? { wait } : {}), ...(options ? { options } : {}), ...(verdict ? { verdict } : {}),
       }
     }, { by, assignees, say, forPeople, humanNotice })
     // An immediate panel request may address the sender's own active duty. The origin is established by the session.
@@ -3817,6 +3912,7 @@ export function createGroups({
           membersMore: a.members.length > offset + 50,
           openTasks,
           threadRoots,
+          deliveryEvals: store.listDeliveryEvals ? deliveryEvalView(await store.listDeliveryEvals(d.group.id, Date.now() - DELIVERY_EVAL_TTL_MS, d.connection)) : {},
           lineAcks: store.listLineAcks ? lineAckView(await store.listLineAcks(d.group.id, d.connection)) : {},
           laneDismissed,
           laneDismissRev: Number(d.group.rev),
@@ -4443,6 +4539,26 @@ export function createGroups({
         return { ok: true, undone, threadId, on: false, scope: targetScope === '*' ? 'group' : 'self', rev: Number(d.group.rev), laneDismissed }
       }, undefined, false)
     },
+    deliveryEval(me, id, mid, input = {}) {
+      return withGroup(me, id, async (d, a) => {
+        if (!a.canPost) throw forbidden()
+        fields(input, ['agent', 'on'])
+        if (input.on !== undefined && typeof input.on !== 'boolean') throw err('groups.delivery.switch')
+        const on = input.on !== false
+        if (input.agent !== undefined && input.agent !== null && typeof input.agent !== 'string') throw err('groups.delivery.name')
+        const agent = String(input.agent ?? '').trim()
+        if (agent.length > 32) throw err('groups.delivery.length')
+        await d.load({ ids: [mid] })
+        msgOf(d, mid)
+        const nowMs = Date.now()
+        const since = nowMs - DELIVERY_EVAL_TTL_MS
+        await store.pruneDeliveryEvals(d.group.id, since, d.connection)
+        await store.putDeliveryEval(d.group.id, mid, me.id, on ? { userName: me.name, agent, startedAt: nowMs } : null, d.connection)
+        d.group.rev++
+        const deliveryEvals = deliveryEvalView(await store.listDeliveryEvals(d.group.id, since, d.connection))
+        return { ok: true, messageId: mid, on, rev: Number(d.group.rev), deliveryEvals }
+      }, undefined, false)
+    },
     mutate(me, id, mid, action, input = {}, via = 'agent') {
       return writeWithFiles(me, id, input.attachments, async (d, a, preview, prepared) => {
         if (!a.canPost && action === 'state') throw appError('GROUP_FORBIDDEN', 403, null, { key: 'groups.task.readOnly' })
@@ -4886,6 +5002,7 @@ export function registerGroupRoutes(app, base, groups, principal, source = 'agen
   route('post', '/:gid/pat', (me, p, b, q, via) => groups.pat(me, p.gid, b, via))
   route('post', '/:gid/avatar', (me, p, b) => groups.avatar(me, p.gid, b))
   route('get', '/:gid/avatar', (me, p) => groups.picture(me, p.gid), true)
+  route('post', '/:gid/messages/:mid/eval', (me, p, b) => groups.deliveryEval(me, p.gid, p.mid, b))
   route('post', '/:gid/messages/:mid/ack', (me, p, b, q, via) => groups.ack(me, p.gid, p.mid, via))
   route('post', '/:gid/messages/:mid/react', (me, p, b, q, via) => groups.react(me, p.gid, p.mid, b, via))
   route('post', '/:gid/messages/:mid/pin', (me, p) => groups.pin(me, p.gid, p.mid, true))

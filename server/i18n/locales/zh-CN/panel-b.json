@@ -549,5 +549,10 @@
   "panel.b.lanes.remind": "催一下",
   "panel.b.lanes.reminderBody": "请更新一下这条线的进展。",
   "panel.b.lanes.finishItem": "勾掉这一件",
-  "panel.b.lanes.reopenItem": "重新打开这一件"
+  "panel.b.lanes.reopenItem": "重新打开这一件",
+  "panel.b.lanes.accept": "收下",
+  "panel.b.lanes.revise": "要改",
+  "panel.b.lanes.startReview": "开始评估",
+  "panel.b.lanes.stopReview": "结束评估",
+  "panel.b.lanes.reviewers": "{names} 正在评估"
 }

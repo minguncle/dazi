@@ -4794,6 +4794,13 @@ def group_command(client, args):
         return client.call(base + '/pat', 'POST', dict(light, userId=target[0], requestId=os.urandom(16).hex()))
     if cmd in ('group-add', 'group-remove'):
         return client.call(base + '/members', 'POST', {cmd[6:]: people(args.members)})
+    verdict = getattr(args, 'verdict', None)
+    if verdict:
+        if not args.reply_to:
+            raise ValueError(t('cli.group.verdictReply'))
+        if (client.capabilities().get('groups') or {}).get('verdict') is not True:
+            print(t('cli.group.verdictUnavailable'), file=sys.stderr)
+            verdict = None
     if getattr(args, 'say', None) and len(re.sub(SAY_SPACE, ' ', args.say).strip()) > 20:
         raise ValueError(t('cli.lanes.sayLength'))
     if wait_ref is not None:
@@ -4819,6 +4826,8 @@ def group_command(client, args):
         state = next(s for s in ('working', 'done', 'declined') if getattr(args, s) is not None)
         return client.call(base + '/messages/' + quote(args.target, safe='') + '/state', 'POST',
                            dict(body, state=state, note=getattr(args, state)))
+    if verdict:
+        body['verdict'] = {'收下': 'accept', '要改': 'revise'}.get(verdict, verdict)
     if options:
         body['options'] = options
     self_assignment = bool(args.task and args.agent and not args.at)
@@ -5626,6 +5635,7 @@ def main(argv=None):
             gp.add_argument('--say', help=t('cli.lanes.sayHelp'))
             gp.add_argument('--for-people', action='store_true', help=t('cli.lanes.peopleHelp'))
             gp.add_argument('--human-notice', action='store_true', help=t('cli.lanes.noticeHelp'))
+            gp.add_argument('--verdict', choices=['accept', 'revise', '收下', '要改'], help=t('cli.group.verdictHelp'))
             gp.add_argument('--options', action='append', help=t('cli.lanes.optionsHelp'))
         if cmd == 'group-send':
             gp.add_argument('body', nargs='?', default='')

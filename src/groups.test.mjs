@@ -526,7 +526,7 @@ it('uses the same groups from the panel and the real CLI and refuses ambiguous w
     expect(cut.messages.at(-1).seq).toBe(25)
     const caps = await (await fetch(base + '/kb-projects/example/skill-api/context/capabilities',
       {headers:{Authorization:'Bearer test-a'}})).json()
-    expect(caps.groups).toEqual({available:true,dissolve:true,pin:true,transfer:true,lanes:true,waiting:true,options:true})
+    expect(caps.groups).toEqual({available:true,dissolve:true,pin:true,transfer:true,lanes:true,waiting:true,options:true,verdict:true})
     // Handing a group over from the command line: it names the person and what follows before anything changes, takes
     // only someone in the group, and only from its owner.
     const fail = (...args) => run(...args).then(() => null, e => e)

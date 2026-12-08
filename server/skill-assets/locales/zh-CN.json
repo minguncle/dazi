@@ -970,5 +970,8 @@
   "cli.search.projectHelp": "搜索结果里的项目编号",
   "cli.help.agentPrefs": "查看或设置个人默认 AI",
   "cli.help.primaryPref": "处理消息和任务的默认 AI，clear 表示清除",
-  "cli.help.dutyPref": "值守优先使用的 AI，follow 表示跟随支持值守的默认 AI"
+  "cli.help.dutyPref": "值守优先使用的 AI，follow 表示跟随支持值守的默认 AI",
+  "cli.group.verdictHelp": "回复交付消息时给结论，配合 --reply-to 使用。",
+  "cli.group.verdictReply": "--verdict 需要指定 --reply-to。",
+  "cli.group.verdictUnavailable": "服务端暂不支持交付结论，本次只发送回复。"
 }

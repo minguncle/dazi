@@ -172,5 +172,12 @@
   "groups.invalid.inviteSetting": "请选择有效的邀请权限。",
   "groups.line.invalid": "请选择本条线内的消息。",
   "groups.line.progress": "对方已回应，无需催办。",
-  "groups.line.cooldown": "已发过提醒，30 分钟后可再次催办。"
+  "groups.line.cooldown": "已发过提醒，30 分钟后可再次催办。",
+  "groups.delivery.owner": "只有派这件活的人（或他的 AI）能给结论",
+  "groups.delivery.invalid": "结论只能是 accept（收下）或 revise（要改）",
+  "groups.delivery.reply": "带结论（收下／要改）要回复对方交上来的那条消息",
+  "groups.delivery.missing": "要给结论的那条消息不在这个群里，或已经撤回",
+  "groups.delivery.switch": "评估开关无效",
+  "groups.delivery.name": "评估用的 Agent 名字无效",
+  "groups.delivery.length": "评估用的 Agent 名字最多 32 个字符"
 }

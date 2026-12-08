@@ -28,6 +28,7 @@
     { "text": "/个人空间|dazi\\.py start/", "kind": "compat", "why": "An older server still running while instances are replaced answers a file with Chinese words about the personal space; recognised to say what is really going on (panel.a.upload.spaceNotReady)." }
   ],
   "server/skill-assets/dazi.py": [
+    { "match": "^(收下|要改)$", "kind": "protocol", "why": "Chinese command-line aliases for the accept and revise verdicts." },
     { "text": "[已隐藏]", "kind": "log", "why": "What a secret is replaced with in the diagnostic report and cli.log, which src/diagnostics.test.mjs and src/vault-report.test.mjs check." },
     { "text": "\\1[标题已隐藏]", "kind": "log", "why": "What a title is replaced with in the hooks.log lines a diagnostic report carries." },
     { "text": "退出码 {code}", "kind": "log", "why": "A failed command's line in cli.log when it said nothing else." },

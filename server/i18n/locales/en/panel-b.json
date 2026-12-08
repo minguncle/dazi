@@ -549,5 +549,10 @@
   "panel.b.lanes.remind": "Remind",
   "panel.b.lanes.reminderBody": "Please share an update on this thread.",
   "panel.b.lanes.finishItem": "Mark item complete",
-  "panel.b.lanes.reopenItem": "Reopen item"
+  "panel.b.lanes.reopenItem": "Reopen item",
+  "panel.b.lanes.accept": "Accept",
+  "panel.b.lanes.revise": "Request changes",
+  "panel.b.lanes.startReview": "Start review",
+  "panel.b.lanes.stopReview": "Stop reviewing",
+  "panel.b.lanes.reviewers": "Under review by {names}"
 }

@@ -26,7 +26,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 # The secret the client makes up for one sign-in through the browser (from the system's own random source).
-getrandom = "0.2"
+getrandom = "0.4"
 
 # One running copy: starting the client again brings the running one's main window to the front. (A Mac does
 # this for an application by itself.)

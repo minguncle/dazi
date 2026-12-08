@@ -40,7 +40,7 @@ async function panelPage(t_, { locale = 'en', answer = () => ({}) } = {}) {
   Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copied.push(text) } } })
   const script = window.document.querySelector('script[nonce]').textContent
   const exposed = 'state, I18N, renderDecisionCard, putDecision, decisionPayload, newDecisionDraft, openDecisionDialog, renderConflictCard, renderDetail, '
-    + 'renderGroupItems, renderGoalTaskLine, foldGoalTasks, goalSeatChips, groupItemPrompt, goalPrompt, buildDmPrompt, acceptGoalInvite, sideRowBadge'
+    + 'deliveryLines, lineViewKey, lineView, renderReturnCards, renderGroupItems, renderGoalTaskLine, foldGoalTasks, goalSeatChips, groupItemPrompt, goalPrompt, buildDmPrompt, acceptGoalInvite, sideRowBadge'
   expect(script).toContain('  start()\n})()')
   window.eval(script.replace('  start()\n})()', `  Object.assign(window, { ${exposed} })\n})()`))
   const toasts = () => [...window.document.querySelectorAll('#toast-host .toast')].map(n => n.textContent)
@@ -441,4 +441,43 @@ test('a group in English on the real page: the top bar, the timeline and the dra
   expect(texts(taskItem, '.action-whisper .act-link').filter(text => !/AI/.test(text))).toEqual(['Working on it', 'Done', 'Decline'])
   expect(taskItem.querySelector('.msg-status').textContent).toBe('Task')
   expect(other.errors).toEqual([])
+})
+
+test('delivery cards follow the turn until explicit closure and preserve each seat’s display preference', async ctx => {
+  const { window: w } = await panelPage(ctx)
+  w.state.me = { id: 'giver' }
+  const group = { id: 'group', canPin: true, myRole: 'owner', canPost: true }
+  const thread = 'task:t'
+  const row = (id, seq, fromId, extra) => ({ id, seq, fromId, from: fromId, thread, sentAt: new Date(seq * 1000).toISOString(), ...extra })
+  const people = [{ id: 'owner', name: 'Owner', state: 'done' }]
+  const task = row('t', 1, 'giver', { kind: 'task', task: { people } })
+  const report = row('v1', 2, 'owner', { kind: 'report', fromAgent: 'claude', replyToId: 't' })
+  const verdict = row('v2', 3, 'giver', { verdict: 'accept', replyToId: 'v1' })
+  const response = row('v3', 4, 'owner', { fromAgent: 'claude', replyToId: 'v2' })
+  const rows = [task, report, verdict]
+  const key = 'owner|claude'
+  const lines = (messages = rows, acks = {}) => w.deliveryLines(messages, acks, {})
+  const [accepted] = lines()
+  expect(accepted).toMatchObject({ state: 'accept', turn: 'owner', round: 2, key })
+  expect(lines(rows, { [key]: { seq: 3 } })[0]).toMatchObject({ state: 'ready', turn: 'giver' })
+  expect(lines([task, report], { [key]: { seen: { giver: { seq: 2 } } } })[0]).toMatchObject({ state: 'seen', turn: 'giver' })
+  const storageKey = w.lineViewKey(group, thread, accepted)
+  w.localStorage.setItem(storageKey, JSON.stringify({ view: 'hidden', seq: 2, at: 2000 }))
+  expect(w.lineView(group, thread, accepted)).toMatchObject({ view: 'capsule', fresh: true })
+  const [responded] = lines([...rows, response])
+  expect(responded).toMatchObject({ state: 'ready', turn: 'giver', key })
+  expect(w.lineView(group, thread, responded).view).toBe('card')
+  expect(w.localStorage.getItem(storageKey)).toBeNull()
+  const second = row('alt', 5, 'owner', { kind: 'report', fromAgent: 'codex', replyToId: 't' })
+  const split = lines([...rows, response, second], { [key]: { closed: { byId: 'giver', at: 5010 } } })
+  expect(split).toHaveLength(2)
+  expect(split.find(l => l.key === key)).toMatchObject({ state: 'closed', turn: null })
+  expect(split.find(l => l.key === 'owner|codex')).toMatchObject({ state: 'review', turn: 'giver' })
+  const progress = lines([{ ...task, task: { people, settledOutcome: 'done' } }, report])
+  expect(progress[0]).toMatchObject({ threadClosed: true, state: 'closed', turn: null })
+  const entries = [...Array(8)].map((_, i) => ({ ...responded, key: 'owner|' + i }))
+  for (const entry of entries) w.localStorage.setItem(w.lineViewKey(group, thread, entry), JSON.stringify({ view: 'capsule', seq: 4, at: 4000 }))
+  const cards = w.renderReturnCards({ group, messages: [...rows, response] }, [task], new Map([[thread, entries]]))
+  expect(cards.get(0)).toHaveLength(1)
+  expect(cards.get(0)[0].querySelectorAll('.lane-capsule')).toHaveLength(8)
 })

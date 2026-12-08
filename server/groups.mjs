@@ -1960,13 +1960,15 @@ export function createGroupStore(pool, dedicated) {
 }
 
 const LINE_SEEN_PREFIX = '@seen:'
+const LINE_CLOSED_ITEM = '@closed'
 const lineSeenItem = userId => `${LINE_SEEN_PREFIX}${userId}`
 const lineAckView = rows => {
   // 事和线的编号是外面传进来的字符串：用没有原型的字典装，叫 __proto__ 之类的编号也碰不到对象原型。
   const out = Object.create(null)
   for (const r of rows) {
-    const line = (out[r.thread_id] ??= Object.create(null))[r.line_key] ??= { seq: 0, at: 0, byId: '', items: Object.create(null) }
-    if (r.item_id.startsWith(LINE_SEEN_PREFIX)) (line.seen ??= Object.create(null))[r.item_id.slice(LINE_SEEN_PREFIX.length)] = { seq: Number(r.through_seq) || 0, at: Number(r.acked_at) || 0 }
+    const line = (out[r.thread_id] ??= Object.create(null))[r.line_key] ??= { seq: 0, at: 0, byId: '', closed: null, items: Object.create(null) }
+    if (r.item_id === LINE_CLOSED_ITEM) line.closed = { byId: r.user_id, at: Number(r.acked_at) || 0 }
+    else if (r.item_id.startsWith(LINE_SEEN_PREFIX)) (line.seen ??= Object.create(null))[r.item_id.slice(LINE_SEEN_PREFIX.length)] = { seq: Number(r.through_seq) || 0, at: Number(r.acked_at) || 0 }
     else if (r.item_id) line.items[r.item_id] = { byId: r.user_id, at: Number(r.acked_at) || 0 }
     else Object.assign(line, { seq: Number(r.through_seq) || 0, at: Number(r.acked_at) || 0, byId: r.user_id })
   }
@@ -4404,7 +4406,7 @@ export function createGroups({
       if (via !== 'human') throw forbidden()
       return withGroup(me, id, async (d, a) => {
         if (!a.canPost) throw forbidden()
-        fields(input, ['threadId', 'lineKey', 'throughSeq', 'itemId', 'on', 'seen'])
+        fields(input, ['threadId', 'lineKey', 'throughSeq', 'itemId', 'on', 'seen', 'closed'])
         const threadId = string(input.threadId, 80, true)
         const lineKey = string(input.lineKey, 170, true)
         if (!/^(?:task|root):/.test(threadId)) throw err('groups.line.invalid')
@@ -4423,7 +4425,47 @@ export function createGroups({
         const threadMsgs = d.messages.filter(m => !m.recalled_at && (m.id === rootId || laneThreadIdOf(m, byId) === threadId))
         const taskMsgs = threadMsgs.filter(m => m.kind === 'task')
         if (!a.members.some(member => member.id === ownerId)) throw forbidden()
-        if (input.seen) {
+        if (input.closed !== undefined) {
+          if (typeof input.closed !== 'boolean' || ['on', 'seen', 'throughSeq', 'itemId'].some(k => input[k] !== undefined)) throw err('groups.line.invalid')
+          const seat = lineKey.slice(lineKey.indexOf('|') + 1)
+          const ownerStates = taskMsgs.flatMap(m => d.states.filter(s => s.message_id === m.id && s.user_id === ownerId && s.state !== 'cancelled'))
+          const taskIdSet = new Set(taskMsgs.map(m => m.id))
+          const msgAgents = new Set(threadMsgs.filter(m => m.from_id === ownerId && m.from_agent && (!taskMsgs.length || m.kind === 'report' || m.attachments_json?.length || marksOf(m).card || (m.reply_to_id && taskIdSet.has(m.reply_to_id)))).map(m => m.from_agent))
+          const ownerAgents = new Set([...ownerStates.map(s => s.agent || '').filter(Boolean), ...msgAgents])
+          const singleLine = ownerAgents.size <= 1
+          const onlySeat = ownerAgents.size === 1 ? [...ownerAgents][0] : ''
+          const lineExists = taskMsgs.length
+            ? (ownerStates.length > 0 && (singleLine ? seat === onlySeat : (!seat ? ownerStates.some(s => !s.agent) : (ownerStates.some(s => s.agent === seat) || msgAgents.has(seat)))))
+            : threadMsgs.some(m => m.from_id === ownerId && (singleLine ? seat === onlySeat : (!seat ? !m.from_agent : m.from_agent === seat)))
+          if (!lineExists) throw err('groups.line.invalid')
+          const seatMatch = agentVal => (singleLine ? (agentVal === seat || !agentVal) : (!seat ? !agentVal : agentVal === seat))
+          const isGiver = taskMsgs.length
+            ? taskMsgs.some(m => m.from_id === me.id && d.states.some(s => s.message_id === m.id && s.user_id === ownerId && s.state !== 'cancelled' && seatMatch(s.agent || '')))
+            : rootMsg.from_id === me.id && me.id !== ownerId
+          const isRootStarter = rootMsg.from_id === me.id
+          const isAdmin = canPin(d.group, a.role)
+          if (!isGiver && !isRootStarter && !isAdmin) throw forbidden()
+          if (input.closed) {
+            await store.putLineAck(
+              d.group.id,
+              threadId,
+              lineKey,
+              LINE_CLOSED_ITEM,
+              { userId: me.id, throughSeq: Number(d.group.last_seq) || 0, ackedAt: Date.now() },
+              d.connection
+            )
+          } else {
+            const ackRows = await store.listLineAcks(d.group.id, d.connection)
+            const keysToClear = new Set([lineKey])
+            for (const r of ackRows) {
+              if (r.thread_id !== threadId || r.item_id !== LINE_CLOSED_ITEM) continue
+              if (singleLine && String(r.line_key).split('|')[0] === ownerId) keysToClear.add(r.line_key)
+            }
+            for (const k of keysToClear) {
+              await store.putLineAck(d.group.id, threadId, k, LINE_CLOSED_ITEM, null, d.connection)
+            }
+          }
+        } else if (input.seen) {
           if (itemId || input.on !== undefined) throw err('groups.line.invalid')
           if (!(Number.isSafeInteger(input.throughSeq) && input.throughSeq > 0)) throw err('groups.line.invalid')
           // 「看过了」只有给这条线线主派过这件事里的活的人能点（给自己的 AI 派活的本人也算）；没派活的事认发起那句话的人。
@@ -4459,7 +4501,7 @@ export function createGroups({
         }
         d.group.rev++
         const lineAcks = lineAckView(await store.listLineAcks(d.group.id, d.connection))
-        return { ok: true, threadId, lineKey, ...(input.seen ? { seen: true } : itemId ? { itemId, on: input.on !== false } : {}), rev: Number(d.group.rev), lineAcks }
+        return { ok: true, threadId, lineKey, ...(input.closed !== undefined ? { closed: input.closed } : input.seen ? { seen: true } : itemId ? { itemId, on: input.on !== false } : {}), rev: Number(d.group.rev), lineAcks }
       })
     },
     async dismissLane(me, id, input = {}, via = 'agent') {

@@ -1617,6 +1617,14 @@ html[data-native-material="macos"],html[data-native-material="macos"] body,html[
 #lane-reader-messages{min-height:0;overflow:auto;padding:4px 20px;overscroll-behavior:contain}
 #lane-reader-messages article{padding:14px 0;border-bottom:1px solid var(--hairline);overflow-wrap:anywhere}
 #lane-reader-messages article:last-child{border-bottom:0}
+.lane-return-card{display:grid;gap:5px;padding:12px 16px;border:1px solid var(--hairline);border-radius:12px;background:var(--surface);max-width:min(100%,620px)}
+.lane-return-card.is-mine{border-inline-start:3px solid var(--accent)}
+.lane-return-card p{margin:2px 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.lane-return-actions,.lane-side-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lane-capsule{display:inline-flex;align-items:center;gap:6px;max-width:100%;height:28px;padding:0 8px;border:1px solid var(--hairline);border-radius:999px}
+.lane-capsule .lane-view-card{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lane-capsule.is-new{border-color:var(--accent)}
+.lane-bundle summary{cursor:pointer}
 .lane-line-rounds{padding:8px 0;border-bottom:1px solid var(--hairline)}
 .lane-line-rounds>summary{cursor:pointer;font-weight:600}
 .lane-line-rounds section{margin:8px 0;padding-inline-start:12px;border-inline-start:2px solid var(--hairline)}
@@ -2132,6 +2140,7 @@ html.sidebar-collapsed #side-resizer{display:none}
     sideFilter: 'all',
     groupViewFilter: 'all',
     laneVisibility: new Map(),
+    laneTraceGroups: new Set(),
     drawerOpen: false,
     settledOpen: false,
     sideScrollKey: '',
@@ -8740,57 +8749,205 @@ html.sidebar-collapsed #side-resizer{display:none}
   }
 
   function deliveryLines(messages, acknowledgments, evaluations) {
-    const byMessage = new Map(), lines = []
-    for (const m of messages) {
-      if (m.recalled || m.nudge) continue
-      if (m.kind === 'task' && m.task?.people?.length) {
-        const assigned = m.task.people.map(person => {
-          const line = { person, task: m, steps: [], state: 'waiting', delivery: null }
-          lines.push(line)
-          return line
-        })
-        byMessage.set(m.id, assigned)
+    const rows = messages.filter(m => !m.recalled && !m.nudge && !m.system && !m.goalEvent)
+    const tasks = rows.filter(m => m.kind === 'task')
+    const root = rows.find(m => m.thread === 'task:' + m.id || m.thread === 'root:' + m.id)
+    const taskIds = new Set(tasks.map(m => m.id))
+    const people = new Map(), seats = new Map(), lines = new Map(), byMessage = new Map()
+    function remember(person) {
+      people.set(person.id, person)
+      if (!seats.has(person.id)) seats.set(person.id, new Set())
+      if (person.agent) seats.get(person.id).add(person.agent)
+    }
+    for (const task of tasks) for (const p of task.task?.people || []) {
+      if (p.state !== 'cancelled') remember(p)
+    }
+    for (const m of rows) {
+      if (!tasks.length && root && m !== root && m.fromId !== root.fromId && !nonPersonId(m.fromId)) remember({ id: m.fromId, name: m.from, agent: m.fromAgent })
+      if (m.fromAgent && seats.has(m.fromId) && (!tasks.length || m.kind === 'report' || m.attachments?.length || m.card || taskIds.has(m.replyToId))) seats.get(m.fromId).add(m.fromAgent)
+    }
+    const humanSeats = new Set(rows.filter(m => !m.fromAgent && m.kind !== 'task' && people.has(m.fromId)).map(m => m.fromId))
+    function assigned(task, p) {
+      const options = seats.get(p.id) || new Set()
+      let agents = p.agent ? [p.agent] : [...options]
+      if (!p.agent && (!options.size || (options.size > 1 && humanSeats.has(p.id)))) agents.unshift('')
+      return agents.map(agent => {
+        const key = p.id + '|' + agent
+        if (!lines.has(key)) lines.set(key, { key, person: { ...p, agent }, task, root, steps: [], givers: new Set(), round: 1, state: 'waiting', last: task })
+        const line = lines.get(key)
+        if (p.state !== 'cancelled' && (options.size <= 1 || (p.agent || '') === agent || !tasks.length)) line.givers.add(task.fromId)
+        if (line.person.state === 'cancelled' || line.person.state === 'declined') line.person = { ...p, agent }
+        return line
+      })
+    }
+    if (!tasks.length && root) byMessage.set(root.id, [...people.values()].flatMap(p => assigned(root, { ...p, agent: '' })))
+    for (const m of rows) {
+      if (m.kind === 'task') {
+        byMessage.set(m.id, (m.task?.people || []).flatMap(p => assigned(m, p)))
         continue
       }
+      if (m === root) continue
       const parents = byMessage.get(m.replyToId) || []
-      const related = parents.filter(line => line.person.id === m.fromId || (line.task.fromId === m.fromId && parents.length === 1))
+      const own = parents.filter(l => l.person.id === m.fromId)
+      const matching = own.filter(l => l.person.agent === (m.fromAgent || ''))
+      const given = parents.filter(l => l.givers.has(m.fromId) || l.task.fromId === m.fromId)
+      let related = matching
+      if (m.verdict) related = given
+      else if (!matching.length) related = own.length === 1 && !m.fromAgent ? own : given.filter(l => l.person.id !== m.fromId)
       if (!related.length) continue
       byMessage.set(m.id, related)
-      for (const line of related) {
-        const assignee = line.person.id === m.fromId
-        const previous = line.steps.at(-1)
-        const role = assignee ? 'assignee' : 'requester'
+      for (const line of new Set(related)) {
+        const assignee = line.person.id === m.fromId && !m.verdict && (line.task.fromId !== m.fromId || Boolean(m.fromAgent))
+        const previous = line.steps.at(-1), role = assignee ? 'assignee' : 'requester'
         if (previous?.role === role) previous.messages.push(m)
         else line.steps.push({ role, messages: [m] })
+        line.last = m
         if (assignee) {
           line.delivery = m
-          line.state = 'review'
-          continue
+          line.state = ['ready', 'accept'].includes(line.state) && m.kind !== 'report' && !m.attachments?.length && !m.card ? 'ready' : 'review'
+        } else {
+          if (previous?.role === 'assignee') line.round++
+          line.reviewer = m
+          let verdict = m.verdict
+          if (!verdict && m.replyToId === line.delivery?.id) {
+            const first = String(m.body || '').trim().split(/[。！!\n]/, 1)[0].trim()
+            if (/^(?:收下(?:了)?|收了|没问题|accepted|approved)[.．]?$/i.test(first)) verdict = 'accept'
+            if (/^(?:要改|重做|改一下|request changes|please revise)[.．]?$/i.test(first)) verdict = 'revise'
+          }
+          line.state = verdict || 'waiting'
         }
-        if (!line.delivery) continue
-        let verdict = m.verdict
-        if (!verdict && m.replyToId === line.delivery.id) {
-          const first = String(m.body || '').trim().split(/[。！!\n]/, 1)[0].trim()
-          if (/^(?:收下(?:了)?|收了|没问题|accepted|approved)[.．]?$/i.test(first)) verdict = 'accept'
-          if (/^(?:要改|重做|改一下|request changes|please revise)[.．]?$/i.test(first)) verdict = 'revise'
-        }
-        if (!verdict || m.replyToId === line.delivery.id) line.state = verdict || 'waiting'
       }
     }
-    for (const line of lines) {
-      if (!line.delivery && ['declined', 'cancelled'].includes(line.person.state)) line.state = line.person.state
-      if (line.state !== 'review') continue
-      const m = line.delivery
-      const key = m.fromId + '|' + (m.fromAgent || '')
-      if (acknowledgments?.[key]?.seen?.[line.task.fromId]?.seq >= m.seq) line.state = 'seen'
-      else if (evaluations?.[m.id]?.length) line.state = 'evaluating'
+    for (const line of lines.values()) {
+      const only = (seats.get(line.person.id)?.size || 0) <= 1
+      const records = Object.entries(acknowledgments || {}).filter(([key]) => key === line.key ||
+        (only && key.split('|')[0] === line.person.id && (!key.split('|')[1] || !line.person.agent))).map(([, r]) => r)
+      const reviewer = line.reviewer?.fromId || line.task.fromId
+      line.requester = line.reviewer?.from || line.task.from
+      line.threadClosed = Boolean(root?.task?.settledOutcome)
+      if (line.threadClosed || records.some(r => r.closed)) line.state = 'closed'
+      else if (['declined', 'cancelled'].includes(line.person.state)) line.state = line.person.state
+      else if (line.state === 'accept' && records.some(r => r.seq >= line.last.seq)) line.state = 'ready'
+      else if (line.state === 'review') {
+        if (records.some(r => r.seen?.[reviewer]?.seq >= line.delivery.seq)) line.state = 'seen'
+        else if (evaluations?.[line.delivery.id]?.length) line.state = 'evaluating'
+      }
+      line.turn = ['closed', 'declined', 'cancelled'].includes(line.state) ? null
+        : ['waiting', 'accept', 'revise'].includes(line.state) ? line.person.id : reviewer
+      line.at = Math.max(Date.parse(line.last.sentAt) || 0, Date.parse(line.person.at) || 0,
+        ...records.map(r => Math.max(r.at || 0, r.closed?.at || 0, ...Object.values(r.seen || {}).map(v => v.at || 0))))
     }
-    return lines
+    return [...lines.values()]
   }
 
   function deliveryLineLabel(line) {
-    return t('panel.b.lanes.state.' + line.state, { assignee: line.person.name, requester: line.task.from })
+    const assignee = line.person.agent ? t('panel.b.agentOf', { name: line.person.name, agent: clientLabel(line.person.agent) }) : line.person.name
+    return t('panel.b.lanes.state.' + line.state, { assignee, requester: line.requester })
   }
+
+  function lineViewKey(group, thread, line) {
+    return 'dazi.line.' + JSON.stringify([state.me?.id, group.id, thread, line.key])
+  }
+
+  function lineView(group, thread, line) {
+    const key = lineViewKey(group, thread, line)
+    try {
+      const saved = JSON.parse(localStorage.getItem(key))
+      if (saved && ['hidden', 'capsule'].includes(saved.view)) {
+        if (!line.turn || (line.last.seq <= saved.seq && line.at <= saved.at)) return { view: saved.view }
+        if (line.turn !== state.me?.id) return { view: 'capsule', fresh: true }
+        localStorage.removeItem(key)
+      }
+    } catch { /* Browser storage may be disabled. */ }
+    return { view: 'card' }
+  }
+
+  function lineViewButton(group, thread, line, view, label) {
+    return el('button', { type: 'button', class: 'meta-link lane-view-' + view, text: label, onclick: () => {
+      const key = lineViewKey(group, thread, line)
+      try {
+        if (view === 'card') localStorage.removeItem(key)
+        else localStorage.setItem(key, JSON.stringify({ view, seq: line.last.seq, at: line.at }))
+      } catch { return toast(t('panel.b.lanes.storage'), 'warn') }
+      renderDetail()
+    } })
+  }
+
+  function lineCloseButton(group, thread, line) {
+    if (!canWriteGroup(group) || !line.root || line.threadClosed || ['declined', 'cancelled'].includes(line.state) ||
+      !(group.canPin || line.root.fromId === state.me?.id || line.givers.has(state.me?.id))) return null
+    return el('button', { type: 'button', class: 'meta-link lane-close', text: t('panel.b.lanes.' + (line.state === 'closed' ? 'reopen' : 'close')),
+      onclick: guard(async () => {
+        const key = lineViewKey(group, thread, line)
+        if (state.submittingKeys.has(key)) return
+        state.submittingKeys.add(key)
+        try {
+          const result = await api('groups/' + encodeURIComponent(group.id) + '/lanes/line-ack', {
+            method: 'POST', body: { threadId: thread, lineKey: line.key, closed: line.state !== 'closed' } })
+          const detail = state.groupDetails.get(group.id)
+          if (detail) detail.lineAcks = result.lineAcks
+          recordGroupMutation(group.id)
+          await refreshGroupDetail(group.id, { markRead: false })
+          if ($('lane-reader').open) drawLaneReader()
+        } catch (error) {
+          if (error.code !== 'PANEL_SIGN_IN_NEEDED') throw error
+          toast(error.message, 'warn')
+          setTimeout(() => { dropSession(); location.assign(signInPage()) }, 1200)
+        } finally { state.submittingKeys.delete(key) }
+      }) })
+  }
+
+  function lineProgress(line) {
+    const name = line.turn === line.person.id ? line.person.name : line.requester
+    const turn = !line.turn ? 'ended' : line.turn === state.me?.id ? 'mine' : 'next'
+    return t('panel.b.lanes.' + turn, { count: line.round, name })
+  }
+
+
+  function threadDeliveryLines(detail) {
+    const rows = new Map(), visible = visibleLaneThreads(detail)
+    for (const m of [...(detail.threadRoots || []), ...(detail.openTasks || []), ...(detail.messages || [])]) {
+      if (!visible.has(m.thread)) continue
+      if (!rows.has(m.thread)) rows.set(m.thread, new Map())
+      rows.get(m.thread).set(m.id, m)
+    }
+    return new Map([...rows].map(([thread, entries]) => [thread, deliveryLines([...entries.values()].sort((a, b) => a.seq - b.seq),
+      detail.lineAcks?.[thread], detail.deliveryEvals)]))
+  }
+
+  function renderReturnCards(detail, filtered, threadLines) {
+    const group = detail.group, buckets = new Map()
+    const loaded = detail.messages || []
+    for (const [thread, lines] of threadLines) for (const line of lines) {
+      if (!line.delivery || !loaded.length || line.last.seq < loaded[0].seq || line.last.seq > loaded.at(-1).seq) continue
+      const { view, fresh } = lineView(group, thread, line)
+      if (view === 'hidden') continue
+      const index = filtered.findLastIndex(m => m.seq <= line.last.seq)
+      if (!buckets.has(index)) buckets.set(index, [])
+      const label = deliveryLineLabel(line)
+      const read = () => openLaneReader(group.id, thread)
+      const node = view === 'capsule' ? el('div', { class: 'lane-capsule' + (fresh ? ' is-new' : '') },
+        lineViewButton(group, thread, line, 'card', label), fresh ? el('span', { text: t('panel.b.lanes.new') }) : null,
+        lineViewButton(group, thread, line, 'hidden', t('panel.b.lanes.hideCard'))) :
+        el('section', { class: 'lane-return-card' + (line.turn === state.me?.id ? ' is-mine' : ''), 'data-line': line.key },
+          el('strong', { text: label }), el('div', { class: 'msg-meta', text: lineProgress(line) }),
+          el('p', { text: parseMessageLayers(line.last.body).humanBody || line.last.attachments?.[0]?.title || '' }),
+          el('div', { class: 'lane-return-actions' },
+            el('button', { type: 'button', class: 'meta-link', text: t('panel.b.lanes.read'), onclick: read }),
+            lineCloseButton(group, thread, line), lineViewButton(group, thread, line, 'capsule', t('panel.b.lanes.collapse'))))
+      buckets.get(index).push({ node, seq: line.last.seq, view })
+    }
+    const result = new Map()
+    for (const [index, entries] of buckets) {
+      entries.sort((a, b) => a.seq - b.seq)
+      const capsules = entries.filter(e => e.view === 'capsule')
+      const bundle = capsules.length > 3 ? el('details', { class: 'lane-bundle' },
+        el('summary', { text: t('panel.b.lanes.bundle', { count: capsules.length }) }), ...capsules.map(e => e.node)) : null
+      result.set(index, entries.flatMap(e => !bundle || e.view !== 'capsule' ? [e.node] : e === capsules.at(-1) ? [bundle] : []))
+    }
+    return result
+  }
+
 
   function drawLaneReader() {
     const dlg = $('lane-reader')
@@ -8891,8 +9048,9 @@ html.sidebar-collapsed #side-resizer{display:none}
           }), ...deliveryControls(m), ...controls(m))
       }
       const lines = deliveryLines(messages, lineAcks, detail.deliveryEvals)
-      const overviews = lines.map(line => el('details', { class: 'lane-line-rounds', 'data-line': line.task.id + '|' + line.person.id },
+      const overviews = lines.map(line => el('details', { class: 'lane-line-rounds', 'data-line': line.key },
         el('summary', { text: deliveryLineLabel(line) }),
+        el('div', { class: 'msg-meta', text: lineProgress(line) }), lineCloseButton(detail.group, threadId, line),
         el('div', { class: 'msg-meta', text: parseMessageLayers(line.task.body).humanBody }),
         ...line.steps.map((step, index) => el('section', {},
           el('strong', { class: 'msg-meta', text: t('panel.b.lanes.round', { count: index + 1, name: step.messages[0].from }) }),
@@ -8946,7 +9104,7 @@ html.sidebar-collapsed #side-resizer{display:none}
     if (link) location.href = link
   }))
 
-  function renderGroupItems(detail, lane) {
+  function renderGroupItems(detail, lane, threadLines = new Map()) {
     const group = detail.group
     const allKnown = [...(detail.openTasks || []), ...(detail.tasksOnlyMessages || []), ...(detail.messages || [])]
     const msgMap = new Map()
@@ -8963,7 +9121,8 @@ html.sidebar-collapsed #side-resizer{display:none}
 
     const timeline = groupTimelineList(detail, state.groupViewFilter, state.me?.id)
     const visible = lane === 'side' ? visibleLaneThreads(detail) : null
-    const filtered = lane ? timeline.filter(m => (m.lane === 'side') === (lane === 'side') && (!visible || !m.thread || visible.has(m.thread))) : timeline
+    const trace = lane === 'main' && state.laneTraceGroups.has(group.id)
+    const filtered = trace ? timeline.filter(m => m.lane !== 'side' || !m.thread || threadLines.has(m.thread)) : lane ? timeline.filter(m => (m.lane === 'side') === (lane === 'side') && (!visible || !m.thread || visible.has(m.thread))) : timeline
 
     const moreNode = lane !== 'side' && state.groupViewFilter === 'all' && detail.hasMore
       ? el('div', { class: 'history-more-wrap' },
@@ -8977,7 +9136,8 @@ html.sidebar-collapsed #side-resizer{display:none}
           }))
       : null
 
-    if (!filtered.length) {
+    const returns = lane === 'main' && !trace ? renderReturnCards(detail, filtered, threadLines) : new Map()
+    if (!filtered.length && !returns.size) {
       return [
         moreNode,
         // 最近一页可能只有不画出来的席位状态记录（加入、退出、掉线），更早还有消息时不说「暂无消息」。
@@ -9391,7 +9551,7 @@ html.sidebar-collapsed #side-resizer{display:none}
             icon: 'up',
             run: () => toggleGroupPin(group.id, m.id, !isPinned),
           } : null,
-          ...(isTask && m.task?.open && canReplyInRoom && !m.recalled && (isCreator || group.canPin) ? ['done', 'cancelled'].map(outcome => ({
+          ...(isTask && m.task && !m.task.settledOutcome && canReplyInRoom && !m.recalled && (isCreator || group.canPin) ? ['done', 'cancelled'].map(outcome => ({
             label: t('panel.b.settle.' + outcome),
             icon: 'settle',
             run: guard(async () => {
@@ -9415,14 +9575,6 @@ html.sidebar-collapsed #side-resizer{display:none}
     })
 
     if (lane === 'side') {
-      const threadRows = new Map()
-      const seen = new Set()
-      for (const m of [...(detail.threadRoots || []), ...allKnown]) {
-        if (!m.thread || seen.has(m.id)) continue
-        seen.add(m.id)
-        if (!threadRows.has(m.thread)) threadRows.set(m.thread, [])
-        threadRows.get(m.thread).push(m)
-      }
       const threads = new Map()
       filtered.forEach((m, i) => {
         const key = m.thread || m.id
@@ -9434,10 +9586,13 @@ html.sidebar-collapsed #side-resizer{display:none}
         .sort((a, b) => a.at(-1).m.seq - b.at(-1).m.seq).map(entries => {
           const { m, node } = entries.at(-1)
           const history = entries.slice(0, -1)
-          const rows = (threadRows.get(m.thread) || []).sort((a, b) => a.seq - b.seq)
-          const lines = deliveryLines(rows, detail.lineAcks?.[m.thread], detail.deliveryEvals)
+          const lines = threadLines.get(m.thread) || []
           return el('section', { class: 'lane-thread-card' }, node,
-            ...lines.map(line => el('div', { class: 'msg-meta', text: deliveryLineLabel(line) })),
+            ...lines.map(line => el('div', { class: 'lane-side-line' },
+              el('span', { text: deliveryLineLabel(line) }), el('span', { class: 'msg-meta', text: lineProgress(line) }),
+              lineCloseButton(group, m.thread, line),
+              line.delivery && lineView(group, m.thread, line).view !== 'card' ?
+                lineViewButton(group, m.thread, line, 'card', t('panel.b.lanes.restore')) : null)),
             history.length ? el('details', { class: 'lane-thread-history' },
               el('summary', { text: t('panel.b.lanes.earlier', { count: history.length }) }), ...history.map(entry => entry.node)) : null,
             m.thread && visible.has(m.thread) ? el('button', { type: 'button', class: 'meta-link lane-read', text: t('panel.b.lanes.read'),
@@ -9446,8 +9601,8 @@ html.sidebar-collapsed #side-resizer{display:none}
     }
 
     // 挨着的几件活放进同一块，块里一件一行。
-    const flowNodes = []
-    for (const node of nodes) {
+    const flowNodes = [...(returns.get(-1) || [])]
+    for (const node of nodes.flatMap((node, i) => [node, ...(returns.get(i) || [])])) {
       if (!node) continue
       if (!node.taskLine) { flowNodes.push(node); continue }
       const last = flowNodes.at(-1)
@@ -12781,6 +12936,13 @@ html.sidebar-collapsed #side-resizer{display:none}
 
       const visibleThreads = visibleLaneThreads(detail)
       const sideCount = state.groupViewFilter === 'all' ? new Set((detail.messages || []).filter(m => m.lane === 'side' && !m.recalled && (!m.thread || visibleThreads.has(m.thread))).map(m => m.thread || m.id)).size : 0
+      const threadLines = sideCount ? threadDeliveryLines(detail) : new Map()
+      const turnCount = [...threadLines.values()].flat().filter(line => line.turn === state.me?.id).length
+      const toggleTrace = () => {
+        if (state.laneTraceGroups.has(gid)) state.laneTraceGroups.delete(gid)
+        else state.laneTraceGroups.add(gid)
+        renderDetail()
+      }
       const lanesOpen = Boolean(sideCount && !state.drawerOpen && (state.laneVisibility.get(gid) ?? window.innerWidth >= 1080))
       const toggleLanes = () => {
         state.drawerOpen = false
@@ -12793,7 +12955,7 @@ html.sidebar-collapsed #side-resizer{display:none}
         laneHost.replaceChildren(
           el('div', { class: 'group-lanes-head' }, el('strong', { text: t('panel.b.lanes.title') }),
             el('button', { type: 'button', class: 'head-action', text: t('common.action.close'), onclick: toggleLanes })),
-          el('div', { class: 'chat-timeline' }, ...renderGroupItems(detail, 'side')))
+          el('div', { class: 'chat-timeline' }, ...renderGroupItems(detail, 'side', threadLines)))
         laneHost.scrollTop = laneAtEnd ? laneHost.scrollHeight : laneScroll
       }
       const openTaskCount = (detail.openTasks || []).filter(taskItem => !taskItem.recalled && (taskItem.task ? taskItem.task.open > 0 : true)).length
@@ -12801,7 +12963,9 @@ html.sidebar-collapsed #side-resizer{display:none}
 
       tools.replaceChildren(...[
         sideCount ? el('button', { type: 'button', class: 'head-action', 'aria-expanded': String(lanesOpen), 'aria-controls': 'group-lanes',
-          text: t('panel.b.lanes.count', { count: sideCount }), onclick: toggleLanes }) : null,
+          text: t('panel.b.lanes.count', { count: sideCount }) + (turnCount ? ' · ' + t('panel.b.lanes.myTurns', { count: turnCount }) : ''), onclick: toggleLanes }) : null,
+        sideCount ? el('button', { type: 'button', class: 'head-action lane-trace', text: t('panel.b.lanes.trace'),
+          'aria-pressed': String(state.laneTraceGroups.has(gid)), onclick: toggleTrace }) : null,
         (openTaskCount > 0 || state.groupViewFilter === 'tasks') ? el('button', {
           type: 'button',
           class: 'head-action',
@@ -12843,7 +13007,7 @@ html.sidebar-collapsed #side-resizer{display:none}
       }
       syncSeatAskRow()
 
-      box.replaceChildren(el('div', { class: `chat-timeline${isSwitch ? ' view-enter' : ''}` }, ...renderGroupItems(detail, sideCount ? 'main' : null)))
+      box.replaceChildren(el('div', { class: `chat-timeline${isSwitch ? ' view-enter' : ''}` }, ...renderGroupItems(detail, sideCount ? 'main' : null, threadLines)))
       if (isSwitch) jumpToBottom()
       // 任一筛选下渲染出来的席位来信都算看过；普通未读的游标仍只在「全部」里动（见下）。
       reportSeatCallsShown(gid)

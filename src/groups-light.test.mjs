@@ -347,7 +347,7 @@ it('一条线上的「知道了」：只有线主本人能点，记到看到的�
   expect(await code(g.lineAck(a, id, { threadId, lineKey, throughSeq: more.seq }, 'human'))).toBe('GROUP_FORBIDDEN')
   expect(await code(g.lineAck(c, id, { threadId, lineKey, throughSeq: more.seq }, 'human'))).toBe('GROUP_FORBIDDEN')
   const res = await g.lineAck(b, id, { threadId, lineKey, throughSeq: more.seq }, 'human')
-  expect(res.lineAcks).toEqual({ [threadId]: { [lineKey]: { seq: more.seq, at: expect.any(Number), byId: b.id, items: {} } } })
+  expect(res.lineAcks).toEqual({ [threadId]: { [lineKey]: { seq: more.seq, at: expect.any(Number), byId: b.id, closed: null, items: {} } } })
   // 群里别人看到的也是这一笔
   expect((await g.detail(c, id, { peek: '1' })).lineAcks[threadId][lineKey].seq).toBe(more.seq)
   // 写大了只记到群里最新那条；后点的盖前面的
@@ -406,7 +406,7 @@ it('一条线上的「知道了」：只有线主本人能点，记到看到的�
   const seen = await g.lineAck(a, id, seenInput, 'human')
   expect(seen).toMatchObject({ ok: true, seen: true, threadId, lineKey })
   expect(seen.itemId).toBeUndefined()
-  expect(seen.lineAcks[threadId][lineKey]).toEqual({ seq: more.seq, at: expect.any(Number), byId: b.id, items: {}, seen: { [a.id]: { seq: back.seq, at: expect.any(Number) } } })
+  expect(seen.lineAcks[threadId][lineKey]).toEqual({ seq: more.seq, at: expect.any(Number), byId: b.id, closed: null, items: {}, seen: { [a.id]: { seq: back.seq, at: expect.any(Number) } } })
   expect((await g.detail(c, id, { peek: '1' })).lineAcks[threadId][lineKey].seen).toEqual({ [a.id]: { seq: back.seq, at: expect.any(Number) } })
   // 只往后记：线主又回一句、看到新的那句之后，拿旧位置再点不往回拉
   const back2 = (await g.send(b, id, say({ body: '再补一句', replyToId: job.id }), 'human')).message
@@ -441,5 +441,18 @@ it('一条线上的「知道了」：只有线主本人能点，记到看到的�
   const byCodex = (await g.send(b, id, say({ body: 'Codex 这版好了', replyToId: two.id, fromAgent: 'codex' }), 'agent')).message
   expect(await code(g.lineAck(a, id, { threadId: twoThread, lineKey: `${b.id}|claude`, seen: true, throughSeq: byCodex.seq }, 'human'))).toBe('GROUP_INVALID')
   await g.lineAck(a, id, { threadId: twoThread, lineKey: `${b.id}|codex`, seen: true, throughSeq: byCodex.seq }, 'human')
+  const closeLine = { threadId: twoThread, lineKey: `${b.id}|codex`, closed: true }
+  for (const invalid of [{ closed: 'yes' }, { throughSeq: byCodex.seq }, { seen: true }, { lineKey: `${b.id}|unknown` }]) {
+    expect(await code(g.lineAck(a, id, { ...closeLine, ...invalid }, 'human'))).toBe('GROUP_INVALID')
+  }
+  expect(await code(g.lineAck(c, id, closeLine, 'human'))).toBe('GROUP_FORBIDDEN')
+  expect(await code(g.lineAck(a, id, closeLine, 'agent'))).toBe('GROUP_FORBIDDEN')
+  expect(await code(g.lineAck({ ...a, inPerson: false }, id, closeLine, 'human'))).toBe('PANEL_SIGN_IN_NEEDED')
+  await g.lineAck(a, id, closeLine, 'human')
+  const saved = (await g.detail(b, id, { peek: '1' })).lineAcks[twoThread]
+  expect(saved[closeLine.lineKey].closed).toEqual({ byId: a.id, at: expect.any(Number) })
+  expect(saved[`${b.id}|claude`]?.closed).toBeFalsy()
+  const reopened = await g.lineAck(a, id, { ...closeLine, closed: false }, 'human')
+  expect(reopened.lineAcks[twoThread][closeLine.lineKey]).toMatchObject({ closed: null, seen: { [a.id]: { seq: byCodex.seq } } })
   expect((await g.nudge(b, id, { userId: a.id, body: '我回了，等你看一下', threadId: twoThread, lineKey: `${b.id}|claude`, stopMessageId: byClaude.id, requestId: randomUUID() }, 'human')).message.mentions.map(p => p.id)).toEqual([a.id])
 })

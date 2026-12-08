@@ -1,26 +1,18 @@
 version: 2
-# Version-update pull requests are paused (limit 0) while the repository is private: every pull request runs CI, and
-# private repositories pay for Actions minutes (the desktop build runs on macOS). Pull requests already open are not
-# rebased on every push to main either (rebase-strategy: disabled). Raise the limits and remove that line once it is
-# public.
 updates:
   - package-ecosystem: npm
     directory: /
     schedule: { interval: weekly }
-    open-pull-requests-limit: 0
-    rebase-strategy: disabled
+    open-pull-requests-limit: 5
   - package-ecosystem: npm
     directory: /desktop
     schedule: { interval: weekly }
-    open-pull-requests-limit: 0
-    rebase-strategy: disabled
+    open-pull-requests-limit: 5
   - package-ecosystem: cargo
     directory: /desktop/src-tauri
     schedule: { interval: weekly }
-    open-pull-requests-limit: 0
-    rebase-strategy: disabled
+    open-pull-requests-limit: 5
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }
-    open-pull-requests-limit: 0
-    rebase-strategy: disabled
+    open-pull-requests-limit: 5

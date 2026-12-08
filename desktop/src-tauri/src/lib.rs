@@ -2749,6 +2749,7 @@ async fn panel_duty_pick(
     webview: Webview,
     app: AppHandle,
     thread_key: String,
+    preferred_agent: Option<String>,
 ) -> Result<DispatchResult, String> {
     ensure_panel(&webview)?;
     let signed_out = || DispatchResult::refused("not_signed_in", None);
@@ -2767,14 +2768,32 @@ async fn panel_duty_pick(
     let Ok(preferred) = settings.lock().map(|settings| settings.handoff_agent.clone()) else {
         return Ok(DispatchResult::refused("failed", None));
     };
+    let explicit = preferred_agent.is_some();
+    let preferred = preferred_agent.unwrap_or(preferred);
+    if wake::handoff_agent(&preferred).is_none() { return Ok(DispatchResult::refused("unsupported", None)); }
     let answer = tauri::async_runtime::spawn_blocking(move || {
         let Ok(home) = wake::duty_home(&instance, &host) else {
             return signed_out();
         };
-        wake_runtime::pick_dispatch_agent(&home, &user, &thread_key, &preferred)
+        wake_runtime::pick_dispatch_agent(&home, &user, &thread_key, &preferred, explicit)
     })
     .await;
     Ok(answer.unwrap_or_else(|_| DispatchResult::refused("failed", None)))
+}
+
+#[tauri::command]
+async fn panel_duty_cancel(webview: Webview, app: AppHandle, thread_key: String) -> Result<DispatchResult, String> {
+    ensure_panel(&webview)?;
+    let refused = || DispatchResult::refused("not_signed_in", None);
+    let Ok(page) = webview.url() else { return Ok(refused()) };
+    if duty_refused_on(panel_url(), &page).is_some() || !dispatch::thread_key_ok(&thread_key) {
+        return Ok(refused());
+    }
+    let Some(instance) = server::instance(&app) else { return Ok(refused()) };
+    let Ok(home) = wake::duty_home(&instance, &page.origin().ascii_serialization()) else { return Ok(refused()) };
+    let Some(owner) = dispatch::signed_in_owner(&home) else { return Ok(refused()) };
+    let ok = app.state::<Runtime>().withdraw_thread(home, owner, thread_key);
+    Ok(if ok { DispatchResult { ok, ..Default::default() } } else { DispatchResult::refused("busy", None) })
 }
 
 #[tauri::command]
@@ -3069,7 +3088,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![ui_language, set_ui_language, server::open_server_settings, server::current_server, server::switch_server, get_update_state, update_check_now, update_install, set_update_bar, panel_report_inbox, panel_report_theme, panel_report_accent, panel_handoff, panel_duty_start, panel_duty_pick, panel_duty_dispatch, panel_duty_confirm_wide, get_island_state, island_hit, island_placed, island_open, island_handoff, island_ack, island_set_dnd, island_set_sound, island_set_notch_docked, island_begin_drag, island_commit_fly_top, island_open_settings, island_quit, get_wake_status, wake_check_now, get_settings, set_setting, open_settings, settings_ready, window_action, toggle_island, panel_ready, boot_state, splash_done, boot_retry, sign_out, panel_sign_out, panel_forget_sign_in, panel_open_sign_in, panel_sign_in_with_browser, panel_diagnostics, panel_client_settings, panel_set_client_setting, panel_update_check, panel_update_install, panel_wake_status, panel_wake_check_now, panel_settings_ready])
+        .invoke_handler(tauri::generate_handler![ui_language, set_ui_language, server::open_server_settings, server::current_server, server::switch_server, get_update_state, update_check_now, update_install, set_update_bar, panel_report_inbox, panel_report_theme, panel_report_accent, panel_handoff, panel_duty_start, panel_duty_pick, panel_duty_dispatch, panel_duty_confirm_wide, panel_duty_cancel, get_island_state, island_hit, island_placed, island_open, island_handoff, island_ack, island_set_dnd, island_set_sound, island_set_notch_docked, island_begin_drag, island_commit_fly_top, island_open_settings, island_quit, get_wake_status, wake_check_now, get_settings, set_setting, open_settings, settings_ready, window_action, toggle_island, panel_ready, boot_state, splash_done, boot_retry, sign_out, panel_sign_out, panel_forget_sign_in, panel_open_sign_in, panel_sign_in_with_browser, panel_diagnostics, panel_client_settings, panel_set_client_setting, panel_update_check, panel_update_install, panel_wake_status, panel_wake_check_now, panel_settings_ready])
         .build(context)
         .expect("error while running dazi desktop application")
         .run(|_app, _event| {

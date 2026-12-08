@@ -262,7 +262,7 @@ def clean_secret(value, label):
 REQUEST_AGENT = ['']
 # And the Skill version it is (X-Dazi-Skill), so the server can count who still runs an old Skill or the old address.
 REQUEST_SKILL = [None]
-AGENT_DISPLAY_NAMES = {'claude': 'Claude', 'codex': 'Codex', 'dsh': 'DeepSeek Harness', 'antigravity': 'Antigravity', 'workbuddy': 'WorkBuddy'}
+AGENT_DISPLAY_NAMES = {'doubao': 'Doubao', 'claude': 'Claude', 'codex': 'Codex', 'dsh': 'DeepSeek Harness', 'antigravity': 'Antigravity', 'workbuddy': 'WorkBuddy'}
 
 
 def agent_headers(headers):
@@ -5500,7 +5500,7 @@ def main(argv=None):
     kd = sd.add_mutually_exclusive_group()
     kd.add_argument('--task', action='store_const', const='task', dest='kind', help=t('cli.help.sendTask'))
     kd.add_argument('--notice', action='store_const', const='message', dest='kind', help=t('cli.help.sendNotice'))
-    sd.add_argument('--agent', choices=['claude', 'codex', 'dsh', 'antigravity', 'workbuddy'], help=t('cli.help.sendAgent'))
+    sd.add_argument('--agent', choices=list(AGENT_DISPLAY_NAMES), help=t('cli.help.sendAgent'))
     sd.add_argument('--attach', action='append', default=[], help=t('cli.help.sendAttach'))
     sd.add_argument('--file', action='append', default=[], help=t('cli.help.sendFile'))
     sd.add_argument('--card', help=t('cli.help.card'))
@@ -5633,7 +5633,7 @@ def main(argv=None):
             gp.add_argument('--task', action='store_true')
             gp.add_argument('--reply-to')
             gp.add_argument('--urgent', action='store_true', help=t('cli.help.urgent'))
-            gp.add_argument('--agent', choices=['claude', 'codex', 'dsh', 'antigravity', 'workbuddy'])
+            gp.add_argument('--agent', choices=list(AGENT_DISPLAY_NAMES))
             gp.add_argument('--card', help=t('cli.help.card'))
         if cmd == 'group-reply':
             ending = gp.add_mutually_exclusive_group(required=True)
@@ -5688,6 +5688,9 @@ def main(argv=None):
     sub.add_parser('decisions', help=t('cli.help.decisions'))
     dcl = sub.add_parser('decision-close', help=t('cli.help.decisionClose')); dcl.add_argument('decision_id'); dcl.add_argument('--conclusion', default='')
     dn = sub.add_parser('decision-nudge', help=t('cli.help.decisionNudge')); dn.add_argument('decision_id')
+    pref = sub.add_parser('agent-prefs', help=t('cli.help.agentPrefs'))
+    pref.add_argument('--primary', choices=[*AGENT_DISPLAY_NAMES, 'clear'], help=t('cli.help.primaryPref'))
+    pref.add_argument('--duty', choices=[*DUTY_AGENTS, 'follow'], help=t('cli.help.dutyPref'))
     ag = sub.add_parser('agent', help=t('cli.help.agent'))
     ag.add_argument('--name', help=t('cli.help.agentName')); ag.add_argument('--avatar', help=t('cli.help.agentAvatar'))
     ag.add_argument('--bio', help=t('cli.help.agentBio'))
@@ -5866,7 +5869,7 @@ def main(argv=None):
             # Said before anything is asked of the service. The other duty commands are open to any client: looking
             # and stopping are the owner's, and the four that settle an item are checked by the service, by session.
             raise ValueError(DUTY_AGENT_REFUSAL)
-        if not project and (args.command.startswith('group') or args.command.startswith('goal') or args.command.startswith('decision') or args.command in (*TASK_THREAD_WRITES, 'decide', 'decisions', 'send', 'scheduled', 'scheduled-edit', 'scheduled-cancel', 'inbox', 'message', 'react', 'pat', 'tasks', 'task', 'agent', 'agents', 'directory', 'request-access', 'report', 'reports') or args.command == 'conflict' or (args.command == 'conflicts' and not args.here and not args.shadow and not args.sweep and not args.sweep_now)):
+        if not project and (args.command.startswith('group') or args.command.startswith('goal') or args.command.startswith('decision') or args.command in (*TASK_THREAD_WRITES, 'decide', 'decisions', 'send', 'scheduled', 'scheduled-edit', 'scheduled-cancel', 'inbox', 'message', 'react', 'pat', 'tasks', 'task', 'agent', 'agents', 'agent-prefs', 'directory', 'request-access', 'report', 'reports') or args.command == 'conflict' or (args.command == 'conflicts' and not args.here and not args.shadow and not args.sweep and not args.sweep_now)):
             # Messages are between people, not projects: they go out from the personal space, which is always writable,
             # so a default project that is read-only (a company-wide one) never blocks one. --project still wins.
             try:
@@ -5921,6 +5924,13 @@ def main(argv=None):
             result = client.directory()
         elif args.command == 'agent':
             result = client.agent({key: value for key, value in (('name', args.name), ('avatar', args.avatar), ('bio', args.bio)) if value is not None})
+        elif args.command == 'agent-prefs':
+            patch = {}
+            if args.primary:
+                patch['primaryAgent'] = None if args.primary == 'clear' else args.primary
+            if args.duty:
+                patch['dutyAgent'] = None if args.duty == 'follow' else args.duty
+            result = client.call('agent-prefs', 'PUT', patch) if patch else client.call('agent-prefs')
         elif args.command == 'agents':
             book = client.agents()
             # Printed as the tree it is, a line a person: this is read by an agent choosing who to send to.

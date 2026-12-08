@@ -2990,7 +2990,7 @@ html.sidebar-collapsed #side-resizer{display:none}
     // server keeps one assistant per message, so the others stop bringing it up.
     const current = handedToOf(key)
     const clients = myClients()
-    if (clients.length === 1) return runHandoff(key, clients[0], handoff, anchorId)
+    if (clients.length === 1 && (!state.agentPrefs?.primaryAgent || state.agentPrefs.primaryAgent === clients[0])) return runHandoff(key, clients[0], handoff, anchorId)
     openAgentMenu({ key, anchorId, point, current, onPick: agent => runHandoff(key, agent, handoff, anchorId) })
   }
   // The right-click menu's line for it: 转给 AI, or 再转一次 once it went to one; none while it is going.
@@ -11263,6 +11263,17 @@ html.sidebar-collapsed #side-resizer{display:none}
     if (!stored && dutyDispatchSaved?.key === key) return dutyDispatchSaved.records
     return new Map(Object.entries(stored || {}))
   }
+  async function cancelDutyDispatchSessions(run, userId, dutyId) {
+    if (!userId || state.me?.id !== userId) return
+    const bridge = dutyDispatchBridge()
+    if (typeof bridge?.cancel !== 'function') return
+    const records = [...(run?.records?.values() || [])]
+    if (userId && dutyId) records.push(...readDutyDispatchRecords(dutyDispatchRecordKey(userId, dutyId)).values())
+    const threads = new Set(records.map(record => record.threadKey).filter(Boolean))
+    for (const threadKey of threads) {
+      try { await bridge.cancel(threadKey) } catch { /* an older client */ }
+    }
+  }
   function writeDutyDispatchRecords(run, itemId, entry) {
     const { key, records } = run
     records.delete(itemId)
@@ -11381,7 +11392,7 @@ html.sidebar-collapsed #side-resizer{display:none}
   async function deliverDutyDispatchEvent(run, event, since, resend = false) {
     const { type, itemId, threadKey } = event
     const previous = run.records.get(itemId)
-    const entry = { stage: type, retries: previous?.retries || 0, routedAt: previous?.routedAt || null, message: null }
+    const entry = { stage: type, threadKey: threadKey || previous?.threadKey, retries: previous?.retries || 0, routedAt: previous?.routedAt || null, message: null }
     if (type === 'duty-cancel') {
       if (previous?.stage !== type) writeDutyDispatchRecords(run, itemId, entry)
       return
@@ -11412,7 +11423,7 @@ html.sidebar-collapsed #side-resizer{display:none}
     }
     const bridge = dutyDispatchBridge()
     let pick
-    try { pick = await bridge.pick(threadKey) } catch { return retry() }
+    try { pick = state.agentPrefs?.effectiveDutyAgent ? await bridge.pick(threadKey, state.agentPrefs.effectiveDutyAgent) : await bridge.pick(threadKey) } catch { return retry() }
     if (!dutyDispatchCurrent(run)) return
     if (pick?.ok === false) return fail(pick.message)
     if (!pick?.ok || !pick.agent) return retry()
@@ -11496,6 +11507,7 @@ html.sidebar-collapsed #side-resizer{display:none}
         return
       }
       if (data.on === false || data.dutyId !== run.id) {
+        if (data.on === false && data.state !== 'taken_over') await cancelDutyDispatchSessions(run, run.userId, run.id)
         if (data.state === 'taken_over') {
           dutyDispatchDenied = run.key
           state.dutyTaken = { message: data.message }
@@ -11576,7 +11588,10 @@ html.sidebar-collapsed #side-resizer{display:none}
     }
   }
   function syncDutyDispatch() {
-    if (dutyDispatchRun && !dutyDispatchCurrent(dutyDispatchRun)) haltDutyDispatch()
+    if (dutyDispatchRun && !dutyDispatchCurrent(dutyDispatchRun)) {
+      if (dutyState() === 'off' && state.me?.id === dutyDispatchRun.userId) void cancelDutyDispatchSessions(dutyDispatchRun, dutyDispatchRun.userId, dutyDispatchRun.id)
+      haltDutyDispatch()
+    }
     if (dutyDispatchRun || dutyDispatchPageHidden || dutyDispatchStopping || !canDispatchDuty() || !live || dutyState() !== 'on') return
     const key = shownDutyDispatchKey()
     if (!key || dutyDispatchDenied === key || !ownsDutyDispatch(state.me.id, state.duty.duty.id)) return
@@ -11947,6 +11962,7 @@ html.sidebar-collapsed #side-resizer{display:none}
   }
   async function stopDutyDispatch(id, undo = true) {
     if (!id || dutyDispatchStopping) return
+    const stoppedRun = dutyDispatchRun
     dutyDispatchStopping = true
     closeDutyNote()
     haltDutyDispatch()
@@ -11959,6 +11975,7 @@ html.sidebar-collapsed #side-resizer{display:none}
         if (dutyLogIdle()) renderSettings('duty')
         return
       }
+      await cancelDutyDispatchSessions(stoppedRun, state.me?.id, id)
       applyDuty({ state: 'off', duty })
       if (undo && canDispatchDuty()) showDutyDispatchUndo(t('panel.c.duty.dispatch.stopped'), () => {
         if (dutyState() === 'off' && !dutyBusy) return startDutyDispatch()

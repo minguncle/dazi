@@ -460,7 +460,7 @@
     })
       .catch(error => ({ ok: false, reason: 'failed', detail: String((error && error.message) || error).slice(0, 200) })),
     // Choose an installed agent for this threadKey before routing the item. Answers { ok: true, agent }.
-    pick: threadKey => invoke('panel_duty_pick', { threadKey: String(threadKey) }).catch(dispatchUnavailable),
+    pick: (threadKey, preferredAgent) => invoke('panel_duty_pick', { threadKey: String(threadKey), ...(preferredAgent ? { preferredAgent: String(preferredAgent) } : {}) }).catch(dispatchUnavailable),
     // Send the routed item with its itemKey. Only these fields cross the bridge.
     // Answers { ok: true, agent, how } (resumed, new, queued) or { ok: false, reason, message, agent? }.
     dispatch: item => {
@@ -478,6 +478,7 @@
         },
       }).catch(dispatchUnavailable)
     },
+    cancel: threadKey => invoke('panel_duty_cancel', { threadKey: String(threadKey) }).catch(dispatchUnavailable),
     confirmWide: () => invoke('panel_duty_confirm_wide', {}).catch(dispatchUnavailable),
   })
   const signOut = () => invoke('panel_sign_out')

@@ -13,7 +13,7 @@
     "allow-panel-report-theme",
     "allow-panel-report-accent",
     "allow-panel-handoff",
-    "allow-panel-duty-start", "allow-panel-duty-pick", "allow-panel-duty-dispatch", "allow-panel-duty-confirm-wide",
+    "allow-panel-duty-start", "allow-panel-duty-pick", "allow-panel-duty-dispatch", "allow-panel-duty-confirm-wide", "allow-panel-duty-cancel",
     "allow-panel-ready",
     "allow-panel-open-sign-in",
     "allow-panel-sign-in-with-browser",

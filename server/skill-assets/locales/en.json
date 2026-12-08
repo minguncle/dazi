@@ -967,5 +967,8 @@
   "cli.search.failed": "No projects could be searched. Try again later.",
   "cli.search.readHint": "To read a result, use read '<uri>' --project <project.id>.",
   "cli.search.allHelp": "Search all projects you can read",
-  "cli.search.projectHelp": "Project ID of a search result"
+  "cli.search.projectHelp": "Project ID of a search result",
+  "cli.help.agentPrefs": "Read or update your default assistants",
+  "cli.help.primaryPref": "Default AI for messages and tasks (clear resets it)",
+  "cli.help.dutyPref": "Preferred duty AI (follow uses the default when supported)"
 }

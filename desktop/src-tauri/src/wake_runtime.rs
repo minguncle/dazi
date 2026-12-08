@@ -215,6 +215,7 @@ pub struct Runtime {
     paused: AtomicBool,
     generation: AtomicU64,
     handoffs: Mutex<VecDeque<Handoff>>,
+    withdrawn_threads: Mutex<HashMap<(PathBuf, String, String), f64>>,
     pending_links: Mutex<Vec<PendingLink>>,
     /// Hand-overs taken and not yet through with (waiting, or being started and watched for an early failure).
     in_flight: std::sync::atomic::AtomicU32,
@@ -241,6 +242,36 @@ struct WideTold {
     at: Instant,
 }
 impl Runtime {
+    pub fn withdraw_thread(&self, home: PathBuf, owner: String, key: String) -> bool {
+        let Ok(mut pending) = self.withdrawn_threads.lock() else { return false };
+        if pending.len() >= dispatch::ROUTE_MAP_MAX { return false; }
+        pending.insert((home, owner, key), ts());
+        true
+    }
+
+    fn expire_withdrawn(&self, home: &Path) -> bool {
+        let requests = {
+            let mut pending = self.withdrawn_threads.lock().unwrap();
+            if pending.is_empty() { return false; }
+            std::mem::take(&mut *pending)
+        };
+        let Some(owner) = dispatch::signed_in_owner(home) else { return false };
+        let file = home.join(dispatch::ROUTE_MAP_FILE);
+        let mut map = dispatch::read_route_map(&file);
+        let mut changed = false;
+        for ((requested_home, requested_owner, key), at) in requests {
+            if requested_home != home || requested_owner != owner { continue; }
+            if let Some(route) = map.get_mut(&key) {
+                // A later handover may already be using the same thread.
+                if route.owner == owner && route.agent == "claude" && route.last_at <= at {
+                    route.last_at = at - dispatch::DISPATCH_IDLE_SECS - 1.0;
+                    changed = true;
+                }
+            }
+        }
+        changed && dispatch::write_route_map(&file, &map).is_ok()
+    }
+
     /// 值守: queues a start of duty for the worker (the same one that wakes and hands over, so they never run at
     /// once) and gives back what to wait on. Refused at once, with nothing queued and nothing started, for an agent
     /// other than Claude (`unsupported`) and while the start asked for before has no result yet (`busy`).
@@ -3222,6 +3253,7 @@ pub fn start(app: AppHandle, home: PathBuf, user: PathBuf) {
                 *r.status.lock().unwrap() = status;
             }
             if !dispatch_dry {
+                if r.expire_withdrawn(&home) { w.dispatch_reclaimed_at = None; }
                 w.reclaim_dispatch_sessions(&home, &log, claude_bin);
             }
             if resumed
@@ -3374,6 +3406,7 @@ pub fn pick_dispatch_agent(
     user: &Path,
     thread_key: &str,
     preferred: &str,
+    explicit: bool,
 ) -> DispatchResult {
     let Some(owner) = dispatch::signed_in_owner(home) else {
         return DispatchResult::refused("not_signed_in", None);
@@ -3391,6 +3424,15 @@ pub fn pick_dispatch_agent(
         && vault.is_some_and(|vault| {
             matches!(dispatch::claude_skill_supports_dispatch(&vault), Ok(true))
         });
+    if explicit && routed.is_none() {
+        return match preferred {
+            "claude" if has_claude => DispatchResult::picked("claude"),
+            "codex" if !dispatch::DISPATCH_CODEX_ENABLED => DispatchResult::refused("codex_off", Some("codex")),
+            "codex" if bin("codex").is_some() => DispatchResult::picked("codex"),
+            "claude" | "codex" => DispatchResult::refused("not_found", Some(preferred)),
+            _ => DispatchResult::refused("unsupported", Some(preferred)),
+        };
+    }
     dispatch_agent_choice(routed, preferred, has_claude, || bin("codex").is_some())
 }
 
@@ -5824,6 +5866,30 @@ const DISPATCH_STUB: &str = r##"
         log: PathBuf,
     }
 
+    #[test]
+    fn withdrawn_threads_only_expire_the_current_owners_existing_work() {
+        let stage = DispatchStage::new("withdrawn-threads");
+        let owner = stage.owner();
+        let file = stage.home.join(dispatch::ROUTE_MAP_FILE);
+        let route = Route { agent: "claude".into(), session: DISPATCH_OLD_SESSION.into(),
+            cwd: stage.cwd.clone(), name: "thread".into(), last_at: ts() - 10.0, owner: owner.clone(), fixed_session_id: true };
+        let mut map = dispatch::RouteMap::new();
+        map.insert("dm:old".into(), route.clone());
+        map.insert("dm:new".into(), Route { last_at: ts() + 60.0, ..route.clone() });
+        map.insert("dm:other".into(), Route { owner: "other".into(), ..route });
+        dispatch::write_route_map(&file, &map).unwrap();
+        let runtime = Runtime::default();
+        for key in ["dm:old", "dm:new", "dm:other"] {
+            assert!(runtime.withdraw_thread(stage.home.clone(), owner.clone(), key.into()));
+        }
+        assert!(runtime.expire_withdrawn(&stage.home));
+        let after = dispatch::read_route_map(&file);
+        assert!(ts() - after["dm:old"].last_at > dispatch::DISPATCH_IDLE_SECS);
+        assert_eq!(after["dm:new"], map["dm:new"]);
+        assert_eq!(after["dm:other"], map["dm:other"]);
+        assert!(!runtime.expire_withdrawn(&stage.home));
+    }
+
     impl DispatchStage {
         fn new(name: &str) -> Self {
             static STUB: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -6413,7 +6479,7 @@ const DISPATCH_STUB: &str = r##"
             "not_signed_in"
         );
         assert_eq!(
-            pick_dispatch_agent(&stage.home, &stage.dir, DISPATCH_CLAUDE_KEY, "claude").reason,
+            pick_dispatch_agent(&stage.home, &stage.dir, DISPATCH_CLAUDE_KEY, "claude", false).reason,
             "not_signed_in"
         );
     }

@@ -138,7 +138,7 @@ test('值守: duty.start names the agent to the shell and hands its answer back 
   // The agent's name is all that goes to the shell: no words of the page's own, whatever it passes along.
   const page = boot({ invokeResults: { panel_duty_start: { ok: false, reason: 'unsupported' } } })
   const { duty } = page.window.__zhiyuanShell
-  assert.deepEqual(Object.keys(duty), ['start', 'pick', 'dispatch', 'confirmWide'])
+  assert.deepEqual(Object.keys(duty), ['start', 'pick', 'dispatch', 'cancel', 'confirmWide'])
   assert.ok(Object.isFrozen(duty) && Object.isFrozen(page.window.__zhiyuanShell))
   assert.deepEqual(await duty.start('codex', '开始别的事', { prompt: 'x' }), { ok: false, reason: 'unsupported' })
   await duty.start()

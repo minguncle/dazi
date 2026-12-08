@@ -30,7 +30,7 @@ async function refusal(promise, locale = 'zh-CN') {
 
 describe('projectOfUri', () => {
   const projects = [
-    { id: 'p-lantu', name: '岚图', client: '' },
+    { id: 'p-example', name: '示例项目', client: '' },
     { id: 'p-test1', name: '测试项目1', client: '' },
     { id: 'p-demo', name: '演示项目·咖啡新品上市', client: '演示客户' },
   ]

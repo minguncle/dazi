@@ -554,5 +554,14 @@
   "panel.b.lanes.revise": "要改",
   "panel.b.lanes.startReview": "开始评估",
   "panel.b.lanes.stopReview": "结束评估",
-  "panel.b.lanes.reviewers": "{names} 正在评估"
+  "panel.b.lanes.reviewers": "{names} 正在评估",
+  "panel.b.lanes.state.waiting": "{assignee} · 等待回应",
+  "panel.b.lanes.state.review": "{assignee} 已回应 · 待 {requester} 查看",
+  "panel.b.lanes.state.accept": "{assignee} 的交付已收下",
+  "panel.b.lanes.state.revise": "{assignee} 需修改",
+  "panel.b.lanes.state.seen": "{requester} 已看过 {assignee} 的回复",
+  "panel.b.lanes.state.evaluating": "正在评估 {assignee} 的交付",
+  "panel.b.lanes.round": "第 {count} 次 · {name}",
+  "panel.b.lanes.state.declined": "{assignee} 已谢绝",
+  "panel.b.lanes.state.cancelled": "给 {assignee} 的任务已取消"
 }

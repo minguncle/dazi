@@ -1617,6 +1617,9 @@ html[data-native-material="macos"],html[data-native-material="macos"] body,html[
 #lane-reader-messages{min-height:0;overflow:auto;padding:4px 20px;overscroll-behavior:contain}
 #lane-reader-messages article{padding:14px 0;border-bottom:1px solid var(--hairline);overflow-wrap:anywhere}
 #lane-reader-messages article:last-child{border-bottom:0}
+.lane-line-rounds{padding:8px 0;border-bottom:1px solid var(--hairline)}
+.lane-line-rounds>summary{cursor:pointer;font-weight:600}
+.lane-line-rounds section{margin:8px 0;padding-inline-start:12px;border-inline-start:2px solid var(--hairline)}
 .lane-reader-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid var(--hairline)}
 .lane-thread-card{min-width:0;padding:8px 10px;background:var(--surface);border:1px solid var(--hairline);border-radius:14px}
 .lane-thread-card summary{cursor:pointer;font-size:12px;color:var(--ink-2)}
@@ -8736,6 +8739,59 @@ html.sidebar-collapsed #side-resizer{display:none}
     return Array.from(unique.values()).filter(m => !m.recalled).sort((a, b) => a.seq - b.seq)
   }
 
+  function deliveryLines(messages, acknowledgments, evaluations) {
+    const byMessage = new Map(), lines = []
+    for (const m of messages) {
+      if (m.recalled || m.nudge) continue
+      if (m.kind === 'task' && m.task?.people?.length) {
+        const assigned = m.task.people.map(person => {
+          const line = { person, task: m, steps: [], state: 'waiting', delivery: null }
+          lines.push(line)
+          return line
+        })
+        byMessage.set(m.id, assigned)
+        continue
+      }
+      const parents = byMessage.get(m.replyToId) || []
+      const related = parents.filter(line => line.person.id === m.fromId || (line.task.fromId === m.fromId && parents.length === 1))
+      if (!related.length) continue
+      byMessage.set(m.id, related)
+      for (const line of related) {
+        const assignee = line.person.id === m.fromId
+        const previous = line.steps.at(-1)
+        const role = assignee ? 'assignee' : 'requester'
+        if (previous?.role === role) previous.messages.push(m)
+        else line.steps.push({ role, messages: [m] })
+        if (assignee) {
+          line.delivery = m
+          line.state = 'review'
+          continue
+        }
+        if (!line.delivery) continue
+        let verdict = m.verdict
+        if (!verdict && m.replyToId === line.delivery.id) {
+          const first = String(m.body || '').trim().split(/[。！!\n]/, 1)[0].trim()
+          if (/^(?:收下(?:了)?|收了|没问题|accepted|approved)[.．]?$/i.test(first)) verdict = 'accept'
+          if (/^(?:要改|重做|改一下|request changes|please revise)[.．]?$/i.test(first)) verdict = 'revise'
+        }
+        if (!verdict || m.replyToId === line.delivery.id) line.state = verdict || 'waiting'
+      }
+    }
+    for (const line of lines) {
+      if (!line.delivery && ['declined', 'cancelled'].includes(line.person.state)) line.state = line.person.state
+      if (line.state !== 'review') continue
+      const m = line.delivery
+      const key = m.fromId + '|' + (m.fromAgent || '')
+      if (acknowledgments?.[key]?.seen?.[line.task.fromId]?.seq >= m.seq) line.state = 'seen'
+      else if (evaluations?.[m.id]?.length) line.state = 'evaluating'
+    }
+    return lines
+  }
+
+  function deliveryLineLabel(line) {
+    return t('panel.b.lanes.state.' + line.state, { assignee: line.person.name, requester: line.task.from })
+  }
+
   function drawLaneReader() {
     const dlg = $('lane-reader')
     const messages = readerMessages(dlg.dataset.group, dlg.dataset.thread)
@@ -8808,14 +8864,28 @@ html.sidebar-collapsed #side-resizer{display:none}
     }
     const snapshot = JSON.stringify([I18N.locale, messages, detail.deliveryEvals, lineAcks, mine, detail.group.canPost])
     if (body.dataset.snapshot !== snapshot) {
-      body.replaceChildren(...messages.map(m => {
+      const article = m => {
         const who = m.fromAgent ? t('panel.b.agentOf', { name: m.from, agent: clientLabel(m.fromAgent) }) : m.from
-        return el('article', {}, el('div', { class: 'msg-meta' }, el('strong', { text: who }), el('span', { text: when(m.sentAt) })),
+        return el('article', { id: 'lane-msg-' + m.id }, el('div', { class: 'msg-meta' }, el('strong', { text: who }), el('span', { text: when(m.sentAt) })),
           renderChatBody(parseMessageLayers(m.body).humanBody, { messageId: m.id, attachments: m.attachments, isGroup: true, groupId: dlg.dataset.group, names: m.mentions }),
           renderAttachList(m.id, m.attachments || [], 'lane-read:' + m.id, { isGroup: true, groupId: dlg.dataset.group }), m.verdict ? el('span', { class: 'msg-meta', text: t('panel.b.lanes.' + m.verdict) }) : null,
           detail.deliveryEvals?.[m.id]?.length ? el('span', { class: 'msg-meta', text: t('panel.b.lanes.reviewers', { names: detail.deliveryEvals[m.id].map(row => row.name || row.userId).join(', ') }) }) : null,
           ...deliveryControls(m), ...controls(m))
-      }))
+      }
+      const lines = deliveryLines(messages, lineAcks, detail.deliveryEvals)
+      const overviews = lines.map(line => el('details', { class: 'lane-line-rounds', 'data-line': line.task.id + '|' + line.person.id },
+        el('summary', { text: deliveryLineLabel(line) }),
+        el('div', { class: 'msg-meta', text: parseMessageLayers(line.task.body).humanBody }),
+        ...line.steps.map((step, index) => el('section', {},
+          el('strong', { class: 'msg-meta', text: t('panel.b.lanes.round', { count: index + 1, name: step.messages[0].from }) }),
+          ...step.messages.map(m => el('button', { type: 'button', class: 'meta-link',
+            text: parseMessageLayers(m.body).humanBody || when(m.sentAt),
+            onclick: () => $('lane-msg-' + m.id)?.scrollIntoView({ block: 'nearest' }) }))))))
+      const openLines = new Set(Array.from(body.querySelectorAll('details[open]'), node => node.dataset.line))
+      const scroll = body.scrollTop
+      body.replaceChildren(...overviews, ...messages.map(article))
+      for (const node of overviews) node.open = openLines.has(node.dataset.line)
+      body.scrollTop = scroll
       body.dataset.snapshot = snapshot
     }
     return true
@@ -9318,6 +9388,14 @@ html.sidebar-collapsed #side-resizer{display:none}
     })
 
     if (lane === 'side') {
+      const threadRows = new Map()
+      const seen = new Set()
+      for (const m of [...(detail.threadRoots || []), ...allKnown]) {
+        if (!m.thread || seen.has(m.id)) continue
+        seen.add(m.id)
+        if (!threadRows.has(m.thread)) threadRows.set(m.thread, [])
+        threadRows.get(m.thread).push(m)
+      }
       const threads = new Map()
       filtered.forEach((m, i) => {
         const key = m.thread || m.id
@@ -9329,7 +9407,10 @@ html.sidebar-collapsed #side-resizer{display:none}
         .sort((a, b) => a.at(-1).m.seq - b.at(-1).m.seq).map(entries => {
           const { m, node } = entries.at(-1)
           const history = entries.slice(0, -1)
+          const rows = (threadRows.get(m.thread) || []).sort((a, b) => a.seq - b.seq)
+          const lines = deliveryLines(rows, detail.lineAcks?.[m.thread], detail.deliveryEvals)
           return el('section', { class: 'lane-thread-card' }, node,
+            ...lines.map(line => el('div', { class: 'msg-meta', text: deliveryLineLabel(line) })),
             history.length ? el('details', { class: 'lane-thread-history' },
               el('summary', { text: t('panel.b.lanes.earlier', { count: history.length }) }), ...history.map(entry => entry.node)) : null,
             m.thread && visible.has(m.thread) ? el('button', { type: 'button', class: 'meta-link lane-read', text: t('panel.b.lanes.read'),

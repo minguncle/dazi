@@ -554,5 +554,14 @@
   "panel.b.lanes.revise": "Request changes",
   "panel.b.lanes.startReview": "Start review",
   "panel.b.lanes.stopReview": "Stop reviewing",
-  "panel.b.lanes.reviewers": "Under review by {names}"
+  "panel.b.lanes.reviewers": "Under review by {names}",
+  "panel.b.lanes.state.waiting": "{assignee} · Awaiting response",
+  "panel.b.lanes.state.review": "{assignee} replied · Awaiting {requester}’s review",
+  "panel.b.lanes.state.accept": "Delivery from {assignee} accepted",
+  "panel.b.lanes.state.revise": "Changes requested from {assignee}",
+  "panel.b.lanes.state.seen": "{requester} reviewed the reply from {assignee}",
+  "panel.b.lanes.state.evaluating": "Reviewing the delivery from {assignee}",
+  "panel.b.lanes.round": "Turn {count} · {name}",
+  "panel.b.lanes.state.declined": "{assignee} declined",
+  "panel.b.lanes.state.cancelled": "Task for {assignee} cancelled"
 }

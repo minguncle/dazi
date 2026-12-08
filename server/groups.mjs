@@ -4790,7 +4790,7 @@ export function createGroups({
                 attachments_json: items,
                 request_id: request,
                 from_agent: agent,
-                ...(event ? { marks_json: { event } } : {}),
+                marks_json: { reportMeta: { state }, ...(event ? { event } : {}) },
               }, { by: via === 'human' ? 'human' : 'agent' })
               notice(d, report, m.from_id, 'outcome', me.id)
             }

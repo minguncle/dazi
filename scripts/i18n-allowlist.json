@@ -6,6 +6,7 @@
     { "text": "中", "within": "#langSwitch", "kind": "name", "why": "The language switch names Chinese in Chinese whatever the page is in; its title says it in the page's language." }
   ],
   "server/skill-assets/panel.html": [
+    { "match": ".*(?:收下.*accepted|要改.*revise).*", "kind": "compat", "why": "Recognize an explicit legacy delivery verdict in a reply before structured verdicts were available." },
     { "call": "noteDiagnosticEvent", "kind": "log", "why": "A page error's fallback words in the diagnostic record a person hands in with a log." },
     { "call": "finished", "kind": "log", "why": "A failed request's fallback words in the same diagnostic record; api() shows the person panel.a.request.* instead." },
     { "match": "/.*背景.*/", "kind": "marker", "why": "The line that opens the part written for the reader's Agent as agents write it in Chinese (—— 背景（给你的 AI 看）—— and its variants), folded by it next to the English rules." },

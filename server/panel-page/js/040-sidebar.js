@@ -19,6 +19,7 @@
       const row = dmMap.get(id) || { id, contact: contactFor(id), messages: [], unread: 0 }
       row.messages.push(m)
       if (isIncoming(m) && !m.pat && !m.read && !m.outcome && m.state !== 'cancelled' && !decisionMain(m) && !(m.decision?.nudge && decisionNeedsMe(m.decision.id))) row.unread++
+      if (isAiWorkingOnMine(m)) row.aiWorking = (row.aiWorking || 0) + 1
       if ((m.mine || m.toSelf) && !m.pat && !m.localState && (m.kind === 'task' || Boolean(m.task)) && !isDmTaskSettled(m)) {
         addAwaiting(id, m.id)
         if (typeof m.task === 'string' && m.task) seenTaskIds.add(m.task)
@@ -46,6 +47,9 @@
     }
 
     const latestDmAt = m => Math.max(+new Date(m.sentAt) || 0, (m.outcome && m.outcome !== 'cancelled' && m.outcomeAt) ? (+new Date(m.outcomeAt) || 0) : 0)
+    const aiWorkingBadge = item => item.aiWorking > 0
+      ? el('span', { class: 'conv-ai-working', title: t('panel.a.dm.aiCount', { count: item.aiWorking }) }, el('span', { class: 'ai-working-dot', 'aria-hidden': 'true' }), el('span', { text: t('panel.a.dm.aiWorking') }))
+      : null
     const dmEntries = [...dmMap.values()].map(r => {
       const sorted = [...r.messages].sort((a, b) => latestDmAt(b) - latestDmAt(a))
       const last = sorted[0]
@@ -66,6 +70,7 @@
         lastAt: latestDmAt(last),
         unread: r.unread,
         awaitingCount: awaitingByConv.get(r.id)?.size || 0,
+        aiWorking: r.aiWorking || 0,
         mentions: 0,
         openForMe: 0,
         muted: false,
@@ -205,6 +210,7 @@
             el('span', { class: 'conv-name', text: d.title }),
             el('span', { class: 'conv-snippet', text: d.snippet })),
           el('span', { class: 'conv-side' },
+            aiWorkingBadge(d),
             d.awaitingCount > 0 ? el('span', { class: 'conv-await-tag', title: t('panel.a.list.awaitTitle', { count: d.awaitingCount }), text: t('panel.a.list.await', { count: d.awaitingCount }) }) : null,
             d.unread ? el('span', { class: 'unread-dot' }) : null))))
       }
@@ -307,7 +313,7 @@
         el('span', { class: 'conv-copy' },
           el('span', { class: 'conv-name', text: item.title }),
           el('span', { class: 'conv-snippet' }, ...snippetKids)),
-        el('span', { class: 'conv-side' }, awaitNode, settledTagNode, dotNode)))
+        el('span', { class: 'conv-side' }, aiWorkingBadge(item), awaitNode, settledTagNode, dotNode)))
     }
 
     const renderSettledFold = (items, label = t('panel.a.list.settled')) => {

@@ -607,5 +607,8 @@
   "panel.b.lanes.markDone": "Mark as done",
   "panel.b.lanes.original": "AI messages",
   "panel.b.lanes.hideOriginal": "Hide AI messages",
-  "panel.b.lanes.quiet": "Other AI threads ({count})"
+  "panel.b.lanes.quiet": "Other AI threads ({count})",
+  "panel.b.prompt.followTask": "Look at {name}'s task {id} (“{snippet}”) in the Dazi group “{group}” ({shortId}) and follow up",
+  "panel.b.prompt.followTaskWithNote": "Look at {name}'s task {id} (“{snippet}”) in the Dazi group “{group}” ({shortId}) and follow up. Note: {note}",
+  "panel.b.conflict.mine.legacy": "You previously chose “{pick}”. Choose again to settle it."
 }

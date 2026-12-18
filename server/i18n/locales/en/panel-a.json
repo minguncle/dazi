@@ -568,5 +568,15 @@
   "panel.a.sticky.hide": "Dismiss this reminder",
   "panel.a.sticky.new": "New message",
   "panel.a.sticky.label": "{group} · {kind}: {text}. Open to view.",
-  "panel.a.sticky.back": "Exit settings"
+  "panel.a.sticky.back": "Exit settings",
+  "panel.a.agent.copyRequired": "Your note is too long and could not be copied. Shorten it and try again. Your text is still here.",
+  "panel.a.agent.longNote": "The note is too long for {agent}. Paste the full instruction from your clipboard after opening the app.",
+  "panel.a.agent.failedWhy": "Could not hand over: {reason}",
+  "panel.a.agent.notSent": "Could not hand over",
+  "panel.a.dm.aiCount": "Your AI is working on {count} messages here",
+  "panel.a.dm.aiWorking": "AI working",
+  "panel.a.dm.aiHint": "Your AI has started a session for this. If you finish it yourself, choose “{action}”.",
+  "panel.a.gate.again": "Sign in again",
+  "panel.a.gate.bye": "See you next time",
+  "panel.a.gate.expired": "It’s been a while. Sign in again."
 }

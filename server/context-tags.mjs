@@ -1,10 +1,12 @@
+import { createRequire } from 'node:module'
 import { bindingProjectIds } from './knowledge-base-project-store.mjs'
-import { appError } from './i18n/index.mjs'
+import { appError, DEFAULT_LOCALE, t } from './i18n/index.mjs'
 
 /** The seven context types (server/context-taxonomy.json describes each one). */
 export const CONTEXT_TYPES = Object.freeze(['规范', '实体', '决策', '案例', '状态', '原料', '数据'])
 export const CONTEXT_SCOPES = Object.freeze(['项目', '客户', '行业', '公司'])
 
+export const MEDIA_FILE_TYPES = ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.opus', '.mp4', '.mov', '.mkv', '.webm', '.avi', '.png', '.jpg', '.jpeg', '.gif', '.webp']
 export const NATURES = Object.freeze(['原始', 'AI加工'])
 
 export function natureOf(tags) {
@@ -16,18 +18,58 @@ export function natureOf(tags) {
   return ''
 }
 
+export const taxonomy = createRequire(import.meta.url)('./context-taxonomy.json')
+const lookupKey = value => String(value ?? '').trim().toLowerCase()
+const kinds = new Map(taxonomy.kinds.flatMap(({ value, aliases = [] }) => [value, ...aliases].map(name => [lookupKey(name), value])))
+export const canonicalKind = kind => kinds.get(lookupKey(kind)) ?? kind?.trim()
+export function kindHint(kind, locale = DEFAULT_LOCALE) {
+  if (!kind || kinds.has(lookupKey(kind))) return ''
+  const text = lookupKey(kind)
+  const near = [...kinds.keys()].filter(k => Math.min(k.length, text.length) >= 2 && (text.includes(k) || k.includes(text)
+    || (k.length === text.length && k.length >= 4 && [...k].filter((c, i) => text[i] !== c).length === 1)))
+    .sort((a, b) => b.length - a.length)[0]
+  return near ? t(locale, 'context.kind.near', { kind: kinds.get(near) }) : t(locale, 'context.kind.unknown')
+}
+
+export function standardName(entries, kind, raw) {
+  const wanted = lookupKey(raw)
+  return entries.find(e => e.kind === kind && [e.name, ...(e.aliases ?? [])].some(n => lookupKey(n) === wanted))?.name
+}
+export const industryName = raw => standardName(taxonomy.standard_names.entries, '行业', raw) ?? raw
+
+export function classifyNature({ override, declared, system, file, customBody, kind, generated, locale = DEFAULT_LOCALE }) {
+  const original = natureReason => ({ nature: '原始', natureReason })
+  const ai = natureReason => ({ nature: 'AI加工', natureReason })
+  if (override) return { nature: override, natureReason: t(locale, 'context.nature.override') }
+  if (declared === 'AI加工') return ai(t(locale, 'context.nature.declared'))
+  if (system) return original(t(locale, 'context.nature.system'))
+  // The command line sends a lone .md as text, so what kind of record it is decides here as it does for a text file.
+  const record = ['逐字稿', '群聊', '邮件', '会议纪要原文'].includes(canonicalKind(kind))
+  if (!file) return record ? original(t(locale, 'context.nature.transcript')) : ai(t(locale, 'context.nature.text'))
+  if (file.media || MEDIA_FILE_TYPES.some(ext => file.name?.toLowerCase().endsWith(ext))) return original(t(locale, 'context.nature.media'))
+  if (customBody) return ai(t(locale, 'context.nature.custom'))
+  if (/\.(md|txt|html?)$/i.test(file.name)) {
+    return record ? original(t(locale, 'context.nature.rawFile')) : ai(t(locale, 'context.nature.textFile'))
+  }
+  if (generated) return ai(t(locale, 'context.nature.generated'))
+  return original(file.archive ? t(locale, 'context.nature.archive') : t(locale, 'context.nature.file'))
+}
+
 export function inferNature({ tags, uri, root, record }) {
-  const explicit = natureOf(tags)
+  const explicit = natureOf(tags) || natureOf(record?.tags)
   if (explicit) return explicit
-  if (root && uri?.startsWith(root + '/') && /^(群聊|邮件|知识库|会议)\//u.test(uri.slice(root.length + 1))) return '原始'
-  if (record?.requestId?.startsWith('mem-')) return 'AI加工'
-  if (record) return record.file ? '原始' : 'AI加工'
-  return '未标注'
+  const local = root && uri?.startsWith(root + '/') ? uri.slice(root.length + 1) : ''
+  const system = /^(群聊|邮件|知识库|会议|系统)\//u.test(local) || (local.startsWith('沉淀/录音纪要/') && record?.requestId?.startsWith('minute-'))
+    || Boolean(record?.requestId?.startsWith('roster-')) // 花名册 is written by the server from what the person registered.
+  if (!system && !record) return '未标注'
+  const kind = [...(tags ?? []), ...(record?.tags ?? [])].find(t => /^kind=/i.test(t))?.slice(5) ?? record?.kind
+  return classifyNature({ system, file: record?.file, kind, customBody: Boolean(record?.excerpt),
+    declared: !system && record?.requestId?.startsWith('mem-') ? 'AI加工' : undefined }).nature
 }
 
 // Document kinds decide the default type. Order matters: the first match wins,
 // so the more specific kinds come before the generic ones.
-const KIND_RULES = [
+export const KIND_RULES = [
   [/审核规范|审稿规范|审稿标准/, '审核规范', '规范'],
   [/brief/i, 'brief', '规范'],
   [/\bSOP\b|操作手册|作业规范/i, 'SOP', '规范'],
@@ -35,7 +77,7 @@ const KIND_RULES = [
   [/复盘/, '复盘', '案例'],
   [/现状/, '项目现状页', '实体'],
   [/逐字稿/, '逐字稿', '原料'],
-  [/纪要|会议记录/, '会议纪要', '决策'],
+  [/纪要|会议记录/, '会议纪要', '原料'],
 ]
 
 /** Infers the document kind from its title; returns null when no rule applies. */
@@ -50,10 +92,6 @@ export function normalizeTagValue(value) {
   return String(value ?? '').normalize('NFC').replace(/[=,\r\n\t]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 64)
 }
 
-/**
- * Builds the OpenViking tag list for one write. Missing required tags are not invented:
- * the record is marked `状态=待确认` so a person confirms it.
- */
 export function buildContextTags({ type, kind, project, client, industry, source, scope = '项目', status, nature = '原始' } = {}) {
   const tags = []
   const add = (key, value) => {
@@ -61,19 +99,16 @@ export function buildContextTags({ type, kind, project, client, industry, source
     if (normalized) tags.push(`${key}=${normalized}`)
   }
   const knownType = CONTEXT_TYPES.includes(type) ? type : null
-  // Shared content may legitimately have no single project when its scope names the client or industry.
-  const scoped = (scope === '客户' && normalizeTagValue(client)) || (scope === '行业' && normalizeTagValue(industry))
-  const needsReview = !knownType || (!normalizeTagValue(project) && !scoped) || !normalizeTagValue(source)
   add('type', knownType ?? '原料')
-  add('kind', kind)
+  add('kind', canonicalKind(kind))
   add('项目', project)
   add('客户', client)
-  add('行业', industry)
+  add('行业', industryName(industry))
   if (!NATURES.includes(nature)) throw new Error('性质只能是原始或AI加工')
   add('性质', nature)
   add('来源人', source)
   add('范围', CONTEXT_SCOPES.includes(scope) ? scope : '项目')
-  add('状态', status ?? (needsReview ? '待确认' : '有效'))
+  add('状态', status ?? '有效')
   return tags
 }
 

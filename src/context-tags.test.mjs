@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { natureOf, inferNature, buildContextTags, inferDocumentKind, normalizeTagValue, projectTagsForSpace } from '../server/context-tags.mjs'
+import { taxonomy, KIND_RULES, canonicalKind, natureOf, inferNature, buildContextTags, inferDocumentKind, normalizeTagValue, projectTagsForSpace } from '../server/context-tags.mjs'
 import { addMarkdownResource, callOpenViking } from '../server/openviking.mjs'
 
 const config = { openvikingUrl: 'https://ov.example', userApiKey: 'test-secret' }
@@ -10,15 +10,15 @@ afterEach(() => vi.unstubAllGlobals())
 test('derives the default type from the document kind, most specific rule first', () => {
   expect(inferDocumentKind('示例咖啡审核规范 v3')).toEqual({ kind: '审核规范', type: '规范' })
   expect(inferDocumentKind('冻干咖啡 Brief')).toEqual({ kind: 'brief', type: '规范' })
-  expect(inferDocumentKind('10-14 会议纪要')).toEqual({ kind: '会议纪要', type: '决策' })
+  expect(inferDocumentKind('10-14 会议纪要')).toEqual({ kind: '会议纪要', type: '原料' })
   expect(inferDocumentKind('Q3 复盘')).toEqual({ kind: '复盘', type: '案例' })
   expect(inferDocumentKind('随手记')).toBeNull()
 })
 
-test('builds complete tags and marks incomplete ones for confirmation instead of guessing', () => {
+test('builds complete tags and does not flag incomplete names as disputed', () => {
   expect(buildContextTags({ type: '规范', kind: 'brief', project: '示例咖啡试点', source: '王小明' }))
     .toEqual(['type=规范', 'kind=brief', '项目=示例咖啡试点', '性质=原始', '来源人=王小明', '范围=项目', '状态=有效'])
-  expect(buildContextTags({ source: '王小明' })).toEqual(['type=原料', '性质=原始', '来源人=王小明', '范围=项目', '状态=待确认'])
+  expect(buildContextTags({ source: '王小明' })).toEqual(['type=原料', '性质=原始', '来源人=王小明', '范围=项目', '状态=有效'])
   expect(buildContextTags({ type: '规范', project: '示例咖啡试点', source: '王小明', scope: '宇宙' })).toContain('范围=项目')
 })
 
@@ -37,6 +37,9 @@ test('nature is canonical on read, and older entries use only the source path or
   expect(inferNature({ record: { file: { id: 'file' } } })).toBe('原始')
   expect(inferNature({ record: { requestId: 'mem-123', file: { id: 'file' } } })).toBe('AI加工')
   expect(inferNature({ record: {} })).toBe('AI加工')
+  for (const kind of ['逐字稿', '录音转写', '聊天记录', '邮件', '会议纪要原文']) expect(inferNature({ tags: [`kind=${kind}`], record: {} })).toBe('原始')
+  expect(inferNature({ tags: ['kind=会议纪要'], record: {} })).toBe('AI加工')
+  expect(inferNature({ tags: ['kind=逐字稿'], record: { requestId: 'mem-123' } })).toBe('AI加工')
 })
 
 test('keeps separators out of tag values so one value never splits into two tags', () => {
@@ -123,6 +126,31 @@ test('carries client and industry from projects, and scopes shared spaces to wha
   expect(projectTagsForSpace(snapshot, 'sameClient')).toEqual({ client: '示例咖啡', industry: '咖啡', scope: '客户' })
   expect(projectTagsForSpace(snapshot, 'sameIndustry')).toEqual({ industry: '咖啡', scope: '行业' })
   expect(projectTagsForSpace(snapshot, 'mixed')).toEqual({})
+  // Two ways of writing one industry are tagged alike, but do not by themselves make a space shared by the industry.
+  const spelled = { projects: [{ id: 'a', name: '甲', client: '甲', industry: '保险' }, { id: 'b', name: '乙', client: '乙', industry: '金融保险' }], bindings: [{ spaceId: 'x', projectIds: ['a', 'b'] }] }
+  expect(projectTagsForSpace(spelled, 'x')).toEqual({})
   expect(buildContextTags({ type: '规范', client: '示例咖啡', scope: '客户', source: '王小明' }))
     .toEqual(['type=规范', '客户=示例咖啡', '性质=原始', '来源人=王小明', '范围=客户', '状态=有效'])
+})
+
+test('all title rules use v1.2 defaults and aliases', () => {
+  expect(taxonomy.version).toBe('1.2')
+  for (const [, value, default_type] of KIND_RULES) expect(taxonomy.kinds).toContainEqual(expect.objectContaining({ value, default_type }))
+  for (const { value, aliases = [] } of taxonomy.kinds) {
+    for (const name of [value, ...aliases]) expect(canonicalKind('  ' + name.toLowerCase() + ' ')).toBe(value)
+  }
+  expect(inferNature({ record: { file: { name: 'a.HTML' }, tags: ['kind=录音转写'] } })).toBe('原始')
+  expect(inferNature({ record: { file: { name: 'a.md' }, tags: ['kind=会议纪要'] } })).toBe('AI加工')
+  expect(inferNature({ record: { file: { name: 'a.mp4' }, excerpt: '摘要' } })).toBe('原始')
+})
+
+test('the panel offers the same kinds as the taxonomy', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { taxonomy } = await import('../server/context-tags.mjs')
+  const page = readFileSync('server/panel-page/js/170-kb.js', 'utf8')
+  const offered = new Function(`return ${/const KB_KINDS = (\{[\s\S]*?\n  \})/.exec(page)[1]}`)()
+  const listed = {}
+  for (const { value, default_type } of taxonomy.kinds) (listed[default_type] ??= []).push(value)
+  const sorted = groups => Object.fromEntries(Object.entries(groups).sort().map(([type, values]) => [type, [...values].sort()]))
+  expect(sorted(offered)).toEqual(sorted(listed))
 })

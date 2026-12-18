@@ -1435,3 +1435,89 @@ test('a search that is told not to ask for tags asks the store for none, and one
     expect((await slow).resources.map(r => [r.uri, r.nature])).toEqual([[hit, '未标注']])
   } finally { vi.useRealTimers() }
 })
+
+test('who says an entry is an original is remembered with that push: through edits and moves, not for a new version, and without touching what the archive goes by', async () => {
+  const { createRewriteArchive } = await import('../server/hidden-notes.mjs')
+  const imports = createMemoryContextImportStore(), store = slowStore(), tags = new Map()
+  // The store answers a moment later, so two calls made together really overlap.
+  const viking = async (config, action, payload, options) => {
+    if (action === 'attrs') { const now = [...(tags.get(payload.uri) ?? [])]; await new Promise(resolve => setTimeout(resolve, 5)); return { attrs: { tags: now } } }
+    if (action === 'set_tags') { await new Promise(resolve => setTimeout(resolve, 5)); return void tags.set(payload.uri, payload.tags) }
+    return store.viking(config, action, payload, options)
+  }
+  const addMarkdown = async (config, input, options) => { const stored = await store.addMarkdown(config, input, options); tags.set(stored.root_uri, input.tags); return stored }
+  const context = createProjectContext({ viking, imports, addMarkdown })
+  const scope = { project, config: {}, principal: { kind: 'user', id: 'u1', name: '王小明', role: 'owner' } }
+  const push = (title, extra = {}) => context.import(scope, { title, content: '客户说预算不变', type: '原料', kind: '日报', author: '王小明', requestId: 'req-judged-1', ...extra })
+  const saved = await push('访谈')
+  const revOf = async uri => (await context.noteContent(scope, uri)).rev
+  await Promise.all([context.setNoteNature(scope, saved.uri, '原始', await revOf(saved.uri)), context.setNoteKind(scope, saved.uri, '逐字稿'), context.setNoteStatus(scope, saved.uri, '待确认')])
+  expect(tags.get(saved.uri)).toEqual(expect.arrayContaining(['性质=原始', 'kind=逐字稿', '状态=待确认']))
+  expect(tags.get(saved.uri)).not.toContain('性质=AI加工')
+  const listed = async uri => (await context.myNotes(scope)).entries.find(entry => entry.uri === uri)
+  expect(await listed(saved.uri)).toMatchObject({ nature: '原始', kind: '逐字稿' })
+  const before = await context.noteContent(scope, saved.uri)
+  const renamed = await context.updateNote(scope, saved.uri, { title: '改名', content: before.content, rev: before.rev })
+  await storeDone(store)
+  expect(tags.get(renamed.uri)).toContain('性质=原始')
+  expect(await listed(renamed.uri)).toMatchObject({ nature: '原始' })
+  // What it was pushed as stays on the record.
+  expect((await imports.results(project.id)).find(row => row.requestId === 'req-judged-1')).toMatchObject({ judged: '原始', tags: expect.arrayContaining(['性质=AI加工']) })
+  // A correction, an edit and a new version at once: whichever is last, the store and the record say the same.
+  const read0 = await context.noteContent(scope, renamed.uri)
+  const [, , , again] = await Promise.all([
+    context.setNoteNature(scope, renamed.uri, 'AI加工', read0.rev),
+    context.updateNote(scope, renamed.uri, { content: '边改边标', rev: read0.rev }).then(() => storeDone(store)),
+    context.setNoteNature(scope, renamed.uri, '原始', read0.rev).catch(error => expect(error.code).toMatch(/NOTE_/)),
+    push('改名', { content: 'AI 重写的一版' }).catch(async () => { await storeDone(store); return push('改名', { content: 'AI 重写的一版' }) }),
+  ])
+  await storeDone(store)
+  expect(tags.get(again.uri)).toContain('性质=AI加工')
+  expect((await imports.results(project.id)).find(row => row.requestId === 'req-judged-1').judged).toBeUndefined()
+  expect(await listed(again.uri)).toMatchObject({ nature: 'AI加工' })
+
+  // An old rewrite pushed before natures were kept is not picked up by the archive for having been looked at and edited.
+  const id = 'mem-0a1b2c3d-0000-4000-8000-000000000001', old = await push('旧提炼', { requestId: id })
+  const row = (await imports.results(project.id)).find(item => item.requestId === id)
+  await imports.complete(project.id, id, { ...row, tags: row.tags.filter(tag => !tag.startsWith('性质=')) })
+  const archive = createRewriteArchive({ hidden: { among: async () => () => false, batches: async () => [] }, projects: async () => [project], imports })
+  expect((await archive.plan()).total).toBe(0)
+  await context.setNoteNature(scope, old.uri, 'AI加工', await revOf(old.uri))
+  const read = await context.noteContent(scope, old.uri)
+  await context.updateNote(scope, old.uri, { content: '改过的正文', rev: read.rev })
+  await storeDone(store)
+  expect((await archive.plan()).total).toBe(0)
+})
+
+test('a call held up too long is told to try again, and an entry whose tags cannot be read is not given new ones', async () => {
+  const imports = createMemoryContextImportStore(), store = slowStore()
+  let stuck = true, release, tags = ['type=原料', '性质=AI加工', '状态=已过期']
+  const viking = async (config, action, payload, options) => {
+    if (action === 'attrs') { if (stuck) { stuck = false; return new Promise(resolve => { release = resolve }) } return { attrs: { tags } } }
+    if (action === 'set_tags') return void (tags = payload.tags)
+    return store.viking(config, action, payload, options)
+  }
+  const context = createProjectContext({ viking, imports, addMarkdown: store.addMarkdown, turnMs: 20 })
+  const scope = { project, config: {}, principal: { kind: 'user', id: 'u1', name: '王小明', role: 'owner' } }
+  const { uri } = await context.import(scope, { title: '卡住', content: '客户说预算不变', type: '原料', author: '王小明', requestId: 'req-turns-1' })
+  const first = context.setNoteKind(scope, uri, '日报')
+  await expect(context.setNoteKind(scope, uri, '逐字稿')).rejects.toMatchObject({ statusCode: 409, code: 'NOTE_BUSY' })
+  // Trying again at once is no way past the slow one either.
+  await expect(context.setNoteKind(scope, uri, '逐字稿')).rejects.toMatchObject({ code: 'NOTE_BUSY' })
+  await expect(context.import(scope, { title: '卡住', content: '新的一版', type: '原料', author: '王小明', requestId: 'req-turns-1' })).rejects.toMatchObject({ code: 'NOTE_BUSY' })
+  expect((await context.noteContent(scope, uri)).content).toContain('客户说预算不变')
+  expect(tags).toEqual(['type=原料', '性质=AI加工', '状态=已过期'])
+  release({ attrs: { tags } })
+  await first
+  expect(await context.setNoteKind(scope, uri, '日报')).toEqual({ uri, kind: '日报' })
+  expect(tags).toEqual(['type=原料', '性质=AI加工', '状态=已过期', 'kind=日报'])
+  tags = []
+  const { rev } = await context.noteContent(scope, uri)
+  await expect(context.setNoteNature(scope, uri, '原始', 'other')).rejects.toMatchObject({ code: 'NOTE_CHANGED' })
+  await expect(context.setNoteNature(scope, uri, '原始', rev)).rejects.toMatchObject({ statusCode: 503 })
+  expect(tags).toEqual([])
+  // Nor does a kind put back a state the entry may have lost since.
+  await context.setNoteKind(scope, uri, '日报')
+  expect(tags).toContain('性质=AI加工')
+  expect(tags.some(tag => tag.startsWith('状态='))).toBe(false)
+})

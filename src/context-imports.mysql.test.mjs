@@ -37,6 +37,18 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('records requestIds in 
     expect((await store.claim('p1', 'req-00000002', fp)).state).toBe('claimed')
     await store.release('p1', 'req-00000002')
     expect((await store.claim('p1', 'req-00000002', fp)).state).toBe('claimed')
+    // What a person said about the entry goes on its own record and nothing else of the record changes; not for another address.
+    await store.judge('p1', 'req-00000001', 'viking://other', '原始')
+    expect((await store.results('p1')).find(r => r.requestId === 'req-00000001')).toEqual({ uri: 'viking://y', status: 'ok', requestId: 'req-00000001' })
+    await store.judge('p1', 'req-00000001', 'viking://y', '原始')
+    expect((await store.results('p1')).find(r => r.requestId === 'req-00000001')).toEqual({ uri: 'viking://y', status: 'ok', judged: '原始', requestId: 'req-00000001' })
+    expect(await store.one('p1', 'req-00000001')).toEqual({ uri: 'viking://y', status: 'ok', judged: '原始', requestId: 'req-00000001', fingerprint: 'c'.repeat(64) })
+    await store.judge('p1', 'req-00000001', 'viking://y', null)
+    expect(await store.one('p1', 'req-00000001')).toEqual({ uri: 'viking://y', status: 'ok', requestId: 'req-00000001', fingerprint: 'c'.repeat(64) })
+    expect(await store.one('p1', 'req-missing1')).toBeNull()
+    expect(await store.latestAt('p1', ['viking://none', 'viking://y'])).toMatchObject({ requestId: 'req-00000001' })
+    expect(await store.latestAt('p1', ['viking://none'])).toBeNull()
+    expect((await store.claim('p1', 'req-00000001', 'c'.repeat(64))).state).toBe('done')
     // release never removes a finished record.
     await store.release('p1', 'req-00000001')
     expect((await store.claim('p1', 'req-00000001', fp)).state).toBe('done')
@@ -106,6 +118,33 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('hides entries and exce
     expect((await hidden.among([at('挪走')]))(at('挪走'))).toBe(true)
     await file('other', at('挪走'))
     expect((await hidden.among([at('挪走')]))(at('挪走'))).toBe(false)
+  } finally {
+    await pool?.end()
+    await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
+    await admin.end()
+  }
+}, 60_000)
+
+it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('pages a personal backlog past 200 and opens the oldest by id, on real MySQL', async () => {
+  const { createMemoryService, migrateMemories } = await import('../server/memory-capture.mjs')
+  const options = { host: process.env.MYSQL_HOST || '127.0.0.1', port: Number(process.env.MYSQL_PORT || 3306), user: process.env.MYSQL_USER || 'root', password: process.env.MYSQL_PASSWORD || '' }
+  const { default: driver } = await import('mysql2/promise')
+  const database = `dazi_memory_pages_test_${Date.now()}`, admin = await driver.createConnection(options)
+  let pool
+  try {
+    await admin.query(`CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4`)
+    pool = driver.createPool({ ...options, database, connectionLimit: 3 })
+    await migrateMemories(pool)
+    const at = n => new Date(Date.UTC(2026, 10, 12) + n * 60_000)
+    const rows = Array.from({ length: 230 }, (_, n) => [`00000000-0000-0000-0000-${String(n).padStart(12, '0')}`, 'me', 'personal', '偏好', `规则${n}`, 'x', 'pending', at(n), at(n)])
+    await pool.query('INSERT INTO kb_memories (id, space_id, scope, kind, title, body, status, created_at, updated_at) VALUES ?', [rows])
+    const scope = { project: { id: 'me', client: '个人空间' }, principal: { id: 'u1', name: '小明' } }
+    const service = createMemoryService({ pool, context: {}, llm: null, alerts: { report: () => {} }, log: () => {} })
+    const first = await service.list(scope, { status: 'pending' }), second = await service.list(scope, { status: 'pending', offset: 200 })
+    expect([first.total, first.memories.length, second.memories.length]).toEqual([230, 200, 30])
+    expect(new Set([...first.memories, ...second.memories].map(m => m.id)).size).toBe(230)
+    expect(await service.get(scope, rows[0][0])).toMatchObject({ memory: { title: '规则0', status: 'pending' } })
+    await expect(service.get({ ...scope, project: { ...scope.project, id: 'someone-else' } }, rows[0][0])).rejects.toMatchObject({ statusCode: 404 })
   } finally {
     await pool?.end()
     await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)

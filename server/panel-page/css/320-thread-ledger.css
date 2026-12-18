@@ -52,3 +52,11 @@
 @media(prefers-reduced-motion:reduce){
   .lane-ledger-row,.lane-ledger-quiet-btn,.lane-human-bridge{transition:none}
 }
+
+/* 12-16：自己的 AI 正在办发给我的消息——蓝色胶囊加呼吸点，列表行和消息头都看得到 */
+.msg-meta>.msg-status.is-ai-working:not(.ok):not(.cancelled),.msg-meta:has(>.state-dot)>.msg-status.is-ai-working:not(.ok):not(.cancelled){display:inline-flex;align-items:center;gap:5px;height:19px;padding:0 8px 0 7px;border-radius:999px;background:rgba(47,111,242,.12);color:var(--accent);font-size:12px;font-weight:600;box-shadow:inset 0 0 0 1px rgba(47,111,242,.24)}
+.msg-meta>.msg-status.is-ai-working:not(.ok):not(.cancelled)::before,.msg-meta:has(>.state-dot)>.msg-status.is-ai-working:not(.ok):not(.cancelled)::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent);flex:none;animation:daziAiWorking 1.6s ease-in-out infinite}
+.conv-ai-working{display:inline-flex;align-items:center;gap:4px;height:17px;padding:0 6px;border-radius:999px;background:rgba(47,111,242,.12);color:var(--accent);font-size:11px;font-weight:600;line-height:1;white-space:nowrap}
+.ai-working-dot{width:5px;height:5px;border-radius:50%;background:var(--accent);flex:none;animation:daziAiWorking 1.6s ease-in-out infinite}
+@keyframes daziAiWorking{0%,100%{opacity:1}50%{opacity:.3}}
+@media(prefers-reduced-motion:reduce){.msg-status.is-ai-working::before,.ai-working-dot{animation:none}}

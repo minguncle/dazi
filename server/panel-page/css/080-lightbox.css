@@ -91,9 +91,17 @@ dialog .foot{display:flex;align-items:center;justify-content:flex-end;gap:10px;p
 .copy-buffer{position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0}
 
 #gate{height:100%;display:grid;place-items:center;text-align:center;padding:24px}
-#gate>div{max-width:400px;padding:36px 32px;border-radius:24px;background:var(--stage);box-shadow:0 0 0 1px var(--stage-rim)}
-#gate h1{font-size:20px;margin:0 0 10px}
-#gate p{color:var(--ink-2);font-size:13.5px;margin:6px 0}
+#gate>div{max-width:420px;padding:0 24px 8vh}
+/* 悬浮条那个小黑胶囊，犯困的样子；和 notice-page.mjs 里的是同一个。 */
+.gate-face{position:relative;display:flex;align-items:center;justify-content:center;gap:20px;width:136px;height:60px;margin:0 auto 28px;border-radius:30px;background:#1b1b20;box-shadow:inset 0 1px 0 rgb(255 255 255 / .12),0 16px 34px -12px rgb(0 0 0 / .4);animation:gate-breathe 4s ease-in-out infinite}
+.gate-face i{width:11px;height:5px;margin-top:8px;border-radius:6px;background:#fff}
+.gate-face b{position:absolute;right:-16px;top:-20px;font-size:20px;line-height:1;color:var(--ink-3)}
+.gate-face b::after{content:"z"}
+@keyframes gate-breathe{50%{transform:scale(1.03)}}
+@media(prefers-reduced-motion:reduce){.gate-face{animation:none}}
+#gate h1{font-size:24px;line-height:1.35;margin:0 0 10px}
+#gate p{color:var(--ink-2);font-size:14px;margin:4px 0;text-wrap:balance}
+#gate .primary{margin-top:22px;padding:10px 24px}
 #gate code{padding:2px 7px;border-radius:6px;background:var(--surface)}
 
 @media (hover:none){

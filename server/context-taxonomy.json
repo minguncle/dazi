@@ -1,6 +1,6 @@
 {
   "name": "示例知识分类",
-  "version": "1.0",
+  "version": "1.2",
   "types": [
     {
       "value": "规范",
@@ -61,6 +61,7 @@
       "value": "原料",
       "question": "非结构化的原始记录，没加工过",
       "examples": [
+        "会议纪要",
         "会议记录"
       ],
       "storage": "ov",
@@ -84,32 +85,206 @@
   ],
   "kinds": [
     {
+      "value": "brief",
+      "default_type": "规范",
+      "aliases": [
+        "达人Brief"
+      ]
+    },
+    {
+      "value": "审核规范",
+      "default_type": "规范",
+      "aliases": [
+        "审稿规范",
+        "审稿标准"
+      ]
+    },
+    {
       "value": "SOP",
+      "default_type": "规范",
+      "aliases": [
+        "官号SOP",
+        "操作手册",
+        "作业规范",
+        "制作流程"
+      ]
+    },
+    {
+      "value": "做法卡",
+      "default_type": "规范",
+      "aliases": [
+        "做法",
+        "创作方法"
+      ]
+    },
+    {
+      "value": "项目说明",
       "default_type": "规范"
     },
     {
-      "value": "项目概况",
+      "value": "岗位手册",
+      "default_type": "规范"
+    },
+    {
+      "value": "模板",
+      "default_type": "规范"
+    },
+    {
+      "value": "偏好",
+      "default_type": "规范"
+    },
+    {
+      "value": "边界",
+      "default_type": "规范"
+    },
+    {
+      "value": "决策",
+      "default_type": "决策",
+      "aliases": [
+        "拍板",
+        "口径",
+        "口径汇总"
+      ]
+    },
+    {
+      "value": "客户要求",
+      "default_type": "决策",
+      "aliases": [
+        "客户新增要求"
+      ]
+    },
+    {
+      "value": "否掉的事",
+      "default_type": "决策"
+    },
+    {
+      "value": "热点采用记录",
+      "default_type": "决策"
+    },
+    {
+      "value": "项目现状页",
       "default_type": "实体"
     },
     {
-      "value": "会议决议",
-      "default_type": "决策"
+      "value": "项目脉络",
+      "default_type": "实体"
+    },
+    {
+      "value": "进展",
+      "default_type": "实体"
+    },
+    {
+      "value": "花名册",
+      "default_type": "实体"
+    },
+    {
+      "value": "平台规则",
+      "default_type": "实体"
+    },
+    {
+      "value": "产品手册",
+      "default_type": "实体"
+    },
+    {
+      "value": "公司介绍",
+      "default_type": "实体"
+    },
+    {
+      "value": "经验",
+      "default_type": "案例"
+    },
+    {
+      "value": "卡点",
+      "default_type": "案例"
     },
     {
       "value": "复盘",
       "default_type": "案例"
     },
     {
-      "value": "进度表",
-      "default_type": "状态"
+      "value": "产物",
+      "default_type": "案例"
     },
     {
-      "value": "会议记录",
+      "value": "投放验证",
+      "default_type": "案例"
+    },
+    {
+      "value": "数据分析报告",
+      "default_type": "案例"
+    },
+    {
+      "value": "调研报告",
+      "default_type": "案例",
+      "aliases": [
+        "调研结论"
+      ]
+    },
+    {
+      "value": "录音纪要",
       "default_type": "原料"
     },
     {
-      "value": "统计表",
-      "default_type": "数据"
+      "value": "会议纪要",
+      "default_type": "原料",
+      "aliases": [
+        "会议记录",
+        "培训纪要"
+      ]
+    },
+    {
+      "value": "会议纪要原文",
+      "default_type": "原料"
+    },
+    {
+      "value": "逐字稿",
+      "default_type": "原料",
+      "aliases": [
+        "录音转写"
+      ]
+    },
+    {
+      "value": "群聊",
+      "default_type": "原料",
+      "aliases": [
+        "聊天记录"
+      ]
+    },
+    {
+      "value": "邮件",
+      "default_type": "原料"
+    },
+    {
+      "value": "AI 会话",
+      "default_type": "原料"
+    },
+    {
+      "value": "日报",
+      "default_type": "原料"
+    },
+    {
+      "value": "客户资料",
+      "default_type": "原料",
+      "aliases": [
+        "客户材料"
+      ]
+    },
+    {
+      "value": "参考资料",
+      "default_type": "原料"
+    },
+    {
+      "value": "素材",
+      "default_type": "原料",
+      "aliases": [
+        "产品素材图",
+        "官方图片",
+        "产品截图"
+      ]
+    },
+    {
+      "value": "消息附件",
+      "default_type": "原料"
     }
   ],
   "tags": {
@@ -117,17 +292,20 @@
       {
         "key": "type",
         "values": "types[].value",
-        "filled_by": "选了 kind 后自动带出"
+        "filled_by": "调用方指定，文档类型提供默认分类"
       },
       {
         "key": "项目",
-        "values": "项目标准名；没有项目的写客户名",
+        "values": "当前项目名称",
         "filled_by": "写入通道按来源自动带出"
       },
       {
         "key": "性质",
-        "values": ["原始", "AI加工"],
-        "filled_by": "搭子按入口判定，调用方不能声明原始"
+        "values": [
+          "原始",
+          "AI加工"
+        ],
+        "filled_by": "服务端按资料来源、文档类型和文件属性判定，个人和 Agent 不能声明原始"
       },
       {
         "key": "来源人",
@@ -142,27 +320,6 @@
         "use": "决定默认分类"
       },
       {
-        "key": "客户",
-        "values": "客户标准名",
-        "use": "跨项目查询"
-      },
-      {
-        "key": "行业",
-        "values": "行业标准名",
-        "use": "跨项目查询；可由客户自动带出"
-      },
-      {
-        "key": "范围",
-        "values": [
-          "项目",
-          "客户",
-          "行业",
-          "公司"
-        ],
-        "default": "项目",
-        "use": "这条知识适用多广；扩大由人决定"
-      },
-      {
         "key": "状态",
         "values": [
           "有效",
@@ -171,15 +328,6 @@
           "有冲突"
         ],
         "default": "有效"
-      },
-      {
-        "key": "敏感",
-        "values": [
-          "是",
-          "否"
-        ],
-        "default": "否",
-        "use": "敏感内容放受限目录"
       },
       {
         "key": "产品",
@@ -192,20 +340,33 @@
         "use": "同上"
       },
       {
-        "key": "部门",
-        "values": "部门名",
-        "use": "只用于统计，不限制权限"
-      },
-      {
         "key": "日期",
         "values": "YYYY-MM-DD",
         "use": "业务发生的日期"
       }
     ],
     "rules": [
-      "标签值用中文标准名，不用编码。",
-      "一个键只能有一个值；要同时适用于两个项目时，把 范围 提到 客户 或 行业。",
-      "缺必填标签或值不在标准名表里：搭子补建议值并标 状态=待确认，通知存的一方；确认前不参与精准查询，浏览时可见。"
+      "一个键只有一个值。",
+      "新产品和场景直接保留，待确认用于口径争议。",
+      "AI 写的文件上传时指定性质=AI加工。"
+    ],
+    "automatic": [
+      {
+        "key": "客户",
+        "use": "项目带出"
+      },
+      {
+        "key": "行业",
+        "use": "项目带出并归并别名"
+      },
+      {
+        "key": "范围",
+        "use": "固定项目，扩大可见范围用分享"
+      },
+      {
+        "key": "部门",
+        "use": "仅部门空间带出"
+      }
     ]
   },
   "standard_names": {
@@ -227,7 +388,10 @@
       },
       {
         "kind": "产品",
-        "name": "标准版"
+        "name": "标准版",
+        "aliases": [
+          "DemoCoffee标准版"
+        ]
       },
       {
         "kind": "产品",
@@ -240,6 +404,173 @@
       {
         "kind": "产品",
         "name": "示例客服"
+      },
+      {
+        "kind": "行业",
+        "name": "食品饮料",
+        "aliases": [
+          "食饮"
+        ]
+      },
+      {
+        "kind": "行业",
+        "name": "咖啡",
+        "parent": "食品饮料"
+      },
+      {
+        "kind": "行业",
+        "name": "酒水",
+        "parent": "食品饮料",
+        "aliases": [
+          "酒水饮料"
+        ]
+      },
+      {
+        "kind": "行业",
+        "name": "乳制品",
+        "parent": "食品饮料"
+      },
+      {
+        "kind": "行业",
+        "name": "茶饮",
+        "parent": "食品饮料"
+      },
+      {
+        "kind": "行业",
+        "name": "休闲食品",
+        "parent": "食品饮料"
+      },
+      {
+        "kind": "行业",
+        "name": "美妆个护",
+        "aliases": [
+          "美护"
+        ]
+      },
+      {
+        "kind": "行业",
+        "name": "医疗健康"
+      },
+      {
+        "kind": "行业",
+        "name": "医疗器械",
+        "parent": "医疗健康"
+      },
+      {
+        "kind": "行业",
+        "name": "药品保健",
+        "parent": "医疗健康"
+      },
+      {
+        "kind": "行业",
+        "name": "金融"
+      },
+      {
+        "kind": "行业",
+        "name": "证券",
+        "parent": "金融",
+        "aliases": [
+          "金融证券"
+        ]
+      },
+      {
+        "kind": "行业",
+        "name": "基金",
+        "parent": "金融"
+      },
+      {
+        "kind": "行业",
+        "name": "保险",
+        "parent": "金融",
+        "aliases": [
+          "金融保险"
+        ]
+      },
+      {
+        "kind": "行业",
+        "name": "酒店文旅"
+      },
+      {
+        "kind": "行业",
+        "name": "酒店",
+        "parent": "酒店文旅",
+        "aliases": [
+          "文旅酒店"
+        ]
+      },
+      {
+        "kind": "行业",
+        "name": "公寓",
+        "parent": "酒店文旅",
+        "aliases": [
+          "酒店公寓"
+        ]
+      },
+      {
+        "kind": "行业",
+        "name": "场地场馆",
+        "parent": "酒店文旅",
+        "aliases": [
+          "本地生活/场地预订"
+        ]
+      },
+      {
+        "kind": "行业",
+        "name": "出行旅游",
+        "parent": "酒店文旅"
+      },
+      {
+        "kind": "行业",
+        "name": "其他"
+      },
+      {
+        "kind": "行业",
+        "name": "汽车",
+        "parent": "其他"
+      },
+      {
+        "kind": "行业",
+        "name": "教育",
+        "parent": "其他"
+      },
+      {
+        "kind": "行业",
+        "name": "运动户外",
+        "parent": "其他",
+        "aliases": [
+          "体育培训"
+        ]
+      },
+      {
+        "kind": "行业",
+        "name": "商业地产",
+        "parent": "其他"
+      },
+      {
+        "kind": "行业",
+        "name": "互联网平台",
+        "parent": "其他",
+        "aliases": [
+          "互联网"
+        ]
+      },
+      {
+        "kind": "行业",
+        "name": "工业制造",
+        "parent": "其他"
+      },
+      {
+        "kind": "行业",
+        "name": "营销服务",
+        "parent": "其他"
+      },
+      {
+        "kind": "行业",
+        "name": "内部",
+        "parent": "其他",
+        "aliases": [
+          "内部产品"
+        ]
       }
     ]
   },

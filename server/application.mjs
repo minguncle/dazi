@@ -21,6 +21,8 @@ import { createFileStore } from './file-store.mjs'
 import { createObjectStore, createObjectUploadRecords, migrateObjectUploads, objectStoreConfigFromEnv } from './object-store.mjs'
 import { createContextImportStore, migrateContextImports } from './context-imports.mjs'
 import { createProjectBrief } from './project-brief.mjs'
+import { refusalsAsPages } from './notice-page.mjs'
+import { createTagBackfill, tagJournal, migrateTagJournal } from './tag-backfill.mjs'
 import { createHiddenNotes, followAddresses, createRewriteArchive, migrateHiddenNotes } from './hidden-notes.mjs'
 import { SYSTEM } from './system-identity.mjs'
 import { captureMode } from './conversation-excerpts.mjs'
@@ -102,6 +104,7 @@ drain.onStop(() => instance.release())
 app.use(drain.middleware)
 // Every request's language, req.locale (docs/i18n.md): what the caller says it shows, the browser's own choice, Accept-Language.
 app.use(i18nMiddleware())
+app.use(refusalsAsPages)
 app.use(normalizePlatformPrefix)
 // Management calls need a browser signed in as a Dazi administrator. The sessions are made further down; this only
 // runs once a request arrives.
@@ -163,6 +166,7 @@ await migrateOrg(pool)
 await migrateContextFiles(pool)
 await migrateContextImports(pool)
 await migrateHiddenNotes(pool)
+await migrateTagJournal(pool)
 await migrateFactConflicts(pool)
 await migrateFactSweeps(pool)
 await migrateDiagnostics(pool)
@@ -262,7 +266,9 @@ const projectById = async id => (await liveProjects()).find(project => project.i
 const companyProjects = companyProjectNames()
 const accessPolicy = createAccessPolicy({ identity: identityStore, org: orgStore, projects: liveProjects, companyWide: companyProjects })
 await migrateShareNotices(pool)
-const promotions = createPromotions({ org: orgStore, identity: identityStore, policy: accessPolicy, projects: liveProjects, viking: callOpenViking, getConfig: currentConfig, notices: createShareNotices(pool) })
+const promotions = createPromotions({ org: orgStore, identity: identityStore, policy: accessPolicy, projects: liveProjects, viking: callOpenViking, getConfig: currentConfig, notices: createShareNotices(pool),
+  // The entry's tags are changed in line with everybody else's changes to it; projectContext is made further down.
+  inTurn: (uri, work) => projectContext.inTurn(uri, work) })
 const pluginBindings = { list: projectId => listProjectPlugins(pool, projectId) }
 const vaultPlugins = createVaultPluginRegistry({ bindings: pluginBindings })
 const listProjectMappings = async id => {
@@ -509,7 +515,7 @@ let factPush = null
 const factConflicts = createFactConflictService({
   changed: () => { void factPush?.kick() },
   pool, llm: factLlm, mode: factCheckMode({ runtime: runtimeEnvironment }), alerts, viking: callOpenViking, imports: contextImports, oneHitPerEntry,
-  context: () => projectContext, projectsOf: groupProjects, requireWrite: scope => kbProjectAccess.requireWrite(scope),
+  context: () => projectContext, projectsOf: groupProjects, groupPeopleOfAll: projects => groups?.projectGroupsPeople(projects), requireWrite: scope => kbProjectAccess.requireWrite(scope),
   // A check that only records runs after its write has answered; a restart waits for the ones under way.
   track: work => { void drain.track(work) },
   scopeFor: async (id, principal) => ({ ...await kbProjectAccess.serverScope(id, principal), config: await currentConfig() }),
@@ -606,11 +612,15 @@ const panelAppUrl = () => {
   if (!configured) return null
   try { return new URL('/app', configured).href } catch { return null }
 }
-
+// Started by hand by an administrator (identity-routes.mjs); nothing runs it by itself.
+const tagBackfill = createTagBackfill({
+  projects: liveProjects, imports: contextImports, journal: tagJournal(pool), viking: callOpenViking, inTurn: projectContext.inTurn, log: console.info,
+  scopeFor: async id => ({ ...await kbProjectAccess.serverScope(id, { kind: 'system', name: '搭子归档' }), config: await currentConfig() }),
+})
 const noteArchive = createRewriteArchive({ hidden: hiddenNotes, projects: liveProjects, imports: contextImports, setNoteStatus: projectContext.setNoteStatus,
   scopeFor: async id => ({ ...await kbProjectAccess.serverScope(id, { kind: 'system', name: '搭子归档' }), config: await currentConfig() }) })
 const identityRoutes = registerIdentityRoutes(app, {
-  noteArchive,
+  noteArchive, tagBackfill,
   store: identityStore, org: orgStore, policy: accessPolicy, promotions,
   accounts: accountStore, sessions: webSessions, oidc, signup: signupSettings,
   projects: liveProjects,

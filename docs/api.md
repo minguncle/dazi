@@ -387,7 +387,8 @@ folder names are fixed storage names.
 | GET | `{project}/context/shares` | What colleagues shared with the caller lately | personal |
 | POST | `{project}/context/capture` | Hand over a conversation turn (`agent`, `sessionId`, `text`, `projects`, `mode`) for the model to distil into memories; needs the model | personal |
 | POST | `{project}/context/memories/recall` | What the agent should keep in mind for this turn (`query`, `sessionId`, `agent`); with `messages: true` and `shares: true` also new messages and shares | personal |
-| GET | `{project}/context/memories` | The caller's memories (`?status=`) | personal |
+| GET | `{project}/context/memories` | The caller's memories (`status`, `offset`, `limit`, default 200, maximum 500). Returns `memories`, `total`, `offset` and `limit`. | personal |
+| GET | `{project}/context/memories/:id` | One of the caller’s memories in any status | personal |
 | GET | `{project}/context/memories/stats` | How many memories there are and how often they were used | personal |
 | POST | `{project}/context/memories/:id` | `action`: `update` (`title`, `body`, `tier`, `triggers`), `forget`, `accept` or `dismiss` | personal |
 | GET | `{project}/context/conflicts` | Open conflicts the caller is a side of or owns the project of (`?status=open\|all\|shadow`, `here=1`) | personal |
@@ -877,6 +878,12 @@ endpoints above.
 ## Project briefs, excerpts and nudges
 
 Under the Skill context API, `GET brief` returns the project brief and its version. `POST brief` accepts `content`, `confirmed: true` and, for edits, `basedOn`. Writers can create the first brief. Subsequent edits require the project owner and the latest version. A stale version returns `409 BRIEF_CHANGED`.
+
+The first valid answer from either author or a project owner settles a conflict. A pending case with older answers stays open until the next answer. A detail response with `listed: false` stays out of the personal list. When an author or owner is in the project group, reminders go only to group members. Escalation after five days then goes only to owners in the group.
+
+Taxonomy v1.2 normalizes kind aliases and keeps unknown kinds. The response includes `natureReason` and, for an unknown kind, `kindHint`. Use `性质=AI加工` for files created by AI, or `"nature": "AI加工"` in a batch manifest. Direct text and Markdown, TXT and HTML default to AI-processed unless identified as a transcript, chat, email or original minutes. In the panel, a person with write access may change the source via `POST files/nature` with `project`, `uri`, `nature` and the current content revision `rev`. A session derived from a personal token cannot do this.
+
+Administrators can plan tag updates with `POST /api/identity/tag-backfill/plan` and poll `GET /api/identity/tag-backfill`. To apply one batch, POST to the same base with `/apply` and pass the planned total as `expected` and an optional `limit` (default 50). Use `/restore` with an optional `limit` to reverse recorded changes on matching versions. Jobs are started manually and return HTTP 202.
 
 The `nature` of a note is `原始` (original), `AI加工` (AI-edited) or `未标注` (unknown). Check original sources before quoting summaries. A caller cannot mark submitted text as original. Resolving a fact conflict flags a specific quote. Owners can replay a resolved conflict with `POST conflicts/:id/reapply` to restore entries expired under the previous rules.
 

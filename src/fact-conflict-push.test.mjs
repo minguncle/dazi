@@ -1,10 +1,11 @@
 // @vitest-environment node
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createMemoryFactConflictStore, PUSH_TRIES } from '../server/fact-conflicts.mjs'
 import { createFactConflictPush, factPushMode } from '../server/fact-conflict-push.mjs'
 import { createGroups, createMemoryGroupStore } from '../server/groups.mjs'
 import { say } from '../server/system-events.mjs'
 import { t } from './test/i18n.mjs'
+import { legacyAnswer } from './fact-conflicts-world.mjs'
 
 const HOUR = 3_600_000
 // What the push hands the alerts (reportFailure(detail, title, key)): its own words, said in the alert channel's language.
@@ -18,8 +19,13 @@ const [zhang, li, wang, admin, reader, passer] = [['u-new', '张三', 'member'],
 function world({ mode = 'on', space = project, withGroups = true, stepMs } = {}) {
   const w = { clock: Date.parse('2026-11-20T02:00:00Z'), roster: [zhang, li, wang, admin, reader, passer], project: space, others: [], reports: [], logged: [], rosterDown: false, whileListing: null }
   const now = () => new Date(w.clock)
-  w.store = createMemoryFactConflictStore({ now })
+  w.rows = new Map()
+  w.answers = new Map()
+  w.store = createMemoryFactConflictStore({ now, rows: w.rows, answers: w.answers })
+  w.notifyPersonal = vi.fn()
+  w.ownersOf = vi.fn(async (_project, people) => people.filter(p => p.role === 'owner' && p.id !== admin.id).map(p => p.id))
   w.groups = createGroups({
+    notifyPersonal: w.notifyPersonal,
     store: createMemoryGroupStore(), identity: { getUser: async id => w.roster.find(p => p.id === id), listUsers: async () => [] },
     accessible: async me => w.roster.some(p => p.id === me.id) ? [{ project: w.project, role: w.roster.find(p => p.id === me.id).role }] : [],
     // `whileListing` stands for whatever happens to a conflict while the push is still finding out whom to name.
@@ -31,7 +37,7 @@ function world({ mode = 'on', space = project, withGroups = true, stepMs } = {})
     projects: async () => [w.project, ...w.others].filter(Boolean),
     projectOf: async id => [w.project, ...w.others].find(item => item?.id === id) ?? null,
     // The administrator holds every project as its owner without owning any: never the one asked to decide.
-    ownersOf: async (_project, people) => people.filter(p => p.role === 'owner' && p.id !== admin.id).map(p => p.id),
+    ownersOf: w.ownersOf,
     now, log: line => w.logged.push(line),
   })
   w.push = w.pushWith(mode)
@@ -64,7 +70,7 @@ describe('putting a conflict to the project group', () => {
       '新的：张三 11-19《北山私信已全部换成示例会话》——「北山私信已全部换成示例会话 AI 客服」',
       '原来的：李四 11-16《推广主账号归属纪要》——「推广主账号归属不明，暂时切不回」',
       // The people named are a list, joined the reader's way (system-events.mjs list()).
-      `请张三、李四确认哪个是现行说法：在面板里这条消息下直接选，或跟自己的 Agent 说「处理口径冲突 ${row.id.slice(0, 8)}」。定了以后，被判不对的原话会在检索里注明，条目里的其他内容照常可用。`,
+      `请张三、李四确认哪个是现行说法，一个人定了就生效：在面板里这条消息下直接选，或跟自己的 Agent 说「处理口径冲突 ${row.id.slice(0, 8)}」。定了以后，被判不对的原话会在检索里注明，条目里的其他内容照常可用。`,
     ].join('\n'))
     // The same record, read by someone who reads English: what 搭子 said is kept as an event and said in their words.
     const [english] = await w.said({ ...passer, locale: 'en' })
@@ -73,7 +79,7 @@ describe('putting a conflict to the project group', () => {
       '[Conflicting statements] 北山私信现在用的是示例会话还是乙工具？',
       'New: 张三 11-19 “北山私信已全部换成示例会话” — “北山私信已全部换成示例会话 AI 客服”',
       'Earlier: 李四 11-16 “推广主账号归属纪要” — “推广主账号归属不明，暂时切不回”',
-      `张三 and 李四, please confirm which statement holds now: choose right under this message in the panel, or tell your Agent “handle fact conflict ${row.id.slice(0, 8)}”. Once it's settled, search will flag the superseded quote. The rest of the entry remains usable.`,
+      `张三 and 李四, one answer settles this. Please confirm which statement holds now: choose right under this message in the panel, or tell your Agent “handle fact conflict ${row.id.slice(0, 8)}”. Once it's settled, search will flag the superseded quote. The rest of the entry remains usable.`,
     ].join('\n'))
     // Only the two who were named are reminded; the owner and everyone else are left alone.
     expect(await w.reminded(zhang)).toEqual(['opened']); expect(await w.reminded(li)).toEqual(['opened'])
@@ -196,8 +202,8 @@ describe('reminding', () => {
   it('reminds once after two days, only whoever has not answered', async () => {
     const w = world(), row = await w.conflict()
     await w.push.tick()
-    // 李四 holds to what he wrote, which settles nothing.
-    expect(await w.answer(row, li, 'existing')).toMatchObject({ status: 'open' })
+    legacyAnswer(w, row.id, li, 'existing')
+    expect(await w.store.get(row.id)).toMatchObject({ status: 'open' })
     w.later(48 * HOUR - 1); await w.push.tick()
     expect((await w.said()).map(m => m.conflict.event)).toEqual(['opened'])
     w.later(1); await w.push.tick(); await w.push.tick()
@@ -208,10 +214,22 @@ describe('reminding', () => {
     expect(await w.reminded(zhang)).toEqual(['opened', 'nudge']); expect(await w.reminded(li)).toEqual(['opened'])
   })
 
-  it('says nothing after two days when both have answered and simply disagree', async () => {
+  it.each([li, wang])('keeps a legacy reply open through reminders until $name answers', async person => {
     const w = world(), row = await w.conflict()
     await w.push.tick()
-    await w.answer(row, li, 'existing'); await w.answer(row, zhang, 'new')
+    legacyAnswer(w, row.id, li, 'existing')
+    w.later(48 * HOUR); await w.push.tick()
+    w.later(72 * HOUR); await w.push.tick()
+    expect(await w.store.get(row.id)).toMatchObject({ status: 'open', resolution: null })
+    expect(await w.store.getAnswers(row.id)).toMatchObject([{ userId: li.id, pick: 'existing' }])
+    expect(await w.answer(row, person, 'existing')).toMatchObject({ status: 'resolved', resolution: 'existing', resolvedById: person.id })
+  })
+
+  it('says nothing after two days when both authors disagreed on a legacy ticket', async () => {
+    const w = world(), row = await w.conflict()
+    await w.push.tick()
+    legacyAnswer(w, row.id, li, 'existing')
+    legacyAnswer(w, row.id, zhang, 'new')
     w.later(48 * HOUR); await w.push.tick()
     expect((await w.said()).map(m => m.conflict.event)).toEqual(['opened'])
     expect((await w.store.get(row.id)).nudgedAt).toEqual(new Date(w.clock))
@@ -225,9 +243,23 @@ describe('reminding', () => {
     const said = await w.said()
     expect(said.map(m => m.conflict.event)).toEqual(['opened', 'nudge', 'escalated'])
     expect(said[2]).toMatchObject({ replyToId: said[0].id, mentions: [{ id: wang.id, name: '王五' }] })
-    expect(said[2].body).toContain('请负责人王五裁决')
+    expect(said[2].body).toContain('一直没有回应，请负责人王五裁决')
+    expect(said[2].body).not.toContain('两边没有谈拢')
     expect(await w.reminded(wang)).toEqual(['escalated']); expect(await w.reminded(admin)).toEqual([])
     expect(await w.store.get(row.id)).toMatchObject({ status: 'open' })
+  })
+
+  it('skips five-day escalation and personal notification when an author is inside and no owner is in the group', async () => {
+    const w = world()
+    await w.groups.create(admin, { name: '项目群', projectId: project.id, memberIds: [zhang.id, passer.id] })
+    const row = await w.conflict()
+    await w.push.tick()
+    w.later(5 * 24 * HOUR); await w.push.tick()
+    w.later(30 * 24 * HOUR); await w.push.tick()
+    expect((await w.said()).filter(m => m.conflict).map(m => m.conflict.event)).toEqual(['opened', 'nudge'])
+    expect(w.notifyPersonal).not.toHaveBeenCalled()
+    expect(await w.reminded(wang)).toEqual([])
+    expect(await w.store.get(row.id)).toMatchObject({ status: 'open', escalatedAt: expect.any(Date) })
   })
 })
 
@@ -350,4 +382,77 @@ describe('the switch', () => {
       expect(await w.store.get(row.id)).toMatchObject({ pushedAt: null, pushTries: 0 })
     }
   })
+})
+
+it('recomputes outside mentions when an author enters before the announcement', async () => {
+  const w = world()
+  const { group } = await w.groups.create(admin, { name: '项目群', projectId: project.id, memberIds: [passer.id] })
+  const row = await w.conflict()
+  const announce = w.groups.announce
+  vi.spyOn(w.groups, 'announce').mockImplementationOnce(async (...args) => {
+    await w.groups.update(admin, group.id, 'members', { add: [zhang.id] })
+    return announce(...args)
+  })
+  await w.push.tick()
+  expect(await w.store.get(row.id)).toMatchObject({ pushedAt: null, pushTries: 1 })
+  expect(w.logged[0]).toContain('The group membership changed.')
+  expect(w.notifyPersonal).not.toHaveBeenCalled()
+  await w.push.tick()
+  expect((await w.said()).filter(m => m.conflict).map(m => m.mentions.map(p => p.id))).toEqual([[zhang.id]])
+  expect((await w.store.get(row.id)).pushedAt).toEqual(new Date(w.clock))
+  expect(w.notifyPersonal).not.toHaveBeenCalled()
+})
+
+it('tells nobody outside when the owner enters before the announcement, though nobody named did', async () => {
+  const w = world()
+  const { group } = await w.groups.create(admin, { name: '项目群', projectId: project.id, memberIds: [passer.id] })
+  const row = await w.conflict()
+  const announce = w.groups.announce
+  vi.spyOn(w.groups, 'announce').mockImplementationOnce(async (...args) => {
+    await w.groups.update(admin, group.id, 'members', { add: [wang.id] })
+    return announce(...args)
+  })
+  await w.push.tick()
+  expect(await w.store.get(row.id)).toMatchObject({ pushedAt: null, pushTries: 1 })
+  expect(w.notifyPersonal).not.toHaveBeenCalled()
+  await w.push.tick()
+  expect((await w.said()).filter(m => m.conflict).map(m => m.mentions.map(p => p.id))).toEqual([[wang.id]])
+  expect(w.notifyPersonal).not.toHaveBeenCalled()
+})
+
+it('retries an owner lookup failure before sending any notification', async () => {
+  const w = world()
+  await w.groups.create(wang, { name: '项目群', projectId: project.id, memberIds: [passer.id] })
+  const row = await w.conflict()
+  w.ownersOf.mockRejectedValueOnce(new Error('负责人查询失败'))
+  await w.push.tick()
+  expect(w.logged[0]).toContain('负责人查询失败')
+  expect(await w.store.get(row.id)).toMatchObject({ pushedAt: null, pushTries: 1 })
+  expect((await w.said()).filter(m => m.conflict)).toEqual([])
+  expect(w.notifyPersonal).not.toHaveBeenCalled()
+  await w.push.tick()
+  expect((await w.said()).filter(m => m.conflict).map(m => m.mentions.map(p => p.id))).toEqual([[wang.id]])
+  expect(w.notifyPersonal).not.toHaveBeenCalled()
+})
+
+it('skips fallback five-day escalation when an author enters right before escalation', async () => {
+  const w = world()
+  const { group } = await w.groups.create(admin, { name: '项目群', projectId: project.id, memberIds: [passer.id] })
+  const row = await w.conflict()
+  await w.push.tick()
+  w.later(48 * HOUR); await w.push.tick()
+  w.notifyPersonal.mockClear()
+  const announce = w.groups.announce
+  vi.spyOn(w.groups, 'announce').mockImplementationOnce(async (...args) => {
+    await w.groups.update(admin, group.id, 'members', { add: [zhang.id] })
+    return announce(...args)
+  })
+  w.later(3 * 24 * HOUR); await w.push.tick()
+  expect(w.logged.at(-1)).toContain('The group membership changed.')
+  expect(w.notifyPersonal).not.toHaveBeenCalled()
+  expect((await w.store.get(row.id)).escalatedAt).toBeNull()
+  await w.push.tick()
+  expect(w.notifyPersonal).not.toHaveBeenCalled()
+  expect((await w.said()).filter(m => m.conflict).map(m => m.conflict.event)).toEqual(['opened', 'nudge'])
+  expect(await w.store.get(row.id)).toMatchObject({ status: 'open', escalatedAt: expect.any(Date) })
 })

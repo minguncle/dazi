@@ -291,7 +291,11 @@ test('the words handed to an AI come in the reader\'s language, with the same co
     window.I18N.setLocale('en')
     return [english, chinese]
   }
-  const [taskEn, taskZh] = both(() => window.groupItemPrompt(group, job, '先看附件'))
+  const [taskEn, taskZh] = both(() => window.groupItemPrompt(group, { ...job, task: { mine: 'working' } }, '先看附件'))
+  expect(both(() => window.groupItemPrompt(group, job, '先看附件'))).toEqual([
+    "Look at 赵六's task m-task-1 (“周五前整理排期”) in the Dazi group “排期小组” (g-123456) and follow up. Note: 先看附件",
+    '查看搭子群「排期小组」（g-123456）中 赵六 的任务 m-task-1（「周五前整理排期」）并跟进（补充说明：先看附件）',
+  ])
   expect(taskEn).toBe('Handle task m-task-1 in the Dazi group “排期小组” (g-123456). Note: 先看附件')
   expect(taskZh).toBe('处理搭子群「排期小组」（g-123456）中的任务 m-task-1（补充说明：先看附件）')
   const [msgEn, msgZh] = both(() => window.groupItemPrompt(group, said))

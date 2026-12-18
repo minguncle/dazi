@@ -5829,6 +5829,8 @@ def import_batch(args):
             problems.append(t('cli.batch.noProject', index=index))
         if not file.is_file():
             problems.append(t('cli.batch.noFile', index=index, file=file))
+        if 'nature' in item and item['nature'] != 'AI加工':
+            problems.append(t('cli.batch.nature', index=index))
         if item.get('type') not in BATCH_TYPES:
             problems.append(t('cli.batch.badType', index=index, types=' / '.join(BATCH_TYPES)))
         # A blanket "都同意" does not cover these: the row itself has to say the person agreed to this one file.
@@ -5856,15 +5858,16 @@ def import_batch(args):
         try:
             client = clients.get(item['project']) or clients.setdefault(item['project'], ContextClient(args.config, str(item['project'])))
             note = item.get('note')
+            tags = ['性质=AI加工'] if item.get('nature') else None
             try:
-                stored = client.import_content(title, None, item['type'], str(item.get('author') or me), item.get('kind'), None, False, request_id=request_id, upload=str(file), directory=item.get('directory'), summary=str(note or title))
+                stored = client.import_content(title, None, item['type'], str(item.get('author') or me), item.get('kind'), tags, False, request_id=request_id, upload=str(file), directory=item.get('directory'), summary=str(note or title))
             except RuntimeError as error:
                 # A picture, a recording or a video with no words of its own (CONTEXT_MEDIA_NEEDS_TEXT). A server from
                 # before codes says so only in its words, and only in Chinese.
                 if getattr(error, 'code', None) != 'CONTEXT_MEDIA_NEEDS_TEXT' and '转不出文字' not in str(error):
                     raise
                 # Audio, video and pictures carry no text of their own: the note says what they are.
-                stored = client.import_content(title, str(note or title), item['type'], str(item.get('author') or me), item.get('kind'), None, False, request_id=request_id, upload=str(file), directory=item.get('directory'))
+                stored = client.import_content(title, str(note or title), item['type'], str(item.get('author') or me), item.get('kind'), tags, False, request_id=request_id, upload=str(file), directory=item.get('directory'))
             done[request_id] = {'file': str(file), 'project': item['project'], 'uri': stored.get('uri')}
             saved += 1
         except ContextConflictError as error:
@@ -6483,7 +6486,7 @@ def main(argv=None):
     i.add_argument('file', help=t('cli.help.importFile'))
     i.add_argument('--title', required=True); i.add_argument('--type', required=True); i.add_argument('--author', required=True)
     i.add_argument('--directory', help=t('cli.help.importDir'))
-    i.add_argument('--kind'); i.add_argument('--tag', action='append', default=[],
+    i.add_argument('--kind', help=t('cli.help.importKind')); i.add_argument('--tag', action='append', default=[],
         help=t('cli.help.brief.nature'))
     i.add_argument('--confirm-conflicts', action='store_true', help=t('cli.help.confirmConflicts'))
     i.add_argument('--request-id', help=t('cli.help.importRequestId'))

@@ -63,6 +63,21 @@ export function createMemoryContextImportStore({ now = () => Date.now(), staleMs
       // requestId: the id each record is kept under, for whoever has to write a new version of that record.
       return [...done.filter(([k]) => !k.includes('\nclassify:')), ...done.filter(([k]) => k.includes('\nclassify:'))].map(([k, row]) => ({ ...row.result, requestId: k.slice(k.indexOf('\n') + 1) }))
     },
+    async judge(projectId, requestId, uri, nature) {
+      const row = rows.get(key(projectId, requestId))
+      if (row?.state !== 'done' || row.result?.uri !== uri) return
+      const { judged: _judged, ...result } = row.result
+      row.result = nature ? { ...result, judged: nature } : result
+    },
+    async latestAt(projectId, uris) {
+      const found = [...rows].filter(([k, row]) => k.startsWith(`${projectId}\n`) && !k.includes('\nclassify:') && row.state === 'done' && uris.includes(row.result?.uri))
+        .reduce((last, next) => !last || next[1].updatedAt >= last[1].updatedAt ? next : last, null)
+      return found ? this.one(projectId, found[0].slice(projectId.length + 1)) : null
+    },
+    async one(projectId, requestId) {
+      const row = rows.get(key(projectId, requestId))
+      return row?.state === 'done' && row.result ? { ...structuredClone(row.result), requestId, fingerprint: row.fingerprint } : null
+    },
     async setKind(projectId, uri, kind) {
       rows.set(key(projectId, classifyId(uri)), { fingerprint: '', state: 'done', result: { uri, tags: [`kind=${kind}`] }, updatedAt: now() })
     },
@@ -138,6 +153,25 @@ export function createContextImportStore(pool, { staleMs = STALE_IMPORT_MS } = {
       const [rows] = await pool.query("SELECT request_id, result_json FROM kb_context_imports WHERE project_id=? AND state=? AND result_json IS NOT NULL ORDER BY (request_id LIKE 'classify:%'), updated_at", [projectId, 'done'])
       // requestId: the id each record is kept under, for whoever has to write a new version of that record.
       return rows.flatMap(row => { try { return [{ ...JSON.parse(row.result_json), requestId: row.request_id }] } catch { return [] } })
+    },
+    /**
+     * A person said whether an entry is an original. It stays with the record of the very push the entry came from, beside
+     * the tags that push was filed under: it moves with the entry, and a new version or another entry at the address does
+     * not have it. The tags themselves are left as they were (hidden-notes.mjs goes by them). No nature: taken back.
+     */
+    async judge(projectId, requestId, uri, nature) {
+      await pool.query(`UPDATE kb_context_imports SET result_json=${nature ? "JSON_SET(result_json, '$.judged', ?)" : "JSON_REMOVE(result_json, '$.judged')"} WHERE project_id=? AND request_id=? AND state='done' AND JSON_UNQUOTE(JSON_EXTRACT(result_json, '$.uri'))=?`, [...(nature ? [nature] : []), projectId, requestId, uri])
+    },
+    /** The record of the push the entry at an address is from now: an earlier one there is of an entry deleted since. */
+    async latestAt(projectId, uris) {
+      const [[row]] = await pool.query("SELECT request_id FROM kb_context_imports WHERE project_id=? AND state='done' AND request_id NOT LIKE 'classify:%' AND JSON_UNQUOTE(JSON_EXTRACT(result_json, '$.uri')) IN (?) ORDER BY updated_at DESC LIMIT 1", [projectId, uris])
+      return row ? this.one(projectId, row.request_id) : null
+    },
+    /** One finished record as it is now, with the fingerprint of what was pushed; null when there is none. */
+    async one(projectId, requestId) {
+      const row = await read(projectId, requestId)
+      if (row?.state !== 'done' || !row.result_json) return null
+      try { return { ...JSON.parse(row.result_json), requestId, fingerprint: row.fingerprint } } catch { return null }
     },
     async setKind(projectId, uri, kind) {
       const at = new Date()

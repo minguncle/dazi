@@ -85,6 +85,8 @@
       setTimeout(() => { state.hopping = null }, 3000)
     }
     if (!document.hidden && document.hasFocus()) return
+    // 桌面端壳已经承接了系统通知、任务栏/Dock 提醒与顶部灵动岛，隐藏后不再每秒改写网页标题与图标。
+    if (window.__zhiyuanShell) return
     alertText = text
     if (!alertIcon) {
       const href = litPicture()

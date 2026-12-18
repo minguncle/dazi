@@ -202,6 +202,9 @@
     kbEditing: null,
     kbClassifying: false,
     kbClassifyDraft: '',
+    kbClassifyGroup: '',
+    kbClassifySaving: false,
+    kbTagged: null, // 刚改过分类或来源的那条：比它早发出去的读取，回来的是旧的
     kbLockTipOpen: false,
     // How an entry kept with a web page as its original is shown: 'original' (the page itself) or 'text' (what is
     // searched). The person's last choice holds for the next such entry.
@@ -360,6 +363,8 @@
     live = false
     dropSession()
     $('app').hidden = true; $('gate').hidden = false
+    $('gate-title').textContent = text === t('panel.c.session.signedOut') ? t('panel.a.gate.bye')
+      : [t('panel.c.common.sessionExpired'), t('panel.c.session.expired')].includes(text) ? t('panel.a.gate.expired') : t('panel.a.gate.again')
     if (text) $('gate-text').textContent = text
   }
   // In the desktop client signing in happens on its welcome page, not on the web home page.

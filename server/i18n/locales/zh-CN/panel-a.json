@@ -568,5 +568,15 @@
   "panel.a.sticky.hide": "收起这条提醒",
   "panel.a.sticky.new": "有新消息",
   "panel.a.sticky.label": "{group} {kind}：{text}。点开查看",
-  "panel.a.sticky.back": "退出设置"
+  "panel.a.sticky.back": "退出设置",
+  "panel.a.agent.copyRequired": "补充说明太长，要靠剪贴板带过去，可是没复制成。缩短一点再转，写的字还在",
+  "panel.a.agent.longNote": "补充说明太长，没填进 {agent}。整句已复制，打开后粘贴就行",
+  "panel.a.agent.failedWhy": "没转成：{reason}",
+  "panel.a.agent.notSent": "没转成",
+  "panel.a.dm.aiCount": "你的 AI 正在办这里的 {count} 条消息",
+  "panel.a.dm.aiWorking": "AI 处理中",
+  "panel.a.dm.aiHint": "你的 AI 已开会话在办这条；你自己办完可点「{action}」",
+  "panel.a.gate.again": "先重新登录一下",
+  "panel.a.gate.bye": "下次见",
+  "panel.a.gate.expired": "好一阵没来，要重新登录了"
 }

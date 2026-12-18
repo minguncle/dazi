@@ -39,5 +39,16 @@
   "common.install.prompt.unzip": "3. Unzip it into your own skills directory and go into the dazi directory.",
   "common.install.prompt.start": "4. Run python scripts/dazi.py start. This is Dazi's first-run check: it first prints a sign-in link and a code. Send both to me exactly as they are, and I'll sign in and confirm in my browser. Never ask me for my password.",
   "common.install.prompt.check": "5. When it finishes, make sure every check passed: signed in, projects visible, the test search working, and automatic memory and message reminders on. For any check that failed, follow the fix it suggests, then check again, at most three rounds. Check the last one like this: run python scripts/dazi.py hooks status; the installed value for your own assistant must be true. If it isn't, run python scripts/dazi.py hooks ensure and look again. If it says off, I turned it off myself earlier; if it says blocked, writing the settings was refused. In either case only ask me once whether to turn on automatic memory. If I say no, leave it. If I say yes, run python scripts/dazi.py hooks install --client claude (codex for Codex, antigravity for Antigravity, workbuddy for WorkBuddy), remind me to click Allow if a permission prompt appears, then look again. When everything is done, tell me in two or three plain sentences whether it's installed and what I can do now. If something still isn't fixed, only say which item isn't on and what that doesn't affect; don't paste errors.",
-  "common.install.prompt.home": "Dazi home page: "
+  "common.install.prompt.home": "Dazi home page: ",
+  "common.notice.home": "Back to Dazi",
+  "common.notice.login": "Sign in first",
+  "common.notice.loginReason": "Your session expired or this page requires sign-in.",
+  "common.notice.go": "Sign in",
+  "common.notice.denied": "You don’t have access to this page",
+  "common.notice.missing": "Page not found",
+  "common.notice.moved": "The address may be incomplete or the page may have moved.",
+  "common.notice.busy": "Dazi is temporarily unavailable",
+  "common.notice.retry": "Refresh in a few seconds. If it still doesn’t work, contact your administrator.",
+  "common.notice.failed": "Request failed",
+  "common.notice.preview": "Could not open this file"
 }

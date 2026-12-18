@@ -43,6 +43,20 @@ const entryName = uri => {
   return match ? { date: match[1], title: match[2] } : { date: '', title: name.replace(/\.[^./]+$/, '') }
 }
 
+export function conflictAudience(row, { all, inside }, projectOwners = all.filter(p => p.role === 'owner').map(p => p.id)) {
+  const sides = [row.newAuthorId, row.existingAuthorId]
+  const insideIds = new Set(inside.map(p => p.id))
+  const owners = projectOwners.filter(id => insideIds.has(id))
+  const fallback = !owners.length && !sides.some(id => insideIds.has(id))
+  const reachable = fallback ? new Set(all.map(p => p.id)) : insideIds
+  const authors = [...new Set(sides.filter(id => reachable.has(id)))]
+  const escalation = fallback ? projectOwners : owners
+  const mentions = [...new Set([...authors, ...(sides.every(id => reachable.has(id)) ? [] : escalation)])]
+  // With someone inside to decide, an owner outside the group is neither notified on five-day escalation nor listed.
+  const listed = new Set([...authors, ...owners])
+  return { fallback, authors, mentions, escalation, owners, listed }
+}
+
 export function isFactClaim({ type, kind, tags } = {}) {
   return FACT_TYPES.has(String(type || tagValue(tags, 'type'))) || FACT_KINDS.has(String(kind || tagValue(tags, 'kind')))
 }
@@ -144,28 +158,6 @@ function publicConflict(row, answers, projectName, mine, locale) {
   }
 }
 
-/**
- * Whose answer settles the conflict, or null while it stays open. `answers` holds each person's last answer;
- * `answeredBy` is who just answered. One rule a line, in the order of the design (事实冲突设计 3.4).
- */
-export function resolve(row, answers, { answeredBy, isOwner } = {}) {
-  const of = id => id ? answers.find(answer => answer.userId === id) : undefined
-  const latest = of(answeredBy) ?? null, fresh = of(row.newAuthorId), existing = of(row.existingAuthorId)
-  if (isOwner) return latest                                             // 1. the project's owner decides
-  if (fresh?.pick === 'existing') return fresh                           // 2. one side gives way to the other
-  if (existing?.pick === 'new') return existing
-  if (fresh && existing && fresh.pick === existing.pick) return latest   // 3. both say the same; of two corrections the later wording stands
-  if (existing?.pick === 'not_conflict') return existing                 // 4. the earlier author says the two do not clash
-  return null                                                            // 5. the new author alone, or each holding their own: still open
-}
-
-// Whatever the reason someone may not see or answer a conflict, the answer is the same 404.
-const notFound = () => appError('FACT_CONFLICT_NOT_FOUND', 404)
-const refused = (key, params) => appError('FACT_CONFLICT_INVALID', 400, params, key ? { key } : undefined)
-// Words of our own (words(key, params)) to put into an alert, and an error as a part of them: one of ours stays words,
-// said in the alert's language; any other is its text.
-const isWords = value => Boolean(value) && typeof value === 'object' && !(value instanceof Error) && typeof value.key === 'string'
-export const wordsOf = error => isAppError(error) ? words(error.i18nKey, error.params) : String(error?.message ?? error)
 function assertAnswer(row, input) {
   if (!row || (input.projectId !== undefined && row.projectId !== input.projectId) || !input.userId
     || (!input.isOwner && input.userId !== row.newAuthorId && input.userId !== row.existingAuthorId)) throw notFound()
@@ -173,12 +165,19 @@ function assertAnswer(row, input) {
   if (row.status !== 'open') throw appError('FACT_CONFLICT_CLOSED', 409)
 }
 /** A correction (other) keeps the corrected statement as its note: the entry written afterwards is made from it. */
+// Whatever the reason someone may not see or answer a conflict, the answer is the same 404.
+const notFound = () => appError('FACT_CONFLICT_NOT_FOUND', 404)
+const refused = (key, params) => appError('FACT_CONFLICT_INVALID', 400, params, key ? { key } : undefined)
+// Words of our own (words(key, params)) to put into an alert, and an error as a part of them: one of ours stays words,
+// said in the alert's language; any other is its text.
+const isWords = value => Boolean(value) && typeof value === 'object' && !(value instanceof Error) && typeof value.key === 'string'
+export const wordsOf = error => isAppError(error) ? words(error.i18nKey, error.params) : String(error?.message ?? error)
 function resolutionAuthor(row, locale, name = row.resolvedByName) {
   return row.resolvedFromAgent ? t(locale, 'facts.settled.agentAuthor', { name }) : name
 }
 
 function resolveRow(row, winner, at) {
-  return { ...row, status: 'resolved', openKey: null, resolution: winner.pick, resolutionNote: winner.pick === 'other' ? winner.statement : winner.note,
+  return { ...row, status: 'resolved', openKey: null, resolution: winner.pick, resolutionNote: winner.pick === 'other' ? winner.statement : winner.note || '',
     resolvedById: winner.userId, resolvedByName: winner.userName, resolvedFromAgent: winner.fromAgent || null, resolvedAt: at, updatedAt: at }
 }
 const copy = value => value == null ? value : structuredClone(value)
@@ -216,8 +215,7 @@ function visibleRows(rows, { userId, ownerProjectIds = [], projectId, status }) 
     && (owners.has(row.projectId) || (row.status !== 'shadow' && Boolean(userId) && [row.newAuthorId, row.existingAuthorId].includes(userId))))
 }
 
-export function createMemoryFactConflictStore({ now = () => new Date() } = {}) {
-  const rows = new Map(), answers = new Map()
+export function createMemoryFactConflictStore({ now = () => new Date(), rows = new Map(), answers = new Map() } = {}) {
   return {
     async create(input) {
       const row = blankRow(input, now())
@@ -278,8 +276,7 @@ export function createMemoryFactConflictStore({ now = () => new Date() } = {}) {
       const book = answers.get(id), at = now(), prior = book.get(input.userId)
       book.set(input.userId, { userId: input.userId, userName: input.userName, pick: input.pick, note: input.note || '', statement: input.statement || '',
         fromAgent: input.fromAgent || null, createdAt: prior?.createdAt || at, updatedAt: at })
-      const winner = resolve(row, [...book.values()], { answeredBy: input.userId, isOwner: input.isOwner })
-      if (winner) rows.set(id, resolveRow(row, winner, at))
+      rows.set(id, resolveRow(row, input, at))
       return copy(rows.get(id))
     },
     async markEffects(id, { resultUri, complete = true } = {}) {
@@ -410,7 +407,7 @@ export function createFactConflictStore(pool, { now = () => new Date() } = {}) {
             const [duplicates] = await db.query('SELECT id,status FROM kb_fact_conflicts WHERE project_id=? AND open_key=? AND id<>? FOR UPDATE', [projectId, fields.openKey, row.id])
             if (duplicates.length) {
               const [winner, redundant] = mergeOrder(row, duplicates[0])
-              // Each person has one vote. Keep their reply on the surviving ticket if they answered both.
+              // If someone answered both legacy tickets, keep their reply on the surviving one.
               await db.query('DELETE r FROM kb_fact_conflict_answers r JOIN kb_fact_conflict_answers w ON w.conflict_id=? AND w.user_id=r.user_id WHERE r.conflict_id=?', [winner.id, redundant.id])
               await db.query('UPDATE kb_fact_conflict_answers SET conflict_id=? WHERE conflict_id=?', [winner.id, redundant.id])
               await db.query('DELETE FROM kb_fact_conflicts WHERE id=?', [redundant.id])
@@ -422,7 +419,7 @@ export function createFactConflictStore(pool, { now = () => new Date() } = {}) {
         await db.commit()
       } catch (error) { await db.rollback().catch(() => {}); throw error } finally { db.release() }
     },
-    /** One transaction: lock the row, keep this person's answer, settle if the rules say so. Entry tags change after it commits. */
+    /** One transaction: lock the row, keep this person's answer, settle immediately. Entry tags change after it commits. */
     async answer(id, input) {
       const db = await pool.getConnection()
       try {
@@ -432,10 +429,8 @@ export function createFactConflictStore(pool, { now = () => new Date() } = {}) {
         const at = now()
         await db.query('INSERT INTO kb_fact_conflict_answers (conflict_id,user_id,user_name,pick,note,statement,from_agent,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE user_name=VALUES(user_name),pick=VALUES(pick),note=VALUES(note),statement=VALUES(statement),from_agent=VALUES(from_agent),updated_at=VALUES(updated_at)',
           [id, input.userId, input.userName, input.pick, input.note || '', input.statement || '', input.fromAgent || null, at, at])
-        const [given] = await db.query('SELECT * FROM kb_fact_conflict_answers WHERE conflict_id=?', [id])
-        const winner = resolve(row, answerRows(given), { answeredBy: input.userId, isOwner: input.isOwner })
-        const result = winner ? resolveRow(row, winner, at) : row
-        if (winner) await db.query("UPDATE kb_fact_conflicts SET status='resolved',open_key=NULL,resolution=?,resolution_note=?,resolved_by_id=?,resolved_by_name=?,resolved_from_agent=?,resolved_at=?,updated_at=? WHERE id=?",
+        const result = resolveRow(row, input, at)
+        await db.query("UPDATE kb_fact_conflicts SET status='resolved',open_key=NULL,resolution=?,resolution_note=?,resolved_by_id=?,resolved_by_name=?,resolved_from_agent=?,resolved_at=?,updated_at=? WHERE id=?",
           [result.resolution, result.resolutionNote, result.resolvedById, result.resolvedByName, result.resolvedFromAgent, at, at, id])
         await db.commit(); return result
       } catch (error) { await db.rollback().catch(() => {}); throw error } finally { db.release() }
@@ -492,7 +487,7 @@ const withinTime = async (work, ms, late) => {
 export function createFactConflictService({
   store, pool, viking, llm, mode = 'off', alerts, log = line => console.error(line), trace = line => console.info(line), imports,
   oneHitPerEntry = items => items, notExcluded = { op: 'must_not', field: 'search_tags', conds: ['状态=已过期', '状态=已迁移'] },
-  context = () => null, scopeFor, requireWrite, projectsOf = async () => [], now = () => new Date(),
+  context = () => null, scopeFor, requireWrite, projectsOf = async () => [], groupPeopleOfAll, now = () => new Date(),
   pilotClients = ['演示客户'], track, changed = () => {}, localeOf = async () => null,
 } = {}) {
   // Without a model there is nothing to check with, whatever the switch says.
@@ -727,6 +722,22 @@ export function createFactConflictService({
       } else if (asked && !checked.skipped && state === '待确认') await context().setNoteStatus(scope, at, '有效')
     }, error => reportFailure(error, 'facts.alert.revisedNotChecked'))
   }
+  async function readGroupPeople(projects) {
+    if (!projects.length) return null
+    // Keep the project-based audience when the group roster is unavailable.
+    try { return await groupPeopleOfAll?.(projects) } catch { return null }
+  }
+  function isListed(row, me, rosters) {
+    const people = rosters?.get(row.projectId)
+    if (!people || row.status === 'shadow') return true
+    const audience = conflictAudience(row, people)
+    return audience.fallback || audience.listed.has(me.id)
+  }
+  async function detail(scope, row) {
+    const rosters = row.status === 'shadow' ? null : await readGroupPeople([scope.project])
+    const conflict = await show(row, scope.principal, scope.project.name)
+    return { conflict: { ...conflict, listed: isListed(row, scope.principal, rosters) } }
+  }
   async function list(scope, { status = 'open', here = false } = {}) {
     if (mode === 'off') return { available: false, conflicts: [] }
     if (!['open', 'all', 'shadow'].includes(status)) throw refused('facts.invalid.status')
@@ -738,10 +749,15 @@ export function createFactConflictService({
     const ownerProjectIds = projects.filter(p => p.role === 'owner').map(p => p.project.id)
     const rows = await db.listFor({ userId: me.id, ownerProjectIds, projectId: local ? scope.project.id : null, status })
     const conflicts = []
+    const heldById = new Map(projects.map(p => [p.project.id, p]))
+    const ids = new Set(rows.filter(row => row.status !== 'shadow').map(row => row.projectId))
+    const rosters = await readGroupPeople([...ids].filter(id => heldById.has(id)).map(id => heldById.get(id).project))
     for (const row of rows) {
+      if (!isListed(row, me, rosters)) continue
       // Someone who has since left the project still sees what was asked of them, and can no longer answer it.
-      const held = projects.find(p => p.project.id === row.projectId)
-      conflicts.push(await show(row, { ...me, role: held?.role ?? 'viewer' }, held?.project.name, { reachable: Boolean(held) }))
+      const held = heldById.get(row.projectId)
+      const item = await show(row, { ...me, role: held?.role ?? 'viewer' }, held?.project.name, { reachable: Boolean(held) })
+      conflicts.push({ ...item, listed: true })
     }
     return { available: true, mode: modeFor(scope.project), conflicts }
   }
@@ -752,7 +768,7 @@ export function createFactConflictService({
     return row
   }
   async function get(scope, id) {
-    return { conflict: await show(await visible(scope, id), scope.principal, scope.project.name) }
+    return detail(scope, await visible(scope, id))
   }
   async function reapply(scope, id) {
     if (scope.principal?.role !== 'owner') throw appError('FACT_REPLAY_MISSING', 404)
@@ -823,8 +839,8 @@ export function createFactConflictService({
     if (input.pick === 'not_conflict' && !textOf(input.note)) throw refused('facts.invalid.note')
     const result = await db.answer(id, { projectId: scope.project.id, userId: me.id, userName: me.name, isOwner,
       pick: input.pick, note: textOf(input.note), statement: textOf(input.statement), fromAgent: input.fromAgent || null })
-    if (result.status === 'resolved') { await applyEffects(result, readerLocale(me)); changed() }
-    return { conflict: await show(await db.get(id), me, scope.project.name) }
+    await applyEffects(result, readerLocale(me)); changed()
+    return detail(scope, await db.get(id))
   }
   /** Settled conflicts whose entries were not marked (the process stopped, the store was away): tried again, five times at most. */
   async function retryEffects() {

@@ -785,6 +785,9 @@ test('my files: what I filed anywhere and all of my own space, never a colleague
   expect((await call('GET', `/api/files/read?project=ps&uri=x`, { token: zhao })).status).toBe(404)
   expect((await call('POST', '/api/files/delete', { token: li, body: { project: 'nope', uri } })).status).toBe(404)
   expect((await call('POST', '/api/files/classify', { token: li, body: { project: 'slow', uri, kind: 'x' } })).status).toBe(403)
+  expect((await call('POST', '/api/files/nature', { token: li, body: { project: 'slow', uri, nature: '原始' } })).status).toBe(403)
+  // A session got with a personal token is not the person: an Agent cannot call its own text an original.
+  expect((await call('POST', '/api/files/nature', { token: li, body: { project: 'p1', uri, nature: '原始' } })).data.code).toBe('PANEL_SIGN_IN_NEEDED')
   expect((await call('GET', '/api/files')).status).toBe(401)
   expect(seen).toHaveLength(before)
 })
@@ -1627,7 +1630,7 @@ async function livePanel(t) {
   // JSDOM 不排版：在文档里的节点就当作看得见（面板用 offsetParent 判断对话区是否露出来）。
   Object.defineProperty(window.HTMLElement.prototype, 'offsetParent', { configurable: true, get() { return this.isConnected ? this.parentNode : null } })
   const script = window.document.querySelector('script[nonce]').textContent
-  const exposed = 'state, loadKbDir, restoreKbOpen, revealKbEntry, renderKbExplorer, renderList, messageNode, renderGoalTaskLine, renderGroupPinBar, renderGoalEventLine, syncSeatAskRow, maybeMarkGroupRead, foldGoalTasks, renderDetail, recordGroupMutation, openInstallGuide, closeInstallGuide, renderRichBodyNodes, setComposerQuote, getComposerDraft, syncComposerExtras'
+  const exposed = 'state, loadKbDir, restoreKbOpen, revealKbEntry, renderKbExplorer, upsertConflictCache, renderConflictCard, renderConflictSidebarEntry, renderList, messageNode, renderGoalTaskLine, renderGroupPinBar, renderGoalEventLine, syncSeatAskRow, maybeMarkGroupRead, foldGoalTasks, renderDetail, recordGroupMutation, openInstallGuide, closeInstallGuide, renderRichBodyNodes, setComposerQuote, getComposerDraft, syncComposerExtras'
   expect(script).toContain('  start()\n})()')
   runPanelScript(dom, script.replace('  start()\n})()', `  Object.assign(window, { ${exposed} })\n})()`))
   return { window, document: window.document, sent, setFocus }
@@ -1775,6 +1778,26 @@ test('invited to a goal: my own seat at the top accepts (an AI of mine joins) or
   // A stale mark (no join for minutes) goes back to asking.
   window.state.goalJoinAsked.set('g1:goal1', Date.now() - 4 * 60 * 1000)
   expect(window.renderGroupPinBar(detail).querySelector('.seat-row .pin-task-chip').textContent).toBe('你邀请中 · 点此接受')
+})
+
+test('只有自己的 AI 正在处理的来信在列表和消息头同时标记，处理后消失', async t => {
+  const { window, document } = await livePanel(t)
+  const message = { id: 'working', mine: false, fromId: 'feng', from: '冯小青', toId: 'wang', to: '王小明',
+    kind: 'task', body: '整理计划', sentAt: new Date().toISOString(), attachments: [], read: true, seenAt: new Date().toISOString(), working: true }
+  Object.assign(window.state, { me: { id: 'wang', name: '王小明' }, groupsOn: false, current: 'person:feng', sent: [], pendingSent: [] })
+  const show = props => {
+    window.state.inbox = [{ ...message, ...props }]
+    window.renderList()
+    window.renderDetail()
+    return [...document.querySelectorAll('.conv-ai-working, .msg-status.is-ai-working')].map(node => node.textContent)
+  }
+  expect(show({ workingBy: 'human' })).toEqual([])
+  expect(show({ workingBy: 'agent' })).toEqual(['AI 处理中', 'AI 处理中'])
+  expect(document.querySelector('.msg-status.is-ai-working').title).toContain('完成')
+  expect(show({ workingBy: 'agent', outcome: 'done' })).toEqual([])
+  window.state.groupsOn = true
+  expect(show({ workingBy: 'agent' })).toEqual(['AI 处理中', 'AI 处理中'])
+  expect(show({ workingBy: 'agent', outcome: 'done' })).toEqual([])
 })
 
 test('发件人能看到处理中说明，长说明可展开，已结项后隐藏，列表摘要也显示进度', async t => {
@@ -3380,6 +3403,59 @@ test('a menu opened from the right-click goes with its message: recalled, settle
   expect(page.errors).toEqual([])
 })
 
+test('处理过的私聊也能直接转给 AI，原来的处理结果不动', async t => {
+  const { page, dm, menu } = await handoffScene(t)
+  await page.panel.openConversation('u-old')
+  const item = () => itemWith(page, '帮我整理下周的排期')
+  await vi.waitFor(() => expect(item()).toBeTruthy())
+  const ai = (slot = 'meta') => item().querySelector(`[data-agent-anchor="dm:${dm.id}|${slot}"]`)
+  expect(ai()).toBeNull()
+  const button = label => [...item().querySelectorAll('button')].find(b => b.textContent.trim() === label)
+  button('完成').click()
+  await vi.waitFor(() => expect(page.$('toast-host').textContent).toContain('已结项'))
+  expect(button('重开')).toBeTruthy()
+  ai().click()
+  pick(menu, 'claude')
+  await vi.waitFor(() => expect(ai().textContent).toBe('再转一次'))
+  expect(item().textContent).toContain('已处理')
+  expect(page.panel.state.inbox.find(m => m.id === dm.id)).toMatchObject({ outcome: 'done', toAgent: 'claude' })
+  expect(button('重开')).toBeTruthy()
+})
+
+test('补充说明太长：整句走剪贴板并说清楚；复制没成就不转，写的字还在', async t => {
+  const { page, dm, menu, copied } = await handoffScene(t)
+  await page.panel.openConversation('u-old')
+  await vi.waitFor(() => expect(page.detailText()).toContain('帮我整理下周的排期'))
+  const item = () => itemWith(page, '帮我整理下周的排期'), note = 'check '.repeat(100).trim()
+  ;[...item().querySelectorAll('.action-whisper button')].find(b => b.textContent.includes('回复')).click()
+  const input = item().querySelector('.inline-reply-input')
+  input.value = note
+  input.dispatchEvent(new page.window.Event('input', { bubbles: true }))
+  const turn = () => { item().querySelector('[data-agent-anchor$="|reply"]').click(); pick(menu, 'claude') }
+  const write = page.window.navigator.clipboard.writeText
+  page.window.navigator.clipboard.writeText = async () => { throw new Error('不让写') }
+  turn()
+  await vi.waitFor(() => expect(page.$('toast-host').textContent).toContain('没复制成'))
+  expect(page.panel.state.inbox.find(m => m.id === dm.id).toAgent).toBeFalsy()
+  expect(item().querySelector('.inline-reply-input').value).toBe(note)
+  page.window.navigator.clipboard.writeText = write
+  // 那个按钮现在是「没转成，重试」，点一下直接按刚才选的再来。
+  item().querySelector('[data-agent-anchor$="|reply"]').click()
+  await vi.waitFor(() => expect(page.$('toast-host').textContent).toContain('整句已复制'))
+  expect(copied.at(-1)).toContain(note)
+})
+
+test('群里不归我的任务也能转给 AI，指令写的是去看看，不是去处理', async t => {
+  const { f, page, group, menu, copied, veteran } = await handoffScene(t)
+  await f.call(veteran.session, 'POST', `groups/${group.id}/messages`, { kind: 'task', body: '老员工自己的活：对预算', assignees: ['u-old'], requestId: 'h-theirs' })
+  await page.panel.openGroup(group.id)
+  await vi.waitFor(() => expect(page.detailText()).toContain('老员工自己的活'))
+  itemWith(page, '老员工自己的活').querySelector('[data-agent-anchor$="|meta"]').click()
+  pick(menu, 'claude')
+  await vi.waitFor(() => expect(copied.at(-1)).toMatch(/^查看搭子群「排期小组」.*的任务 .*并跟进$/))
+  expect(itemWith(page, '群里的活：整理排期').querySelector('[data-agent-anchor$="|meta"]')).toBeNull()
+})
+
 test('the 转给 AI in a reply box opens the same menu, beside it', async t => {
   const { page, dm, menu } = await handoffScene(t)
   await page.panel.openConversation('u-old')
@@ -4510,6 +4586,36 @@ test('a button of an app is pressed by the person: a session opened with a perso
   expect(await call2('POST', '/api/messages/m1/card-action', { token: token2, body: { element: 0, button: 0 } })).toMatchObject({ status: 503, data: { error: '应用没有回应，请稍后再试' } })
 })
 
+test('冲突详情可单独处理，个人列表和待确认角标按 listed 更新', async t => {
+  const { window, document } = await livePanel(t)
+  const { state } = window
+  state.conflictsAvailable = true
+  state.conflictsAll = []
+  const conflict = { id: 'one', status: 'open', canAnswer: true }
+  state.me = { id: 'author' }
+  const card = window.renderConflictCard({ ...conflict, picks: ['new'], answers: [{ by: state.me, pick: 'new' }] })
+  expect(card.querySelector('.conflict-my-bar span').textContent).toBe('你之前选了「新的对」 · 还没生效，重新选一次就定')
+  const receive = c => { window.upsertConflictCache(c); window.renderConflictSidebarEntry() }
+  const sidebar = document.getElementById('side-conflict-wrap')
+  receive({ ...conflict, listed: false })
+  expect(state.conflictsOpen).toEqual([])
+  expect(state.conflictsAll).toEqual([])
+  expect(state.conflictsHasAny).toBe(false)
+  expect(sidebar.hidden).toBe(true)
+  receive(conflict)
+  expect(state.conflictsOpen).toEqual([conflict])
+  expect(state.conflictsAll).toEqual([conflict])
+  expect(sidebar.hidden).toBe(false)
+  expect(sidebar.querySelector('.conflict-count').textContent).toBe('1')
+  receive({ ...conflict, listed: false })
+  expect(state.conflictsById.get('one').conflict.listed).toBe(false)
+  expect(state.conflictsOpen).toEqual([])
+  expect(state.conflictsAll).toEqual([])
+  expect(sidebar.hidden).toBe(true)
+})
+
+// 12-03: a rule for the danger buttons also caught 撤回 and the other text links and menu items carrying .danger, and the
+// empty holder above the input drew a line under its own shadow. Rules that shape a button stay on real buttons.
 test('a space with topics lists everything under 沉淀 at its first level: topics and entries first, AI folders last under their own label', async t => {
   const root = 'viking://resources/客户/示例团队/Company', notes = root + '/沉淀'
   const topic = 'B站媒体通用相关资料'
@@ -4627,4 +4733,16 @@ test('a project without topics shows 沉淀 as 资料, with what people stored a
   expect(top).not.toContain('沉淀')
   const inside = [...document.querySelectorAll('#tree > li > ul > li.kb-node.open > ul > li')].map(li => li.className.includes('kb-group') ? '|AI|' : li.querySelector('.kb-row-title')?.textContent)
   expect(inside).toEqual(['客户会纪要', '|AI|', '经验', '决策', '原文件'])
+})
+
+test('the person signed in themselves may say an entry is an original', async t => {
+  const said = []
+  const f = await openPanelFixture({ people: OPEN_PEOPLE, context: { setNoteNature: async (scope, uri, nature) => { said.push([scope.principal.role, uri, nature]); return { uri, nature } } } })
+  t.onTestFinished(f.close)
+  const { session } = await f.webSignIn('newbie')
+  const project = (await f.call(session, 'GET', 'me')).data.projects[0].id
+  const send = project => f.call(session, 'POST', 'files/nature', { project, uri: 'viking://x', nature: '原始' })
+  expect(await send(project)).toMatchObject({ status: 200, data: { uri: 'viking://x', nature: '原始' } })
+  expect((await send('nope')).status).toBe(404)
+  expect(said).toEqual([['owner', 'viking://x', '原始']])
 })

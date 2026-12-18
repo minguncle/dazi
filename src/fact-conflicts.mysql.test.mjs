@@ -38,6 +38,12 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('fact conflicts i
     expect((await store.get(made.id)).resolvedFromAgent).toBe('claude')
   }, 60_000)
 
+  // Insert pre-release replies without settling the open ticket.
+  async function legacyAnswer(id, { userId, userName, pick, note = '', statement = '', fromAgent = null }) {
+    await pool.query('INSERT INTO kb_fact_conflict_answers (conflict_id,user_id,user_name,pick,note,statement,from_agent,created_at,updated_at) VALUES (?,?,?,?,?,?,?,NOW(3),NOW(3))',
+      [id, userId, userName, pick, note, statement, fromAgent])
+  }
+
   it('keeps one open conflict a pair when two writes record it at once, and reads every column back', async () => {
     const made = await Promise.all([store.create(row('pair')), store.create(row('pair'))])
     expect(new Set(made.map(item => item.id)).size).toBe(1)
@@ -56,14 +62,19 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('fact conflicts i
 
   it('settles once when both sides answer at the same moment', async () => {
     const made = await store.create(row('race'))
-    const answers = await Promise.allSettled([
-      store.answer(made.id, { userId: 'u1', userName: '甲', pick: 'existing' }),
-      store.answer(made.id, { userId: 'u2', userName: '乙', pick: 'new', note: '认了' }),
-    ])
+    const inputs = [
+      { userId: 'u1', userName: '甲', pick: 'new' },
+      { userId: 'u2', userName: '乙', pick: 'existing', note: '确认' },
+    ]
+    const answers = await Promise.allSettled(inputs.map(input => store.answer(made.id, input)))
     // The row lock puts them in a line: the first settles it, the second finds it closed.
     expect(answers.filter(a => a.status === 'fulfilled' && a.value.status === 'resolved')).toHaveLength(1)
     expect(answers.filter(a => a.status === 'rejected').map(a => a.reason.code)).toEqual(['FACT_CONFLICT_CLOSED'])
+    expect(answers.find(a => a.status === 'rejected').reason.statusCode).toBe(409)
+    const first = inputs[answers.findIndex(a => a.status === 'fulfilled')]
     const settled = await store.get(made.id)
+    expect(settled).toMatchObject({ resolution: first.pick, resolvedById: first.userId, resolvedByName: first.userName })
+    expect(await store.getAnswers(made.id)).toMatchObject([first])
     expect(settled).toMatchObject({ status: 'resolved', openKey: null })
     expect(['new', 'existing']).toContain(settled.resolution)
     expect(await store.getAnswers(made.id)).toHaveLength(1)
@@ -71,8 +82,8 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('fact conflicts i
 
   it('keeps a person\'s last answer and the correction as the note of the settlement', async () => {
     const made = await store.create(row('other'))
-    expect((await store.answer(made.id, { userId: 'u1', userName: '甲', pick: 'new' })).status).toBe('open')
-    expect((await store.answer(made.id, { userId: 'u1', userName: '甲', pick: 'other', statement: '先说的', fromAgent: 'claude' })).status).toBe('open')
+    await legacyAnswer(made.id, { userId: 'u1', userName: '甲', pick: 'other', statement: '先说的', fromAgent: 'claude' })
+    await legacyAnswer(made.id, { userId: 'u2', userName: '乙', pick: 'existing' })
     expect(await store.answer(made.id, { userId: 'u2', userName: '乙', pick: 'other', statement: '后说的', note: '说明' })).toMatchObject({ status: 'resolved', resolution: 'other', resolutionNote: '后说的', resolvedById: 'u2' })
     expect((await store.getAnswers(made.id)).map(a => [a.userId, a.pick, a.statement, a.fromAgent])).toEqual(expect.arrayContaining([['u1', 'other', '先说的', 'claude'], ['u2', 'other', '后说的', null]]))
     await expect(store.answer(made.id, { userId: 'u3', userName: '丙', pick: 'new' })).rejects.toMatchObject({ statusCode: 404 })
@@ -114,7 +125,7 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('fact conflicts i
     const settled = await store.create(input)
     await store.answer(settled.id, { userId: 'u1', userName: '甲', pick: 'existing' })
     const open = await store.create(input)
-    await store.answer(open.id, { userId: 'u1', userName: '甲', pick: 'new', note: '仍按原口径' })
+    await legacyAnswer(open.id, { userId: 'u1', userName: '甲', pick: 'new', note: '仍按原口径' })
     const shadow = await store.create({ ...input, status: 'shadow', newUri: input.existingUri, existingUri: from })
     const otherProject = await store.create({ ...input, projectId: 'other-project' })
     const before = await Promise.all([withdrawn, settled, open, shadow].map(item => store.get(item.id)))
@@ -136,9 +147,9 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('fact conflicts i
   it('merges colliding open keys while keeping the moving ticket and the replies already given', async () => {
     const project = 'directory-collision', input = row(project), to = input.newUri.replace('/2026-', '/专题/2026-')
     const moving = await store.create(input), duplicate = await store.create({ ...input, newUri: to })
-    await store.answer(moving.id, { userId: 'u1', userName: '甲', pick: 'new', note: '原单表态' })
-    await store.answer(duplicate.id, { userId: 'u1', userName: '甲', pick: 'new', note: '另一张单上的表态' })
-    await store.answer(duplicate.id, { userId: 'u2', userName: '乙', pick: 'existing' })
+    await legacyAnswer(moving.id, { userId: 'u1', userName: '甲', pick: 'new', note: '原单表态' })
+    await legacyAnswer(duplicate.id, { userId: 'u1', userName: '甲', pick: 'new', note: '另一张单上的表态' })
+    await legacyAnswer(duplicate.id, { userId: 'u2', userName: '乙', pick: 'existing' })
     const kept = await store.getAnswers(moving.id)
     const additional = (await store.getAnswers(duplicate.id)).find(a => a.userId === 'u2')
     await store.moved(project, input.newUri, to, '新标题')

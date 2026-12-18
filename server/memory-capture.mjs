@@ -45,6 +45,8 @@ const SHARE_TARGETS = ['department', 'company']
 const MIN_CONFIDENCE = 0.7, MAX_PUBLISH = 3
 /** How much of the rules already in force the distiller sees, so it can tell a new rule from one it has. */
 const MAX_KNOWN_RULES = 80, KNOWN_BODY = 120
+// Upper bound on rules in force or pending read at once; only a guard, nobody comes near it.
+const ROW_CEILING = 5000
 /** A rewrite shorter than this share of the rule it replaces has most likely lost the rule. */
 const MIN_REWRITE_SHARE = 0.4
 const UNMIRROR_RETRIES = [60_000, 180_000, 600_000]
@@ -363,9 +365,17 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
     if (!scope.principal?.id) throw appError('MEMORY_USER_NEEDED', 403)
     return scope.project.id
   }
-  const listRows = async (space, statuses) => {
-    const [rows] = await pool.query('SELECT * FROM kb_memories WHERE space_id=? AND status IN (?) ORDER BY updated_at DESC LIMIT 200', [space, statuses])
+  const listRows = async (space, statuses, { limit = 200, offset = 0 } = {}) => {
+    const [rows] = await pool.query('SELECT * FROM kb_memories WHERE space_id=? AND status IN (?) ORDER BY updated_at DESC, id LIMIT ? OFFSET ?', [space, statuses, limit, offset])
     return rows
+  }
+  /**
+   * What is in force or waiting is read whole (rules in force, pending items); history (shared, dismissed, forgotten)
+   * only its latest page. One capped list over all of them let shared excerpts push older rules out of recall, deduplication and tidy.
+   */
+  const workingRows = async (space, history = []) => {
+    const [whole, recent] = await Promise.all([listRows(space, ['active', 'pending'], { limit: ROW_CEILING }), history.length ? listRows(space, history) : []])
+    return [...whole, ...recent].sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at))
   }
   // The searchable copy is a convenience: recall never depends on it, so a slow OpenViking cannot delay an agent.
   // What the copy says of its own is in its owner's language. (Alert titles are keys: alerts.mjs says them in the channel's.)
@@ -386,6 +396,9 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
    * (asked again, so under review they wait for a person once more).
    */
   const publish = async (scope, memory, open) => {
+    // Only words said go to colleagues now: what the model wrote before the switch, still waiting for
+    // a yes, stays with its author when it gets one.
+    if (excerpts && !memory.form && memory.scope !== 'personal') { await keepForSelf(scope, { ...memory, status: 'pending' }, open); return true }
     const day = new Date(now().getTime() + 8 * 3_600_000).toISOString().slice(0, 10)
     const locale = ownerLocale(scope.principal, `${memory.title}${memory.body}`)
     try {
@@ -572,7 +585,7 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
       if (!['turn', 'history'].includes(mode)) throw appError('REQUEST_INVALID', 400, null, { key: 'memory.invalid.mode' })
       const names = Array.isArray(projects) ? projects.filter(p => typeof p === 'string').slice(0, 100) : []
       const cutting = excerpts && mode === 'turn'
-      const existing = await listRows(space, cutting ? ['active', 'pending', 'published', 'forgotten', 'kept', 'dismissed', 'muted'] : ['active', 'pending', 'published'])
+      const existing = await workingRows(space, cutting ? ['published', 'forgotten', 'kept', 'dismissed', 'muted'] : ['published'])
       // Everything of this very conversation, however much came from others since: "nothing from here" must not be forgotten.
       if (cutting && sessionId) {
         const [own] = await pool.query("SELECT * FROM kb_memories WHERE space_id=? AND source_session=? AND form='excerpt' ORDER BY (status='muted') DESC, updated_at DESC LIMIT 500", [space, clip(sessionId, 128)])
@@ -665,7 +678,7 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
      */
     async recall(scope, { query, sessionId, backlog = false, filed = false } = {}) {
       const space = spaceOf(scope)
-      const rows = await listRows(space, ['active', 'pending'])
+      const rows = await workingRows(space)
       const active = rows.filter(r => r.status === 'active' && RECALL_KINDS.includes(r.kind))
       const session = clip(sessionId, 128)
       const suggestions = rows.filter(r => r.status === 'pending' && (query === undefined || (session && r.source_session === session))).slice(0, 5).map(row)
@@ -716,7 +729,7 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
      * the fullest rule it replaces. Returns whether the run counted (a failure is tried again next time).
      */
     async tidy(space) {
-      const rules = (await listRows(space, ['active'])).filter(r => r.scope === 'personal' && RECALL_KINDS.includes(r.kind))
+      const rules = (await listRows(space, ['active'], { limit: ROW_CEILING })).filter(r => r.scope === 'personal' && RECALL_KINDS.includes(r.kind))
       if (rules.length < TIDY_MIN_RULES) return false
       const scope = await spaceScope(space)
       if (!scope) { log(`Memory tidy skipped ${space}: no owner to write as`); return false }
@@ -803,10 +816,23 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
     },
     /** One person's rules, for that person looking at their own row in the admin pages; nobody else is handed these. */
     async listForSpace(spaceId) {
-      return (await listRows(String(spaceId), ['active', 'pending', 'published', 'forgotten'])).map(row)
+      return (await workingRows(String(spaceId), ['published', 'forgotten'])).map(row)
     },
-    async list(scope, { status } = {}) {
-      return { memories: (await listRows(spaceOf(scope), status ? [String(status)] : ['active', 'pending', 'published'])).map(row) }
+    /**
+     * A person's own list, newest first, a page at a time. The total is the whole count, so a backlog older than one page
+     * is visible.
+     */
+    async list(scope, { status, limit, offset } = {}) {
+      const space = spaceOf(scope), statuses = status ? [String(status)] : ['active', 'pending', 'published']
+      const size = Math.min(Math.max(Number.parseInt(limit, 10) || 200, 1), 500), skip = Math.max(Number.parseInt(offset, 10) || 0, 0)
+      const [[counted]] = await pool.query('SELECT COUNT(*) AS n FROM kb_memories WHERE space_id=? AND status IN (?)', [space, statuses])
+      return { memories: (await listRows(space, statuses, { limit: size, offset: skip })).map(row), total: Number(counted?.n ?? 0), offset: skip, limit: size }
+    },
+    /** One of a person's own memories by id, whatever its status and however old; accept and show look items up here. */
+    async get(scope, memoryId) {
+      const [[memory]] = await pool.query('SELECT * FROM kb_memories WHERE id=? AND space_id=?', [String(memoryId), spaceOf(scope)])
+      if (!memory) throw appError('MEMORY_NOT_FOUND', 404)
+      return { memory: row(memory) }
     },
     async act(scope, memoryId, { action, title, body, tier, triggers, project, open } = {}) {
       const space = spaceOf(scope)
@@ -862,6 +888,14 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
       placeName = new Map((await spaces()).map(place => [place.id, place.name]))
       const byId = new Map()
       for (const copy of await imports.excerpts()) byId.set(copy.requestId, [...(byId.get(copy.requestId) ?? []), copy])
+      // Sent out, but the server restarted before it was written in: filed after all, it takes the address it got;
+      // otherwise it goes to its author's AI, as any write that failed.
+      const [stuck] = await pool.query("SELECT id, project FROM kb_memories WHERE form='excerpt' AND status='published' AND uri='' AND updated_at < ? LIMIT 100", [new Date(now().getTime() - 15 * 60_000)])
+      for (const memory of stuck) {
+        const filed = (byId.get(entryId(memory)) ?? []).find(copy => placeName.get(copy.projectId) === memory.project)
+        if (filed) await pool.query("UPDATE kb_memories SET uri=? WHERE id=? AND uri=''", [filed.uri, memory.id])
+        else await pool.query("UPDATE kb_memories SET status='pending', updated_at=? WHERE id=? AND status='published' AND uri=''", [now(), memory.id])
+      }
       const ids = [...byId.keys()].map(key => key.slice('say-'.length)), memories = new Map()
       for (let i = 0; i < ids.length; i += 500) {
         const [rows] = await pool.query('SELECT id, status, project FROM kb_memories WHERE id IN (?)', [ids.slice(i, i + 500)])

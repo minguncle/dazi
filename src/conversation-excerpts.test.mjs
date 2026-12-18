@@ -73,6 +73,9 @@ function setup(answer, wait = () => new Promise(() => {})) {
   const rows = []
   const pool = { query: async (sql, p = []) => {
     if (sql.startsWith('SELECT * FROM kb_memories WHERE space_id=? AND status IN')) return [rows.filter(r => r.space_id === p[0] && p[1].includes(r.status))]
+    if (sql.startsWith("SELECT id, project FROM kb_memories WHERE form='excerpt' AND status='published' AND uri=''")) return [rows.filter(r => r.form === 'excerpt' && r.status === 'published' && !r.uri && new Date(r.updated_at) < p[0])]
+    if (sql.startsWith("UPDATE kb_memories SET uri=? WHERE id=? AND uri=''")) { rows.filter(r => r.id === p[1] && !r.uri).forEach(r => { r.uri = p[0] }); return [{}] }
+    if (sql.startsWith("UPDATE kb_memories SET status='pending'")) { rows.filter(r => r.id === p[1] && r.status === 'published' && !r.uri).forEach(r => { r.status = 'pending' }); return [{}] }
     if (sql.startsWith('SELECT id, status, project FROM kb_memories WHERE id IN')) return [rows.filter(r => p[0].includes(r.id))]
     if (sql.startsWith('SELECT * FROM kb_memories WHERE id=?')) return [rows.filter(r => r.id === p[0] && (p.length === 1 || r.space_id === p[1]))]
     if (sql.startsWith("SELECT * FROM kb_memories WHERE space_id=? AND form='excerpt'")) return [rows.filter(r => r.space_id === p[0] && r.form && r.status === 'published' && r.uri && !r.told_at)]
@@ -294,6 +297,28 @@ describe('sending excerpts to colleagues', () => {
     await t.service.act(scope, 'm1', { action: 'forget', open: t.open }); await settle()
     await t.service.settleWithdrawals()
     expect(t.context.setAside.mock.calls.map(call => call[1])).toContain('viking://e/1')
+  })
+
+  it('one cut off by a restart on its way in goes back to its author, unless it got in after all', async () => {
+    const t = setup({ quotes: [quote([3, 5])] })
+    await t.say(); await settle()
+    t.rows[0].uri = ''; t.rows[0].updated_at = new Date(0)
+    await t.service.settleWithdrawals()
+    expect(t.rows[0]).toMatchObject({ status: 'published', uri: 'viking://e/1' })
+    t.rows[0].uri = ''; t.rows[0].updated_at = new Date(0)
+    await t.imports.drop('p1', 'say-m1', 'viking://e/1')
+    await t.service.settleWithdrawals()
+    expect(t.rows[0].status).toBe('pending')
+  })
+
+  it('what the model wrote before the switch is not sent to a project any more, it stays with its author', async () => {
+    const t = setup({ quotes: [quote([3, 5])] })
+    await t.say(); await settle()
+    t.rows.push({ ...t.rows[0], id: 'old1', form: '', scope: 'project', status: 'published', uri: '', title: '旧提炼' })
+    const calls = t.context.import.mock.calls.length
+    await t.service.act(scope, 'old1', { action: 'update', body: '改过的旧提炼', open: t.open }).catch(() => {}); await settle()
+    expect(t.context.import.mock.calls.slice(calls).map(call => call[0].project.client)).toEqual(['个人空间'])
+    expect(t.rows.find(r => r.id === 'old1').status).toBe('kept')
   })
 
   it('finds a renamed project by the excerpt\'s own record', async () => {

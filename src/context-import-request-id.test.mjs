@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from 'node:crypto'
 import { expect, test, vi } from 'vitest'
 import { createProjectContext } from '../server/context-api.mjs'
 import { createMemoryContextImportStore } from '../server/context-imports.mjs'
@@ -320,4 +321,19 @@ test('how the background parts ended: one unknown end keeps the mark whatever el
   const record = await renamed.record()
   expect(record).toMatchObject({ uri: root + '/entry_1', processingError: expect.stringContaining('media index failed') })
   expect(JSON.stringify(record)).not.toMatch(/importId|processingSince|processingTasks/)
+})
+
+test('v1.1 automatic request fingerprint replays before kind aliases are resolved', async () => {
+  const { context, imports, addMarkdown } = fixture()
+  const input = { title: '培训', content: '正文', type: '案例', kind: '会议记录', author: '甲' }
+  const fingerprint = createHash('sha256').update(JSON.stringify({
+    title: '培训', content: '正文', file: null, type: '案例', kind: '会议记录', author: '甲', tags: [],
+  })).digest('hex')
+  const id = 'auto-' + fingerprint.slice(0, 48)
+  await imports.claim(project.id, id, fingerprint)
+  await imports.complete(project.id, id, { uri: root + '/沉淀/2026-12-01_培训', tags: ['kind=会议记录'] })
+  expect(await context.import(scope, input)).toMatchObject({ replayed: true, requestId: id, tags: ['kind=会议记录'] })
+  expect(addMarkdown).not.toHaveBeenCalled()
+  const fresh = await context.import(scope, { ...input, title: '培训二' })
+  expect(fresh.tags).toEqual(expect.arrayContaining(['kind=会议纪要', 'type=案例']))
 })

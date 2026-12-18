@@ -305,8 +305,12 @@ test('the knowledge base in English: a personal space by its English name, kinds
   expect(reader().querySelector('.kb-crumbs').getAttribute('aria-label')).toBe(en('panel.c.kb.reader.where'))
   // Filed under another kind from the chips: the chips are English, what is stored is the kind's own name.
   page.button(reader(), en('panel.c.kb.reader.classify')).click()
-  const chips = [...reader().querySelectorAll('.kb-classify-chip')]
-  expect(chips.map(chip => chip.textContent)).toEqual(['norm', 'decision', 'case', 'entity', 'status', 'raw', 'preference', 'blocker'].map(kind => en(`panel.c.kb.kind.${kind}`)))
+  const choices = () => [...reader().querySelectorAll('.kb-classify-chip')]
+  const labels = keys => keys.map(kind => en(`panel.c.kb.kind.${kind}`))
+  expect(choices().map(chip => chip.textContent)).toEqual(labels(['decision', 'requirements', 'rejected', 'trend']))
+  page.button(reader(), en('panel.c.kb.kind.norm')).click()
+  const chips = choices()
+  expect(chips.map(chip => chip.textContent)).toEqual(labels(['brief', 'review', 'sop', 'practice', 'project', 'manual', 'template', 'preference', 'boundary']))
   chips.find(chip => chip.textContent === en('panel.c.kb.kind.preference')).click()
   await vi.waitFor(() => expect(kinds).toEqual(['偏好']))
   await vi.waitFor(() => expect(page.toasts()).toContain(en('panel.c.kb.reader.classified', { kind: en('panel.c.kb.kind.preference') })))

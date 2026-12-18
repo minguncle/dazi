@@ -3331,6 +3331,20 @@ export function createGroups({
     return env.rosters.get(project.id)
   }
   // The roster as it is this moment, past the cache: for the one write whose list of people is kept for good.
+  async function projectGroupsPeople(projects) {
+    const env = {}
+    await loadRosters(env, projects)
+    const versions = await store.projectVersions(projects.map(p => p.id))
+    const groups = new Map(versions.map(group => [group.project_id, group]))
+    const result = new Map()
+    for (const project of projects) {
+      const all = await env.rosters.get(project.id)
+      if (!Array.isArray(all)) throw appError('GROUP_INVALID', 503, null, { key: 'groups.roster.unavailable' })
+      const group = groups.get(project.id)
+      result.set(project.id, { all, inside: group ? withoutRemoved(group, all) : all })
+    }
+    return result
+  }
   async function freshRoster(project) {
     const members = projectRosters ? (await projectRosters([project])).get(project.id) : await projectMembers(project)
     if (!Array.isArray(members)) throw appError('GROUP_INVALID', 503, null, { key: 'groups.roster.unavailable' })
@@ -4728,7 +4742,7 @@ export function createGroups({
      * finds the message it made before. `settles` are the request ids of earlier messages of its own whose reminders
      * no longer need anyone.
      */
-    async announce(project, { body, event = null, mentions = [], requestId, replyToId = null, marks = {}, settles = [], quiet = false } = {}) {
+    async announce(project, { body, event = null, mentions = [], requestId, replyToId = null, marks = {}, settles = [], quiet = false, expect, alsoOutside = [] } = {}) {
       // `event` (system-events.mjs): what happened, put into words for each reader; the body kept with it is its words
       // in the default language, for whatever reads the body as it is.
       const said0 = isEvent(event) ? renderEvent(DEFAULT_LOCALE, event) : body
@@ -4784,7 +4798,11 @@ export function createGroups({
         const inside = new Set(withoutRemoved(d.group, members).map(p => p.id))
         const outside = named.filter(p => !inside.has(p.id))
         const prior = d.messages.find(m => m.from_id === SYSTEM.id && m.request_id === request)
-        if (prior) return { groupId: d.group.id, messageId: prior.id, mentioned: prior.mentions_json, opened: false, outside }
+        if (prior) return { groupId: d.group.id, messageId: prior.id, mentioned: prior.mentions_json, opened: false, outside: expect === 'inside' ? [] : outside }
+        // Recompute the audience on retry if membership changed before we acquired the group lock.
+        if ((expect === 'inside' && mentions.some(id => !inside.has(id))) ||
+            // `alsoOutside` are people nobody names here but whose coming into the group would change whom to name.
+            (expect === 'outside' && [...mentions, ...alsoOutside].some(id => inside.has(id)))) throw conflict('groups.roster.changed')
         const put = d.group.settled_at
         const m = append(d, SYSTEM, {
           kind: 'message', body: text, request_id: request, reply_to_id: replyToId && d.messages.some(x => x.id === replyToId) ? replyToId : null,
@@ -4804,6 +4822,8 @@ export function createGroups({
       return said
     },
     /** Who holds a project now, with their roles: whom Dazi may name there. */
+    projectGroupsPeople,
+    projectGroupPeople: async project => (await projectGroupsPeople([project])).get(project.id),
     projectPeople: async project => await roster({}, project) ?? [],
     onTaskSettled(fn) { taskSettledHooks.push(fn) },
     onTaskReopened(fn) { taskReopenedHooks.push(fn) },

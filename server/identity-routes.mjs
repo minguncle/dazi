@@ -51,7 +51,7 @@ const bearer = authorization => /^Bearer\s+(.+)$/i.exec(String(authorization ?? 
  * (account-store.mjs). `oidc` is an OpenID Connect client or null; `signup` says whether people may make their own
  * account (`{ enabled, inviteCode }`). Left out, each is made in memory, which is what most tests want.
  */
-export function registerIdentityRoutes(app, { noteArchive = null, store, org = createMemoryOrgStore(), policy, promotions, projects, publicBase, buildGenericSkill, createProject, renameProject, removeProject, attachDepartment, writeRoster, memories, memoryList, memoryAct, projectPlugins, panelLink, notices = null, agentSeen = null, knownAgent = null, deviceLimits = DEVICE_LIMITS,
+export function registerIdentityRoutes(app, { tagBackfill = null, noteArchive = null, store, org = createMemoryOrgStore(), policy, promotions, projects, publicBase, buildGenericSkill, createProject, renameProject, removeProject, attachDepartment, writeRoster, memories, memoryList, memoryAct, projectPlugins, panelLink, notices = null, agentSeen = null, knownAgent = null, deviceLimits = DEVICE_LIMITS,
   accounts = createMemoryAccountStore({ identity: store }), sessions = createWebSessions({ store: createMemorySessionStore(), identity: store }),
   oidc = null, signup = { enabled: false, inviteCode: '' }, loginLimiter = createLoginLimiter(), passwordParams = PASSWORD_PARAMS,
   // Whose request this counts as, the same way as the client downloads: the entry in front of the own domain rewrites X-Real-IP.
@@ -954,6 +954,13 @@ export function registerIdentityRoutes(app, { noteArchive = null, store, org = c
         console.info(JSON.stringify({ event: 'vault.note_archive', action, ...result }))
         return result
       }))
+    }
+  }
+  // The tags of spec v1.2 on entries from before it: started here, it runs on in the background; GET says how far it is.
+  if (tagBackfill) {
+    app.get('/api/identity/tag-backfill', admin(async () => tagBackfill.status()))
+    for (const [action, fields] of [['plan', []], ['apply', ['expected', 'limit']], ['restore', ['limit']]]) {
+      app.post(`/api/identity/tag-backfill/${action}`, admin(async (req, res) => { res.status(202); return tagBackfill.start(action, bodyFields(req.body || {}, fields)) }))
     }
   }
   app.get('/api/system-clients', admin(async () => ({ clients: await store.listSystemClients() })))

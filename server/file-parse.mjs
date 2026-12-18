@@ -1,7 +1,7 @@
 import { extname } from 'node:path'
 import JSZip from 'jszip'
 import { JSDOM } from 'jsdom'
-import { extractText } from 'unpdf'
+import { extractText, getMeta } from 'unpdf'
 import { convertStaticHtml, decodeHtml } from './static-html.mjs'
 import { DEFAULT_LOCALE, appError, t } from './i18n/index.mjs'
 
@@ -72,3 +72,25 @@ export async function parseFile(buffer, name, { bodyOnly = false, locale = DEFAU
   return result.join('\n')
 }
 
+
+// Only producer fields count. Document text, author names in the body and ordinary browser printing do not.
+export async function programGenerated(file) {
+  if (!file?.buffer || file.archive) return false
+  const marked = value => /\b(?:python-docx|python-pptx|pptxgenjs|reportlab|headlesschrome|chrome headless|puppeteer|playwright|wkhtmltopdf|weasyprint|fpdf|pdfkit)\b/i.test(value)
+  try {
+    if (/\.pdf$/i.test(file.name)) {
+      const { info } = await getMeta(new Uint8Array(file.buffer))
+      return marked(info.Producer) || marked(info.Creator)
+    }
+    if (/\.(docx|pptx)$/i.test(file.name)) {
+      const zip = await JSZip.loadAsync(file.buffer)
+      for (const path of ['docProps/core.xml', 'docProps/app.xml']) {
+        const part = zip.file(path)
+        if (!part || !(part._data?.uncompressedSize <= 256 * 1024)) continue
+        const xml = await part.async('string')
+        if ([...xml.matchAll(/<(?:\w+:)?(?:creator|lastModifiedBy|Application|description)\b[^>]*>([^<]*)</gi)].some(m => marked(m[1]))) return true
+      }
+    }
+  } catch { /* Metadata is optional. */ }
+  return false
+}

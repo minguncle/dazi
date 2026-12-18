@@ -384,7 +384,7 @@ ${extra}`
   const recalled = `
 class Client:
     def __init__(self, data): self.data, self.calls = data, []
-    def call(self, path, method='GET', body=None, timeout=0):
+    def call(self, path, method='GET', body=None, timeout=0, query=None):
         self.calls.append((path, method, body))
         return self.data[path]
 class Memory:
@@ -963,6 +963,85 @@ sys.__stdout__.write(sys.stdout.encoding + ' ' + sys.stdin.encoding)`).trim()).t
     expect(probe('鼠标').map(m => m.body)).toEqual(['右手酸'])
     expect(probe('abc').map(m => m.title)).toEqual(['选鼠标看按键力度'])
     expect(probe('没有的词')).toEqual([])
+  })
+
+  // Items beyond the first page must still be accessible by id.
+  it('accepts and dismisses a pending item older than the latest page, on a new server and on one without memories/<id>', () => {
+    const probe = newServer => JSON.parse(run(`
+import contextlib, io
+old_id = '00000000-0000-0000-0000-000000000000'
+pending = [{'id': f'00000000-0000-0000-0000-{n:012d}', 'kind': '经验', 'title': f'旧条目{n}', 'body': 'b', 'status': 'pending', 'project': '示例咖啡'} for n in range(250)][::-1]
+done = {'id': '11111111-1111-1111-1111-111111111111', 'kind': '经验', 'title': '早处理过', 'body': 'b', 'status': 'dismissed', 'project': '示例咖啡'}
+calls = []
+class Server:
+    def call(self, path, method='GET', body=None, query=None, timeout=0):
+        calls.append([path, method, query])
+        if path == 'memories':
+            status, skip, size = (query or {}).get('status'), int((query or {}).get('offset', 0)), int((query or {}).get('limit', 200))
+            rows = pending if status in (None, 'pending') else []
+            if not ${newServer ? 'True' : 'False'}:
+                return {'memories': rows[:200]}
+            return {'memories': rows[skip:skip + size], 'total': len(rows), 'offset': skip, 'limit': size}
+        if path == 'memories/stats':
+            return {'statuses': {'pending': 250, 'active': 3}}
+        if path.startswith('memories/') and method == 'GET':
+            if not ${newServer ? 'True' : 'False'}:
+                raise h.dazi.DaziHTTPError('搭子请求失败（HTTP 404）：Not Found', 404)
+            wanted = path.split('/', 1)[1]
+            hit = next((m for m in pending + [done] if m['id'] == wanted), None)
+            if not hit:
+                raise h.dazi.DaziHTTPError('搭子请求失败（HTTP 404）：没有这条记忆', 404, reason='没有这条记忆')
+            return {'memory': hit}
+        if path.startswith('memories/') and method == 'POST':
+            return {'id': path.split('/', 1)[1], 'status': {'accept': 'accepted', 'dismiss': 'dismissed'}[body['action']]}
+        if path == 'import':
+            return {'uri': 'viking://x/' + body['title']}
+        raise AssertionError(path)
+class Memory:
+    def __init__(self, fresh=False):
+        self.client, self.projects, self.info = Server(), [{'id': 'p1', 'name': '示例咖啡', 'role': 'editor'}], {'user': '小明'}
+    def context(self, project_id): return self.client
+    def writable(self): return ['示例咖啡']
+h.Memory = Memory
+def cli(*argv):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        try:
+            h.main(list(argv))
+        except ValueError as error:
+            return {'error': str(error)}
+    return json.loads(out.getvalue())
+result = {
+  'accept': cli('memory', 'accept', old_id),
+  'recent': cli('memory', 'accept', pending[0]['id'])['title'],
+  'settled': cli('memory', 'accept', done['id']),
+  'dismiss': cli('memory', 'dismiss', pending[-2]['id']),
+  'count': cli('memories', '--status', 'pending', '--count'),
+  'all': cli('memories', '--status', 'pending', '--all')['shown'],
+  'page': [m['title'] for m in cli('memories', '--status', 'pending', '--offset', '240', '--limit', '5').get('memories', [])],
+  'paged': cli('memories', '--status', 'pending', '--offset', '240', '--limit', '5').get('error'),
+  'note': cli('memories', '--status', 'pending', '--all').get('note'),
+  'kept': cli('memories', '--status', 'kept', '--count'),
+}
+print(json.dumps(result, ensure_ascii=False))`))
+    const fresh = probe(true)
+    expect(fresh.accept).toEqual({ project: '示例咖啡', title: '旧条目0', uri: 'viking://x/旧条目0' })
+    expect(fresh.settled.error).toContain('没有这条待确认内容（这条已经是 dismissed）')
+    expect(fresh.dismiss).toMatchObject({ status: 'dismissed' })
+    expect(fresh.count).toEqual({ status: 'pending', total: 250 })
+    expect(fresh.all).toBe(250)
+    expect(fresh.page).toEqual(['旧条目9', '旧条目8', '旧条目7', '旧条目6', '旧条目5'])
+    // An older server: the item is found on the pending list instead, as far as that list reaches.
+    const old = probe(false)
+    expect(old.accept.error).toBe('没有这条待确认内容')
+    expect(old.recent).toBe('旧条目249')
+    expect(old.all).toBe(200)
+    // Its count comes from stats, and paging past its one page says so instead of repeating that page.
+    expect(old.count.total).toBe(250)
+    expect(old.paged).toBe('搭子服务端还不支持翻页，升级后再用 --offset')
+    expect(old.note).toBe('服务端只给最新 200 条，其余要等搭子服务端升级后才列得出')
+    expect(fresh.note).toBeNull()
+    expect(fresh.kept).toEqual({ status: 'kept', total: 0 })
   })
 })
 

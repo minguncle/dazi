@@ -22,7 +22,7 @@ const tagOf = p => p.target === 'company' ? COMPANY_TAG : p.target === 'user' ? 
 const titleOf = uri => decodeURIComponent(uri.split('/').pop()).replace(/\.md$/i, '').replace(/^\d{4}-\d{2}-\d{2}_/, '')
 const tagsFrom = result => (result?.attrs?.tags ?? result?.result?.attrs?.tags ?? []).map(String)
 
-export function createPromotions({ org, identity, policy, projects, viking, getConfig, notices = null }) {
+export function createPromotions({ org, identity, policy, projects, viking, getConfig, notices = null, inTurn = (_uri, work) => work() }) {
   async function names() {
     const [list, departments] = await Promise.all([projects(), org.listDepartments()])
     return { projects: new Map(list.map(p => [p.id, p.name])), departments: new Map(departments.map(d => [d.id, d.name])) }
@@ -82,7 +82,7 @@ export function createPromotions({ org, identity, policy, projects, viking, getC
   // Readers are let in by the approved record, so the tag must be there before the record says approved.
   // announce: tell the people it reaches on their next prompt. Know-how shared automatically stays quiet.
   async function approve(promotion, decidedBy, note, { announce = true } = {}) {
-    try { await viking(await getConfig(), 'set_tags', { uri: promotion.uri, tags: [tagOf(promotion)], mode: 'append', recursive: true }, { timeoutMs: 60_000 }) }
+    try { const config = await getConfig(); await inTurn(promotion.uri, () => viking(config, 'set_tags', { uri: promotion.uri, tags: [tagOf(promotion)], mode: 'append', recursive: true }, { timeoutMs: 60_000 })) }
     catch { throw appError('SHARE_TAG_FAILED', 503) }
     const approved = await org.decidePromotion(promotion.id, { status: 'approved', decidedBy, note })
     // A notice is a courtesy: the share stands even when it cannot be recorded.
@@ -141,8 +141,10 @@ export function createPromotions({ org, identity, policy, projects, viking, getC
       // Reading access already ended above; removing the tag only keeps searches tidy, so it is best effort.
       if (status === 'revoked') {
         try {
+          await inTurn(promotion.uri, async () => {
           const tags = tagsFrom(await viking(config, 'attrs', { uri: promotion.uri }, { timeoutMs: 15_000 })).filter(t => t.toLowerCase() !== tagOf(promotion).toLowerCase())
           await viking(config, 'set_tags', { uri: promotion.uri, tags, mode: tags.length ? 'replace' : 'clear', recursive: true }, { timeoutMs: 60_000 })
+          })
         } catch { /* the approved list no longer includes it, so nobody outside the project can read it */ }
       }
       return view(decided, await names(), locale)

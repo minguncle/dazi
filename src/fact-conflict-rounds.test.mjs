@@ -1,7 +1,7 @@
 // @vitest-environment node
 // A conflict from the write that opens it to the line that closes it, across the services as the server wires them:
 // the real check and conflict service, the real groups, the push, and the panel's routes over HTTP.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi, onTestFinished } from 'vitest'
 import express from 'express'
 import { createHash } from 'node:crypto'
 import { createFactConflictPush } from '../server/fact-conflict-push.mjs'
@@ -9,7 +9,7 @@ import { createGroups, createMemoryGroupStore } from '../server/groups.mjs'
 import { createMemoryMessageStore, createMessages } from '../server/messages.mjs'
 import { registerPanelRoutes } from '../server/panel.mjs'
 import { openPanelFixture, PANEL } from './panel-open-fixture.mjs'
-import { as, bystander, earlier, owner, project, world, writer } from './fact-conflicts-world.mjs'
+import { as, bystander, earlier, owner, project, world, legacyAnswer, writer } from './fact-conflicts-world.mjs'
 
 const people = [writer, earlier, owner, bystander]
 
@@ -17,10 +17,12 @@ async function rounds(t, options) {
   const w = world(options)
   w.roles = new Map(people.map(person => [person.id, person.role]))
   const identity = { getUser: async id => people.find(person => person.id === id) ?? null, listUsers: async () => [] }
+  w.notifyPersonal = vi.fn()
   w.groups = createGroups({
+    notifyPersonal: w.notifyPersonal,
     store: createMemoryGroupStore(), identity,
     accessible: async me => w.roles.has(me.id) ? [{ project, role: w.roles.get(me.id) }] : [],
-    projectMembers: async () => people.map(({ id, name, role }) => ({ id, name, role })),
+    projectMembers: async () => people.map(person => ({ ...person, role: w.roles.get(person.id) })),
   })
   w.push = createFactConflictPush({ conflicts: w.facts, groups: w.groups, mode: 'on', projectOf: async id => id === project.id ? project : null,
     ownersOf: async (_project, all) => all.filter(person => person.role === 'owner').map(person => person.id), now: () => new Date(w.clock), log: () => {} })
@@ -81,11 +83,12 @@ describe('a conflict, from the write to the closing line', () => {
     expect((await w.panel(earlier, 'GET', '/conflicts?status=all')).data.conflicts.map(conflict => conflict.status)).toEqual(['resolved'])
   })
 
-  it('lets the owner decide from the panel when the two do not agree', async t => {
+  it('lets the owner decide from the panel on a legacy ticket where the two disagree', async t => {
     const w = await rounds(t), { existing, saved, id } = await w.dispute()
     await w.push.idle()
     expect((await w.panel(owner, 'GET', '/conflicts')).data.conflicts).toMatchObject([{ id, mine: 'owner', canAnswer: true }])
-    await w.panel(writer, 'POST', `/conflicts/${id}/answer`, { pick: 'new' }); await w.panel(earlier, 'POST', `/conflicts/${id}/answer`, { pick: 'existing' })
+    legacyAnswer(w, id, writer, 'new')
+    legacyAnswer(w, id, earlier, 'existing')
     expect((await w.panel(owner, 'GET', `/conflicts/${id}`)).data.conflict).toMatchObject({ status: 'open', answers: [{ pick: 'new' }, { pick: 'existing' }] })
     expect((await w.panel(owner, 'POST', `/conflicts/${id}/answer`, { pick: 'existing' })).data.conflict).toMatchObject({ status: 'resolved', resolution: { pick: 'existing', by: { id: owner.id } } })
     expect(w.status(saved.uri)).toBe('待确认'); expect(w.status(existing)).toBe('有效')
@@ -105,10 +108,10 @@ describe('a conflict, from the write to the closing line', () => {
     expect((await w.timeline(writer)).messages.at(-1).body).toContain(author + '确认')
   })
 
-  it('records the authenticated author of conflict answers and still settles agreement', async t => {
+  it.each([['unrecognised', 'Agent'], ['codex', 'codex'], ['browser', undefined]])('records the authenticated author and settles on one answer (%s)', async (name, expected) => {
     const w = world(), { id } = await w.dispute()
     const f = await openPanelFixture({ people: { writer, earlier }, conflicts: w.facts })
-    t.onTestFinished(f.close)
+    onTestFinished(f.close)
     const token = await f.installSkill('writer')
     const ticket = (await f.call(token, 'POST', '../ticket', {})).data.url.split('#t=')[1]
     const session = (await f.call(null, 'POST', '../session', { ticket })).data.token
@@ -118,12 +121,15 @@ describe('a conflict, from the write to the closing line', () => {
       expect(response.status).toBe(200)
       return (await response.json()).conflict
     }
-    for (const [name, expected] of [['unrecognised', 'Agent'], ['codex', 'codex']]) {
-      expect((await answer({ Authorization: 'Bearer ' + session, 'X-Dazi-Agent': name })).answers)
-        .toEqual([expect.objectContaining({ fromAgent: expected })])
-    }
-    const result = await answer({ Cookie: await f.signedIn('earlier'), Origin: f.origin, 'X-Dazi-Agent': 'codex' })
+    if (name === 'browser') legacyAnswer(w, id, writer, 'new', { fromAgent: 'codex' })
+    const result = await answer(name === 'browser'
+      ? { Cookie: await f.signedIn('earlier'), Origin: f.origin, 'X-Dazi-Agent': 'codex' }
+      : { Authorization: 'Bearer ' + session, 'X-Dazi-Agent': name })
     expect(result.status).toBe('resolved')
+    if (name !== 'browser') {
+      expect(result.answers).toEqual([expect.objectContaining({ fromAgent: expected })])
+      return
+    }
     expect(result.answers.map(a => [a.by.id, a.fromAgent])).toEqual(expect.arrayContaining([
       [writer.id, 'codex'], [earlier.id, undefined],
     ]))
@@ -178,17 +184,99 @@ describe('a conflict, from the write to the closing line', () => {
 })
 
 describe('when the service says something changed', () => {
-  it('says so for a conflict it opens and one it settles, and not for an answer that settles nothing or a shadow', async t => {
+  it('says so for a conflict it opens and one it settles, and not for a rejected second answer or a shadow', async t => {
     const w = await rounds(t); w.onChange = null
     const { id } = await w.dispute()
     expect(w.changes).toBe(1)
     await w.facts.answer(as(writer), id, { pick: 'new' })
-    expect(w.changes).toBe(1)
-    await w.facts.answer(as(earlier), id, { pick: 'new' })
+    expect(w.changes).toBe(2)
+    await expect(w.facts.answer(as(earlier), id, { pick: 'new' })).rejects.toMatchObject({ statusCode: 409 })
     expect(w.changes).toBe(2)
     const recording = await rounds(t, { mode: 'record' }); recording.indexNew = true
     await recording.seed(); await recording.context.import(as(writer), { title: '私信接待工具现状', content: '项目的私信接待已经全部换成乙工具，对外统一按这个口径说。', type: '决策', author: '新作者' })
     await recording.facts.idle()
     expect(await recording.store.listFor({ ownerProjectIds: [project.id], status: 'shadow' })).toHaveLength(1); expect(recording.changes).toBe(0)
   })
+})
+
+describe('who is asked in the current project group', () => {
+  it('lists both authors and the group owner, and counts nothing for an administrator outside', async t => {
+    const w = await rounds(t), { id } = await w.dispute()
+    const admin = { id: 'admin', name: '管理员', role: 'owner' }
+    for (const status of ['open', 'all']) {
+      expect((await w.facts.list(as(admin), { status })).conflicts).toEqual([])
+      for (const person of [writer, earlier, owner]) {
+        expect((await w.facts.list(as(person), { status })).conflicts).toMatchObject([{ id, canAnswer: true }])
+      }
+    }
+    expect((await w.facts.get(as(admin), id)).conflict.canAnswer).toBe(true)
+  })
+
+  it.for(['picked', 'removed'])('filters the %s roster for lists, reminders and closure', async (kind, t) => {
+    const w = await rounds(t)
+    const { group } = await w.groups.create(as(owner).principal, { name: '项目群', projectId: project.id,
+      memberIds: kind === 'picked' ? [writer.id] : [writer.id, earlier.id] })
+    if (kind === 'removed') await w.groups.update(as(owner).principal, group.id, 'members', { remove: [earlier.id] })
+    const { id } = await w.dispute()
+    expect((await w.facts.list(as(earlier))).conflicts).toEqual([])
+    expect((await w.facts.list(as(writer))).conflicts).toMatchObject([{ id, canAnswer: true }])
+    await w.push.tick()
+    w.clock += 48 * 3600000
+    await w.push.tick()
+    await w.facts.answer(as(writer), id, { pick: 'existing' })
+    await w.push.tick()
+    const { messages } = await w.groups.detail(as(writer).principal, group.id, { peek: '1' })
+    expect(messages.filter(m => m.conflict).map(m => m.mentions.map(p => p.id))).toEqual([
+      [writer.id, owner.id], [writer.id], [],
+    ])
+    expect(w.notifyPersonal).not.toHaveBeenCalled()
+    expect((await w.facts.list(as(earlier), { status: 'all' })).conflicts).toEqual([])
+  })
+
+  it.for([true, false])('handles an owner outside when an author is inside: %s', async (hasAuthor, t) => {
+    const w = await rounds(t)
+    // A former owner opened the group and subsequently became an ordinary project member.
+    w.roles.set(bystander.id, 'owner')
+    await w.groups.create(as(bystander).principal, { name: '项目群', projectId: project.id, memberIds: hasAuthor ? [writer.id] : [] })
+    w.roles.set(bystander.id, 'member')
+    const { id } = await w.dispute()
+    await w.push.idle()
+    const listed = async person => (await w.facts.list(as(person))).conflicts
+    if (hasAuthor) {
+      expect(await listed(owner)).toEqual([])
+      expect(w.notifyPersonal).not.toHaveBeenCalled()
+      w.clock += 5 * 24 * 3600000
+      await w.push.tick()
+      expect(w.notifyPersonal).not.toHaveBeenCalled()
+      expect((await w.timeline(writer)).messages.filter(m => m.conflict).map(m => m.conflict.event)).toEqual(['opened', 'nudge'])
+      expect(await listed(owner)).toEqual([])
+      expect(await listed(earlier)).toEqual([])
+      expect(await listed({ id: 'admin', role: 'owner' })).toEqual([])
+      expect((await w.facts.get(as(owner), id)).conflict).toMatchObject({ id, canAnswer: true, listed: false })
+      expect((await w.facts.answer(as(owner), id, { pick: 'new' })).conflict.status).toBe('resolved')
+      await w.push.idle()
+      expect(w.notifyPersonal).not.toHaveBeenCalled()
+    } else {
+      for (const person of [writer, earlier]) expect(await listed(person)).toMatchObject([{ id, canAnswer: true }])
+      expect(await listed(owner)).toMatchObject([{ id, canAnswer: true }])
+      expect(w.notifyPersonal.mock.calls.map(([person]) => person.id)).toEqual([writer.id, earlier.id])
+      w.clock += 5 * 24 * 3600000
+      await w.push.tick()
+      expect(w.notifyPersonal.mock.calls.map(([person]) => person.id)).toEqual([writer.id, earlier.id, writer.id, earlier.id, owner.id])
+    }
+  })
+})
+
+it('keeps an administrator who belongs as a member out of the list while allowing a direct answer', async t => {
+  const w = await rounds(t), { id } = await w.dispute()
+  await w.push.idle()
+  // The project grants administrator access; the roster grants only ordinary membership.
+  w.projects = [{ project, role: 'owner' }]
+  const admin = as({ ...bystander, role: 'owner' }).principal
+  expect((await w.groups.projectGroupPeople(project)).inside).toContainEqual(bystander)
+  expect((await w.facts.person.list(admin)).conflicts).toEqual([])
+  expect((await w.facts.person.get(admin, id)).conflict).toMatchObject({ canAnswer: true, listed: false })
+  expect((await w.facts.get(as(writer), id)).conflict.listed).toBe(true)
+  expect((await w.facts.person.answer(admin, id, { pick: 'new' })).conflict).toMatchObject({ status: 'resolved', listed: false })
+  await w.push.idle()
 })

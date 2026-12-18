@@ -258,7 +258,8 @@ export function registerProjectSkillRoutes(app,{brief=null,messageForward=null,a
         return {...recalled,...inbox,shares:await shares.noticesFor(s.principal.id,{announce:true}).catch(()=>[])}
       }))
       app.get(`${base}/context/memories/stats`,read((_req,s)=>memory.stats(s)))
-      app.get(`${base}/context/memories`,read((req,s)=>memory.list(s,{status:req.query.status})))
+      app.get(`${base}/context/memories`,read((req,s)=>memory.list(s,{status:req.query.status,limit:req.query.limit,offset:req.query.offset})))
+      app.get(`${base}/context/memories/:id`,read((req,s)=>memory.get(s,req.params.id)))
       app.post(`${base}/context/memories/:id`,read((req,s)=>{access.requireWrite?.(s);return memory.act(s,req.params.id,{...bodyFields(req.body||{},['action','title','body','tier','triggers','project']),open:openSpace(req)})}))
     }
     app.post(`${base}/context/promote`,read((req,s)=>{access.requireWrite?.(s);return context.promote(s,bodyFields(req.body||{},['uri','target','department','user','note']))}))

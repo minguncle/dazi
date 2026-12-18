@@ -607,5 +607,8 @@
   "panel.b.lanes.markDone": "标为已处理",
   "panel.b.lanes.original": "AI 原文",
   "panel.b.lanes.hideOriginal": "收起 AI 原文",
-  "panel.b.lanes.quiet": "其他 AI 协作（{count}）"
+  "panel.b.lanes.quiet": "其他 AI 协作（{count}）",
+  "panel.b.prompt.followTask": "查看搭子群「{group}」（{shortId}）中 {name} 的任务 {id}（「{snippet}」）并跟进",
+  "panel.b.prompt.followTaskWithNote": "查看搭子群「{group}」（{shortId}）中 {name} 的任务 {id}（「{snippet}」）并跟进（补充说明：{note}）",
+  "panel.b.conflict.mine.legacy": "你之前选了「{pick}」 · 还没生效，重新选一次就定"
 }

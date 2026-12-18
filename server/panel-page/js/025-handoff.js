@@ -61,9 +61,11 @@
     if (focus) anchorEl?.focus()
   }
   // Also after the conversation is drawn again: the menu follows its button, and goes when the button is gone.
+  // 菜单开着的时候这条被别处处理掉了（别的窗口、自己的 AI）：收掉，别把刚办完的又转一遍。
+  const handoffSettled = key => Boolean(key.startsWith('dm:') && state.inbox.find(x => x.id === key.slice(3))?.outcome)
   function positionAgentMenu() {
     if (!agentMenu) return
-    if (agentMenu.key && (!handoffStillOk(agentMenu.key) || !handoffAlive(agentMenu.key))) return closeAgentMenu()
+    if (agentMenu.key && (handoffSettled(agentMenu.key) !== agentMenu.settled || !handoffStillOk(agentMenu.key) || !handoffAlive(agentMenu.key))) return closeAgentMenu()
     const menuEl = $('agent-pick-menu')
     const anchorEl = agentMenu.point ? null : agentAnchor(agentMenu.anchorId)
     if (!agentMenu.point && !anchorEl) return closeAgentMenu()
@@ -93,7 +95,7 @@
         ev.stopPropagation()
         // A row of a menu that has been closed in the meantime (its message went, another conversation opened) is no
         // longer a choice; nor is one whose message cannot be handed over any more.
-        const live = agentMenu?.items === items && (!key || agentMenu.key === key)
+        const live = agentMenu?.items === items && (!key || (agentMenu.key === key && handoffSettled(key) === agentMenu.settled))
         closeAgentMenu({ focus: true })
         if (!live || (key && !handoffStillOk(key))) return
         if (key && !handoffAlive(key)) return refuseStaleHandoff()
@@ -106,7 +108,7 @@
     menuEl.dataset.anchor = point ? 'point' : anchorId
     menuEl.dataset.key = key
     menuEl.classList.toggle('by-pointer', Boolean(point) || agentMenuByPointer)
-    agentMenu = { key, anchorId: point ? '' : anchorId, point, items }
+    agentMenu = { key, anchorId: point ? '' : anchorId, point, items, settled: handoffSettled(key) }
     setAgentMenuPosition(0, 0)
     menuEl.hidden = false
     positionAgentMenu()
@@ -131,6 +133,22 @@
       onclick: ev => { ev.stopPropagation(); if (busy || state.handoffs.get(key)?.phase === 'busy') return; agentMenuByPointer = ev.detail > 0; run(anchorId) },
     }, withIcon && !busy ? icon('spark', 13) : null, el('span', { text: label }))
   }
+  // 转给 Claude、Codex 默认打开它们的应用、把指令填进新对话，由人回车。0.5.63 起客户端自己会这么办（没装应用还能退回命令行），
+  // 交给它。再早的客户端会截下不带参数的转交请求、在后台起命令行：地址带上参数它就不截，走面板接着打开的链接。
+  // 悬浮条「交给 AI」是老客户端替人点的，它在等自己截到的那一下，等不到会自己再起一份，所以那种照旧：
+  // 是不是人点的，只看正在处理的这一下是不是真的鼠标、键盘动作（菜单里按回车是由它再代点，同一下之内），所以要在点下去的当时问。
+  let byPerson = false
+  for (const type of ['keydown', 'click']) document.addEventListener(type, event => { if (event.isTrusted) { byPerson = true; setTimeout(() => { byPerson = false }, 0) } }, true)
+  // 链接太长系统不给开（Windows 上约两千个字符）：应用里只填主指令，带补充说明的整句在剪贴板里，让人粘贴，不悄悄截掉一截。
+  // 客户端自己办的也只带得下 500 字说明。
+  const APP_LINK_MAX = 1900, APP_NOTE_MAX = 500
+  const linkTooLong = (agent, prompt, note = '') => {
+    const link = AGENT_LINKS[agent]?.(prompt) || ''
+    return link.includes('prompt=') || link.includes('?q=') ? link.length > APP_LINK_MAX || String(note || '').trim().length > APP_NOTE_MAX : false
+  }
+  const opensApp = (agent, long) => byPerson && (agent === 'claude' || agent === 'codex') && (!window.__zhiyuanShell?.handoffOpensApp || long)
+  const longNotCopied = () => Object.assign(new Error(t('panel.a.agent.copyRequired')), { say: true })
+  const LONG_NOTE_TEXT = agent => t('panel.a.agent.longNote', { agent: AGENT_SHORT[agent] || agent })
   // What every 转给 AI does: without an assistant it says so; a failed one is tried again with the same assistant;
   // with one assistant there is nothing to choose; otherwise the menu opens beside the button, or at the right-click.
   function askAgent({ key, anchorId = '', point = null, handoff }) {
@@ -194,6 +212,7 @@
       const words = prior === agent ? (failed.message ? 'panel.a.agent.keptWithReason' : 'panel.a.agent.keptWith') : (failed.message ? 'panel.a.agent.notChangedReason' : 'panel.a.agent.notChanged')
       toast(t(words, { agent: AGENT_SHORT[prior] || prior, reason: failed.message || '' }), 'warn')
     }
+    else if (failed && (failed.say || !agentAnchor(shownOn))) toast(failed.message ? t('panel.a.agent.failedWhy', { reason: failed.message }) : t('panel.a.agent.notSent'), 'warn')
   }
 
   const DEFAULT_EMOJIS = ['👍', '✅', '🎉', '👀', '❤️', '🙏', '💪', '😄']

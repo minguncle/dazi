@@ -47,7 +47,9 @@ function world({ mode = 'on', answer = conflict(), pilotClients } = {}) {
   w.llm = { model: 'fake-model', distill: vi.fn(async () => w.answer) }
   // The alert channel of a Chinese deployment (DAZI_ALERT_LANG=zh-CN; createAlerts gives it as `locale`).
   w.alerts = { report: vi.fn(), locale: 'zh-CN' }
-  w.store = createMemoryFactConflictStore({ now })
+  w.rows = new Map()
+  w.answers = new Map()
+  w.store = createMemoryFactConflictStore({ now, rows: w.rows, answers: w.answers })
   w.projects = null
   // How often the service said that something changed for whoever tells the project's group.
   w.changes = 0
@@ -55,6 +57,7 @@ function world({ mode = 'on', answer = conflict(), pilotClients } = {}) {
   w.facts = createFactConflictService({ changed: () => { w.changes += 1; w.onChange?.() }, store: w.store, viking: w.viking, llm: w.llm, mode, imports: w.imports, oneHitPerEntry, alerts: w.alerts, log: line => w.logged.push(line), trace: line => w.traced.push(JSON.parse(line)), now,
     context: () => w.context, scopeFor: async (id, principal) => ({ project: { ...project, id }, config: {}, principal }),
     requireWrite: scope => { if (scope.principal.role === 'viewer') throw Object.assign(new Error('只读成员不能写入'), { statusCode: 403 }) },
+    groupPeopleOfAll: projects => w.groups?.projectGroupsPeople(projects),
     projectsOf: async me => w.projects ?? [{ project, role: w.roles?.get(me.id) ?? me.role }], ...(pilotClients ? { pilotClients } : {}) })
   w.context = createProjectContext({ viking: w.viking, addMarkdown: w.addMarkdown, imports: w.imports, factConflicts: w.facts })
   /** An entry that is already in the project, with its import record: what a new write is compared against. */
@@ -75,3 +78,9 @@ function world({ mode = 'on', answer = conflict(), pilotClients } = {}) {
 }
 
 export { project, root, notes, writer, earlier, owner, bystander, as, entry, claimAgainst, conflict, agrees, world }
+
+// Seed a pre-release reply without changing the open ticket.
+export function legacyAnswer({ rows, answers }, id, person, pick, { note = '', statement = '', fromAgent = null } = {}) {
+  const at = rows.get(id).createdAt
+  answers.get(id).set(person.id, { userId: person.id, userName: person.name, pick, note, statement, fromAgent, createdAt: at, updatedAt: at })
+}

@@ -8,6 +8,7 @@
   "server/panel-page/page.html": [
     { "text": "已暂时收起", "kind": "protocol", "why": "Snooze receipt shared with the desktop client." },
     { "text": "/^性质=/", "kind": "protocol", "why": "Canonical nature tag read from the context API." },
+    { "text": "原始", "kind": "protocol", "why": "Canonical nature tag read from the context API." },
     { "text": "AI加工", "kind": "protocol", "why": "Canonical nature tag read from the context API." },
     { "match": ".*(?:收下.*accepted|要改.*revise).*", "kind": "compat", "why": "Recognize an explicit legacy delivery verdict in a reply before structured verdicts were available." },
     { "call": "noteDiagnosticEvent", "kind": "log", "why": "A page error's fallback words in the diagnostic record a person hands in with a log." },
@@ -24,7 +25,7 @@
     { "text": "/沉淀/", "kind": "stored", "why": "Entries are kept in a folder named 沉淀 in storage (docs/i18n.md, Never translated), and their addresses are checked for it." },
     { "text": "沉淀", "kind": "stored", "why": "The same folder by its stored name, as the tree and the breadcrumbs show every folder." },
     { "text": "知识库", "kind": "stored", "why": "The other top folder a space may keep entries in, opened first in the tree by its stored name." },
-    { "match": "规范|决策|案例|实体|状态|原料|偏好|卡点|经验|产物|进展|边界|原文件", "kind": "stored", "why": "The kinds an entry is filed as (KB_QUICK_KINDS, KB_KIND_KEYS and automatic folder names), stored values the server and the Skill compare; each is shown through panel.c.kb.kind.*." },
+    { "match": "规范|决策|案例|实体|状态|原料|偏好|卡点|经验|产物|进展|边界|原文件|审核规范|做法卡|项目说明|岗位手册|模板|客户要求|否掉的事|热点采用记录|项目现状页|项目脉络|花名册|平台规则|产品手册|公司介绍|复盘|投放验证|数据分析报告|调研报告|录音纪要|会议纪要|会议纪要原文|逐字稿|群聊|邮件|AI 会话|日报|客户资料|参考资料|素材|消息附件", "kind": "stored", "why": "The kinds an entry is filed as (KB_KINDS, KB_KIND_KEYS and automatic folder names), stored values the server and the Skill compare; each is shown through panel.c.kb.kind.*." },
     { "text": "来源人", "call": "tagLookup", "kind": "stored", "why": "The tag key an entry's author is kept under (server/context-tags.mjs)." },
     { "text": "日期", "call": "tagLookup", "kind": "stored", "why": "The tag key an entry's date is kept under." },
     { "text": "不处理", "kind": "compat", "why": "A report declined before system events was stored with 不处理 as its text, and is shown as a plain decline like groups.event.reportDeclined." },
@@ -32,6 +33,7 @@
     { "text": "/个人空间|dazi\\.py start/", "kind": "compat", "why": "An older server still running while instances are replaced answers a file with Chinese words about the personal space; recognised to say what is really going on (panel.a.upload.spaceNotReady)." }
   ],
   "server/skill-assets/dazi.py": [
+    { "match": "(?:性质=)?AI加工", "kind": "protocol", "why": "Batch manifests accept only the AI加工 nature value and send it as the server tag 性质=AI加工." },
     { "text": "性质=原始", "kind": "protocol", "why": "Canonical nature tag read from the context API." },
     { "match": "^(收下|要改)$", "kind": "protocol", "why": "Chinese command-line aliases for the accept and revise verdicts." },
     { "text": "[已隐藏]", "kind": "log", "why": "What a secret is replaced with in the diagnostic report and cli.log, which src/diagnostics.test.mjs and src/vault-report.test.mjs check." },

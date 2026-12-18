@@ -4,9 +4,11 @@
   // group's name, its number and the message's number are the same in both.
   function groupItemPrompt(group, m, extra = '') {
     const cleanExtra = String(extra || '').trim()
+    const mine = m.task?.mine ?? (m.task?.people || []).find(p => p.id === state.me?.id)?.state
     const where = { group: group.name, shortId: group.id.slice(0, 8), id: m.id }
-    if (m.kind === 'task') return cleanExtra ? t('panel.b.prompt.groupTaskWithNote', { ...where, note: cleanExtra }) : t('panel.b.prompt.groupTask', where)
+    if (m.kind === 'task' && ACTIVE_TASK_STATES.has(mine)) return cleanExtra ? t('panel.b.prompt.groupTaskWithNote', { ...where, note: cleanExtra }) : t('panel.b.prompt.groupTask', where)
     const said = { ...where, name: m.from, snippet: plainSnippet(m.body, 56) }
+    if (m.kind === 'task') return cleanExtra ? t('panel.b.prompt.followTaskWithNote', { ...said, note: cleanExtra }) : t('panel.b.prompt.followTask', said)
     return cleanExtra ? t('panel.b.prompt.groupMessageWithNote', { ...said, note: cleanExtra }) : t('panel.b.prompt.groupMessage', said)
   }
 
@@ -15,6 +17,17 @@
     ? t('panel.b.handoff.copied', { agent: AGENT_SHORT[agent] || agent })
     : t('panel.b.handoff.typeIt', { agent: AGENT_SHORT[agent] || agent, prompt })
 
+  async function handoffToDesktop(payload) {
+    const shell = window.__zhiyuanShell
+    if (typeof shell?.handoff !== 'function') return false
+    try { return (await shell.handoff(payload))?.ok === true } catch { return false }
+  }
+
+  function warnHandoff(agent, long, hadAttach) {
+    const said = long ? LONG_NOTE_TEXT(agent) : t('panel.a.agent.handed', { agent: AGENT_SHORT[agent] || agent })
+    toast(hadAttach ? t('panel.b.handoff.attachDropped', { said }) : said, 'warn', long ? { duration: 12_000 } : undefined)
+  }
+
   async function handoffGroupItem(group, m, agent, extra = '', actKey = '') {
     const hadAttach = actKey ? trayCount(state.reportTrays.get(actKey)) > 0 : false
     state.replyingKey = null
@@ -22,11 +35,18 @@
     rememberAgent(agent)
     const cleanExtra = String(extra || '').trim()
     const prompt = groupItemPrompt(group, m, cleanExtra)
+    const long = linkTooLong(agent, prompt, cleanExtra), early = long && await copyText(prompt)
+    if (long && !early) { if (actKey) state.replyingKey = actKey; throw longNotCopied() }
+    await api(`groups/${group.id}/messages/${m.id}/handoff`, { method: 'POST', body: { agent } })
     state.groupHandedLocal.set(`${group.id}:${m.id}`, agent)
-    const copied = await copyText(prompt)
-    const said = handoffSaid(agent, prompt, copied)
-    toast(hadAttach ? t('panel.b.handoff.attachDropped', { said }) : said, hadAttach || !copied ? 'warn' : '')
-    const link = AGENT_LINKS[agent]?.(prompt)
+    if (await handoffToDesktop({ agent, groupId: group.id, messageId: m.id, note: long ? '' : cleanExtra })) {
+      if (hadAttach || long) warnHandoff(agent, long, hadAttach)
+      return ''
+    }
+    const copied = early || await copyText(prompt)
+    const said = long ? LONG_NOTE_TEXT(agent) : handoffSaid(agent, prompt, copied)
+    toast(hadAttach ? t('panel.b.handoff.attachDropped', { said }) : said, hadAttach || !copied || long ? 'warn' : '', long ? { duration: 12_000 } : undefined)
+    const link = AGENT_LINKS[agent]?.(long ? groupItemPrompt(group, m) : prompt)
     if (link) setTimeout(() => { try { location.href = link } catch { /* ignore */ } }, 50)
     return copied ? t('panel.b.handoff.pasteHint') : ''
   }

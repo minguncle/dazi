@@ -309,8 +309,8 @@
       const mode = known?.replies ? 'reply' : 'note', target = `${state.current}#${mode}`
       if (state.composerTarget !== target) {
         state.composerTarget = target
-        composerHost.replaceChildren(mode === 'reply' ? renderAppComposer(contact, appId) : el('div', { class: 'composer-note' }, icon('spark', 13),
-          el('span', { text: contact.kind === 'bot' ? t('panel.c.stage.dm.botNote', { name: contact.shown }) : t('panel.c.stage.dm.appNote', { name: contact.shown }) })))
+        // 只发通知的不用回，底下什么都不放：一条常驻说明只会占地方，还盖住最后一条的按钮。
+        composerHost.replaceChildren(...(mode === 'reply' ? [renderAppComposer(contact, appId)] : []))
       }
     } else if (state.composerTarget !== state.current) {
       state.composerTarget = state.current

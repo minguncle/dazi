@@ -133,9 +133,10 @@
         'aria-pressed': String(Boolean(state.kbClassifying)),
         onclick: () => {
           state.kbClassifying = !state.kbClassifying
-          state.kbClassifyDraft = doc.kind || ''
+          state.kbClassifyDraft = kbKindGroup(doc.kind) ? '' : doc.kind || ''
+          state.kbClassifyGroup = kbKindGroup(doc.kind) || '原料'
           renderKbReader()
-          if (state.kbClassifying) requestAnimationFrame(() => $('kb-classify-input')?.focus())
+          if (state.kbClassifying) requestAnimationFrame(() => document.querySelector('.kb-classify-bar button')?.focus())
         },
       }, icon('tag', 14), el('span', { text: t('panel.c.kb.reader.classify') })) : null,
       doc.fileId ? el('button', {
@@ -170,17 +171,43 @@
 
     let classifyBar = null
     if (state.kbClassifying && doc.canClassify) {
+      // 分类和来源一次只存一个；存的时候切到别的条目，回来的结果只改原来那条。
+      const save = async (path, body, apply) => {
+        if (state.kbClassifySaving) return null
+        state.kbClassifySaving = true
+        renderKbReader()
+        try {
+          const saved = await api(path, { method: 'POST', body: { project: doc.projectId, uri: doc.uri, ...body } })
+          const same = e => e.uri === doc.uri
+          apply(doc, saved)
+          state.kbTagged = { key: doc.key, rev: doc.rev, at: Date.now(), set: path.endsWith('nature') ? { nature: doc.nature } : { kind: doc.kind } }
+          // 切走又切回来的，打开的是重新读的那一份。
+          const open = state.kbDoc
+          if (open && open !== doc && open.projectId === doc.projectId && open.rev === doc.rev && same(open)) apply(open, saved)
+          for (const f of state.files) if (f.project?.id === doc.projectId && same(f)) apply(f, saved)
+          for (const [key, dir] of state.kbDirCache.entries()) {
+            if (!key.startsWith(`${doc.projectId}::`) || !Array.isArray(dir.entries)) continue
+            for (const e of dir.entries) if (same(e)) { apply(e, saved); dir.items = null }
+          }
+          return saved
+        } finally {
+          state.kbClassifySaving = false
+          renderKbStudio()
+        }
+      }
       const saveKind = guard(async nextVal => {
         const val = String(nextVal ?? '').trim()
         if (!val) return toast(t('panel.c.kb.reader.kindNeeded'), 'warn')
-        await api('files/classify', { method: 'POST', body: { project: doc.projectId, uri: doc.uri, kind: val } })
-        doc.kind = val
-        for (const f of state.files) {
-          if (f.project?.id === doc.projectId && f.uri === doc.uri) f.kind = val
-        }
-        state.kbClassifying = false
-        renderKbStudio()
-        toast(t('panel.c.kb.reader.classified', { kind: kindLabel(val) }))
+        const saved = await save('files/classify', { kind: val }, (e, r) => { e.kind = r.kind || val })
+        if (!saved) return
+        if (state.kbDoc === doc) { state.kbClassifying = false; renderKbReader() }
+        toast(t('panel.c.kb.reader.classified', { kind: kindLabel(saved.kind || val) }))
+      })
+      const saveNature = guard(async value => {
+        if (doc.nature === value) return
+        try {
+          if (await save('files/nature', { nature: value, rev: doc.rev }, e => { e.nature = value })) toast(t(value === '原始' ? 'panel.c.kb.source.markedRaw' : 'panel.c.kb.source.markedAi'))
+        } catch (error) { if (error.code !== 'PANEL_SIGN_IN_NEEDED') throw error; gate(t('panel.c.kb.source.login')) }
       })
       const kindInput = el('input', {
         id: 'kb-classify-input',
@@ -196,18 +223,31 @@
         if (e.key === 'Enter') { e.preventDefault(); saveKind(kindInput.value) }
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); state.kbClassifying = false; renderKbReader() }
       })
+      const seg = (label, choices, current, pick) => el('div', { class: 'seg', role: 'group', 'aria-label': label },
+        ...choices.map(([value, text]) => el('button', { type: 'button', text, disabled: state.kbClassifySaving, 'aria-pressed': String(value === current), onclick: () => pick(value) })))
       classifyBar = el('div', { class: 'kb-classify-bar' },
-        el('div', { class: 'kb-classify-chips' },
-          ...KB_QUICK_KINDS.map(k => el('button', {
-            type: 'button',
-            class: 'kb-classify-chip',
-            'aria-pressed': String(doc.kind === k),
-            text: kindLabel(k),
-            onclick: () => saveKind(k),
-          }))),
-        kindInput,
-        el('button', { type: 'button', class: 'primary', text: t('panel.c.kb.reader.saveKind'), onclick: () => saveKind(kindInput.value) }),
-        el('button', { type: 'button', class: 'ghost', text: t('common.action.cancel'), onclick: () => { state.kbClassifying = false; renderKbReader() } }))
+        el('div', { class: 'kb-classify-line' },
+          el('span', { class: 'kb-classify-label', text: t('panel.c.kb.source.label') }),
+          seg(t('panel.c.kb.source.label'), [['原始', t('panel.c.kb.source.raw')], ['AI加工', t('panel.c.kb.source.ai')]], doc.nature, saveNature),
+          el('span', { class: 'kb-classify-hint', text: t('panel.c.kb.source.hint') })),
+        el('div', { class: 'kb-classify-line' },
+          el('span', { class: 'kb-classify-label', text: t('panel.c.kb.source.kind') }),
+          seg(t('panel.c.kb.source.group'), Object.keys(KB_KINDS).map(type => [type, kindLabel(type)]), state.kbClassifyGroup, type => { state.kbClassifyGroup = type; renderKbReader() })),
+        el('div', { class: 'kb-classify-line' },
+          el('span', { class: 'kb-classify-label' }),
+          el('div', { class: 'kb-classify-chips' },
+            ...KB_KINDS[state.kbClassifyGroup].map(k => el('button', {
+              type: 'button',
+              class: 'kb-classify-chip',
+              disabled: state.kbClassifySaving,
+              'aria-pressed': String(doc.kind === k),
+              text: kindLabel(k),
+              onclick: () => saveKind(k),
+            })))),
+        el('div', { class: 'kb-classify-line' },
+          el('span', { class: 'kb-classify-label' }),
+          kindInput,
+          el('button', { type: 'button', class: 'primary', text: t('panel.c.kb.reader.saveKind'), disabled: state.kbClassifySaving, onclick: () => saveKind(kindInput.value) })))
     }
 
     // An entry kept with a web page as its original can be read as the page looks, or as the text that is searched.

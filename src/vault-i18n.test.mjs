@@ -27,6 +27,8 @@ const en = JSON.parse(readFileSync(join(assets, 'locales', 'en.json'), 'utf8'))
 // and names glossed in English. Anything else in Chinese is a word left untranslated.
 const KEPT = ['负责人', '成员', '只读', '部门', '公司', '不公开', '个人', '自己', '沉淀', '会议纪要', '逐字稿', '项目脉络',
   '收到', '敬礼', '无语', '规范', '条装', '产品', '场景', '日期', '已过期', '已迁移', '标准版', '客户', '示例咖啡', '代回', '转本人', '不做', '不用回']
+// Only the import command and tool quote the protocol values verbatim.
+const importHelp = text => text.replace(/\s+/g, ' ').replace(/(?:性质=)?AI加工|group chats \(群聊\)|emails \(邮件\)|original minutes \(会议纪要原文\)|Use 原料 for meeting minutes/g, '')
 const hanLeft = text => [...new Set(String(text).match(/[一-鿿]+/g) ?? [])].filter(word => !KEPT.includes(word))
 let home
 const run = async (args, env = {}) => promisify(execFile)(python, ['-B', vault, ...args], { env: isolatedDaziEnv(home, { PYTHONIOENCODING: 'utf-8', ...env }), encoding: 'utf8' })
@@ -38,10 +40,12 @@ test('dazi.py --help speaks English with DAZI_LANG=en and Chinese with zh-CN, su
   const english = (await run(['--help'], { DAZI_LANG: 'en' })).stdout
   expect(english).toContain(en['cli.help.description'])
   expect(english).toContain('Sign in with your Dazi account')
-  expect(hanLeft(english)).toEqual([])
+  expect(english).toContain('AI加工')
+  expect(hanLeft(english.replace('AI加工', ''))).toEqual([])
   for (const command of ['send', 'message', 'inbox', 'duty-reply', 'group-send', 'decision-start', 'import', 'lang', 'listing']) {
     const help = (await run([command, '--help'], { DAZI_LANG: 'en' })).stdout
-    expect(hanLeft(help), command).toEqual([])
+    if (command === 'import') expect(help).toContain('性质=AI加工')
+    expect(hanLeft(command === 'import' ? importHelp(help) : help), command).toEqual([])
   }
   const chinese = (await run(['--help'], { DAZI_LANG: 'zh-CN' })).stdout
   expect(chinese).toContain('搭子项目上下文：检索、浏览、读取、标准名、导入')
@@ -134,7 +138,11 @@ test('the MCP server describes its tools in the language of the run', async () =
   const [before, after] = en['mcp.agent.pluginsNotice'].split('{reason}')
   const notice = english.find(tool => tool.name === 'context_plugins')
   expect(notice.description.startsWith(before) && notice.description.endsWith(after)).toBe(true)
-  for (const tool of english.filter(tool => tool !== notice)) expect(hanLeft(JSON.stringify(tool)), tool.name).toEqual([])
+  for (const tool of english.filter(tool => tool !== notice)) {
+    const schema = JSON.stringify(tool)
+    if (tool.name === 'context_import') expect(schema).toContain('性质=AI加工')
+    expect(hanLeft(tool.name === 'context_import' ? importHelp(schema) : schema), tool.name).toEqual([])
+  }
   expect(chinese.find(tool => tool.name === 'context_read').description).toBe('读取一篇资料的原文。同时返回 nature 和 tags，引用 AI加工 内容前先查原文。')
 })
 

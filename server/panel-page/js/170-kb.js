@@ -3,8 +3,54 @@
   const LAST_SPACE_KEY = 'dazi.panel.lastSpace'
   // The kinds an entry is filed under are stored as they are (kind=原料 in its tags, and folders of the same name):
   // only what is shown is in the page's language. A kind someone typed is shown as typed.
-  const KB_QUICK_KINDS = ['规范', '决策', '案例', '实体', '状态', '原料', '偏好', '卡点']
-  const KB_KIND_KEYS = { 规范: 'panel.c.kb.kind.norm', 决策: 'panel.c.kb.kind.decision', 案例: 'panel.c.kb.kind.case', 实体: 'panel.c.kb.kind.entity', 状态: 'panel.c.kb.kind.status', 原料: 'panel.c.kb.kind.raw', 偏好: 'panel.c.kb.kind.preference', 卡点: 'panel.c.kb.kind.blocker' }
+  // 和 context-taxonomy.json 的 kinds 一致（用例核对），按分类分组。
+  const KB_KINDS = {
+    规范: ['brief', '审核规范', 'SOP', '做法卡', '项目说明', '岗位手册', '模板', '偏好', '边界'],
+    决策: ['决策', '客户要求', '否掉的事', '热点采用记录'],
+    实体: ['项目现状页', '项目脉络', '进展', '花名册', '平台规则', '产品手册', '公司介绍'],
+    案例: ['经验', '卡点', '复盘', '产物', '投放验证', '数据分析报告', '调研报告'],
+    原料: ['录音纪要', '会议纪要', '会议纪要原文', '逐字稿', '群聊', '邮件', 'AI 会话', '日报', '客户资料', '参考资料', '素材', '消息附件'],
+  }
+  const kbKindGroup = kind => Object.keys(KB_KINDS).find(type => KB_KINDS[type].includes(kind)) || ''
+  const KB_KIND_KEYS = {
+    规范: 'panel.c.kb.kind.norm', 决策: 'panel.c.kb.kind.decision', 案例: 'panel.c.kb.kind.case', 实体: 'panel.c.kb.kind.entity', 状态: 'panel.c.kb.kind.status', 原料: 'panel.c.kb.kind.raw', 偏好: 'panel.c.kb.kind.preference', 卡点: 'panel.c.kb.kind.blocker',
+    'brief': 'panel.c.kb.kind.brief',
+    '审核规范': 'panel.c.kb.kind.review',
+    'SOP': 'panel.c.kb.kind.sop',
+    '做法卡': 'panel.c.kb.kind.practice',
+    '项目说明': 'panel.c.kb.kind.project',
+    '岗位手册': 'panel.c.kb.kind.manual',
+    '模板': 'panel.c.kb.kind.template',
+    '边界': 'panel.c.kb.kind.boundary',
+    '客户要求': 'panel.c.kb.kind.requirements',
+    '否掉的事': 'panel.c.kb.kind.rejected',
+    '热点采用记录': 'panel.c.kb.kind.trend',
+    '项目现状页': 'panel.c.kb.kind.current',
+    '项目脉络': 'panel.c.kb.kind.history',
+    '进展': 'panel.c.kb.kind.progress',
+    '花名册': 'panel.c.kb.kind.roster',
+    '平台规则': 'panel.c.kb.kind.platform',
+    '产品手册': 'panel.c.kb.kind.product',
+    '公司介绍': 'panel.c.kb.kind.company',
+    '经验': 'panel.c.kb.kind.experience',
+    '复盘': 'panel.c.kb.kind.reviewSummary',
+    '产物': 'panel.c.kb.kind.output',
+    '投放验证': 'panel.c.kb.kind.validation',
+    '数据分析报告': 'panel.c.kb.kind.analysis',
+    '调研报告': 'panel.c.kb.kind.research',
+    '录音纪要': 'panel.c.kb.kind.recording',
+    '会议纪要': 'panel.c.kb.kind.minutes',
+    '会议纪要原文': 'panel.c.kb.kind.minutesRaw',
+    '逐字稿': 'panel.c.kb.kind.transcript',
+    '群聊': 'panel.c.kb.kind.chat',
+    '邮件': 'panel.c.kb.kind.email',
+    'AI 会话': 'panel.c.kb.kind.aiSession',
+    '日报': 'panel.c.kb.kind.daily',
+    '客户资料': 'panel.c.kb.kind.client',
+    '参考资料': 'panel.c.kb.kind.reference',
+    '素材': 'panel.c.kb.kind.material',
+    '消息附件': 'panel.c.kb.kind.attachment',
+  }
   const kindLabel = kind => Object.hasOwn(KB_KIND_KEYS, kind) ? t(KB_KIND_KEYS[kind]) : String(kind || '')
   const leaf = uri => decodeURIComponent(String(uri || '').replace(/\/+$/, '').split('/').pop())
   const isEntry = name => /^\d{4}-\d{2}-\d{2}_/.test(name) && !/\.md$/i.test(name)
@@ -614,6 +660,7 @@
         renderKbReader()
       }
       let res = null
+      const askedAt = Date.now()
       try {
         res = await fetchAt(item.uri)
       } catch (err) {
@@ -682,6 +729,7 @@
         canDelete: Boolean((own && own.canWrite) || (canWriteSpace && isDatedEntry && (projObj?.role === 'owner' || projObj?.personal || own?.mine))),
         useFilesRead: Boolean(item.useFilesRead || own),
       }
+      if (state.kbTagged?.key === state.kbDoc.key && state.kbTagged.rev === state.kbDoc.rev && state.kbTagged.at >= askedAt) Object.assign(state.kbDoc, state.kbTagged.set)
       state.kbSelectedKey = state.kbDoc.key
       if (resolvedKind || resolvedAuthor || resolvedDate) {
         for (const [ck, dir] of state.kbDirCache.entries()) {

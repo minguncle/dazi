@@ -45,19 +45,6 @@
     return conflict.answers.find(a => a?.by?.id === myId) || null
   }
 
-  function describeWaitingFor(conflict) {
-    if (!conflict || conflict.status !== 'open') return ''
-    if (conflict.mine === 'new') {
-      const other = conflict.existing?.author?.name
-      return other ? t('panel.b.conflict.waitingFor', { name: other }) : t('panel.b.conflict.waitingForOldAuthor')
-    }
-    if (conflict.mine === 'existing') {
-      const other = conflict.new?.author?.name
-      return other ? t('panel.b.conflict.waitingFor', { name: other }) : t('panel.b.conflict.waitingForNewAuthor')
-    }
-    return t('panel.b.conflict.waitingForOther')
-  }
-
   function formatConflictResolution(conflict) {
     const r = conflict?.resolution || {}
     const who = r.by?.name || t('panel.b.conflict.resolved.someone')
@@ -92,6 +79,14 @@
   function upsertConflictCache(c) {
     if (!c?.id) return
     state.conflictsById.set(c.id, { status: 'ready', conflict: c })
+    if (c.listed === false) {
+      state.conflictsOpen = state.conflictsOpen.filter(item => item.id !== c.id)
+      if (Array.isArray(state.conflictsAll)) {
+        state.conflictsAll = state.conflictsAll.filter(item => item.id !== c.id)
+        if (!state.conflictsOpen.length && !state.conflictsAll.length) state.conflictsHasAny = false
+      }
+      return
+    }
     const replaceIn = list => {
       if (!Array.isArray(list)) return list
       const idx = list.findIndex(x => x.id === c.id)
@@ -537,7 +532,7 @@
     }
 
     const myBarNode = myAnswer ? el('div', { class: 'conflict-my-bar' },
-      el('span', { text: t('panel.b.conflict.mine.picked', { pick: conflictPickLabel(myAnswer.pick), waiting: describeWaitingFor(conflict) }) }),
+      el('span', { text: t('panel.b.conflict.mine.legacy', { pick: conflictPickLabel(myAnswer.pick) }) }),
       canAnswer ? el('button', {
         type: 'button',
         class: 'meta-link',

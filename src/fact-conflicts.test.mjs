@@ -1,12 +1,12 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { replacedPointsOf, conflictPointsOf, createFactConflictService, createMemoryFactConflictStore, factCheckInput, factCheckMode, factCheckModel, factEntryUri, isFactClaim, pairHash, resolve } from '../server/fact-conflicts.mjs'
+import { replacedPointsOf, conflictPointsOf, createFactConflictService, createMemoryFactConflictStore, factCheckInput, factCheckMode, factCheckModel, factEntryUri, isFactClaim, pairHash } from '../server/fact-conflicts.mjs'
 import { createProjectContext, oneHitPerEntry } from '../server/context-api.mjs'
 import { createMemoryContextImportStore } from '../server/context-imports.mjs'
 import { createMemoryLlm } from '../server/memory-capture.mjs'
 import { errorMessage } from '../server/i18n/index.mjs'
 
-import { project, root, notes, writer, earlier, owner, bystander, as, entry, claimAgainst, conflict, agrees, world } from './fact-conflicts-world.mjs'
+import { project, root, notes, writer, earlier, owner, bystander, as, entry, claimAgainst, conflict, agrees, world, legacyAnswer } from './fact-conflicts-world.mjs'
 
 // A refusal as a Chinese reader is given it (an appError's own `message` is English, for logs): status, code, words.
 const zhRefusal = error => ({ statusCode: error?.statusCode, code: error?.code, message: errorMessage(error, 'zh-CN') })
@@ -451,42 +451,42 @@ describe('a check that cannot be done never holds a write back', () => {
 })
 
 describe('who settles a conflict (design 3.4)', () => {
-  const row = { newAuthorId: 'u-new', existingAuthorId: 'u-old' }
-  const said = (userId, pick, extra = {}) => ({ userId, pick, ...extra })
+  const choices = [{ pick: 'new' }, { pick: 'existing' }, { pick: 'other', statement: '更正', note: '说明' },
+    { pick: 'not_conflict', note: '时间不同' }]
 
-  it.each([
-    ['1. the owner decides, whatever was said before', [said('u-new', 'new'), said('u-owner', 'existing')], { answeredBy: 'u-owner', isOwner: true }, 'u-owner'],
-    ['2. the new author gives way', [said('u-new', 'existing')], { answeredBy: 'u-new' }, 'u-new'],
-    ['2. the earlier author gives way', [said('u-old', 'new')], { answeredBy: 'u-old' }, 'u-old'],
-    ['3. both say neither is right: the later wording stands', [said('u-new', 'other', { statement: '先说的' }), said('u-old', 'other', { statement: '后说的' })], { answeredBy: 'u-old' }, 'u-old'],
-    ['3. both say they do not clash', [said('u-old', 'not_conflict'), said('u-new', 'not_conflict')], { answeredBy: 'u-new' }, 'u-new'],
-    ['4. the earlier author alone says they do not clash', [said('u-old', 'not_conflict')], { answeredBy: 'u-old' }, 'u-old'],
-    ['4. the same, though the new author holds their own', [said('u-new', 'new'), said('u-old', 'not_conflict')], { answeredBy: 'u-old' }, 'u-old'],
-  ])('%s', (_rule, answers, by, winner) => { expect(resolve(row, answers, by)?.userId).toBe(winner) })
+  for (const person of [writer, earlier, owner]) {
+    it.each(choices)(person.name + ' settles with $pick', async input => {
+      const w = world(), { id } = await w.dispute()
+      const { conflict } = await w.facts.answer(as(person), id, input)
+      expect(conflict).toMatchObject({ status: 'resolved', resolution: { pick: input.pick, by: { id: person.id, name: person.name } } })
+      expect(await w.store.get(id)).toMatchObject({ resolution: input.pick, resolutionNote: input.statement || input.note || '',
+        resolvedById: person.id, resolvedByName: person.name })
+    })
+  }
 
-  it.each([
-    ['5. the new author alone says they do not clash', [said('u-new', 'not_conflict')], { answeredBy: 'u-new' }],
-    ['5. each holds their own', [said('u-new', 'new'), said('u-old', 'existing')], { answeredBy: 'u-old' }],
-    ['5. one says neither, the other holds their own', [said('u-new', 'other', { statement: '第三种' }), said('u-old', 'existing')], { answeredBy: 'u-old' }],
-    ['5. the new author insists', [said('u-new', 'new')], { answeredBy: 'u-new' }],
-  ])('%s: still open', (_rule, answers, by) => { expect(resolve(row, answers, by)).toBeNull() })
-
-  it('leaves a system\'s side to the owner: nobody can give way for it', () => {
-    const systems = { newAuthorId: null, existingAuthorId: 'u-old' }
-    expect(resolve(systems, [said('u-old', 'existing')], { answeredBy: 'u-old' })).toBeNull()
-    expect(resolve(systems, [said('u-old', 'new')], { answeredBy: 'u-old' })?.pick).toBe('new')
+  it.each(choices)('the earlier author settles a system write with $pick', async input => {
+    const store = createMemoryFactConflictStore()
+    const { id } = await store.create({ projectId: project.id, newUri: 'n', existingUri: 'e', object: 'o', newAuthorId: null, existingAuthorId: earlier.id })
+    expect(await store.answer(id, { userId: earlier.id, userName: earlier.name, ...input }))
+      .toMatchObject({ status: 'resolved', resolution: input.pick, resolvedById: earlier.id })
   })
 
-  it('counts only a person\'s last answer, and keeps the correction of whoever answered last', async () => {
-    const store = createMemoryFactConflictStore()
-    const made = await store.create({ projectId: 'p1', newUri: 'n', existingUri: 'e', object: 'o', question: 'q', ...row })
-    const answer = (person, pick, extra = {}) => store.answer(made.id, { userId: person.id, userName: person.name, pick, ...extra })
-    expect((await answer(writer, 'other', { statement: '先说的', note: '我的说明' })).status).toBe('open')
-    expect((await answer(earlier, 'existing')).status).toBe('open')
-    expect((await answer(writer, 'other', { statement: '改过的' })).status).toBe('open')
-    expect(await answer(earlier, 'other', { statement: '后说的', note: '不是正文' })).toMatchObject({ status: 'resolved', resolution: 'other', resolutionNote: '后说的', resolvedById: 'u-old' })
-    expect((await store.getAnswers(made.id)).map(a => [a.userId, a.pick, a.statement])).toEqual([['u-new', 'other', '改过的'], ['u-old', 'other', '后说的']])
-    await expect(answer(writer, 'new')).rejects.toMatchObject({ statusCode: 409, code: 'FACT_CONFLICT_CLOSED' })
+  it('keeps the first decision when the other author answers', async () => {
+    const w = world(), { id } = await w.dispute()
+    await w.facts.answer(as(writer), id, { pick: 'new' })
+    const settled = await w.store.get(id)
+    await expect(w.facts.answer(as(earlier), id, { pick: 'existing' })).rejects.toMatchObject({ statusCode: 409, code: 'FACT_CONFLICT_CLOSED' })
+    expect(await w.store.get(id)).toEqual(settled)
+    expect(await w.store.getAnswers(id)).toHaveLength(1)
+  })
+
+  it('replaces a legacy answer and keeps the correction as the resolution note', async () => {
+    const w = world(), { id } = await w.dispute()
+    legacyAnswer(w, id, writer, 'other', { statement: '先说的', note: '我的说明' })
+    legacyAnswer(w, id, earlier, 'existing')
+    await w.facts.answer(as(writer), id, { pick: 'other', statement: '改过的', note: '不是正文' })
+    expect(await w.store.get(id)).toMatchObject({ status: 'resolved', resolution: 'other', resolutionNote: '改过的', resolvedById: writer.id })
+    expect((await w.store.getAnswers(id)).map(a => [a.userId, a.pick, a.statement])).toEqual([['u-new', 'other', '改过的'], ['u-old', 'existing', '']])
   })
 })
 
@@ -560,6 +560,24 @@ describe('what settling does to the entries', () => {
     await other.facts.answer(as(owner), again.conflicts[1].id, { pick: 'new' })
     // One of its statements was found wrong, so being right about the other does not make the entry valid again.
     expect(other.status(again.uri)).toBe('待确认')
+  })
+
+  it.each([
+    ['open', null, '待确认'],
+    ['existing', { pick: 'existing' }, '待确认'],
+    ['other', { pick: 'other', statement: '私信由人工接待。' }, '待确认'],
+    ['new', { pick: 'new' }, '有效'],
+    ['not_conflict', { pick: 'not_conflict', note: '两条说的是不同时间段' }, '有效'],
+  ])('when the other conflict is %s, the new author settles their own in favor of the new entry', async (_state, answer, expected) => {
+    const w = world({ answer: conflict(1, 2) })
+    await w.seed(); await w.seed({ name: '2026-11-12_客户要求', score: 0.8 })
+    const saved = await w.context.import(as(writer), { ...entry, confirmConflicts: true })
+    const [a, b] = saved.conflicts
+    if (answer) await w.facts.answer(as(owner), a.id, answer)
+    expect(w.status(saved.uri)).toBe('待确认')
+    const { conflict: settled } = await w.facts.answer(as(writer), b.id, { pick: 'new' })
+    expect(settled).toMatchObject({ status: 'resolved', resolution: { pick: 'new', by: { id: writer.id } } })
+    expect(w.status(saved.uri)).toBe(expected)
   })
 
   it('marks an entry a system wrote into its own folder', async () => {
@@ -679,7 +697,7 @@ describe('a new version, or a delete, of an entry in a conflict', () => {
 describe('moving an entry with conflicts', () => {
   it.each(['on', 'off'])('keeps the same ticket, statements, authors and answers with checking %s, without scheduling a check', async mode => {
     const w = world(), { existing, saved, id } = await w.dispute()
-    await w.store.answer(id, { userId: writer.id, userName: writer.name, pick: 'new', note: '我确认过' })
+    legacyAnswer(w, id, writer, 'new', { note: '我确认过' })
     const before = await w.store.get(id), replies = await w.store.getAnswers(id)
     const track = vi.fn(), distill = vi.fn(), withdraw = vi.spyOn(w.store, 'withdraw')
     const facts = createFactConflictService({ store: w.store, mode, llm: { distill }, track })
@@ -695,11 +713,12 @@ describe('moving an entry with conflicts', () => {
   })
 
   it.each(['shadow', 'open'])('coalesces a %s ticket with an open one already at the destination', async status => {
-    const store = createMemoryFactConflictStore()
+    const rows = new Map(), answers = new Map()
+    const store = createMemoryFactConflictStore({ rows, answers })
     const pair = { projectId: project.id, object: '工具', existingUri: 'other', newAuthorId: writer.id, existingAuthorId: earlier.id }
     const moving = await store.create({ ...pair, newUri: 'from', status })
     const target = await store.create({ ...pair, newUri: 'to' })
-    await store.answer(target.id, { userId: earlier.id, userName: earlier.name, pick: 'existing' })
+    legacyAnswer({ rows, answers }, target.id, earlier, 'existing')
     const replies = await store.getAnswers(target.id)
     await store.moved(project.id, 'from', 'to', '新地址标题')
     const kept = status === 'shadow' ? target : moving

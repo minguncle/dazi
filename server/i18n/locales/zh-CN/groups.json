@@ -210,5 +210,6 @@
   "groups.node.used": "请求编号已使用",
   "groups.node.closed": "这件事已经收尾",
   "groups.node.changed": "交付已更新，请刷新查看",
-  "groups.error.GROUP_LINE_NOT_CLAIMED": "你还没在跟这件事"
+  "groups.error.GROUP_LINE_NOT_CLAIMED": "你还没在跟这件事",
+  "groups.roster.changed": "群成员已变更"
 }

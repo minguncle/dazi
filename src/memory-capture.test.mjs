@@ -9,8 +9,12 @@ function fakePool() {
   const rows = new Map(), tidied = new Map()
   const query = async (sql, params = []) => {
     if (sql.startsWith('SELECT * FROM kb_memories WHERE space_id=? AND status IN')) {
+      const [space, statuses, limit = Infinity, offset = 0] = params
+      return [[...rows.values()].filter(r => r.space_id === space && statuses.includes(r.status)).sort((a, b) => b.updated_at - a.updated_at).slice(offset, offset + limit)]
+    }
+    if (sql.startsWith('SELECT COUNT(*) AS n FROM kb_memories WHERE space_id=? AND status IN')) {
       const [space, statuses] = params
-      return [[...rows.values()].filter(r => r.space_id === space && statuses.includes(r.status)).sort((a, b) => b.updated_at - a.updated_at)]
+      return [[{ n: [...rows.values()].filter(r => r.space_id === space && statuses.includes(r.status)).length }]]
     }
     if (sql.startsWith('SELECT id FROM kb_memories WHERE space_id=? AND title=?')) { const [space, title, project] = params; return [[...rows.values()].filter(r => r.space_id === space && r.title === title && r.project === project && ['active', 'published'].includes(r.status))] }
     if (sql.startsWith('SELECT * FROM kb_memories WHERE id=?')) return [[...rows.values()].filter(r => r.id === params[0] && r.space_id === params[1])]
@@ -517,6 +521,44 @@ describe('memory actions and stats', () => {
     await expect(service.act(scope, 'nope', { action: 'forget' })).rejects.toMatchObject({ statusCode: 404 })
     await expect(service.act(scope, 'm1', { action: 'explode' })).rejects.toMatchObject({ statusCode: 400 })
     expect(await service.stats(scope)).toMatchObject({ statuses: { active: 1, accepted: 1 }, agents: { claude: 2 }, recallHits: 1, acceptRate: 1, forgetRate: 0 })
+  })
+})
+
+describe('a backlog older than one page', () => {
+  // Items beyond the first page must still be accessible by id.
+  it('pages through every pending item with a total, and opens any one of them by id however old', async () => {
+    const { service, pool } = setup([])
+    for (let n = 0; n < 250; n += 1) pool.rows.set(`p${n}`, { id: `p${n}`, space_id: 'space', scope: 'personal', project: '', kind: '偏好', title: `规则${n}`, body: 'x', tier: '', triggers: '', directory: '', status: 'pending', hits: 0, updated_at: new Date(1000 + n) })
+    pool.rows.set('a1', { ...pool.rows.get('p0'), id: 'a1', status: 'active' })
+    pool.rows.set('mine-not', { ...pool.rows.get('p0'), id: 'mine-not', space_id: 'other' })
+    const first = await service.list(scope, { status: 'pending' })
+    expect(first).toMatchObject({ total: 250, offset: 0, limit: 200 })
+    expect(first.memories).toHaveLength(200)
+    expect(first.memories.map(m => m.id)).not.toContain('p0')
+    const rest = await service.list(scope, { status: 'pending', limit: '200', offset: '200' })
+    expect(rest.memories.map(m => m.id)).toEqual(Array.from({ length: 50 }, (_, n) => `p${49 - n}`))
+    expect((await service.list(scope, { status: 'pending', limit: 99999 })).limit).toBe(500)
+    expect((await service.list(scope)).total).toBe(251)
+    expect(await service.get(scope, 'p0')).toMatchObject({ memory: { id: 'p0', status: 'pending', title: '规则0' } })
+    await expect(service.get(scope, 'mine-not')).rejects.toMatchObject({ statusCode: 404 })
+    await expect(service.get(scope, 'nope')).rejects.toMatchObject({ statusCode: 404 })
+    expect(await service.act(scope, 'p0', { action: 'dismiss' })).toMatchObject({ status: 'dismissed' })
+    expect((await service.list(scope, { status: 'pending' })).total).toBe(249)
+  })
+})
+
+describe('rules in force under a long history', () => {
+  // Published excerpts must not displace active rules or pending items.
+  it('recalls an old rule and recognises it when said again, however many newer rows there are', async () => {
+    const { service, pool } = setup([rule])
+    const base = { space_id: 'space', scope: 'personal', project: '', kind: '偏好', body: 'x', tier: 'scene', triggers: '其他', directory: '', share: '', hits: 0, source_agent: 'claude', source_session: '' }
+    pool.rows.set('old', { ...base, id: 'old', title: '报告必须用三段式', triggers: '报告', status: 'active', updated_at: new Date(10) })
+    for (let n = 0; n < 210; n += 1) pool.rows.set(`r${n}`, { ...base, id: `r${n}`, title: `别的规则${n}`, status: 'active', updated_at: new Date(100 + n) })
+    for (let n = 0; n < 250; n += 1) pool.rows.set(`e${n}`, { ...base, id: `e${n}`, scope: 'project', project: '示例咖啡', title: `原话${n}`, status: 'published', form: 'excerpt', updated_at: new Date(1000 + n) })
+    expect((await service.recall(scope, { query: '报告怎么写' })).memories.map(m => m.id)).toEqual(['old'])
+    await service.capture(scope, { agent: 'claude', text: '用户：写报告必须用三段式' })
+    expect([...pool.rows.values()].filter(r => r.title === '报告必须用三段式').map(r => r.id)).toEqual(['old'])
+    expect((await service.listForSpace('space')).some(m => m.id === 'old')).toBe(true)
   })
 })
 

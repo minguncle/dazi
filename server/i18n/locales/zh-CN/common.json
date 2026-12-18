@@ -39,5 +39,16 @@
   "common.install.prompt.unzip": "3. 解压到你自己的 skills 目录，进到 dazi 目录。",
   "common.install.prompt.start": "4. 运行 python scripts/dazi.py start。这是搭子的首次自检：它先给出登录链接和验证码，原样发给我，我在浏览器里登录确认，不要向我要密码。",
   "common.install.prompt.check": "5. 跑完后逐项确认都通过：登录上了、能看到项目、试查成功、自动记忆和消息提醒开着。哪项没过，照它给的处理办法自己修，修完再核对，最多三轮。最后一项这样看：运行 python scripts/dazi.py hooks status，你自己这个助手那一项的 installed 要是 true；不是就运行 python scripts/dazi.py hooks ensure 再看一次。它回 off 是我以前自己关的，回 blocked 是写配置被拦了：这两种都只问我一句「要不要打开自动记忆」，我说否就算了，我说是你就运行 python scripts/dazi.py hooks install --client claude（Codex 写 codex，Antigravity 写 antigravity，WorkBuddy 写 workbuddy），弹出授权时提醒我点允许，然后再看一次。全部做完，用两三句大白话告诉我装好了没有、现在能做什么；实在没修好的，只说哪一项没开、不影响什么，不要贴报错。",
-  "common.install.prompt.home": "搭子首页："
+  "common.install.prompt.home": "搭子首页：",
+  "common.notice.home": "回搭子首页",
+  "common.notice.login": "先登录一下",
+  "common.notice.loginReason": "登录过期了，或者这个地址要登录才能看。",
+  "common.notice.go": "去登录",
+  "common.notice.denied": "这里你还进不去",
+  "common.notice.missing": "这一页没找着",
+  "common.notice.moved": "地址可能少了一截，或者东西已经挪走了。",
+  "common.notice.busy": "搭子打了个盹",
+  "common.notice.retry": "等几秒再刷新一下。一直这样就跟管理员说一声。",
+  "common.notice.failed": "没办成",
+  "common.notice.preview": "这份打不开"
 }

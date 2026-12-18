@@ -6,6 +6,8 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import JSZip from 'jszip'
+import { programGenerated } from '../server/file-parse.mjs'
 import { createProjectContext } from '../server/context-api.mjs'
 import { registerProjectSkillRoutes } from '../server/knowledge-base-project-skill-routes.mjs'
 import { createMemoryContextFileStore } from '../server/context-files.mjs'
@@ -87,17 +89,17 @@ test('import assembles ordered tags using current standard names and the project
   t.onTestFinished(() => vi.restoreAllMocks())
   const { context, addMarkdown, viking } = fixture()
   const result = await context.import(scope, { ...valid, title: ' 早餐:搭配? ', kind: '复盘', tags: ['日期=2024-02-29', '场景=早餐', '产品=DemoCoffee标准版'] })
-  const tags = ['type=案例', 'kind=复盘', '项目=示例咖啡试点', '客户=示例咖啡', '行业=咖啡', '产品=标准版', '场景=早餐', '日期=2024-02-29', '性质=AI加工', '来源人=严七', '范围=项目', '状态=待确认']
-  expect(result).toEqual({ uri: `${parent}/2026-10-21_早餐-搭配-.md`, parent, tags, status: 'ok', conflicts: [] })
+  const tags = ['type=案例', 'kind=复盘', '项目=示例咖啡试点', '客户=示例咖啡', '行业=咖啡', '产品=标准版', '场景=早餐', '日期=2024-02-29', '性质=AI加工', '来源人=严七', '范围=项目', '状态=有效']
+  expect(result).toEqual({ uri: `${parent}/2026-10-21_早餐-搭配-.md`, parent, tags, status: 'ok', conflicts: [], natureReason: '直接提交了文字。' })
   // Kept whole: the store would otherwise cut it at its headings, and the parts carry no order of their own.
   expect(addMarkdown).toHaveBeenCalledExactlyOnceWith(scope.config, { content: `# 早餐:搭配?\n\n${valid.content}`, fileName: '2026-10-21_早餐-搭配-.md', parent, tags, parseMode: 'no_split' })
   expect(viking).not.toHaveBeenCalled()
 })
 
-test('known products stay valid; unknown, ambiguous and unconfirmed names require review', async () => {
+test('known products are normalized; new or ambiguous names stay valid', async () => {
   const { context } = fixture()
   for (const [product, expected, status] of [
-    ['DemoCoffee标准版', '标准版', '有效'], ['新品', '新品', '待确认'], ['基础版和标准版', '基础版和标准版', '待确认'], ['示例客服', '示例客服', '有效'],
+    ['DemoCoffee标准版', '标准版', '有效'], ['新品', '新品', '有效'], ['基础版和标准版', '基础版和标准版', '有效'], ['示例客服', '示例客服', '有效'],
   ]) {
     const result = await context.import(scope, { ...valid, tags: [`产品=${product}`] })
     expect(result.tags).toContain(`产品=${expected}`)
@@ -110,7 +112,7 @@ test('import normalizes every tag value and supports kind from tags without dupl
   const result = await context.import({ ...scope, project: { ...project, name: '项目,甲', client: '客户=甲', industry: '咖啡,饮品' } }, {
     ...valid, kind: '复盘,总结', author: ' 严七\t团队 ', tags: ['kind=复盘,总结', '产品=新品,特调', '场景=午后\t休息'],
   })
-  expect(result.tags).toEqual(['type=案例', 'kind=复盘-总结', '项目=项目-甲', '客户=客户-甲', '行业=咖啡-饮品', '产品=新品-特调', '场景=午后-休息', '性质=AI加工', '来源人=严七-团队', '范围=项目', '状态=待确认'])
+  expect(result.tags).toEqual(['type=案例', 'kind=复盘-总结', '项目=项目-甲', '客户=客户-甲', '行业=咖啡-饮品', '产品=新品-特调', '场景=午后-休息', '性质=AI加工', '来源人=严七-团队', '范围=项目', '状态=有效'])
   const taggedKind = await context.import(scope, { ...valid, tags: ['kind=复盘'] })
   expect(taggedKind.tags[1]).toBe('kind=复盘')
   const minimal = await context.import({ ...scope, project: { ...project, industry: '' } }, valid)
@@ -521,4 +523,120 @@ test('large files come as multipart: no Base64 limit, documents kept in the data
   expect((await send({ title: '小文件', type: '实体', author: '王小明', fileName: '小.pptx', file: { name: 'x.csv', contentBase64: 'eA==' } }, Buffer.from('pk'))).status).toBe(400)
   expect((await send({ title: '小文件', type: '数据', author: '王小明', fileName: '小.pptx' }, Buffer.from('pk'))).status).toBe(400)
   expect((await send({ title: '小文件', type: '实体', author: '王小明', fileName: '../小.pptx' }, Buffer.from('pk'))).status).toBe(400)
+})
+
+test('project names and history never include another project and cannot stop an import', async () => {
+  const a = { ...scope, project: { ...scope.project, id: 'a', name: '项目甲', client: '客户甲', industry: '金融保险' } }
+  const b = { ...scope, project: { ...scope.project, id: 'b', name: '项目乙', client: '客户乙' } }
+  const imports = createMemoryContextImportStore()
+  const productLines = async () => [{ projectId: 'b', name: '专属乙' }, { projectId: 'a', name: 'Blue' }]
+  const context = createProjectContext({ ...fixture(), imports, productLines })
+  await context.import(b, { ...valid, tags: ['产品=产品乙', '场景=场景乙'] })
+  await context.import(a, { ...valid, tags: ['产品=blue', '场景=Event'] })
+  const next = await context.import(a, { ...valid, kind: '会议纪要初稿', tags: ['产品=BLUE', '场景=event'] })
+  expect(next.kindHint).toContain('会议纪要')
+  expect(next.tags).toEqual(expect.arrayContaining(['kind=会议纪要初稿', '产品=Blue', '场景=Event', '行业=保险', '状态=有效']))
+  const names = await context.taxonomy(a)
+  expect(JSON.stringify(names)).not.toMatch(/项目乙|客户乙|产品乙|场景乙|专属乙/)
+  const { tags } = await context.resolve(a, { text: '客户甲 项目甲 金融保险 BLUE event 客户乙 项目乙 产品乙 场景乙 专属乙' })
+  expect(tags).toEqual(expect.arrayContaining(['客户=客户甲', '项目=项目甲', '行业=保险', '产品=Blue', '场景=Event']))
+  expect(tags.join()).not.toContain('乙')
+  expect(tags).not.toContain('行业=金融')
+  expect((await context.resolve(a, { text: '美护 食饮 酒店公寓' })).tags.filter(t => t.startsWith('行业='))).toEqual(['行业=食品饮料', '行业=美妆个护', '行业=公寓'])
+  imports.results = async () => { throw new Error('不可用') }
+  const unknown = await context.import(a, { ...valid, kind: '自定义', tags: ['产品=新值'] })
+  expect(unknown.kindHint).toContain('不在清单')
+  expect(unknown.tags).toContain('产品=新值')
+})
+
+test.each([[[]], [['状态=有效']], [['性质=ai加工', '产品=现值']]])('editing kind and status preserves tags for %j', async (live) => {
+  const uri = parent + '/2026-12-01_测试'
+  const imports = { results: async () => [{ uri, tags: ['性质=AI加工', '产品=旧值', 'kind=资料', '状态=有效'] }] }
+  const writes = []
+  const context = createProjectContext({ imports, viking: async (_, action, input) => {
+    if (action === 'attrs') return { attrs: { tags: live } }
+    writes.push(input.tags)
+  } })
+  await context.setNoteKind(scope, uri, '审稿规范')
+  await context.setNoteStatus(scope, uri, '已过期')
+  expect(writes[0]).toContain('kind=审核规范')
+  expect(writes[1]).toContain('状态=已过期')
+  for (const tags of writes) {
+    expect(tags.filter(t => t.startsWith('性质='))).toEqual([live.find(t => t.startsWith('性质=')) ?? '性质=AI加工'])
+    expect(tags).toContain(live.includes('产品=现值') ? '产品=现值' : '产品=旧值')
+  }
+})
+
+test('only explicit generator metadata counts and corrupt metadata is harmless', async () => {
+  for (const [name, field, program, expected] of [
+    ['a.docx', 'creator', 'python-docx', true], ['b.pptx', 'Application', 'PptxGenJS', true],
+    ['c.docx', 'Application', 'Microsoft Office Word', false], ['d.pptx', 'Application', 'WPS Office', false],
+  ]) {
+    const zip = new JSZip()
+    zip.file(field === 'creator' ? 'docProps/core.xml' : 'docProps/app.xml', '<' + field + '>' + program + '</' + field + '>')
+    const buffer = await zip.generateAsync({ type: 'nodebuffer' })
+    const { context } = fileFixture({ parseFile: async () => '正文' })
+    const saved = await context.import(scope, { ...valid, content: undefined, file: { name, contentBase64: buffer.toString('base64') } })
+    expect(saved.tags).toContain(expected ? '性质=AI加工' : '性质=原始')
+    expect(saved.natureReason).toBeTruthy()
+    expect(await programGenerated({ name, buffer, archive: true })).toBe(false)
+  }
+  expect(await programGenerated({ name: 'x.docx', buffer: Buffer.from('broken') })).toBe(false)
+  for (const producer of ['ReportLab', 'HeadlessChrome/131', 'Chrome/131', 'LibreOffice']) {
+    const buffer = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n3 0 obj\n<< /Producer (' + producer + ') >>\nendobj\ntrailer\n<< /Size 4 /Root 1 0 R /Info 3 0 R >>\n%%EOF')
+    expect(await programGenerated({ name: 'x.pdf', buffer })).toBe(/ReportLab|Headless/.test(producer))
+  }
+})
+
+test('edits never invent a missing nature', async () => {
+  const uri = parent + '/2026-12-02_无性质'
+  const writes = []
+  const context = createProjectContext({
+    imports: { results: async () => [{ uri, tags: ['产品=旧值'] }] },
+    viking: async (_, action, input) => action === 'attrs' ? { attrs: { tags: [] } } : writes.push(input.tags),
+  })
+  await context.setNoteKind(scope, uri, 'ai 会话')
+  await context.setNoteStatus(scope, uri, '有效')
+  expect(writes).toEqual([['产品=旧值', 'kind=AI 会话'], ['产品=旧值', '状态=有效']])
+})
+
+test.each([
+  ['a.md', '报告', 'AI加工'], ['a.txt', '聊天记录', '原始'], ['a.html', '邮件', '原始'],
+  ['a.md', '录音转写', '原始'], ['a.md', '会议纪要原文', '原始'], ['a.txt', '会议记录', 'AI加工'],
+  ['a.csv', '日报', '原始'], ['a.json', '参考资料', '原始'], ['a.xlsx', '日报', '原始'],
+])('import nature for %s (%s) is %s', async (name, kind, expected) => {
+  const { context } = fileFixture({ parseFile: async () => '文件内容' })
+  const saved = await context.import(scope, { ...valid, kind, content: undefined, file: { name, contentBase64: b64('文件内容') } })
+  expect(saved.tags).toContain('性质=' + expected)
+  expect(saved.natureReason).toBeTruthy()
+})
+
+test('a person can say whether an entry is an original; that stands through a rename and the backfill', async () => {
+  const { createTagBackfill } = await import('../server/tag-backfill.mjs')
+  const { projectContextRoot } = await import('../server/context-api.mjs')
+  const project = { id: 'p1', name: '测试项目', client: '客户甲' }, root = projectContextRoot(project), uri = `${root}/沉淀/2026-12-15_访谈`
+  const scope = { project, config: {}, principal: { kind: 'user', id: 'u1', name: '王五', role: 'owner' } }
+  const imports = createMemoryContextImportStore(), stored = new Map([[uri, ['type=原料', '性质=ai加工', '状态=有效']]])
+  await imports.claim('p1', 'request-0001', 'f')
+  await imports.complete('p1', 'request-0001', { uri, tags: ['type=原料', '性质=AI加工', '状态=有效'], file: { name: '访谈.md' }, by: 'u1', title: '访谈' })
+  const viking = async (_config, action, args) => {
+    if (action === 'attrs') return { attrs: { tags: stored.get(args.uri) ?? [] } }
+    if (action === 'set_tags') return void stored.set(args.uri, args.tags)
+    if (action === 'ls') return []
+    if (action === 'read') return '正文'
+    throw new Error(`unexpected ${action}`)
+  }
+  const context = createProjectContext({ viking, imports }), { rev } = await context.noteContent(scope, uri)
+  expect(await context.setNoteNature(scope, uri, '原始', rev)).toEqual({ uri, nature: '原始' })
+  expect(stored.get(uri)).toEqual(['type=原料', '状态=有效', '性质=原始'])
+  // The kind is a record of its own: neither takes the other's place.
+  await context.setNoteKind(scope, uri, '逐字稿')
+  await context.setNoteKind(scope, uri, '参考资料')
+  expect(stored.get(uri)).toEqual(['type=原料', '状态=有效', '性质=原始', 'kind=参考资料'])
+  // A Markdown file would be taken for AI's by the rules; a person said otherwise.
+  const tool = createTagBackfill({ projects: async () => [project], imports, viking, scopeFor: async () => scope, journal: { list: async () => [] } })
+  expect((await tool.plan()).total).toBe(0)
+  for (const [at, nature, statusCode] of [[uri, '未知', 400], [`${root}/知识库/2026-12-15_访谈`, '原始', 403], [`${root}/沉淀`, '原始', 403]]) {
+    await expect(context.setNoteNature(scope, at, nature, rev)).rejects.toMatchObject({ statusCode })
+  }
 })

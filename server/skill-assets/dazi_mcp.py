@@ -29,7 +29,7 @@ TOOLS = [
     {'name': 'context_import', 'description': t('mcp.agent.contextImport.description'),
      'inputSchema': {'type': 'object', 'properties': {
          'title': {'type': 'string'}, 'content': {'type': 'string'}, 'type': {'type': 'string'},
-         'kind': {'type': 'string'}, 'tags': {'type': 'array', 'items': {'type': 'string'}, 'description': t('mcp.agent.contextImport.tags')},
+         'kind': {'type': 'string', 'description': t('mcp.agent.contextImport.kind')}, 'tags': {'type': 'array', 'items': {'type': 'string'}, 'description': t('mcp.agent.contextImport.tags')},
          'author': {'type': 'string'}, 'confirmConflicts': {'type': 'boolean', 'default': False}},
          'required': ['title', 'content', 'type', 'author'], 'additionalProperties': False}},
 ]

@@ -1,3 +1,4 @@
+import { noticePage } from './notice-page.mjs'
 import { readPanelHtml } from './panel-page.mjs'
 import { registerTaskThreadRoutes } from './task-threads.mjs'
 /**
@@ -791,6 +792,10 @@ export function registerPanelRoutes(app, { strongPokes = null, messageForward = 
       fromAgent: req.get('X-Dazi-Agent'),
     }, { via: via(req) })
   }))
+  if (groups) app.post(`${base}/api/groups/:gid/messages/:mid/handoff`, route(async req => {
+    const user = await inPerson(req, 'auth.inPerson.handoff')
+    return groups.handoff(principalOf(user), req.params.gid, req.params.mid, req.body || {})
+  }))
   app.post(`${base}/api/messages/:id/handoff`, route(async req => {
     const user = await viewer(req)
     return messages.handoff(principalOf(user), req.params.id, req.body?.agent, { prompt: req.body?.prompt, ready: () => refuseWithoutAssistant(user) })
@@ -1302,6 +1307,12 @@ export function registerPanelRoutes(app, { strongPokes = null, messageForward = 
     if (scope.principal.role === 'viewer') throw appError('PROJECT_READ_ONLY', 403, null, { key: 'panelapi.readOnly.modify' })
     return context.setNoteKind(scope, req.body?.uri, req.body?.kind)
   }))
+  // Only the person, signed in themselves: an Agent holding their token must not be able to call its own text an original.
+  app.post(`${base}/api/files/nature`, route(async req => {
+    const scope = await scopeOf(await inPerson(req, 'auth.inPerson.nature'), req.body?.project)
+    if (scope.principal.role === 'viewer') throw appError('PROJECT_READ_ONLY', 403, null, { key: 'panelapi.readOnly.modify' })
+    return context.setNoteNature(scope, req.body?.uri, req.body?.nature, req.body?.rev)
+  }))
   app.get(`${base}/api/files/original`, async (req, res) => {
     try { await send(req, res, await context.file(await scopeOf(await viewer(req), req.query.project), String(req.query.id ?? ''))) } catch (error) { fail(res, error) }
   })
@@ -1333,7 +1344,6 @@ export function registerPanelRoutes(app, { strongPokes = null, messageForward = 
   const keep = (key, outcome) => { cleaned.delete(key); cleaned.set(key, outcome); while (cleaned.size > CLEANED_MAX) cleaned.delete(cleaned.keys().next().value) }
   const PREVIEW_HEADERS = { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': HTML_PREVIEW_CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
     'Cache-Control': 'private, no-store', 'Cross-Origin-Resource-Policy': 'same-origin', 'X-Frame-Options': 'SAMEORIGIN' }
-  const escapeText = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
   app.get(`${base}/preview/:project/:fileId`, async (req, res) => {
     try {
       const { project, fileId } = req.params, token = String(req.query.t ?? '')
@@ -1365,7 +1375,8 @@ export function registerPanelRoutes(app, { strongPokes = null, messageForward = 
       const status = [401, 403, 404, 413, 415, 503].includes(error?.statusCode) ? error.statusCode : 500
       if (status === 500) log(`panel preview: ${error?.message ?? error}`)
       const locale = localeOf(req)
-      res.status(status).set(PREVIEW_HEADERS).send(`<!doctype html><meta charset="utf-8"><p style="margin:24px;font:14px/1.6 system-ui,sans-serif;color:#666">${escapeText(error?.statusCode ? errorMessage(error, locale) : t(locale, 'files.preview.failed'))}</p>`)
+      res.status(status).set(PREVIEW_HEADERS).send(noticePage({ locale, mood: status === 500 || status === 503 ? 'sleepy' : 'looking',
+        title: t(locale, 'common.notice.preview'), text: error?.statusCode ? errorMessage(error, locale) : t(locale, 'files.preview.failed') }))
     }
   })
   // For a notice about messages: the person clicks through to the panel instead of asking their agent to open it.

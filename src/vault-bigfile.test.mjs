@@ -140,6 +140,10 @@ test.skipIf(!python)('import-batch 首次上传带 summary，服务端拒绝旧�
     expect(summaryServer.importBodies).toHaveLength(1)
     expect(summaryServer.importBodies[0]).toContain('"summary":')
     expect(summaryServer.importBodies[0]).toContain('会议讨论续约计划')
+    await writeFile(manifest, JSON.stringify({ items: [{ file, project, title: '会议录音', type: '原料', note: '会议讨论续约计划', nature: 'AI加工' }] }))
+    const again = await summaryServer.run(['import-batch', manifest])
+    expect(JSON.parse(again.stdout).alreadyDone).toBe(1)
+    expect(summaryServer.importBodies).toHaveLength(1)
   } finally { await summaryServer.close() }
   await rm(manifest.replace(/\.json$/, '.result.json'), { force: true })
   const fallbackServer = await setup({ importMode: 'fallback' })
@@ -149,6 +153,7 @@ test.skipIf(!python)('import-batch 首次上传带 summary，服务端拒绝旧�
     expect(fallbackServer.importBodies).toHaveLength(2)
     expect(fallbackServer.importBodies[0]).toContain('"summary":')
     expect(fallbackServer.importBodies[1]).toContain('"content":')
+    for (const body of fallbackServer.importBodies) expect(body).toContain('性质=AI加工')
   } finally { await fallbackServer.close() }
   // The same by the code, whatever language the server said it in; another refusal is no reason to try again.
   for (const [mode, tries, code] of [['coded', 2, 0], ['other', 1, 1]]) {

@@ -210,5 +210,6 @@
   "groups.node.used": "Request ID already in use.",
   "groups.node.closed": "This thread is closed.",
   "groups.node.changed": "This delivery changed. Refresh to review it.",
-  "groups.error.GROUP_LINE_NOT_CLAIMED": "You are not following this thread."
+  "groups.error.GROUP_LINE_NOT_CLAIMED": "You are not following this thread.",
+  "groups.roster.changed": "The group membership changed."
 }

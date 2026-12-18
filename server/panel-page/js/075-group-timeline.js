@@ -289,15 +289,15 @@
       const conflictObj = conflictEntry?.status === 'ready' ? conflictEntry.conflict : null
       const quoteSnippetText = conflictObj?.question || humanBody
 
-      const canHandoffAi = Boolean(!isSys && !decisionInfo && !group.archived && !m.recalled && (isTask ? needsMyTaskAction : !m.mine))
+      const canHandoffAi = Boolean(!isSys && !decisionInfo && !group.archived && !m.recalled && (needsMyTaskAction || !m.mine))
       noteHandoff(actKey, { ok: canHandoffAi, handedTo: handedAgent || '', alive: () => {
         const detailNow = state.groupDetails.get(group.id), cur = detailNow && findGroupMessage(detailNow, m.id)
         if (!state.groupsOn || !cur || cur.recalled || detailNow.group?.archived) return false
-        if (cur.kind === 'task' || cur.task) return ACTIVE_TASK_STATES.has(cur.task?.mine ?? (cur.task?.people || []).find(p => p.id === state.me?.id)?.state)
-        return !cur.mine && !isSystemMsg(cur)
+        if (isSystemMsg(cur)) return false
+        return !cur.mine || (cur.kind === 'task' && ACTIVE_TASK_STATES.has(cur.task?.mine ?? (cur.task?.people || []).find(p => p.id === state.me?.id)?.state))
       } })
       const triggerGroupAi = (anchorId, point = null) => askAgent({ key: actKey, anchorId, point,
-        handoff: agent => handoffGroupItem(group, m, agent, isTask ? (state.wbDrafts.get(actKey) || '') : '', isTask ? actKey : '') })
+        handoff: agent => handoffGroupItem(group, m, agent, needsMyTaskAction ? (state.wbDrafts.get(actKey) || '') : '', needsMyTaskAction ? actKey : '') })
 
       const canPinNow = groupCanPinMessage(group, m)
       const isPinned = (group.pins || []).some(p => p.id === m.id)
@@ -317,7 +317,7 @@
           title: fwdGateGrp.reason || '',
           onclick: forwardEntryRun(fwdGateGrp, { sourceType: 'group', groupId: group.id, messageId: m.id }),
         }) : null,
-        !isSys && !isTask && !decisionInfo && !m.mine ? agentButton({ key: actKey, slot: 'meta', cls: 'meta-link', run: triggerGroupAi }) : null,
+        canHandoffAi && !needsMyTaskAction ? agentButton({ key: actKey, slot: 'meta', cls: 'meta-link', run: triggerGroupAi }) : null,
         canPinNow ? el('button', {
           type: 'button',
           class: 'meta-link',

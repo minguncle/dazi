@@ -29,7 +29,7 @@ import tempfile
 import threading
 import zipfile
 import io
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 from concurrent.futures import ThreadPoolExecutor
 import time
@@ -2323,10 +2323,52 @@ def history_import(args):
     return report
 
 
+def find_memory(memory, memory_id):
+    """One of the caller's own memories by id, however old. The list only carries the latest page, so a backlog older than
+    that could not be accepted. A server from
+    before memories/<id> answers with an error; then the pending list and the default one are paged through instead."""
+    try:
+        found = memory.client.call('memories/' + quote(str(memory_id), safe=''))
+        if isinstance(found, dict) and isinstance(found.get('memory'), dict) and found['memory'].get('id') == memory_id:
+            return found['memory']
+    except (RuntimeError, ValueError):
+        pass
+    for status in ('pending', None):
+        for item in list_memories(memory, status, everything=True, counted=False)['memories']:
+            if item.get('id') == memory_id:
+                return item
+    return None
+
+
+def list_memories(memory, status=None, offset=0, limit=200, everything=False, counted=True):
+    """The caller's memories newest first. everything=True follows the pages to the end; total is the whole count."""
+    rows, start = [], max(int(offset or 0), 0)
+    skip = start
+    while True:
+        query = {**({'status': status} if status else {}), **({'offset': str(skip)} if skip else {}), 'limit': str(limit)}
+        page = memory.client.call('memories', query=query) or {}
+        got = page.get('memories') or []
+        total = page.get('total')
+        if total is None:
+            # A server from before paging ignores offset and sends only its latest page; the count comes from stats instead.
+            if start:
+                raise ValueError(t('hooks.memory.upgrade'))
+            counts = ((memory.client.call('memories/stats') or {}).get('statuses') or {}) if counted else {}
+            total = sum(int(counts.get(s) or 0) for s in ([status] if status else ['active', 'pending', 'published']))
+            rows = got
+            return {'memories': rows, 'total': max(total, len(rows)), 'offset': 0, 'shown': len(rows),
+                    **({'note': t('hooks.memory.limited', count=len(rows))} if total > len(rows) else {})}
+        rows += got
+        if not everything or not got or skip + len(got) >= total:
+            return {'memories': rows, 'total': total, 'offset': start, 'shown': len(rows)}
+        skip += len(got)
+
+
 def accept(memory, memory_id, project):
-    item = next((m for m in memory.client.call('memories').get('memories', []) if m['id'] == memory_id), None)
-    if not item:
-        raise ValueError(t('hooks.error.noSuggestion'))
+    item = find_memory(memory, memory_id)
+    # Only what the list used to offer: one already settled is not filed a second time.
+    if not item or item.get('status') not in ('pending', 'active', 'published'):
+        raise ValueError(t('hooks.memory.settled', status=item['status']) if item else t('hooks.error.noSuggestion'))
     name = project or item.get('project')
     target = next((p for p in memory.projects if name and p['name'] == name), None)
     if not target:
@@ -2345,7 +2387,8 @@ def accept(memory, memory_id, project):
 def show(memory, needle):
     """Opens rules by id or by a word from the title; the hook only lists titles for rules this task did not match."""
     wanted = needle.lower()
-    rows = memory.client.call('memories').get('memories', [])
+    exact = find_memory(memory, needle) if re.fullmatch(r'[0-9a-fA-F-]{36}', needle) else None
+    rows = [exact] if exact else list_memories(memory, 'active', everything=True, counted=False)['memories']
     return {'memories': [{k: m.get(k) for k in ('id', 'kind', 'title', 'body', 'tier', 'triggers')} for m in rows
                          if m.get('status') == 'active' and (m['id'].startswith(wanted) or wanted in m['title'].lower())]}
 
@@ -2355,7 +2398,7 @@ def memory_command(args):
     if args.action == 'show':
         return show(memory, args.id)
     if args.action == 'accept':
-        item = next((m for m in memory.client.call('memories').get('memories', []) if m['id'] == args.id), None)
+        item = find_memory(memory, args.id)
         if item and item.get('form') == 'excerpt':
             return memory.client.call('memories/' + args.id, 'POST', {'action': 'accept', **({'project': args.project} if args.project else {})}, timeout=900)
         return accept(memory, args.id, args.project)
@@ -2387,7 +2430,12 @@ def main(argv):
     capture.add_argument('text', help=t('hooks.help.captureText'))
     capture.add_argument('--agent', default='agent')
     capture.add_argument('--session', default='manual')
-    sub.add_parser('memories')
+    listing = sub.add_parser('memories', help=t('hooks.memory.list'))
+    listing.add_argument('--status', choices=['pending', 'active', 'published', 'accepted', 'dismissed', 'forgotten', 'kept', 'muted'], help=t('hooks.memory.status'))
+    listing.add_argument('--offset', type=int, default=0, help=t('hooks.memory.offset'))
+    listing.add_argument('--limit', type=int, default=200, help=t('hooks.memory.limit'))
+    listing.add_argument('--all', action='store_true', help=t('hooks.memory.all'))
+    listing.add_argument('--count', action='store_true', help=t('hooks.memory.count'))
     scan = sub.add_parser('scan-sessions')
     scan.add_argument('--days', type=int, default=60)
     scan.add_argument('--per-folder', type=int, default=5)
@@ -2453,7 +2501,9 @@ def main(argv):
     elif args.command == 'scan-files':
         result = scan_files(args.folder, args.days, args.max)
     elif args.command == 'memories':
-        result = Memory().client.call('memories')
+        result = list_memories(Memory(), args.status, args.offset, 1 if args.count else args.limit, everything=args.all and not args.count)
+        if args.count:
+            result = {'status': args.status or 'active、pending、published', 'total': result['total']}
     elif args.command == 'shares':
         # What was shared with a person is theirs whichever project they are working in.
         result = Memory().client.call('shares')

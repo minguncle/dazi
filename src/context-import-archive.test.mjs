@@ -67,7 +67,7 @@ describe('large knowledge-base imports are archived without parsing', () => {
       expect(f.addRawFile).not.toHaveBeenCalled()
       const withBoth = await source(f.dir, 'both.txt', Buffer.alloc(2048, 67))
       const contentResult = await f.context.import(scope, { title: '正文优先', type: '案例', author: '张三', content: '正文说明', summary: '备用说明' }, withBoth)
-      expect(contentResult.tags).toContain('性质=原始')
+      expect(contentResult.tags).toContain('性质=AI加工')
       expect(f.addMarkdown.mock.calls.find(([_, input]) => input.content.includes('# 正文优先'))[1].content).toContain('正文说明')
       expect(contentResult.parsed).toBe(false)
       const onlySummary = await source(f.dir, 'summary.txt', Buffer.alloc(2048, 68))

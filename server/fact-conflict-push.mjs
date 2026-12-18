@@ -5,7 +5,7 @@
  * Nothing here decides anything about a conflict. It only reads where each one stands and says so in the group; a
  * failure leaves the conflict as it was and is tried again on the next round.
  */
-import { PUSH_TRIES, wordsOf } from './fact-conflicts.mjs'
+import { conflictAudience, PUSH_TRIES, wordsOf } from './fact-conflicts.mjs'
 import { SYSTEM } from './system-identity.mjs'
 import { appError } from './i18n/index.mjs'
 import { list, systemEvent, words } from './system-events.mjs'
@@ -77,56 +77,56 @@ export function createFactConflictPush({
   async function people(row) {
     const project = await projectOf(row.projectId)
     if (!project) return { project: null }
-    const all = await groups.projectPeople(project), has = id => Boolean(id) && all.some(p => p.id === id)
-    const authors = [...new Set([row.newAuthorId, row.existingAuthorId].filter(has))]
-    return { project, all, authors, complete: [row.newAuthorId, row.existingAuthorId].every(has), owners: (await ownersOf(project, all)).filter(has) }
+    const people = await groups.projectGroupPeople(project)
+    const owners = await ownersOf(project, people.all)
+    return { project, all: people.all, ...conflictAudience(row, people, owners) }
   }
+  // Nobody in the group could decide when this was worked out. Should an author or an owner have come in before the
+  // line is written, it is not said: the next round names whoever is inside instead of telling people outside.
+  const outside = (fallback, deciders) => fallback ? { expect: 'outside', alsoOutside: deciders } : { expect: 'inside' }
   const namesOf = (all, ids) => ids.map(id => all.find(p => p.id === id)?.name).filter(Boolean)
 
   // Between being listed and being told about, a conflict may have been settled or withdrawn: it is looked at once more
   // right before anything is said, so that nobody is asked about what is already over.
   const stillOpen = async row => (await db.get(row.id))?.status === 'open'
   async function open(row) {
-    const { project, all, authors, complete, owners } = await people(row)
+    const { project, all, mentions, fallback, escalation } = await people(row)
     // The project is gone, or nobody is left to ask: there is no group to tell. The conflict stays in the lists.
     if (!project) return db.stamp(row.id, { pushTries: PUSH_TRIES })
     if (!enabledFor(project)) return
-    // When one side cannot be reached (written with a system key, an old entry with no writer on record, someone who
-    // has left), the owner is asked along with whoever can be.
-    const mentions = [...new Set([...authors, ...(complete ? [] : owners)])]
     if (!mentions.length) {
       await db.stamp(row.id, { pushTries: PUSH_TRIES })
       await conflicts.reportFailure(words('facts.alert.nobodyDetail', { id: row.id, project: project.name }), 'facts.alert.nobody', `${row.id}:nobody`)
       return
     }
     if (!await stillOpen(row)) return
-    const sent = await groups.announce(project, { event: openEvent(row, namesOf(all, mentions)), mentions, requestId: key(row, 'open'), marks: mark(row, 'opened') })
+    const sent = await groups.announce(project, { event: openEvent(row, namesOf(all, mentions)), mentions, ...outside(fallback, escalation), requestId: key(row, 'open'), marks: mark(row, 'opened') })
     await db.stamp(row.id, { pushGroupId: sent.groupId, pushMessageId: sent.messageId, pushedAt: now() })
   }
 
   /** One reminder to whoever has not answered after two days; after five, one request to the owner. Then nothing more. */
   async function remind(row, at) {
-    const { project, all, authors, owners } = await people(row)
+    const { project, all, authors, fallback, escalation } = await people(row)
     if (!project || !enabledFor(project) || !await stillOpen(row)) return
     const opened = new Date(row.createdAt).getTime()
     if (!row.nudgedAt && at.getTime() - opened >= NUDGE_AFTER_MS) {
       const answered = new Set((await db.getAnswers(row.id)).map(answer => answer.userId)), waiting = authors.filter(id => !answered.has(id))
-      if (waiting.length) await groups.announce(project, { event: nudgeEvent(row, namesOf(all, waiting)), mentions: waiting, requestId: key(row, 'nudge'), replyToId: row.pushMessageId, marks: mark(row, 'nudge') })
+      if (waiting.length) await groups.announce(project, { event: nudgeEvent(row, namesOf(all, waiting)), mentions: waiting, ...outside(fallback, [...authors, ...escalation]), requestId: key(row, 'nudge'), replyToId: row.pushMessageId, marks: mark(row, 'nudge') })
       await db.stamp(row.id, { nudgedAt: at })
     }
     if (!row.escalatedAt && at.getTime() - opened >= ESCALATE_AFTER_MS) {
-      if (owners.length) await groups.announce(project, { event: escalateEvent(row, namesOf(all, owners)), mentions: owners, requestId: key(row, 'escalate'), replyToId: row.pushMessageId, marks: mark(row, 'escalated') })
+      if (escalation.length) await groups.announce(project, { event: escalateEvent(row, namesOf(all, escalation)), mentions: escalation, ...outside(fallback, [...authors, ...escalation]), requestId: key(row, 'escalate'), replyToId: row.pushMessageId, marks: mark(row, 'escalated') })
       await db.stamp(row.id, { escalatedAt: at })
     }
   }
 
   /** How it ended, said once under the message that asked; the reminders on the earlier messages are no longer needed. */
   async function close(row) {
-    const { project, authors } = await people(row)
+    const { project, authors, fallback, escalation } = await people(row)
     if (project) {
       const settled = row.status === 'resolved'
       await groups.announce(project, {
-        event: closeEvent(row), mentions: settled ? authors.filter(id => id !== row.resolvedById) : [], requestId: key(row, 'close'), replyToId: row.pushMessageId,
+        event: closeEvent(row), ...outside(fallback, [...authors, ...escalation]), mentions: settled ? authors.filter(id => id !== row.resolvedById) : [], requestId: key(row, 'close'), replyToId: row.pushMessageId,
         marks: mark(row, settled ? 'settled' : 'withdrawn'), settles: ['open', 'nudge', 'escalate'].map(step => key(row, step)), quiet: true,
       })
     }

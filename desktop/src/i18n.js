@@ -8,7 +8,9 @@ function t(id, args = {}) {
 }
 function localizePage() {
   document.documentElement.lang = language
-  for (const element of document.querySelectorAll('[data-msg], [data-title], [data-label]')) {
+  for (const element of document.querySelectorAll('[data-msg], [data-title], [data-label], [data-placeholder], [data-reply]')) {
+    if (element.dataset.placeholder) element.placeholder = t(element.dataset.placeholder)
+    if (element.dataset.reply) element.dataset.quick = t(element.dataset.reply)
     if (element.dataset.msg) element.textContent = t(element.dataset.msg)
     if (element.dataset.title) element.title = t(element.dataset.title)
     if (element.dataset.label) element.setAttribute('aria-label', t(element.dataset.label))

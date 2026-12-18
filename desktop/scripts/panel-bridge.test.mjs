@@ -11,7 +11,7 @@ const loginHost = 'login.example.test'
 const ID = n => `0b9d2c1e-5a4f-4c3b-9e2d-1f0a8b7c6d${String(n).padStart(2, '0')}`
 const BASE = '/api/kb-projects/panel/skill-api'
 
-function boot({ updatesEnabled = true, origin = 'https://' + panelHost, host = panelHost, protocol = 'https:', answers = {}, invokeFails = false, invokeResults = {}, framed = false, path = '/app', status, theme = {}, nodes = {}, readyState, session = new Map(), now } = {}) {
+function boot({ fetch, updatesEnabled = true, origin = 'https://' + panelHost, host = panelHost, protocol = 'https:', answers = {}, invokeFails = false, invokeResults = {}, framed = false, path = '/app', status, theme = {}, nodes = {}, readyState, session = new Map(), now } = {}) {
   theme = { attr: 'light', ...theme }
   const calls = [], themed = [], readied = [], timers = [], intervals = [], asked = [], rows = [], replaced = []
   const location = { protocol, hostname: host, origin: `${protocol}//${host}`, href: `${protocol}//${host}${path}`, pathname: path, replace: to => replaced.push(to) }
@@ -26,7 +26,7 @@ function boot({ updatesEnabled = true, origin = 'https://' + panelHost, host = p
   }
   const window = {
     location,
-    fetch: pageFetch,
+    fetch: fetch ? (input, init) => input === "/api/auth/methods" ? pageFetch(input, init) : fetch(input, init) : pageFetch,
     // Copied out of the page's own realm, so the values compare as plain data.
     // (Theme reports, and the word that the page is there, are kept apart from the other calls to the shell.)
     __TAURI_INTERNALS__: { invoke: (cmd, args) => { (cmd === 'panel_report_theme' ? themed : cmd === 'panel_ready' ? readied : calls).push({ cmd, args: args === undefined ? undefined : JSON.parse(JSON.stringify(args)) }); return invokeFails ? Promise.reject(new Error('refused')) : Promise.resolve(invokeResults[cmd]) } },
@@ -56,10 +56,10 @@ function boot({ updatesEnabled = true, origin = 'https://' + panelHost, host = p
   }
   let observeCalls = 0
   class MutationObserver { constructor(fn) { this.fn = fn; this.on = [] } observe(node) { observeCalls++; node.watchers.add(this.fn); this.on.push(node) } disconnect() { for (const node of this.on.splice(0)) node.watchers.delete(this.fn) } }
-  const localStorage = { getItem: k => (stored.has(k) ? stored.get(k) : null), setItem: (k, v) => { stored.set(k, String(v)) } }
+  const localStorage = { getItem: k => { if (theme.storageOff) throw new Error('storage is off'); return stored.has(k) ? stored.get(k) : null }, setItem: (k, v) => { stored.set(k, String(v)) } }
   // What the page keeps for as long as the view is open (it outlives going from one page to the next).
   const sessionStorage = { getItem: k => (session.has(k) ? session.get(k) : null), setItem: (k, v) => { session.set(k, String(v)) } }
-  const clock = now === undefined ? Date : { now: () => now }
+  const clock = now === undefined ? Date : { now: () => typeof now === 'function' ? now() : now }
   // Several may listen for the same thing on the window: they are called in the order they asked.
   window.addEventListener = (name, fn) => { const key = `window:${name}`, earlier = listeners[key]; listeners[key] = earlier ? (...args) => { earlier(...args); fn(...args) } : fn }
   const context = vm.createContext({
@@ -75,9 +75,48 @@ function boot({ updatesEnabled = true, origin = 'https://' + panelHost, host = p
   // Runs the timers that are due (the debounce), like the page would after a moment.
   const runTimers = async () => { await settle(); for (const t of timers.splice(0)) if (t.live) t.fn(); await settle() }
   // Theme reports are kept apart from the other calls to the shell.
-  const themeCalls = () => themed.map(c => { assert.deepEqual(Object.keys(c.args), ['theme']); return c.args.theme })
-  return { window, calls, readied, timers, intervals, asked, rows, settle, runTimers, pageFetch, replaced, root, attrs, stored, media, ownSwitch, listeners, listenedWith, document, themeCalls, makeRoot, observeCalls: () => observeCalls, opened, session, dispatched }
+  const themeReports = () => themed.map(c => { assert.deepEqual(Object.keys(c.args), ['theme', 'mode']); return c.args })
+  const themeCalls = () => themeReports().map(args => args.theme)
+  return { window, calls, readied, timers, intervals, asked, rows, settle, runTimers, pageFetch, replaced, root, attrs, stored, localStorage, media, ownSwitch, listeners, listenedWith, document, themeCalls, themeReports, makeRoot, observeCalls: () => observeCalls, opened, session, dispatched }
 }
+
+test('download completion dispatches only the four public fields', () => {
+  const { window, dispatched } = boot()
+  const shell = window.__zhiyuanShell
+  assert.ok(Object.isFrozen(shell.downloads))
+  const name = '"\\\n</script>.pdf'
+  shell.downloaded({ id: 'a', name, ok: 1, canOpen: 1, path: 'private' })
+  shell.downloaded({ id: 'b', name: '', ok: false })
+  const events = dispatched.filter(event => event.type === 'zhiyuan-download')
+  assert.deepEqual(JSON.parse(JSON.stringify(events.map(event => event.detail))), [
+    { id: 'a', name, ok: true, canOpen: true },
+    { id: 'b', name: '', ok: false, canOpen: false },
+  ])
+})
+
+test('malformed download completions are ignored', () => {
+  const { window, dispatched } = boot()
+  for (const info of [null, undefined, false, 'file', [], {}, { id: 1, name: 'x' }, { id: 'a', name: null }]) {
+    assert.doesNotThrow(() => window.__zhiyuanShell.downloaded(info))
+  }
+  assert.ok(!dispatched.some(event => event.type === 'zhiyuan-download'))
+})
+
+test('download actions pass only the id and reject with the native error message', async () => {
+  const { window, calls } = boot()
+  const { downloads } = window.__zhiyuanShell
+  await downloads.open('first')
+  await downloads.reveal('second')
+  assert.deepEqual(calls, [
+    { cmd: 'panel_download_open', args: { id: 'first' } },
+    { cmd: 'panel_download_reveal', args: { id: 'second' } },
+  ])
+  const reason = '文件已经不在原来的位置了'
+  window.__TAURI_INTERNALS__.invoke = () => Promise.reject(reason)
+  for (const action of [downloads.open, downloads.reveal]) {
+    await assert.rejects(action('missing'), error => Object.prototype.toString.call(error) === '[object Error]' && error.message === reason)
+  }
+})
 
 const inboxAnswer = {
   inbox: [
@@ -236,7 +275,7 @@ test('tells the shell which theme the page shows, once per change', async () => 
   await page.settle()
   const before = page.themeCalls().length
   page.listeners['window:load']()
-  page.intervals.find(i => i.ms === 5000).fn()
+  page.listeners['window:storage']?.()
   assert.equal(page.themeCalls().length, before)
   // A page whose <html> is not there yet when the script starts.
   const late = boot({ theme: { attr: 'dark', late: true } })
@@ -259,10 +298,43 @@ test('tells the shell which theme the page shows, once per change', async () => 
   assert.deepEqual(swapped.themeCalls(), ['light', 'dark', 'light'])
   assert.deepEqual([fresh.watchers.size, swapped.root.watchers.size, swapped.observeCalls()], [1, 0, 2])
   swapped.listeners['window:load']()
-  swapped.intervals.find(i => i.ms === 5000).fn()
+  swapped.listeners['window:storage']?.()
   assert.deepEqual([fresh.watchers.size, swapped.observeCalls()], [1, 2], 'watched once, however often it is looked at')
   // Not on other hosts.
   assert.deepEqual(boot({ host: loginHost, theme: { attr: 'dark' } }).themeCalls(), [])
+})
+
+test('reports the stored mode, falling back to the page attribute and then the shown theme', () => {
+  for (const stored of ['auto', 'light', 'dark']) {
+    const page = boot({ theme: { stored, attr: 'auto', systemDark: true } })
+    assert.deepEqual(page.themeReports(), [{ theme: 'dark', mode: stored }])
+  }
+  for (const stored of [undefined, '', 'invalid', 'system', 'Auto']) {
+    for (const attr of ['auto', 'light', 'dark', 'invalid']) {
+      const page = boot({ theme: { stored, attr, systemDark: true } })
+      const theme = attr === 'light' ? 'light' : 'dark'
+      assert.deepEqual(page.themeReports(), [{ theme, mode: attr === 'auto' ? 'auto' : theme }])
+    }
+  }
+  assert.deepEqual(boot({ theme: { attr: 'auto', storageOff: true } }).themeReports(), [{ theme: 'light', mode: 'auto' }])
+  assert.deepEqual(boot({ theme: { attr: 'dark', storageOff: true } }).themeReports(), [{ theme: 'dark', mode: 'dark' }])
+})
+
+test('reports mode changes with the same colour and the real system colour after unpinning', () => {
+  const page = boot({ theme: { stored: 'dark', attr: 'dark', systemDark: true } })
+  page.window.__zhiyuanShell.setTheme('auto')
+  assert.deepEqual(page.themeReports(), [{ theme: 'dark', mode: 'dark' }, { theme: 'dark', mode: 'auto' }])
+  page.listeners['window:load']()
+  assert.equal(page.themeReports().length, 2)
+  // An old installation already stored auto in the page, but its WebView still starts pinned to dark.
+  const old = boot({ theme: { stored: 'auto', attr: 'auto', systemDark: true } })
+  assert.deepEqual(old.themeReports(), [{ theme: 'dark', mode: 'auto' }])
+  old.media.matches = false
+  old.media.changed()
+  assert.deepEqual(old.themeReports(), [{ theme: 'dark', mode: 'auto' }, { theme: 'light', mode: 'auto' }])
+  old.stored.set('zhiyuan.panel.themeMode', 'light')
+  old.listeners['window:storage']()
+  assert.deepEqual(old.themeReports().at(-1), { theme: 'light', mode: 'light' })
 })
 
 test('switches the page when the theme is changed in the client', () => {
@@ -322,7 +394,7 @@ test('reports unread messages from the panel\'s own requests, and only the agree
   assert.deepEqual(Object.keys(args).sort(), ['count', 'items'])
   assert.equal(args.count, 4)
   assert.deepEqual(args.items.map(i => i.id), [ID(5), ID(1), 'group:g-new:3:0:0:0', 'group:g-ask:0:1:0:0'])
-  for (const item of args.items) assert.deepEqual(Object.keys(item).sort(), ['at', 'confirm', 'from', 'id', 'kind', 'preview'])
+  for (const item of args.items) assert.deepEqual(Object.keys(item).sort(), ['at', 'confirm', 'from', 'hold', 'id', 'kind', 'preview'])
   assert.deepEqual(args.items.map(i => i.at), [Date.parse('2026-11-24T05:00:00Z'), Date.parse('2026-11-24T02:00:00Z'), 0, 0])
   const first = args.items[1]
   assert.equal(first.from, '张三')
@@ -332,16 +404,15 @@ test('reports unread messages from the panel\'s own requests, and only the agree
   assert.equal(Array.from(args.items[0].from).length, 40)
   assert.equal(args.items[0].confirm, false)
   assert.deepEqual(args.items.map(i => i.kind), ['direct', 'direct', 'group', 'group'])
-  assert.deepEqual(args.items[2], { id: 'group:g-new:3:0:0:0', from: '项目群', preview: '明天上线', confirm: false, kind: 'group', at: 0 })
-  assert.deepEqual(args.items[3], { id: 'group:g-ask:0:1:0:0', from: '等我定的群', preview: '有新消息', confirm: true, kind: 'group', at: 0 })
+  assert.deepEqual(args.items[2], { id: 'group:g-new:3:0:0:0', from: '项目群', preview: '明天上线', confirm: false, kind: 'group', at: 0, hold: false })
+  // 等你定：没开值守、没在看这个群，悬浮条常驻到处理完（第 32 条）。私聊不在这三类里。
+  assert.deepEqual(args.items[3], { id: 'group:g-ask:0:1:0:0', from: '等我定的群', preview: '有新消息', confirm: true, kind: 'group', at: 0, hold: true })
+  assert.deepEqual(args.items.slice(0, 2).map(i => i.hold), [false, false])
   assert.ok(!JSON.stringify(page.calls).includes('SECRET'), 'nothing of the sign-in state leaves the page')
   // It asked the server nothing of its own, and marked nothing as read.
   assert.deepEqual(page.asked.filter(a => a.input !== '/api/auth/methods').map(a => a.input), [`${BASE}/api/messages`, `${BASE}/api/groups?all=1`])
-  // The same picture again every 30 seconds.
-  assert.deepEqual(page.intervals.map(i => i.ms).sort((a, b) => a - b), [5000, 30000])
-  page.intervals.find(i => i.ms === 30000).fn()
-  assert.equal(page.calls.length, 2)
-  assert.deepEqual(page.calls[1].args, args)
+  // No idle interval polling: nothing is re-sent on a timer while no new server responses arrive.
+  assert.deepEqual(page.intervals.map(i => i.ms), [])
 })
 
 test('says which kind each entry is, newest first whatever it is', async () => {
@@ -388,12 +459,13 @@ test('leaves every other request alone and survives a refused report', async () 
   await page.window.fetch(`${BASE}/api/groups?all=1`) // answered 404 here: not taken in
   await page.runTimers()
   assert.equal(page.calls.length, 0)
-  page.intervals.find(i => i.ms === 30000).fn()
-  assert.equal(page.calls.length, 0, 'nothing to say before the panel has loaded its list')
-  // An empty inbox is a report too (it is the baseline), and a refused report does not break the page.
+  // An empty inbox is a report too (it is the baseline), and a refused report schedules a retry without breaking the page.
   await page.window.fetch(`${BASE}/api/messages`)
   await page.runTimers()
   assert.deepEqual(page.calls.map(c => c.args), [{ count: 0, items: [] }])
+  // Because invoke failed, a single 30s retry timer is scheduled and re-attempts once.
+  await page.runTimers()
+  assert.equal(page.calls.length, 2)
 })
 
 test('locate presses the row of the conversation that message is in', async () => {
@@ -786,4 +858,267 @@ test('值守分发: duty.confirmWide 只告诉客户端本人确认过「照样�
   assert.equal(refused.ok, false)
   assert.equal(refused.reason, 'failed')
   assert.match(refused.message, /留在面板/)
+})
+test('duty reports immediately without an inbox, ignores stale answers and recovers from sign-out', async () => {
+  const pending = []
+  const page = boot({ fetch: () => new Promise(resolve => pending.push(resolve)) })
+  const read = () => page.window.fetch(BASE + '/api/duty')
+  const reply = (status, state) => ({ status, ok: status === 200, clone: () => ({ json: async () => ({ state }) }) })
+  const old = read(), fresh = read()
+  pending.pop()(reply(200, 'on'))
+  await fresh
+  pending.pop()(reply(200, 'off'))
+  await old
+  await page.settle()
+  assert.deepEqual(page.calls, [{ cmd: 'panel_report_duty', args: { on: true } }])
+  for (const [status, state] of [[200, 'on'], [503], [401], [200, 'on'], [404]]) {
+    const answer = read()
+    pending.pop()(reply(status, state))
+    await answer
+    await page.settle()
+  }
+  assert.deepEqual(page.calls.map(c => c.args.on), [true, false, true, false])
+})
+test('常驻（第 32 条）：被 @、派给我、等你定标 hold；开着值守（本群不值守的除外）、正看着那个群时不标；悬浮条关了让面板自己弹', async () => {
+  const groups = { available: true, groups: [
+    { id: 'g-at', name: '示例群', unread: 0, mentions: 1, lastAt: '2026-12-08T08:56:00Z', remind: { kind: 'mention', key: 'm71', from: 'Alex', snippet: '@李小明 三号 12 篇养号终稿已分好可发' } },
+    { id: 'g-task', name: '派活的群', unread: 0, openForMe: 1, lastAt: '2026-12-08T08:00:00Z' },
+    { id: 'g-plain', name: '普通的群', unread: 2, lastAt: '2026-12-08T07:00:00Z' },
+  ] }
+  let duty = { state: 'off', excludeGroups: [] }
+  const answers = {
+    [`GET ${BASE}/api/groups?all=1`]: { body: groups },
+    [`GET ${BASE}/api/duty`]: { get body() { return duty } },
+    [`PUT ${BASE}/api/duty/settings`]: { body: { watchGroups: [], excludeGroups: ['g-at'] } },
+  }
+  const page = boot({ answers })
+  const holds = async () => {
+    await page.window.fetch(`${BASE}/api/groups?all=1`)
+    await page.runTimers()
+    return Object.fromEntries(page.calls.at(-1).args.items.map(i => [i.from, i.hold]))
+  }
+  assert.deepEqual(await holds(), { 示例群: true, 派活的群: true, 普通的群: false })
+  // 开着值守：照旧（只露几秒）；这个群设了本群不值守：照常驻。
+  duty = { state: 'on', excludeGroups: ['g-task'] }
+  await page.window.fetch(`${BASE}/api/duty`)
+  assert.deepEqual(await holds(), { 示例群: false, 派活的群: true, 普通的群: false })
+  duty = { state: 'off', excludeGroups: [] }
+  await page.window.fetch(`${BASE}/api/duty`)
+  // 正看着那个群（面板在前台、对话页、对话区摆在屏幕上、左栏当前是它）：照旧。窗口没焦点但露在屏幕上也算看着
+  // （那时面板照旧把这个群标成已读）。
+  let view = { messages: true, main: true, dialog: false }
+  page.document.hidden = false
+  page.document.hasFocus = () => true
+  page.document.getElementById = id => (id === 'messages' ? { classList: { contains: c => c === 'on' && view.messages } } : null)
+  page.document.querySelector = selector => ({
+    '.conv-btn[aria-current="true"]': { getAttribute: name => (name === 'data-target' ? 'group:g-at' : null) },
+    '.main': { offsetParent: view.main ? {} : null },
+    'dialog[open]': view.dialog ? {} : null,
+  })[selector] ?? null
+  assert.deepEqual(await holds(), { 示例群: false, 派活的群: true, 普通的群: false })
+  page.document.hasFocus = () => false
+  assert.deepEqual(await holds(), { 示例群: false, 派活的群: true, 普通的群: false })
+  // 切到设置页、窄屏回到列表（对话区藏着）、弹窗盖着、页面藏到后台：都不算在看。
+  for (const [label, next] of [['设置页', { messages: false }], ['窄屏回列表', { main: false }], ['弹窗', { dialog: true }]]) {
+    view = { messages: true, main: true, dialog: false, ...next }
+    assert.deepEqual(await holds(), { 示例群: true, 派活的群: true, 普通的群: false }, label)
+  }
+  view = { messages: true, main: true, dialog: false }
+  page.document.hidden = true
+  assert.deepEqual(await holds(), { 示例群: true, 派活的群: true, 普通的群: false })
+  page.document.hidden = false
+  page.document.querySelector = selector => (selector === '.main' ? { offsetParent: {} } : null)
+  // 值守开着时，在面板里把示例群改成「本群不值守」：改完的名单当场就算数，不等下一次查值守。
+  duty = { state: 'on', excludeGroups: [] }
+  await page.window.fetch(`${BASE}/api/duty`)
+  assert.deepEqual(await holds(), { 示例群: false, 派活的群: false, 普通的群: false })
+  await page.window.fetch(`${BASE}/api/duty/settings`, { method: 'PUT', body: '{}' })
+  assert.deepEqual(await holds(), { 示例群: true, 派活的群: false, 普通的群: false })
+  // 服务端说没有值守（404）：当没开，不沿用上一次的「开着」。
+  delete answers[`GET ${BASE}/api/duty`]
+  await page.window.fetch(`${BASE}/api/duty`)
+  assert.deepEqual(await holds(), { 示例群: true, 派活的群: true, 普通的群: false })
+  // 面板是否另弹，跟悬浮条开没开走：没听客户端说过时当开着；客户端回「关了」就让面板自己弹。
+  const shell = page.window.__zhiyuanShell
+  assert.equal(shell.holdsReminds, true)
+  assert.equal(shell.remindQuiet('mentions'), false)
+  page.calls.length = 0
+  assert.equal(Object.isFrozen(shell), true)
+  // 客户端照它存着的设置回答：悬浮条开没开、「私聊我或点名我的」是不是静默。
+  const client = { island: false, personal: true }
+  page.window.__TAURI_INTERNALS__.invoke = (cmd, args) => {
+    page.calls.push({ cmd, args })
+    if (cmd === 'panel_set_client_setting' && args.key === 'island_enabled') client.island = args.value === 'true'
+    if (cmd === 'panel_set_client_setting' && args.key === 'notify_personal') client.personal = args.value === 'silent'
+    return Promise.resolve(cmd === 'panel_report_inbox' ? { island: client.island, quiet: { confirm: false, personal: client.personal } } : undefined)
+  }
+  await holds()
+  await page.settle()
+  assert.equal(shell.holdsReminds, false)
+  // 客户端说「私聊我或点名我的」此刻静默（或开着勿扰）：@ 和派给我面板也不弹；等你定没静默。
+  assert.deepEqual([shell.remindQuiet('mentions'), shell.remindQuiet('openForMe'), shell.remindQuiet('calls')], [true, true, false])
+  await shell.island.set(true)
+  assert.equal(shell.holdsReminds, true)
+  // 在设置页的「客户端」里关掉悬浮条：写成了马上算数，不等下一次上报的回答。
+  await shell.clientSettings.write('island_enabled', 'false')
+  assert.equal(shell.holdsReminds, false)
+  await shell.clientSettings.write('notify_sound', 'false')
+  assert.equal(shell.holdsReminds, false)
+  await shell.clientSettings.write('island_enabled', 'true')
+  assert.equal(shell.holdsReminds, true)
+  // 档位改了：存成以后马上再问客户端一次，下一条 @ 就照新档位走，不等下一次轮询。
+  await shell.clientSettings.write('island_enabled', 'false')
+  await page.settle()
+  assert.equal(shell.remindQuiet('mentions'), true)
+  page.calls.length = 0
+  await shell.clientSettings.write('notify_personal', 'normal')
+  await page.settle()
+  assert.equal(page.calls.filter(c => c.cmd === 'panel_report_inbox').length, 1)
+  assert.equal(shell.remindQuiet('mentions'), false)
+})
+test('常驻（第 32 条，第 2 轮）：设置存之前问出去的上报回答不盖掉新开关；面板给了「正看着」的判断就用它；值守回答没带名单时沿用上一次的', async () => {
+  const groups = { available: true, groups: [
+    { id: 'g-at', name: '示例群', unread: 0, mentions: 1, lastAt: '2026-12-08T08:56:00Z' },
+    { id: 'g-task', name: '派活的群', unread: 0, openForMe: 1, lastAt: '2026-12-08T08:00:00Z' },
+  ] }
+  let duty = { state: 'on', excludeGroups: ['g-at'] }
+  const page = boot({ answers: {
+    [`GET ${BASE}/api/groups?all=1`]: { body: groups },
+    [`GET ${BASE}/api/duty`]: { get body() { return duty } },
+  } })
+  const shell = page.window.__zhiyuanShell
+  // 一份上报的回答迟迟不回；这期间本人在设置里关掉了悬浮条。
+  let answerLate
+  const client = { island: true }
+  page.window.__TAURI_INTERNALS__.invoke = (cmd, args) => {
+    page.calls.push({ cmd, args })
+    if (cmd === 'panel_set_client_setting') { client.island = args.value === 'true'; return Promise.resolve(true) }
+    if (cmd === 'panel_report_inbox' && !answerLate) return new Promise(resolve => { answerLate = resolve })
+    return Promise.resolve(cmd === 'panel_report_inbox' ? { island: client.island, quiet: { confirm: false, personal: false } } : undefined)
+  }
+  const holds = async () => {
+    await page.window.fetch(`${BASE}/api/groups?all=1`)
+    await page.runTimers()
+    return Object.fromEntries(page.calls.filter(c => c.cmd === 'panel_report_inbox').at(-1).args.items.map(i => [i.from, i.hold]))
+  }
+  await page.window.fetch(`${BASE}/api/duty`)
+  // 值守开着，示例群设了本群不值守：只有它常驻。
+  assert.deepEqual(await holds(), { 示例群: true, 派活的群: false })
+  await shell.clientSettings.write('island_enabled', 'false')
+  await page.settle()
+  assert.equal(shell.holdsReminds, false)
+  answerLate({ island: true, quiet: { confirm: false, personal: false } })
+  await page.settle()
+  assert.equal(shell.holdsReminds, false, '改设置之前问的回答不算数')
+  // 值守的回答一时没带名单：沿用上一次的「示例群本群不值守」，不当成清空。
+  duty = { state: 'on' }
+  await page.window.fetch(`${BASE}/api/duty`)
+  assert.deepEqual(await holds(), { 示例群: true, 派活的群: false })
+  // 面板给了自己的判断（它挂常驻提醒用的同一个，连「只看任务」、预览、暂缓已读都算上）：照它，不再自己看页面。
+  duty = { state: 'off', excludeGroups: [] }
+  await page.window.fetch(`${BASE}/api/duty`)
+  page.window.__zhiyuanLookingAt = gid => gid === 'g-task'
+  assert.deepEqual(await holds(), { 示例群: true, 派活的群: false })
+  page.window.__zhiyuanLookingAt = () => false
+  assert.deepEqual(await holds(), { 示例群: true, 派活的群: true })
+})
+test('recording only sends state and keeps the latest command for ten seconds', async () => {
+  let now = 100
+  const { window, calls } = boot({ now: () => now })
+  const { recording, recordingCommand } = window.__zhiyuanShell
+  assert.ok(Object.isFrozen(recording))
+  const state = { phase: 'quiet', level: 0.2 }
+  await recording.report(state)
+  assert.deepEqual(calls.slice(-1), [
+    { cmd: 'panel_report_recording', args: { state } },
+  ])
+  const seen = []
+  const listen = () => recording.onCommand(({ action }) => seen.push(action))
+  recordingCommand({ action: 'stop' })
+  recordingCommand({ action: 'toggle' })
+  now += 9999
+  const cancel = listen()
+  assert.deepEqual(seen, [])
+  await recording.available(true)
+  await recording.showWindow()
+  assert.deepEqual(calls.slice(-2), [
+    { cmd: 'panel_recording_available', args: { on: true } },
+    { cmd: 'panel_recording_show_window', args: undefined },
+  ])
+  for (const action of ['discard', 'continue', 'retry', 'open', 'bad']) recordingCommand({ action })
+  cancel()
+  recordingCommand({ action: 'stop' })
+  now += 10001
+  listen()
+  assert.deepEqual(seen, ['toggle', 'discard', 'continue', 'retry', 'open'])
+})
+test('recording retains the requested id even when delivery waits for a listener', async () => {
+  const { window, calls } = boot({ now: () => now })
+  const { recording, recordingCommand } = boot().window.__zhiyuanShell
+  const id = 'Az0-'.repeat(16)
+  const seen = []
+  recordingCommand({ action: 'stop', id })
+  recording.onCommand(command => seen.push({ ...command }))
+  recordingCommand({ action: 'continue', id: 'second-2' })
+  recordingCommand({ action: 'open' })
+  recordingCommand({ action: 'retry', id: 'bad_id' })
+  recordingCommand({ action: 'discard', id: id + 'x' })
+  await recording.available(true)
+  recordingCommand({ action: 'toggle', id })
+  assert.deepEqual(seen, [
+    { action: 'stop', id },
+    { action: 'continue', id: 'second-2' },
+    { action: 'open', id: '' },
+    { action: 'retry', id: '' },
+    { action: 'discard', id: '' },
+    { action: 'toggle' },
+  ])
+})
+test('recording waits for both availability and a listener without restarting the ten-second clock', async () => {
+  let now = 100
+  const { window, calls } = boot({ now: () => now })
+  const { recording, recordingCommand } = window.__zhiyuanShell
+  const toggle = () => recordingCommand({ action: 'toggle' })
+  const seen = []
+  toggle()
+  now += 9000
+  await recording.available(true)
+  now += 1001
+  recording.onCommand(({ action }) => seen.push(action))
+  assert.deepEqual(seen, [])
+  toggle()
+  await recording.available(false)
+  assert.deepEqual(calls.at(-1), { cmd: 'panel_recording_available', args: { on: false } })
+  toggle()
+  toggle()
+  assert.deepEqual(seen, ['toggle'])
+  now += 10000
+  await recording.available(true)
+  await recording.available(true)
+  assert.deepEqual(seen, ['toggle', 'toggle'])
+})
+test('a cancelled or rejected availability request cannot release a pending toggle', async () => {
+  for (const invokeFails of [false, true]) {
+    const { window, calls } = boot({ now: () => now })
+  const { recording, recordingCommand } = boot({ invokeFails }).window.__zhiyuanShell
+    const seen = []
+    recording.onCommand(({ action }) => seen.push(action))
+    recordingCommand({ action: 'toggle' })
+    const enabling = recording.available(true)
+    if (invokeFails) await assert.rejects(enabling)
+    else await Promise.all([enabling, recording.available(false)])
+    assert.deepEqual(seen, [])
+  }
+})
+test('same-page localStorage themeMode switch reports updated mode without polling or attribute change', async () => {
+  const page = boot({ theme: { attr: 'light', stored: 'auto', systemDark: false } })
+  assert.deepEqual(page.themeReports(), [{ theme: 'light', mode: 'auto' }])
+  assert.equal(page.intervals.length, 0)
+  // Legacy panel switches from auto -> fixed light while system is light: data-theme stays 'light', only localStorage changes.
+  page.localStorage.setItem('zhiyuan.panel.themeMode', 'light')
+  await page.settle()
+  assert.deepEqual(page.themeReports(), [
+    { theme: 'light', mode: 'auto' },
+    { theme: 'light', mode: 'light' },
+  ])
 })

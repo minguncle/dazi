@@ -171,8 +171,8 @@ pub fn percent(done: u64, total: Option<u64>) -> Option<u8> {
 }
 
 /// Notes as one short line of plain text.
-fn one_line(notes: Option<&str>) -> String {
-    notes.unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect()
+fn one_line(notes: &str) -> String {
+    notes.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect()
 }
 
 /// What the main window, the settings and the floating bar show about updates.
@@ -187,6 +187,8 @@ pub struct View {
     pub ready: bool,
     /// The version on offer.
     pub version: String,
+    /// The release is offered through manual controls without proactive reminders.
+    pub silent: bool,
     pub notes: String,
     pub percent: Option<u8>,
     /// Why it failed, as it is.
@@ -200,10 +202,15 @@ impl View {
         Self { status: "none", ..Self::default() }
     }
     pub fn available(version: &str, notes: Option<&str>) -> Self {
-        Self { status: "available", version: version.into(), notes: one_line(notes), ..Self::default() }
+        let notes = notes.unwrap_or("").trim();
+        // release.sh joins the first-line marker and any notes with ｜ before publishing.
+        let (first, rest) = notes.split_once(['｜', '\n']).unwrap_or((notes, ""));
+        let silent = first.trim().eq_ignore_ascii_case("silent");
+        let notes = one_line(if silent { rest } else { notes });
+        Self { status: "available", version: version.into(), silent, notes, ..Self::default() }
     }
     pub fn ready(version: &str, notes: Option<&str>) -> Self {
-        Self { status: "ready", ready: true, version: version.into(), notes: one_line(notes), percent: Some(100), ..Self::default() }
+        Self { status: "ready", ready: true, percent: Some(100), ..Self::available(version, notes) }
     }
     pub fn downloading(&self, done: u64, total: Option<u64>) -> Self {
         Self { status: "downloading", percent: percent(done, total), error: String::new(), ..self.clone() }
@@ -331,6 +338,28 @@ mod tests {
         // Before it is ready nothing says so: found, and being downloaded, are not "ready".
         let found = View::available("0.5.3", None);
         assert!(!found.ready && !found.downloading(10, Some(100)).ready && !View::none().ready && !View::default().ready);
+    }
+    #[test]
+    fn silent_release_marker_is_kept_out_of_notes_without_hiding_the_ready_package() {
+        for (notes, display) in [
+            ("silent", ""),
+            ("silent｜修了两处小问题｜加快了启动", "修了两处小问题｜加快了启动"),
+            (" SILENT\r\n修了两处小问题 ", "修了两处小问题"),
+        ] {
+            let available = View::available("0.5.3", Some(notes));
+            assert!(available.downloading(5, Some(10)).silent);
+            assert_eq!(available.notes, display);
+            let ready = View::ready("0.5.3", Some(notes));
+            for view in [ready.clone(), ready.checking(), ready.step("installing"), ready.failed("没装成", "disk full")] {
+                assert!(view.silent && view.ready);
+                assert_eq!(view.notes, display);
+            }
+        }
+        for notes in ["silent mode", "加了静音｜silent", "fix｜修了两处小问题"] {
+            let ready = View::ready("0.5.3", Some(notes));
+            assert!(ready.ready && !ready.silent);
+            assert_eq!(ready.notes, notes);
+        }
     }
     #[test]
     fn the_client_looks_again_by_itself_every_few_hours_and_sooner_after_a_failure() {

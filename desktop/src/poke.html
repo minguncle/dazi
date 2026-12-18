@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-accent="blue">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title data-msg="poke.title"></title>
+<style>
+:root{
+  --accent:#0271e3; --accent-text:#0271e3; --accent-soft:rgb(2 113 227 / .10); --prominent:#036ad5; --on-prominent:#fff;
+  --surface:#fff; --ink:#1d1d1f; --ink-2:#424248; --muted:#6e6e73; --faint:#9a9aa1;
+  --hair:rgb(0 0 0 / .08); --warn:#a55b00; --ok:#15803d; --danger:#c62828;
+  --film:rgba(255,255,255,.76); --film-hover:rgba(255,255,255,.94); --film-active:rgba(0,0,0,.05);
+  --control-edge:0 0 0 1px rgb(0 0 0 / .09), 0 1px 2px rgb(0 0 0 / .06), inset 0 1px 0 rgb(255 255 255 / .88);
+  --control-edge-pressed:0 0 0 1px rgb(0 0 0 / .11), inset 0 1px 2px rgb(0 0 0 / .08);
+  --field-bg:rgba(255,255,255,.78); --field-edge:inset 0 0 0 1px rgb(0 0 0 / .11), inset 0 1px 2px rgb(0 0 0 / .04);
+  --prominent-sheen:linear-gradient(180deg, rgba(255,255,255,.08), rgba(255,255,255,0) 50%);
+  --shadow-prominent:inset 0 1px 0 rgb(255 255 255 / .22), 0 1px 3px rgb(0 0 0 / .14);
+  --glass-edge:rgba(255,255,255,.95);
+  --glass-float:rgb(255 255 255 / .80); --glass-dialog:rgb(255 255 255 / .91);
+  --glass-blur:blur(33px) saturate(190%);
+  --shadow-2:0 0 0 .5px rgb(0 0 0 / .10), 0 14px 36px -8px rgb(0 0 0 / .18);
+  --shadow-3:0 0 0 .5px rgb(0 0 0 / .12), 0 22px 56px -12px rgb(0 0 0 / .26);
+  --float-rim:inset 0 0 0 1px rgb(255 255 255 / .48), inset 0 1px 0 var(--glass-edge);
+  --track:rgb(0 0 0 / .05);
+  --font:"PingFang SC",-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC","Microsoft YaHei",sans-serif;
+  color-scheme:light;
+}
+html[data-theme="dark"]{
+  --accent:#0271e3; --accent-text:#69a6ee; --accent-soft:rgb(105 166 238 / .16); --prominent:#036ad5;
+  --surface:#1c1c1e; --ink:#f5f5f7; --ink-2:#d1d1d6; --muted:#a1a1a8; --faint:#7c7c85;
+  --hair:rgb(255 255 255 / .10); --warn:#e9a94a; --ok:#4ade80; --danger:#f87171;
+  --film:rgba(255,255,255,.09); --film-hover:rgba(255,255,255,.15); --film-active:rgba(255,255,255,.05);
+  --control-edge:inset 0 1px 0 rgb(255 255 255 / .12), inset 0 0 0 1px rgb(255 255 255 / .09), 0 1px 2px rgb(0 0 0 / .28);
+  --field-bg:rgba(0,0,0,.32); --field-edge:inset 0 0 0 1px rgb(255 255 255 / .12), inset 0 1px 2px rgb(0 0 0 / .32);
+  --glass-edge:rgba(255,255,255,.16);
+  --glass-float:rgb(44 44 46 / .84); --glass-dialog:rgb(40 40 43 / .93);
+  --shadow-2:0 0 0 .5px rgb(0 0 0 / .6), 0 16px 40px -10px rgb(0 0 0 / .55);
+  --shadow-3:0 0 0 .5px rgb(0 0 0 / .72), 0 24px 64px -12px rgb(0 0 0 / .68);
+  --float-rim:inset 0 0 0 1px rgb(255 255 255 / .08), inset 0 1px 0 var(--glass-edge);
+  --track:rgb(255 255 255 / .08);
+  color-scheme:dark;
+}
+html[data-accent="teal"]{--accent:#0f8c7a;--accent-text:#0f8c7a;--accent-soft:rgb(15 140 122 / .12);--prominent:#0e7e6e}
+html[data-accent="violet"]{--accent:#7250e6;--accent-text:#7250e6;--accent-soft:rgb(114 80 230 / .12);--prominent:#6745dc}
+html[data-accent="olive"]{--accent:#677b2a;--accent-text:#677b2a;--accent-soft:rgb(103 123 42 / .12);--prominent:#5c6f24}
+html[data-accent="graphite"]{--accent:#52525b;--accent-text:#52525b;--accent-soft:rgb(82 82 91 / .14);--prominent:#3f3f46}
+html[data-theme="dark"][data-accent="graphite"]{--accent:#a1a1aa;--accent-text:#d4d4d8;--accent-soft:rgb(212 212 216 / .14);--prominent:#52525b}
+@media (prefers-reduced-transparency:reduce){:root,html[data-theme="dark"]{--glass-float:var(--surface);--glass-dialog:var(--surface);--glass-blur:none}}
+
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none !important}
+html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;font:14px/1.55 var(--font);color:var(--ink);-webkit-font-smoothing:antialiased;user-select:none}
+button,input{font-family:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+
+.stage{width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:22px 20px 28px}
+.stack{position:relative;width:100%;max-width:436px}
+.stack.has-more::before{content:"";position:absolute;left:12px;right:12px;bottom:-8px;height:20px;border-radius:0 0 22px 22px;background:var(--glass-float);border:1px solid var(--hair);box-shadow:var(--shadow-2);z-index:-1}
+.stack.has-many::after{content:"";position:absolute;left:24px;right:24px;bottom:-15px;height:20px;border-radius:0 0 20px 20px;background:var(--glass-float);opacity:.72;border:1px solid var(--hair);z-index:-2}
+
+.modal{position:relative;border-radius:26px;padding:18px 20px;display:flex;flex-direction:column;gap:12px;background:var(--glass-dialog);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);box-shadow:var(--shadow-3),var(--float-rim);transform-origin:center center}
+.head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+/* 拖拽区仅限标题左侧，绝不包裹右上角按钮 */
+.drag-zone{display:flex;align-items:center;gap:10px;min-width:0;flex:1;cursor:grab}
+.drag-zone:active{cursor:grabbing}
+.avatar{width:36px;height:36px;border-radius:50%;background:var(--accent-soft);color:var(--accent-text);display:grid;place-items:center;font-weight:700;font-size:14px;flex:none}
+.sender-text{min-width:0}
+.sender-title{font-size:14.5px;font-weight:650;color:var(--ink);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sender-sub{font-size:12px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:7px;background:var(--accent-soft);color:var(--accent-text);font-size:11.5px;font-weight:600}
+.head-right{position:relative;display:flex;align-items:center;gap:6px;flex:none}
+
+.snooze-pop{position:absolute;top:34px;right:0;min-width:168px;padding:6px;border-radius:14px;background:var(--surface);border:1px solid var(--hair);box-shadow:var(--shadow-2);display:flex;flex-direction:column;gap:2px;z-index:30}
+.snooze-opt{border:0;background:transparent;color:var(--ink);text-align:left;padding:8px 10px;border-radius:9px;font:500 12.5px/1.3 var(--font);cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;white-space:nowrap}
+.snooze-opt:hover{background:var(--track)}
+.snooze-opt span.sub{font-size:11px;color:var(--muted);font-weight:400}
+
+.banner{border-radius:10px;padding:8px 11px;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.banner.err{background:rgb(198 40 40 / .10);color:var(--danger);border:1px solid rgb(198 40 40 / .22)}
+.banner.ok{background:rgb(21 128 61 / .10);color:var(--ok);border:1px solid rgb(21 128 61 / .22)}
+
+.content-box{background:var(--surface);border:1px solid var(--hair);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;user-select:text}
+.quote-note{font-size:12px;color:var(--accent-text);font-weight:600}
+.main-text{font-size:14px;color:var(--ink);line-height:1.58;font-weight:500;max-height:106px;overflow-y:auto;word-break:break-word}
+.main-text a{color:var(--accent-text);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.meta-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.dot-warn{display:inline-flex;align-items:center;gap:5px;color:var(--warn);font-weight:500}
+.dot-warn::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--warn)}
+
+.reply-wrap{display:flex;flex-direction:column;gap:8px}
+.reply-bar{display:flex;align-items:center;gap:6px;padding:4px 4px 4px 12px;border-radius:999px;background:var(--field-bg);box-shadow:var(--field-edge);transition:box-shadow .15s,background .15s}
+.reply-bar:focus-within{background:var(--surface);box-shadow:0 0 0 2px var(--accent)}
+.field{flex:1;min-width:0;height:28px;padding:0;border:0;background:transparent;font:13px/1.4 var(--font);color:var(--ink);outline:none;user-select:text}
+.field::placeholder{color:var(--faint)}
+.quick-replies{display:flex;gap:6px;flex-wrap:wrap}
+
+.actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:2px}
+.actions-g{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:34px;padding:0 14px;border:0;border-radius:999px;font:500 13px/1 var(--font);color:var(--ink);white-space:nowrap;cursor:pointer;background:var(--film);box-shadow:var(--control-edge);transition:background .15s ease,box-shadow .15s ease,transform .1s ease}
+.btn:hover{background:var(--film-hover)}
+.btn:active{background:var(--film-active);box-shadow:var(--control-edge-pressed);transform:scale(.98)}
+.btn.sm{height:28px;padding:0 11px;font-size:12px}
+.btn.xs{height:26px;padding:0 10px;font-size:12px;color:var(--ink-2)}
+.btn.xs:hover{color:var(--ink)}
+.btn.icon{width:28px;height:28px;padding:0;font-size:16px;line-height:1}
+.btn.pri{background:var(--prominent) var(--prominent-sheen);color:var(--on-prominent);box-shadow:var(--shadow-prominent)}
+.btn.pri:hover{filter:brightness(.93)}
+.btn:disabled{opacity:.55;cursor:not-allowed;transform:none}
+
+@keyframes animWiggleTurn {
+  0%   { opacity:0; transform:scale(.62) rotate(-10deg) translateY(14px); }
+  30%  { opacity:1; transform:scale(1.04) rotate(6deg) translateY(-3px); }
+  52%  { transform:scale(.99) rotate(-4deg) translateY(0); }
+  74%  { transform:scale(1.01) rotate(2deg); }
+  100% { opacity:1; transform:scale(1) rotate(0deg); }
+}
+@keyframes animQqShake {
+  0%   { opacity:0; transform:scale(.88); }
+  14%  { opacity:1; transform:translate(-10px,-6px) scale(1.01); }
+  26%  { transform:translate(10px,5px); }
+  38%  { transform:translate(-9px,4px); }
+  50%  { transform:translate(9px,-5px); }
+  62%  { transform:translate(-6px,3px); }
+  74%  { transform:translate(5px,-3px); }
+  86%  { transform:translate(-3px,1px); }
+  100% { opacity:1; transform:translate(0,0) scale(1); }
+}
+.anim-wiggle{animation:animWiggleTurn .68s cubic-bezier(.22,1,.36,1) both}
+.anim-shake{animation:animQqShake .60s ease-out both}
+@media (prefers-reduced-motion:reduce){.anim-wiggle,.anim-shake{animation:none!important}}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="stack" id="pokeStack">
+    <div class="modal" id="pokeModal" role="dialog" aria-modal="false" data-label="poke.name">
+      <div class="head">
+        <div class="drag-zone" data-tauri-drag-region>
+          <div class="avatar" id="pmAvatar" data-tauri-drag-region><span data-msg="avatar"></span></div>
+          <div class="sender-text" data-tauri-drag-region>
+            <div class="sender-title" data-tauri-drag-region>
+              <span id="pmSender" data-tauri-drag-region><span data-msg="poke.sent"></span></span>
+              <span class="tag" id="pmStackBadge" hidden>1 / 1</span>
+            </div>
+            <div class="sender-sub" id="pmSource" data-tauri-drag-region><span data-msg="poke.from"></span></div>
+          </div>
+        </div>
+        <div class="head-right">
+          <button type="button" class="btn sm" id="btnToggleSnooze" aria-haspopup="menu" aria-expanded="false"><span data-msg="poke.snooze"></span></button>
+          <button type="button" class="btn icon" id="btnClose" data-title="poke.minHint" data-label="poke.min">×</button>
+          <div class="snooze-pop" id="snoozePop" role="menu" hidden>
+            <button type="button" class="snooze-opt" role="menuitem" data-snooze="15m"><span><span data-msg="poke.quarter"></span></span><span class="sub"><span data-msg="poke.bar"></span></span></button>
+            <button type="button" class="snooze-opt" role="menuitem" data-snooze="1h"><span><span data-msg="poke.hour"></span></span><span class="sub"><span data-msg="poke.bar"></span></span></button>
+            <button type="button" class="snooze-opt" role="menuitem" data-snooze="after_meeting"><span><span data-msg="poke.after"></span></span><span class="sub"><span data-msg="poke.resume"></span></span></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="banner err" id="pmBanner" hidden>
+        <span id="pmBannerText"></span>
+        <button type="button" class="btn sm" id="btnForceClose"><span data-msg="poke.close"></span></button>
+      </div>
+
+      <div class="content-box">
+        <div class="quote-note" id="pmNote" hidden></div>
+        <div class="main-text" id="pmContent"></div>
+        <div class="meta-row">
+          <span class="dot-warn" id="pmUrgency"><span data-msg="poke.todo"></span></span>
+          <span><span data-msg="poke.context"></span></span>
+        </div>
+      </div>
+
+      <div class="reply-wrap">
+        <div class="reply-bar">
+          <input type="text" class="field" id="pmQuickInput" maxlength="500" data-placeholder="poke.placeholder">
+          <button type="button" class="btn sm" id="btnSendQuick" disabled><span data-msg="poke.send"></span></button>
+        </div>
+        <div class="quick-replies">
+          <button type="button" class="btn xs" data-reply="poke.nowText"><span data-msg="poke.nowLabel"></span></button>
+          <button type="button" class="btn xs" data-reply="poke.busyText"><span data-msg="poke.busyLabel"></span></button>
+          <button type="button" class="btn xs" data-reply="poke.doneText"><span data-msg="poke.doneLabel"></span></button>
+        </div>
+      </div>
+
+      <div class="actions">
+        <div class="actions-g">
+          <button type="button" class="btn pri" id="btnHandAi"><span data-msg="poke.ai"></span></button>
+          <button type="button" class="btn" id="btnOpenChat"><span data-msg="poke.chat"></span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="./i18n.js"></script>
+<script src="poke.js"></script>
+</body>
+</html>

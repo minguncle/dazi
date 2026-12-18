@@ -1,7 +1,8 @@
 //! What the shell allows the remote panel page: which address it is loaded from, where the main view may navigate,
 //! and (further down) the few fields the page may hand to the shell. Everything here is a pure function with tests.
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use url::Url;
 
 /// Only an origin is persisted. A pasted panel path is discarded.
@@ -110,6 +111,85 @@ pub fn windows_open_command(url: &str) -> (&'static str, [String; 2]) {
     ("rundll32.exe", ["url.dll,FileProtocolHandler".to_owned(), url.to_owned()])
 }
 
+pub fn can_open_download(path: &Path) -> bool {
+    // A colon in the name is a stream of another file on Windows (a.exe:b.txt): never opened.
+    if path.file_name().is_none_or(|name| name.to_string_lossy().contains(':')) { return false }
+    let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else { return false };
+    matches!(ext.to_ascii_lowercase().as_str(),
+        "txt" | "md" | "csv" | "json" | "log" | "pdf" | "png" | "jpg" | "jpeg" | "gif" |
+        "webp" | "svg" | "bmp" | "mp4" | "mov" | "webm" | "mp3" | "m4a" | "wav" |
+        "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "zip")
+}
+
+#[derive(Default)]
+pub struct Downloads(VecDeque<(String, PathBuf)>);
+
+impl Downloads {
+    pub fn record(&mut self, id: &str, path: PathBuf) {
+        if self.0.len() == 50 { self.0.pop_front(); }
+        self.0.push_back((id.to_owned(), path));
+    }
+
+    pub fn clear(&mut self) { self.0.clear(); }
+
+    pub fn path(&self, id: &str) -> Result<&Path, &'static str> {
+        self.0.iter().find(|(key, _)| key == id).map(|(_, path)| path.as_path())
+            .ok_or(crate::i18n::t("download.missing"))
+    }
+}
+
+pub fn downloaded_script(id: &str, name: &str, ok: bool, can_open: bool) -> String {
+    let literal = serde_json::json!({ "id": id, "name": name, "ok": ok, "canOpen": can_open })
+        .to_string().replace('<', "\\u003c").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
+    format!("window.__zhiyuanShell&&window.__zhiyuanShell.downloaded&&window.__zhiyuanShell.downloaded({literal})")
+}
+
+/// 跟踪系统休眠态，区分真实亮屏唤醒与 macOS 睡眠期暗唤醒（DarkWake）：
+/// - 仅熄屏不睡眠时保持清醒态，不影响正常挂机值守；
+/// - 进入系统睡眠后标记休眠态，暗唤醒（主屏仍睡着）期间维持休眠态不恢复轮询；
+/// - 收到亮屏唤醒或非暗唤醒的系统唤醒后才恢复。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SystemPowerGuard {
+    sleeping: bool,
+}
+
+impl SystemPowerGuard {
+    #[cfg(test)]
+    pub fn is_sleeping(&self) -> bool {
+        self.sleeping
+    }
+
+    pub fn on_will_sleep(&mut self) -> Option<(bool, &'static str)> {
+        if self.sleeping {
+            return None;
+        }
+        self.sleeping = true;
+        Some((true, "sleep"))
+    }
+
+    pub fn on_did_wake(&mut self, display_asleep: bool) -> Option<(bool, &'static str)> {
+        if !self.sleeping || display_asleep {
+            return None;
+        }
+        self.sleeping = false;
+        Some((false, "wake"))
+    }
+
+    pub fn on_screens_did_wake(&mut self) -> Option<(bool, &'static str)> {
+        if !self.sleeping {
+            return None;
+        }
+        self.sleeping = false;
+        Some((false, "screen-wake"))
+    }
+}
+
+pub fn system_power_script(sleeping: bool, reason: &str) -> String {
+    let literal = serde_json::json!({ "sleeping": sleeping, "reason": reason })
+        .to_string().replace('<', "\\u003c").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
+    format!("window.dispatchEvent(new CustomEvent('zhiyuan-system-power',{{detail:{literal}}}))")
+}
+
 /// The address as shown in settings: without the fragment, where a one-time ticket would be.
 pub fn shown(url: &Url) -> String {
     let mut url = url.clone();
@@ -120,14 +200,23 @@ pub fn shown(url: &Url) -> String {
 // ---- One theme for the page, the shell's frame and the floating bar ----
 
 /// What the shell's theme setting becomes when the page says which theme it shows. The page reports only `light`
-/// or `dark` (anything else is refused). A report of what the shell shows already changes nothing, so repeated
-/// reports cost nothing and 跟随系统 stays 跟随系统 while the page agrees with the system.
-pub fn theme_after_report(current: &str, reported: &str, system_dark: bool) -> Result<Option<&'static str>, &'static str> {
+/// or `dark` (anything else is refused). An explicit `auto` mode restores 跟随系统 even if the WebView still shows
+/// a pinned theme. Without it, a report of what the shell shows already changes nothing, as with older pages.
+pub fn theme_after_report(current: &str, reported: &str, system_dark: bool, mode: Option<&str>) -> Result<Option<&'static str>, &'static str> {
     let reported = match reported {
         "light" => "light",
         "dark" => "dark",
         _ => return Err(crate::i18n::t("theme.invalidMode")),
     };
+    // The page's stored mode is the person's choice: it wins over a report that only says what is shown. An explicit
+    // light or dark is taken over even when it looks the same as the system (a late `auto` report may have moved
+    // the setting to 跟随系统 in between).
+    match mode {
+        Some("auto") => return Ok(matches!(current, "light" | "dark").then_some("system")),
+        Some("light") => return Ok((current != "light").then_some("light")),
+        Some("dark") => return Ok((current != "dark").then_some("dark")),
+        _ => {}
+    }
     let shown = match current {
         "light" => "light",
         "dark" => "dark",
@@ -181,6 +270,11 @@ pub struct RawInboxItem {
     /// When it was sent (milliseconds since 1970), for the time shown on the floating bar; 0 when unknown.
     #[serde(default)]
     pub at: u64,
+    /// 常驻（口径第 32 条）: a group that names this person, has handed them something or waits for their decision,
+    /// while they are not on duty there and not looking at that group. The bar then stays open until it is dealt
+    /// with, at a normal level too, instead of peeking for a few seconds. Absent counts as no.
+    #[serde(default)]
+    pub hold: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -191,6 +285,7 @@ pub struct InboxItem {
     pub confirm: bool,
     pub kind: Kind,
     pub at: u64,
+    pub hold: bool,
 }
 
 /// A message number, or the page's key for a group: letters, digits and `-_.:` only, so it is safe to log and to
@@ -233,6 +328,7 @@ pub fn sanitize_inbox(count: u32, items: Vec<RawInboxItem>) -> Result<(u32, Vec<
             confirm: item.confirm,
             kind: item.kind,
             at: item.at,
+            hold: item.hold,
         });
     }
     Ok((count.min(MAX_COUNT).max(clean.len() as u32), clean))
@@ -364,7 +460,7 @@ pub struct Actions {
 /// taskbar is left alone. Strong: the card opens with the row highlighted, a notification, and the taskbar flashes
 /// (the Dock icon bounces) until the application is brought to the front. While the person is looking at the
 /// panel there is no notification and nothing flashes or bounces; the bar behaves the same. During do-not-disturb
-/// every level is silent.
+/// every level is silent. (An item to hold, see `plan_alerts`, opens the card at a normal level as well.)
 pub fn actions(level: Level, panel_in_front: bool, mac: bool, dnd: bool) -> Actions {
     let away = !panel_in_front;
     match level {
@@ -384,23 +480,38 @@ pub struct Alerts {
     pub notified: Option<String>,
     /// What the floating bar does, and for which message: the most pressing kind among them, the first of that kind.
     pub show: Option<(Show, InboxItem)>,
+    /// Every message of this batch that opens the card (strong, or held), in the order they came: the card shows one,
+    /// the others wait their turn (口径第 32 条), so none is lost when two arrive between two looks.
+    pub held: Vec<String>,
     pub attention: Attention,
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { toasts: Vec::new(), notified: None, show: None, attention: Attention::None }
+        Self { toasts: Vec::new(), notified: None, show: None, held: Vec::new(), attention: Attention::None }
     }
 }
+/// An item to hold (被 @、派给我、等你定 while the person is not on duty there and not looking at that group) that
+/// would only peek opens the card instead and stays until it is dealt with; its notification and the taskbar are
+/// those of its level, and silent, or do-not-disturb, stays quiet.
+/// In what the bar is asked to show (`Alerts::show`), `hold` says that the card opens only because the item is held,
+/// not because of its level: the bar then opens and keeps the card without the strong reminder's chime.
 pub fn plan_alerts(fresh: &[InboxItem], levels: &Levels, panel_in_front: bool, mac: bool, dnd: bool) -> Alerts {
     let mut alerts = Alerts::default();
     for item in fresh {
-        let act = actions(levels.of(categorize(item)), panel_in_front, mac, dnd);
+        let mut act = actions(levels.of(categorize(item)), panel_in_front, mac, dnd);
+        let promoted = item.hold && act.show == Show::Peek;
+        if promoted {
+            act.show = Show::Urgent;
+        }
+        if act.show == Show::Urgent {
+            alerts.held.push(item.id.clone());
+        }
         if act.toast && alerts.toasts.len() < MAX_TOASTS {
             alerts.toasts.push(notification_text(item));
             alerts.notified.get_or_insert_with(|| item.id.clone());
         }
         if alerts.show.as_ref().is_none_or(|(shown, _)| act.show > *shown) {
-            alerts.show = Some((act.show, item.clone()));
+            alerts.show = Some((act.show, InboxItem { hold: promoted, ..item.clone() }));
         }
         alerts.attention = alerts.attention.max(act.attention);
     }
@@ -435,11 +546,46 @@ pub fn dnd_active(until: u64, now_utc: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloads_open_only_the_listed_final_extensions() {
+        for ext in "txt md csv json log pdf png jpg jpeg gif webp svg bmp mp4 mov webm mp3 m4a wav doc docx xls xlsx ppt pptx zip".split_whitespace() {
+            assert!(can_open_download(Path::new(&format!("file.{}", ext.to_ascii_uppercase()))), "{ext}");
+        }
+        for name in ["README", ".pdf", "file.", "a.pdf.exe", "page.html", "page.HTM", "file.lnk", "a.exe:b.txt", "a.txt:evil.exe"] {
+            assert!(!can_open_download(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_the_latest_fifty_download_ids_resolve() {
+        let mut records = Downloads::default();
+        for i in 0..51 { records.record(&i.to_string(), PathBuf::from(format!("file ({i}).md"))); }
+        for id in ["0", "unknown", "file (1).md"] {
+            assert_eq!(records.path(id), Err("这个文件的下载记录已经不在了，去「下载」文件夹找找"));
+        }
+        for i in 1..51 {
+            assert_eq!(records.path(&i.to_string()).unwrap(), PathBuf::from(format!("file ({i}).md")));
+        }
+        records.clear();
+        assert!(records.path("50").is_err());
+    }
+
+    #[test]
+    fn downloaded_calls_the_bridge_with_one_json_literal() {
+        let name = "\"\\\n</script>);alert(1)//\u{2028}\u{2029}.md";
+        let script = downloaded_script("123", name, true, true);
+        assert!(!script.contains(['<', '\n', '\u{2028}', '\u{2029}']));
+        let literal = script.strip_prefix("window.__zhiyuanShell&&window.__zhiyuanShell.downloaded&&window.__zhiyuanShell.downloaded(")
+            .unwrap().strip_suffix(')').unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(literal).unwrap(),
+            serde_json::json!({ "id": "123", "name": name, "ok": true, "canOpen": true }));
+    }
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
     }
     fn raw(id: &str, from: &str, preview: &str, confirm: bool) -> RawInboxItem {
-        RawInboxItem { id: id.into(), from: from.into(), preview: preview.into(), confirm, kind: Kind::Direct, at: 1_700_000_000_000 }
+        RawInboxItem { id: id.into(), from: from.into(), preview: preview.into(), confirm, kind: Kind::Direct, at: 1_700_000_000_000, hold: false }
     }
     const ID: &str = "0b9d2c1e-5a4f-4c3b-9e2d-1f0a8b7c6d5e";
     #[test]
@@ -477,7 +623,7 @@ mod tests {
     fn inbox_report_is_checked_field_by_field() {
         let (count, items) = sanitize_inbox(7, vec![raw(ID, " 张三\n", "第一行\r\n第二行\t\u{7}完", true), raw("group:g-1:3:0:1:0", "", "", false)]).unwrap();
         assert_eq!(count, 7);
-        assert_eq!(items[0], InboxItem { id: ID.into(), from: "张三".into(), preview: "第一行 第二行 完".into(), confirm: true, kind: Kind::Direct, at: 1_700_000_000_000 });
+        assert_eq!(items[0], InboxItem { hold: false, id: ID.into(), from: "张三".into(), preview: "第一行 第二行 完".into(), confirm: true, kind: Kind::Direct, at: 1_700_000_000_000 });
         assert_eq!(items[1].from, "同事");
         // The count is never below what was listed, nor above the cap; a repeated number is kept once.
         assert_eq!(sanitize_inbox(0, vec![raw(ID, "a", "b", false), raw(ID, "a", "b", false)]).unwrap().0, 1);
@@ -509,7 +655,7 @@ mod tests {
     }
     #[test]
     fn a_message_is_announced_once_and_never_from_the_baseline() {
-        let item = |id: &str| InboxItem { id: id.into(), from: "张三".into(), preview: "在吗".into(), confirm: false, kind: Kind::Direct, at: 0 };
+        let item = |id: &str| InboxItem { id: id.into(), from: "张三".into(), preview: "在吗".into(), confirm: false, kind: Kind::Direct, at: 0, hold: false };
         let mut inbox = Inbox::default();
         // What was unread when the client started is the baseline.
         assert!(inbox.take(&[item("a"), item("b")]).is_empty());
@@ -527,7 +673,7 @@ mod tests {
     }
     #[test]
     fn notification_wording_and_when_it_is_shown() {
-        let mut item = InboxItem { id: ID.into(), from: "张三".into(), preview: "周报发我一下".into(), confirm: false, kind: Kind::Direct, at: 0 };
+        let mut item = InboxItem { hold: false, id: ID.into(), from: "张三".into(), preview: "周报发我一下".into(), confirm: false, kind: Kind::Direct, at: 0 };
         assert_eq!(notification_text(&item), ("新消息 · 张三".to_owned(), "周报发我一下".to_owned()));
         item.confirm = true;
         assert_eq!(notification_text(&item).0, "要你确认 · 新消息 · 张三");
@@ -542,7 +688,48 @@ mod tests {
         assert_eq!(plan_alerts(&[], &all_normal, false, false, false), Alerts::default());
     }
     fn of(id: &str, confirm: bool, kind: Kind) -> InboxItem {
-        InboxItem { id: id.into(), from: "张三".into(), preview: "在吗".into(), confirm, kind, at: 0 }
+        InboxItem { id: id.into(), from: "张三".into(), preview: "在吗".into(), confirm, kind, at: 0, hold: false }
+    }
+    fn held(id: &str, confirm: bool, kind: Kind) -> InboxItem {
+        InboxItem { hold: true, ..of(id, confirm, kind) }
+    }
+    #[test]
+    fn a_held_reminder_stays_open_at_a_normal_level_and_keeps_silent_and_do_not_disturb_quiet() {
+        let d = Levels::default();
+        for front in [true, false] {
+            // 被 @ 或派给我（个人类，默认普通档）：常驻展开，不再只露几秒；通知和任务栏照普通档。
+            let at = [held("m", false, Kind::Mention)];
+            let a = plan_alerts(&at, &d, front, false, false);
+            assert_eq!(a.show, Some((Show::Urgent, at[0].clone())), "front {front}");
+            assert_eq!(a.toasts.len(), usize::from(!front));
+            assert_eq!(plan_alerts(&at, &d, front, true, false).attention, if front { Attention::None } else { Attention::Once });
+            // 不常驻的同一条：照旧只露几秒。
+            assert_eq!(plan_alerts(&[of("m", false, Kind::Mention)], &d, front, false, false).show, Some((Show::Peek, of("m", false, Kind::Mention))));
+            // 等你定选成普通档的人：也常驻。
+            let call = [held("c", true, Kind::Group)];
+            let normal_confirm = Levels { confirm: Level::Normal, ..d };
+            assert_eq!(plan_alerts(&call, &normal_confirm, front, false, false).show, Some((Show::Urgent, call[0].clone())));
+            // 选了静音的照旧不弹；勿扰时段照旧不弹。
+            let silent = Levels { personal: Level::Silent, ..d };
+            let quiet = InboxItem { hold: false, ..at[0].clone() };
+            assert_eq!(plan_alerts(&at, &silent, front, false, false), Alerts { show: Some((Show::Quiet, quiet.clone())), ..Alerts::default() });
+            assert_eq!(plan_alerts(&at, &d, front, false, true), Alerts { show: Some((Show::Quiet, quiet)), ..Alerts::default() });
+            // 等你定默认是强提醒档：本来就展开，不是因为常驻，照旧响强提醒的铃。
+            assert_eq!(plan_alerts(&call, &d, front, false, false).show, Some((Show::Urgent, InboxItem { hold: false, ..call[0].clone() })));
+        }
+        // 一份上报里有一条常驻的：悬浮条展开到它，哪怕排在后面。
+        let mixed = [of("d", false, Kind::Direct), held("m", false, Kind::Mention)];
+        assert_eq!(plan_alerts(&mixed, &d, true, false, false).show, Some((Show::Urgent, mixed[1].clone())));
+    }
+    #[test]
+    fn the_page_may_say_hold_and_an_older_page_that_does_not_counts_as_no() {
+        let with: RawInboxItem = serde_json::from_str(r#"{"id":"group:g:r:m7","from":"项目群","preview":"小明：终稿已分好","confirm":false,"kind":"mention","at":1,"hold":true}"#).unwrap();
+        let without: RawInboxItem = serde_json::from_str(r#"{"id":"group:g:r:m7","from":"项目群","preview":"小明：终稿已分好","confirm":false,"kind":"mention"}"#).unwrap();
+        let (_, clean) = sanitize_inbox(2, vec![with, without]).unwrap();
+        assert_eq!(clean.len(), 1, "the same number twice is one entry");
+        assert!(clean[0].hold);
+        let (_, clean) = sanitize_inbox(1, vec![serde_json::from_str(r#"{"id":"a","from":"b","preview":"c","confirm":false,"kind":"mention"}"#).unwrap()]).unwrap();
+        assert!(!clean[0].hold);
     }
     #[test]
     fn messages_fall_into_three_kinds() {
@@ -604,7 +791,8 @@ mod tests {
         assert_eq!(a.show, Some((Show::Urgent, fresh[2].clone())));
         assert_eq!(a.attention, Attention::UntilActive);
         // Looking at the panel: the bar does the same; no notification, nothing flashes.
-        assert_eq!(plan_alerts(&fresh, &d, true, false, false), Alerts { show: Some((Show::Urgent, fresh[2].clone())), ..Alerts::default() });
+        // Both 等你定 open the card: one shows, the other waits its turn.
+        assert_eq!(plan_alerts(&fresh, &d, true, false, false), Alerts { show: Some((Show::Urgent, fresh[2].clone())), held: vec!["c1".into(), "c2".into()], ..Alerts::default() });
         // Nothing strong among them: a peek for the first normal one; on macOS one bounce.
         let a = plan_alerts(&fresh[..2], &d, false, false, false);
         assert_eq!((a.toasts.len(), a.notified.as_deref(), a.show.clone(), a.attention), (1, Some("d"), Some((Show::Peek, fresh[1].clone())), Attention::None));
@@ -705,22 +893,59 @@ mod tests {
     fn theme_reports_are_checked_and_repeats_change_nothing() {
         // Only the two values.
         for bad in ["", "auto", "system", "Dark", "dark ", "blue", "light;dark"] {
-            assert!(theme_after_report("light", bad, false).is_err(), "{bad}");
+            assert!(theme_after_report("light", bad, false, None).is_err(), "{bad}");
         }
         // A different theme is taken over; the same one again is not handled twice.
-        assert_eq!(theme_after_report("light", "dark", false), Ok(Some("dark")));
-        assert_eq!(theme_after_report("dark", "dark", false), Ok(None));
-        assert_eq!(theme_after_report("dark", "light", true), Ok(Some("light")));
-        assert_eq!(theme_after_report("light", "light", true), Ok(None));
+        assert_eq!(theme_after_report("light", "dark", false, None), Ok(Some("dark")));
+        assert_eq!(theme_after_report("dark", "dark", false, None), Ok(None));
+        assert_eq!(theme_after_report("dark", "light", true, None), Ok(Some("light")));
+        assert_eq!(theme_after_report("light", "light", true, None), Ok(None));
         // Following the system: a page that agrees with the system leaves the setting alone...
-        assert_eq!(theme_after_report("system", "dark", true), Ok(None));
-        assert_eq!(theme_after_report("system", "light", false), Ok(None));
+        assert_eq!(theme_after_report("system", "dark", true, None), Ok(None));
+        assert_eq!(theme_after_report("system", "light", false, None), Ok(None));
         // ...and one that was switched by hand to the other theme wins.
-        assert_eq!(theme_after_report("system", "light", true), Ok(Some("light")));
-        assert_eq!(theme_after_report("system", "dark", false), Ok(Some("dark")));
+        assert_eq!(theme_after_report("system", "light", true, None), Ok(Some("light")));
+        assert_eq!(theme_after_report("system", "dark", false, None), Ok(Some("dark")));
         // A setting that is none of the three counts as following the system.
-        assert_eq!(theme_after_report("", "dark", true), Ok(None));
+        assert_eq!(theme_after_report("", "dark", true, None), Ok(None));
         assert_eq!((page_theme_mode("light"), page_theme_mode("dark"), page_theme_mode("system"), page_theme_mode("x")), ("light", "dark", "auto", "auto"));
+    }
+    #[test]
+    fn theme_auto_reports_restore_system_even_while_the_webview_is_pinned() {
+        for current in ["light", "dark", "system", "", "unknown"] {
+            for reported in ["light", "dark"] {
+                for system_dark in [false, true] {
+                    let expected = matches!(current, "light" | "dark").then_some("system");
+                    assert_eq!(theme_after_report(current, reported, system_dark, Some("auto")), Ok(expected));
+                }
+            }
+        }
+        // The first report repairs the persisted setting; the real system colour then leaves it alone.
+        assert_eq!(theme_after_report("dark", "dark", false, Some("auto")), Ok(Some("system")));
+        assert_eq!(theme_after_report("system", "light", false, Some("auto")), Ok(None));
+        assert!(theme_after_report("dark", "invalid", false, Some("auto")).is_err());
+    }
+    #[test]
+    fn theme_explicit_modes_are_taken_over_even_when_they_match_the_system() {
+        // A late `auto` report put the setting on 跟随系统; the page then confirms the explicit choice.
+        assert_eq!(theme_after_report("system", "dark", true, Some("dark")), Ok(Some("dark")));
+        assert_eq!(theme_after_report("system", "light", false, Some("light")), Ok(Some("light")));
+        assert_eq!(theme_after_report("light", "dark", false, Some("dark")), Ok(Some("dark")));
+        assert_eq!(theme_after_report("dark", "dark", false, Some("dark")), Ok(None));
+        assert_eq!(theme_after_report("light", "light", true, Some("light")), Ok(None));
+        assert!(theme_after_report("system", "invalid", false, Some("dark")).is_err());
+    }
+    #[test]
+    fn theme_unknown_modes_keep_legacy_report_behaviour() {
+        for mode in [Some(""), Some("system"), Some("Auto"), Some("auto "), Some("invalid")] {
+            for current in ["light", "dark", "system", "unknown"] {
+                for reported in ["light", "dark", "invalid"] {
+                    for system_dark in [false, true] {
+                        assert_eq!(theme_after_report(current, reported, system_dark, mode), theme_after_report(current, reported, system_dark, None));
+                    }
+                }
+            }
+        }
     }
     #[test]
     fn shown_address_has_no_fragment() {
@@ -766,5 +991,35 @@ mod tests {
         ] {
             assert!(sign_in_callback_code(&bad, state).is_none(), "{bad}");
         }
+    }
+    #[test]
+    fn system_power_guard_ignores_dark_wake_and_resumes_on_real_wake() {
+        let mut guard = SystemPowerGuard::default();
+        assert!(!guard.is_sleeping());
+        // 白天仅息屏又亮屏（未进入系统休眠）：不触发休眠/恢复事件
+        assert_eq!(guard.on_screens_did_wake(), None);
+        assert_eq!(guard.on_did_wake(false), None);
+
+        // 进入系统休眠：发出 sleeping=true
+        assert_eq!(guard.on_will_sleep(), Some((true, "sleep")));
+        assert!(guard.is_sleeping());
+        assert_eq!(guard.on_will_sleep(), None);
+
+        // 睡眠期 DarkWake（系统醒来几秒但主屏仍黑屏休眠）：保持休眠态，不发恢复
+        assert_eq!(guard.on_did_wake(true), None);
+        assert!(guard.is_sleeping());
+
+        // 真正掀盖亮屏唤醒：解除休眠态并发出 sleeping=false
+        assert_eq!(guard.on_screens_did_wake(), Some((false, "screen-wake")));
+        assert!(!guard.is_sleeping());
+
+        // 再次休眠后，若无外接屏或主屏直接亮起触发 DidWake：同样解除休眠态
+        assert_eq!(guard.on_will_sleep(), Some((true, "sleep")));
+        assert_eq!(guard.on_did_wake(false), Some((false, "wake")));
+        assert!(!guard.is_sleeping());
+
+        let js = system_power_script(true, "sleep");
+        assert!(js.starts_with("window.dispatchEvent(new CustomEvent('zhiyuan-system-power',{detail:"));
+        assert!(js.contains(r#""sleeping":true"#) && js.contains(r#""reason":"sleep""#));
     }
 }

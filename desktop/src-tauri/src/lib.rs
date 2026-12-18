@@ -3,28 +3,35 @@ use dispatch::{DispatchItem, DispatchResult};
 mod i18n;
 mod appearance;
 mod boot;
+mod codex_item;
 mod island;
 mod panel;
 #[cfg(target_os = "macos")]
 mod mac_relaunch;
 #[cfg(target_os = "macos")]
 mod mac_island;
+mod recording;
+mod protection;
+mod sound;
+mod strong_poke;
+
 mod update;
 mod wake;
 mod wake_runtime;
 use wake_runtime::{Awaited, DutyResult, Handoff, Runtime, WakeStatus};
 use std::{
     fs,
+    path::Path,
     process::Command,
-    sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}, Mutex, OnceLock},
-    time::Instant,
+    sync::{atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}, Condvar, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    webview::{NewWindowResponse, PageLoadEvent, Webview, WebviewBuilder},
+    webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, Webview, WebviewBuilder},
     window::{Color, WindowBuilder},
     AppHandle, Manager, PhysicalPosition, UserAttentionType, WebviewUrl, WindowEvent,
 };
@@ -38,6 +45,60 @@ mod server;
 
 
 static PANEL_URL: OnceLock<url::Url> = OnceLock::new();
+static ISLAND_WAKE: OnceLock<(Mutex<(u64, u8)>, Condvar)> = OnceLock::new();
+static POKE_WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
+static UPDATE_WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
+
+fn island_wake_pair() -> &'static (Mutex<(u64, u8)>, Condvar) {
+    ISLAND_WAKE.get_or_init(|| (Mutex::new((0, 3)), Condvar::new()))
+}
+
+pub(crate) fn wake_island_worker(rescan_topology: bool) {
+    let (lock, cv) = island_wake_pair();
+    if let Ok(mut st) = lock.lock() {
+        st.0 = st.0.wrapping_add(1);
+        if rescan_topology {
+            st.1 = st.1.max(3);
+        }
+        cv.notify_all();
+    }
+}
+
+fn wake_poke_worker() {
+    let (lock, cv) = POKE_WAKE.get_or_init(|| (Mutex::new(0), Condvar::new()));
+    if let Ok(mut seq) = lock.lock() {
+        *seq = seq.wrapping_add(1);
+        cv.notify_all();
+    }
+}
+
+#[allow(dead_code)]
+fn wake_update_worker() {
+    let (lock, cv) = UPDATE_WAKE.get_or_init(|| (Mutex::new(0), Condvar::new()));
+    if let Ok(mut seq) = lock.lock() {
+        *seq = seq.wrapping_add(1);
+        cv.notify_all();
+    }
+}
+
+pub(crate) fn notify_island(app: &AppHandle) {
+    if let Some(bar) = app.get_webview_window("island") {
+        if bar.is_visible().unwrap_or(false) {
+            let _ = bar.eval("window.__islandRefresh&&window.__islandRefresh()");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn on_system_wake(app: &AppHandle) {
+    wake_island_worker(true);
+    wake_poke_worker();
+    wake_update_worker();
+
+    if let Some(rt) = app.try_state::<Runtime>() {
+        rt.wake_loop();
+    }
+}
 fn panel_url() -> &'static url::Url { PANEL_URL.get().expect("panel initialized in setup") }
 
 const CHROME_HEIGHT: f64 = 32.0;
@@ -74,6 +135,9 @@ struct IslandFlight {
 struct IslandRt {
     /// Where the bar is inside the window, as its page last said (logical pixels).
     hit: (f64, f64, f64, f64),
+    /// The page's own width in its own pixels, when it said so with `hit`. The window's real width over this is
+    /// how many physical pixels a pixel of `hit` is; the window's scale is used without it.
+    hit_view_w: Option<f64>,
     /// 老刘海顶部精确命中模式下，下展内容的逻辑范围（为空表示仅顶部收起条可交互）。
     notch_drop: Option<(f64, f64, f64, f64)>,
     /// 是否使用老刘海分段无外扩命中。
@@ -112,7 +176,7 @@ struct IslandRt {
     /// 从下半屏（up=true）起飞前等待页面隐身翻转完成再同步搬窗起飞的待执行飞行。
     pending_fly: Option<IslandFlight>,
 }
-static ISLAND: Mutex<IslandRt> = Mutex::new(IslandRt { hit: (0., 0., 0., 0.), notch_drop: None, strict_hit: false, over: false, idle: false, told_cursor: (i32::MIN, i32::MIN), up: false, last_pos: (i32::MIN, i32::MIN), moved_at: None, pending: None, docked: false, drag_away: false, notch_available: false, notch_width: 0., notch_style: "", notch_safe_top: 0., notch_menu_bar: 0., notch_max_half_w: 0., user_drag_at: None, flight: None, pending_fly: None });
+static ISLAND: Mutex<IslandRt> = Mutex::new(IslandRt { hit: (0., 0., 0., 0.), hit_view_w: None, notch_drop: None, strict_hit: false, over: false, idle: false, told_cursor: (i32::MIN, i32::MIN), up: false, last_pos: (i32::MIN, i32::MIN), moved_at: None, pending: None, docked: false, drag_away: false, notch_available: false, notch_width: 0., notch_style: "", notch_safe_top: 0., notch_menu_bar: 0., notch_max_half_w: 0., user_drag_at: None, flight: None, pending_fly: None });
 /// `DAZI_SELFTEST=1`: a copy started only to be checked by a script. Its windows are kept off the screen, it
 /// never takes the focus, and it shows no system notification and asks for no attention (it writes a line to its
 /// log instead), so it does not get in the way of whoever is using the computer.
@@ -328,6 +392,7 @@ fn update_install(webview: Webview, app: AppHandle) -> Result<(), String> {
     install_update(&app)
 }
 fn unix_now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
+fn unix_now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -343,6 +408,7 @@ struct Settings {
     #[serde(default = "default_icon")]
     icon: String,
     shortcut: String,
+    record_shortcut: String,
     island_enabled: bool,
     /// Where the floating bar was left: the top-centre point of its small pill, in physical pixels. None: top
     /// centre of the main screen.
@@ -379,6 +445,15 @@ struct Settings {
     wake_interval_secs: u64,
     /// 活怎么交给 AI: the agent a message handed over in the panel goes to.
     handoff_agent: String,
+    /// 强力拍一拍弹窗入场动效：wiggle（默认：弹入转一转）或 shake（经典抖一抖）。
+    #[serde(default = "default_poke_enter_style")]
+    poke_enter_style: String,
+    /// 强力拍一拍提示音开关：默认播放双音提示（支持静音）。
+    #[serde(default = "default_true")]
+    poke_sound_enabled: bool,
+    /// 手动「开会中」防投屏保护态开关：开启时拦截正中央强弹并收进灵动岛，关闭后立刻补弹。
+    #[serde(default)]
+    poke_meeting_mode: bool,
     version: String,
     /// Which revision of the settings this file was written by. A file without it comes from before 0.5.0's
     /// defaults: what it says about wakes was that version's default, not the person's choice.
@@ -389,6 +464,8 @@ struct Settings {
 const SETTINGS_REVISION: u32 = 1;
 fn unmarked() -> u32 { 0 }
 fn default_icon() -> String { appearance::DEFAULT_ICON.into() }
+fn default_poke_enter_style() -> String { strong_poke::POKE_STYLE_WIGGLE.into() }
+fn default_true() -> bool { true }
 
 /// Brings a settings file written by an older client up to date; says whether anything changed. A file without
 /// the mark gets wakes switched on (the old default was off, and nobody could tell that apart from a choice) and
@@ -411,6 +488,7 @@ impl Default for Settings {
             accent: appearance::DEFAULT_ACCENT.into(),
             icon: appearance::DEFAULT_ICON.into(),
             shortcut: "Alt+Shift+KeyZ".into(),
+            record_shortcut: if cfg!(target_os = "macos") { "Cmd+Alt+R" } else { "Ctrl+Alt+R" }.into(),
             island_enabled: true,
             island_at: None,
             island_monitor: None,
@@ -433,16 +511,21 @@ impl Default for Settings {
             wake_antigravity: true,
             wake_interval_secs: 60,
             handoff_agent: "claude".into(),
+            poke_enter_style: strong_poke::POKE_STYLE_WIGGLE.into(),
+            poke_sound_enabled: true,
+            poke_meeting_mode: false,
         }
     }
 }
 
 type SharedSettings = Mutex<Settings>;
+type SharedStrongPokes = Mutex<strong_poke::StrongPokeRuntime>;
 
 /// What the panel page last reported about unread messages. Kept in memory only.
 #[derive(Default)]
 struct PanelState {
     inbox: panel::Inbox,
+    duty: bool,
     count: u32,
     /// The unread messages as last reported, newest first; the floating bar shows the first three.
     items: Vec<panel::InboxItem>,
@@ -453,6 +536,34 @@ struct PanelState {
     /// The message of a strong reminder nobody has dealt with yet: its row stays highlighted and the bar keeps its
     /// ring until the person opens it, hands it over or closes the card.
     urgent: Option<String>,
+    /// Every message that opened the card and is not dealt with yet, oldest first (口径第 32 条: each stays until it is
+    /// dealt with). A newer one takes the card; when that one is dealt with, or read somewhere else, the newest one
+    /// still waiting takes it again (`resurface_held`).
+    held: Vec<String>,
+}
+
+/// The card is free and something that opened it earlier is still waiting: the newest such message opens it again,
+/// without the strong reminder's chime (`hold`). Messages no longer reported (read somewhere else) are dropped, and
+/// so are those whose kind the person has since set to 静默 (the level as it is now, not as it was when it came).
+fn resurface_held(st: &mut PanelState, levels: &panel::Levels) -> bool {
+    if st.urgent.is_some() { return false }
+    while let Some(id) = st.held.last().cloned() {
+        let item = st.items.iter().find(|item| item.id == id).cloned();
+        if let Some(item) = item.filter(|item| levels.of(panel::categorize(item)) != panel::Level::Silent) {
+            st.urgent = Some(id);
+            let seq = st.alert.as_ref().map_or(0, |a| a.seq) + 1;
+            st.alert = Some(IslandAlert { seq, level: panel::Show::Urgent, item: panel::InboxItem { hold: true, ..item } });
+            return true;
+        }
+        st.held.pop();
+    }
+    false
+}
+
+/// The person has dealt with this message (opened it, handed it over, closed its card): it no longer waits.
+fn deal_with(st: &mut PanelState, id: &str) {
+    st.held.retain(|held| held != id);
+    if st.urgent.as_deref() == Some(id) { st.urgent = None; }
 }
 
 #[derive(Clone, Serialize)]
@@ -517,6 +628,7 @@ fn load_settings_file(path: &std::path::Path) -> (Settings, bool) {
             let (mut settings, mut changed) = migrate_settings(settings);
             if settings.version != env!("CARGO_PKG_VERSION") { settings.version = env!("CARGO_PKG_VERSION").into(); changed = true; }
             settings.icon = appearance::icon_or_default(&settings.icon).into();
+            settings.poke_enter_style = strong_poke::poke_style_or_default(&settings.poke_enter_style).into();
             (settings, changed)
         }
         None => (Settings::default(), false),
@@ -630,6 +742,10 @@ fn ensure_island(webview: &Webview) -> Result<(), String> {
     if webview.label() == "island" { Ok(()) } else { Err(crate::i18n::t("security.island").into()) }
 }
 
+fn ensure_poke(webview: &Webview) -> Result<(), String> {
+    if webview.label() == "poke" { Ok(()) } else { Err(crate::i18n::t("poke.only").into()) }
+}
+
 /// Check the active top-level view as well as the runtime capability on every remote command.
 fn ensure_panel(webview: &Webview) -> Result<(), String> {
     if !server::SWITCHING.load(Ordering::SeqCst) && webview.url().is_ok_and(|url| panel::panel_command_allowed(panel_url(), webview.label(), &url)) { Ok(()) } else { Err(crate::i18n::t("security.panel").into()) }
@@ -689,7 +805,26 @@ fn push_theme_to_shell(app: &AppHandle, theme: &str) {
     let dark = shown_dark(theme);
     #[cfg(not(any(windows, target_os = "macos")))]
     if let Some(main) = app.get_window("main") { let _ = main.set_background_color(Some(if dark { Color(9, 9, 11, 255) } else { Color(241, 241, 243, 255) })); }
+    // Tauri's window setter does not restore WebView2's Auto preference; set the profiles too.
+    #[cfg(windows)]
+    for label in ["panel", "chrome"] {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_13, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK};
+        let scheme = match theme_preference(theme) {
+            Some(tauri::Theme::Dark) => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+            Some(tauri::Theme::Light) => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+            _ => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
+        };
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.with_webview(move |platform| {
+                let result = (|| unsafe {
+                    platform.controller().CoreWebView2()?.cast::<ICoreWebView2_13>()?.Profile()?.SetPreferredColorScheme(scheme)
+                })();
+                if let Err(error) = result { eprintln!("[dazi-desktop] {label} 主题更新失败：{error}"); }
+            });
+        }
+    }
     refresh_app_icon(app);
+    refresh_poke_appearance(app);
 }
 
 /// The theme was changed in the client's own settings: the page in the main view follows (through its own switch
@@ -702,6 +837,7 @@ fn push_theme_to_page(app: &AppHandle, theme: &str) {
     }
     if let Some(bar) = app.get_webview_window("island") { let _ = bar.eval("window.__islandRefresh&&window.__islandRefresh()"); }
     refresh_app_icon(app);
+    refresh_poke_appearance(app);
 }
 
 /// Whether the theme the shell shows now is the dark one.
@@ -717,6 +853,7 @@ fn push_accent(app: &AppHandle, accent: &str, to_page: bool) {
     if let Some(frame) = app.get_webview("chrome") { let _ = frame.eval(format!("window.dispatchEvent(new CustomEvent('shell-accent',{{detail:{literal}}}))")); }
     if let Some(bar) = app.get_webview_window("island") { let _ = bar.eval("window.__islandRefresh&&window.__islandRefresh()"); }
     refresh_app_icon(app);
+    refresh_poke_appearance(app);
 }
 
 /// The application icon in the 主题色 and the theme shown now: the Dock icon on a Mac (while the client runs; when
@@ -795,6 +932,12 @@ fn set_island_enabled(app: &AppHandle, on: bool) -> Result<(), String> {
             *settings = next;
         }
     }
+    show_island(app, on || recording::active(app));
+    if let Some(frame) = app.get_webview("chrome") { let _ = frame.eval(format!("window.dispatchEvent(new CustomEvent('shell-setting',{{detail:['island_enabled',{on}]}}))")); }
+    Ok(())
+}
+
+fn show_island(app: &AppHandle, on: bool) {
     if let Some(window) = app.get_webview_window("island") {
         if on {
             let _ = window.show();
@@ -807,8 +950,10 @@ fn set_island_enabled(app: &AppHandle, on: bool) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     mac_island::refresh_notch_input(app, on);
-    if let Some(frame) = app.get_webview("chrome") { let _ = frame.eval(format!("window.dispatchEvent(new CustomEvent('shell-setting',{{detail:['island_enabled',{on}]}}))")); }
-    Ok(())
+    wake_island_worker(on);
+    if on {
+        notify_island(app);
+    }
 }
 
 fn toggle_island_enabled(app: &AppHandle) -> Result<&'static str, String> {
@@ -1126,6 +1271,60 @@ fn settable_shortcut(value: &str) -> Result<Shortcut, String> {
     Ok(shortcut)
 }
 
+static MAIN_KEY: AtomicU32 = AtomicU32::new(0);
+static RECORD_AVAILABLE: AtomicBool = AtomicBool::new(false);
+static RECORD_KEY: AtomicU32 = AtomicU32::new(0);
+fn held_key(record: bool) -> &'static AtomicBool {
+    static MAIN: AtomicBool = AtomicBool::new(false);
+    static RECORD: AtomicBool = AtomicBool::new(false);
+    if record { &RECORD } else { &MAIN }
+}
+
+fn shortcut_change(s: &Settings, record: bool, value: &str, recording_available: bool) -> Result<(Option<Shortcut>, Option<Shortcut>), String> {
+    let (old, other) = if record { (&s.record_shortcut, &s.shortcut) } else { (&s.shortcut, &s.record_shortcut) };
+    let new = if record && value.is_empty() { None } else { Some(settable_shortcut(value)?) };
+    if (record || recording_available) && new.is_some() && new == other.parse().ok() { return Err(crate::i18n::t("rec.conflict").into()); }
+    Ok((old.parse().ok(), new))
+}
+
+fn replace_shortcut(app: &AppHandle, record: bool, old: Option<Shortcut>, new: Option<Shortcut>) -> Result<(), String> {
+    let keys = app.global_shortcut();
+    let active = if record { &RECORD_KEY } else { &MAIN_KEY };
+    if new.map_or(0, |k| k.id()) != active.load(Ordering::SeqCst) {
+        if let Some(k) = new {
+            keys.register(k).map_err(|_| crate::i18n::t("rec.register"))?;
+        }
+        if let Some(k) = old.filter(|k| k.id() == active.load(Ordering::SeqCst)) {
+            if keys.unregister(k).is_err() {
+                if let Some(k) = new { let _ = keys.unregister(k); }
+                return Err(crate::i18n::t("rec.unregister").into());
+            }
+        }
+        active.store(new.map_or(0, |k| k.id()), Ordering::SeqCst);
+        held_key(record).store(false, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+fn record_shortcut_ok(available: bool, configured: &str, registered: bool) -> bool {
+    !available || configured.is_empty() || registered
+}
+
+// Serialize changes with setting writes, but never persist the panel's availability.
+fn set_recording_available(app: &AppHandle, on: bool) -> Result<(), String> {
+    let state = app.state::<SharedSettings>();
+    let settings = state.lock().map_err(|_| crate::i18n::t("poke.settings"))?;
+    RECORD_AVAILABLE.store(on, Ordering::SeqCst);
+    if !on {
+        return replace_shortcut(app, true, settings.record_shortcut.parse().ok(), None);
+    }
+    // A busy shortcut must not disable recording from the panel. A later opt-in can retry.
+    let result = shortcut_change(&settings, true, &settings.record_shortcut, true)
+        .and_then(|(old, new)| replace_shortcut(app, true, old, new));
+    if let Err(err) = result { eprintln!("[dazi-desktop] failed to register recording shortcut: {err}"); }
+    Ok(())
+}
+
 /// One setting changed, from the top bar (set_setting) or the panel's 设置 → 客户端 (panel_set_client_setting):
 /// checked, put into effect and saved.
 fn apply_setting(app: &AppHandle, key: &str, value: String) -> Result<(), String> {
@@ -1161,11 +1360,14 @@ fn apply_setting(app: &AppHandle, key: &str, value: String) -> Result<(), String
         "theme" if value == "light" || value == "dark" || value == "system" => settings.theme = value,
         "accent" if appearance::is_accent(&value) => settings.accent = value,
         "icon" if appearance::is_icon(&value) => settings.icon = appearance::icon_or_default(&value).into(),
-        "shortcut" => {
-            let shortcut = settable_shortcut(&value)?;
-            app.global_shortcut().unregister_all().map_err(|e| e.to_string())?;
-            app.global_shortcut().register(shortcut).map_err(|e| e.to_string())?;
-            settings.shortcut = value;
+        "shortcut" | "record_shortcut" => {
+            let record = key == "record_shortcut";
+            let available = RECORD_AVAILABLE.load(Ordering::SeqCst);
+            let (old, new) = shortcut_change(&settings, record, &value, available)?;
+            if !record || available {
+                replace_shortcut(app, record, old, new)?;
+            }
+            if record { settings.record_shortcut = value; } else { settings.shortcut = value; }
         }
         "notify_sound" => settings.notify_sound = value.parse::<bool>().map_err(|_| crate::i18n::t("settings.invalidBoolean"))?,
         "island_fun" => settings.island_fun = value.parse::<bool>().map_err(|_| crate::i18n::t("settings.invalidBoolean"))?,
@@ -1175,6 +1377,9 @@ fn apply_setting(app: &AppHandle, key: &str, value: String) -> Result<(), String
             match key { "notify_confirm" => settings.notify_confirm = value, "notify_personal" => settings.notify_personal = value, _ => settings.notify_other = value }
         }
         "handoff_agent" => settings.handoff_agent = wake::handoff_agent(&value).ok_or(crate::i18n::t("agent.unsupported"))?.into(),
+        "poke_enter_style" if strong_poke::is_valid_poke_style(&value) => settings.poke_enter_style = value,
+        "poke_sound_enabled" => settings.poke_sound_enabled = value.parse::<bool>().map_err(|_| crate::i18n::t("poke.toggle"))?,
+        "poke_meeting_mode" => settings.poke_meeting_mode = value.parse::<bool>().map_err(|_| crate::i18n::t("poke.toggle"))?,
         _ => return Err(crate::i18n::t("settings.unsupported").into()),
     }
     let (theme, glass, accent, icon) = (settings.theme.clone(), settings.glass.clone(), settings.accent.clone(), appearance::icon_or_default(&settings.icon));
@@ -1184,11 +1389,17 @@ fn apply_setting(app: &AppHandle, key: &str, value: String) -> Result<(), String
         if let Some(frame) = app.get_webview("chrome") { let _ = frame.eval(format!("window.dispatchEvent(new CustomEvent('shell-setting',{{detail:['glass','{glass}']}}))")); }
         if let Some(bar) = app.get_webview_window("island") { let _ = bar.eval("window.__islandRefresh&&window.__islandRefresh()"); }
     }
-    if key == "theme" { push_theme_to_page(&app, &theme); }
+    if key == "theme" { push_theme_to_shell(&app, &theme); push_theme_to_page(&app, &theme); }
     if key == "accent" { push_accent(&app, &accent, true); }
     if key == "icon" {
         refresh_app_icon(&app);
         if let Some(frame) = app.get_webview("chrome") { let _ = frame.eval(format!("window.dispatchEvent(new CustomEvent('shell-setting',{{detail:['icon','{icon}']}}))")); }
+    }
+    if matches!(key, "icon" | "notify_sound" | "island_fun" | "clock_reminders") {
+        notify_island(app);
+    }
+    if matches!(key, "poke_enter_style" | "poke_sound_enabled" | "poke_meeting_mode") {
+        reconcile_strong_pokes(app, false, true);
     }
     saved
 }
@@ -1229,6 +1440,109 @@ fn panel_ready(webview: Webview, app: AppHandle) -> Result<(), String> {
     ensure_panel(&webview)?;
     panel_is_ready(&app);
     Ok(())
+}
+
+fn panel_download(view: Webview, event: DownloadEvent<'_>) -> bool {
+    if let DownloadEvent::Finished { path, success, .. } = event {
+        // A Mac's WebView never says where the file went, also when it did come down. Nothing is said to the page
+        // then: it has no file to offer, and the page says by itself that the download began. (Calling this a
+        // failed download would be wrong.)
+        if success && path.is_none() { return true }
+        // Only a panel page is told: the view may have gone on to another page (the sign-in page) while the file
+        // was coming down, and that page has no business with the file's name or its number.
+        if !view.url().is_ok_and(|url| panel::panel_command_allowed(panel_url(), "panel", &url)) { return true }
+        let mut bytes = [0u8; 16];
+        let id = if getrandom::getrandom(&mut bytes).is_ok() {
+            format!("{:032x}", u128::from_be_bytes(bytes))
+        } else { String::new() };
+        let saved = path.as_deref().filter(|_| success && !id.is_empty());
+        let name = path.as_deref().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
+        if let Some(path) = saved {
+            if let Ok(mut records) = view.state::<Mutex<panel::Downloads>>().lock() { records.record(&id, path.to_owned()); }
+        }
+        let _ = view.eval(panel::downloaded_script(&id, &name, saved.is_some(), saved.is_some_and(panel::can_open_download)));
+    }
+    true
+}
+
+fn show_download(path: &Path, open: bool, quiet: bool) -> Result<(), String> {
+    if !path.is_file() { return Err(crate::i18n::t("download.gone").into()) }
+    let refused = open && !panel::can_open_download(path);
+    let reveal = !open || refused;
+    if quiet {
+        let action = if reveal { "在文件夹中显示" } else { "打开下载的文件" };
+        let name = path.file_name().unwrap_or_default().to_string_lossy().replace(['\r', '\n'], " ");
+        eprintln!("[dazi-desktop] （自测）{action}：{name}");
+    } else {
+        show_download_in_system(path, reveal)?;
+    }
+    if refused { return Err(crate::i18n::t("download.block").into()) }
+    Ok(())
+}
+
+/// One of Windows' own programs by its full path (under the Windows folder, or its System32). A short name would
+/// be looked for beside the client's own program first, and whatever lies there by that name would be started.
+#[cfg(windows)]
+fn windows_system_program(name: &str, system32: bool) -> Result<std::path::PathBuf, String> {
+    let mut path = std::path::PathBuf::from(std::env::var_os("SystemRoot").filter(|root| Path::new(root).is_absolute()).ok_or(crate::i18n::t("download.system"))?);
+    if system32 { path.push("System32"); }
+    path.push(name);
+    if path.is_file() { Ok(path) } else { Err(crate::i18n::t("download.program").into()) }
+}
+
+#[cfg(windows)]
+fn show_download_in_system(path: &Path, reveal: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let mut command = if reveal {
+        // Explorer reads its own command line: /select,"<path>" with the quotes around the path only. (A file name
+        // on Windows cannot hold a quote.)
+        let mut selection = std::ffi::OsString::from("/select,\"");
+        selection.push(path);
+        selection.push("\"");
+        let mut command = Command::new(windows_system_program("explorer.exe", false)?);
+        command.raw_arg(selection);
+        command
+    } else {
+        let (program, args) = panel::windows_open_command(path.to_str().ok_or(crate::i18n::t("download.open"))?);
+        let mut command = Command::new(windows_system_program(program, true)?);
+        command.args(args);
+        command
+    };
+    command.creation_flags(0x08000000).spawn().map(|_| ()).map_err(|_| {
+        if reveal { crate::i18n::t("download.reveal") } else { crate::i18n::t("download.open") }.into()
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn show_download_in_system(path: &Path, reveal: bool) -> Result<(), String> {
+    let mut command = Command::new("/usr/bin/open");
+    if reveal { command.arg("-R"); }
+    if command.arg(path).output().is_ok_and(|output| output.status.success()) { Ok(()) }
+    else { Err(if reveal { crate::i18n::t("download.reveal") } else { crate::i18n::t("download.open") }.into()) }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn show_download_in_system(_path: &Path, _reveal: bool) -> Result<(), String> {
+    Err(crate::i18n::t("download.os").into())
+}
+
+fn download_by_id(view: &Webview, id: &str, open: bool) -> Result<(), String> {
+    let records = view.state::<Mutex<panel::Downloads>>();
+    let path = records.lock().map_err(|_| crate::i18n::t("download.lock").to_string())?.path(id)?.to_owned();
+    let quiet = selftest() && std::env::var("DAZI_NO_EXTERNAL_OPEN").as_deref() == Ok("1");
+    show_download(&path, open, quiet)
+}
+
+#[tauri::command]
+fn panel_download_open(webview: Webview, id: String) -> Result<(), String> {
+    ensure_panel(&webview)?;
+    download_by_id(&webview, &id, true)
+}
+
+#[tauri::command]
+fn panel_download_reveal(webview: Webview, id: String) -> Result<(), String> {
+    ensure_panel(&webview)?;
+    download_by_id(&webview, &id, false)
 }
 
 /// What the start screen is to show, when its page asks (it may have missed being told).
@@ -1452,14 +1766,23 @@ async fn forget_everything(app: &AppHandle, leave_page: bool) -> Result<(), Stri
         if leave_page { let _ = panel.navigate(panel_url().clone()); }
         return Err(if error == crate::i18n::t("login.clearTimeout") { error } else { crate::i18n::render("login.clearFailed", &[("error", &error)]) });
     }
+    recording::reset(app);
+    set_panel_settings(app, false);
     THEME_SEED.store(true, Ordering::SeqCst);
     {
         let shared = app.state::<SharedPanel>();
         let mut state = shared.lock().map_err(|_| crate::i18n::t("panel.stateMissing").to_string())?;
         state.count = 0;
+        state.duty = false;
         state.items.clear();
         state.urgent = None;
+        state.held.clear();
     }
+    if let Ok(mut rt) = app.state::<SharedStrongPokes>().lock() {
+        *rt = strong_poke::StrongPokeRuntime::default();
+    }
+    hide_poke_window(app);
+
     if let Some(bar) = app.get_webview_window("island") { let _ = bar.eval("window.__islandRefresh&&window.__islandRefresh()"); }
     if leave_page && !server::SWITCHING.load(Ordering::SeqCst) { panel.navigate(panel_url().clone()).map_err(|error| error.to_string())?; }
     Ok(())
@@ -1498,6 +1821,7 @@ struct IslandState {
     /// 用户选的搭子图形。
     icon: String,
     count: u32,
+    duty: bool,
     /// The newest five unread.
     items: Vec<panel::InboxItem>,
     /// The last hand-over or wake result.
@@ -1512,6 +1836,8 @@ struct IslandState {
     working: Option<String>,
     /// The newer version that is downloaded and ready to be installed, if there is one.
     update: Option<String>,
+    /// Whether to skip the peek while keeping the update in the menu.
+    update_silent: bool,
     /// How many agent seats are in order, when wakes are on and there are seats to look at.
     assistants: Option<u32>,
     alert: Option<IslandAlert>,
@@ -1536,13 +1862,28 @@ struct IslandState {
     notch_max_half_w: f64,
     /// 系统“自然滚动”开关（Mac 实时读取，其余平台 true）。
     natural_scroll: bool,
+    /// 当前收进灵动岛等待处理的强力拍一拍数量（防投屏拦截 / 手动收起 / 稍后再弹）。
+    strong_poke_count: usize,
+    /// 当前是否处于防投屏 / 开会保护态导致强拍暂存灵动岛。
+    strong_poke_protected: bool,
+    /// 灵动岛强拍横幅文案。
+    strong_poke_label: String,
+    /// 手动「开会中（防投屏）」保护态开关。
+    meeting_mode: bool,
 }
 
 #[tauri::command]
 fn get_island_state(webview: Webview, app: AppHandle, settings: tauri::State<'_, SharedSettings>, state: tauri::State<'_, SharedPanel>, runtime: tauri::State<'_, Runtime>) -> Result<IslandState, String> {
     ensure_island(&webview)?;
-    let update = Some(update_view(&app)).filter(|u| u.ready && !u.version.is_empty()).map(|u| u.version);
-    let (theme, glass, accent, icon, dnd_until, sound, fun, clock) = { let s = settings.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?; (s.theme.clone(), s.glass.clone(), appearance::accent_or_default(&s.accent).to_string(), appearance::icon_or_default(&s.icon).to_string(), s.dnd_until, s.notify_sound, s.island_fun, s.clock_reminders) };
+    let offer = update_view(&app);
+    let update_silent = offer.silent;
+    let update = Some(offer).filter(|u| u.ready && !u.version.is_empty()).map(|u| u.version);
+    let (theme, glass, accent, icon, dnd_until, sound, fun, clock, meeting_mode) = { let s = settings.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?; (s.theme.clone(), s.glass.clone(), appearance::accent_or_default(&s.accent).to_string(), appearance::icon_or_default(&s.icon).to_string(), s.dnd_until, s.notify_sound, s.island_fun, s.clock_reminders, s.poke_meeting_mode) };
+    let (strong_poke_count, strong_poke_protected, strong_poke_label) = app
+        .try_state::<SharedStrongPokes>()
+        .and_then(|sp| sp.lock().ok().and_then(|rt| rt.last_badge.clone()))
+        .map(|b| (b.count, b.protected, b.label))
+        .unwrap_or((0, false, String::new()));
     let status = runtime.status();
     let (up, notch_available, notch_docked, notch_drag_away, notch_width, notch_style, notch_safe_top, notch_menu_bar, notch_max_half_w) = ISLAND
         .lock()
@@ -1559,6 +1900,7 @@ fn get_island_state(webview: Webview, app: AppHandle, settings: tauri::State<'_,
         accent,
         icon,
         count: st.count,
+        duty: st.duty,
         items: st.items.iter().take(5).cloned().collect(),
         note: status.island_text(),
         up,
@@ -1568,6 +1910,7 @@ fn get_island_state(webview: Webview, app: AppHandle, settings: tauri::State<'_,
         clock,
         working: runtime.working(),
         update,
+        update_silent,
         assistants: status.assistants_online(),
         alert: st.alert.clone(),
         urgent: st.urgent.clone(),
@@ -1581,6 +1924,10 @@ fn get_island_state(webview: Webview, app: AppHandle, settings: tauri::State<'_,
         notch_menu_bar,
         notch_max_half_w,
         natural_scroll,
+        strong_poke_count,
+        strong_poke_protected,
+        strong_poke_label,
+        meeting_mode,
     })
 }
 
@@ -1599,9 +1946,21 @@ fn island_hit(
     drop_y: Option<f64>,
     drop_w: Option<f64>,
     drop_h: Option<f64>,
+    view_w: Option<f64>,
+    view_h: Option<f64>,
+    dpr: Option<f64>,
 ) -> Result<(), String> {
     ensure_island(&webview)?;
-    let hit = island::checked_hit(x, y, w, h).ok_or(crate::i18n::t("island.bounds"))?;
+    // The free-floating bar's page also says how big it is itself and its pixel ratio: the bar is in the middle of
+    // the page as it really is, which is not always the window's nominal size at the window's scale.
+    let view = match (view_w, view_h, dpr) {
+        (Some(vw), Some(vh), Some(d)) if strict != Some(true) => island::checked_view(vw, vh, d),
+        _ => None,
+    };
+    let hit = match view {
+        Some((vw, vh, _)) => island::checked_hit_in(x, y, w, h, vw, vh),
+        None => island::checked_hit(x, y, w, h),
+    }.ok_or(crate::i18n::t("bar.bounds"))?;
     let drop_rect = match (drop_x, drop_y, drop_w, drop_h) {
         (Some(dx), Some(dy), Some(dw), Some(dh)) => Some(island::checked_hit(dx, dy, dw, dh).ok_or(crate::i18n::t("island.bounds"))?),
         (None, None, None, None) => None,
@@ -1611,6 +1970,7 @@ fn island_hit(
     #[cfg(target_os = "macos")]
     let refresh_notch = rt.strict_hit || strict == Some(true) || mac_island::NOTCH_MONITORED.load(Ordering::Relaxed);
     rt.hit = hit;
+    rt.hit_view_w = view.map(|v| v.0);
     rt.strict_hit = strict.unwrap_or(false);
     rt.notch_drop = if rt.strict_hit { drop_rect } else { None };
     rt.idle = idle;
@@ -1650,7 +2010,7 @@ fn island_open(webview: Webview, app: AppHandle, state: tauri::State<'_, SharedP
     let known = match &id {
         Some(id) => {
             let mut st = state.lock().map_err(|_| crate::i18n::t("panel.stateMissing").to_string())?;
-            if st.urgent.as_ref() == Some(id) { st.urgent = None; }
+            deal_with(&mut st, id);
             st.items.iter().any(|item| &item.id == id)
         }
         None => false,
@@ -1669,7 +2029,7 @@ fn island_handoff(webview: Webview, app: AppHandle, settings: tauri::State<'_, S
     {
         let mut st = state.lock().map_err(|_| crate::i18n::t("panel.stateMissing").to_string())?;
         if !st.items.iter().any(|item| item.id == id && item.kind == panel::Kind::Direct) { return Err(crate::i18n::t("message.notUnread").into()); }
-        if st.urgent.as_ref() == Some(&id) { st.urgent = None; }
+        deal_with(&mut st, &id);
     }
     let default = settings.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?.handoff_agent.clone();
     let agent = wake::pick_handoff_agent(None, &default)?;
@@ -1685,11 +2045,20 @@ fn island_handoff(webview: Webview, app: AppHandle, settings: tauri::State<'_, S
     Ok(())
 }
 
-/// The person has dealt with the strong reminder on the bar (closed the card, or pressed its row).
+/// The person has dealt with the strong reminder on the bar (closed the card, or pressed its row). The bar says which
+/// message it was showing (`id`), so that one that took the card in the meantime is not taken for it; without a
+/// number, the one on the card now. Another one that opened the card earlier and still waits opens it again
+/// (outside do-not-disturb).
 #[tauri::command]
-fn island_ack(webview: Webview, state: tauri::State<'_, SharedPanel>) -> Result<(), String> {
+fn island_ack(webview: Webview, app: AppHandle, settings: tauri::State<'_, SharedSettings>, state: tauri::State<'_, SharedPanel>, id: Option<String>) -> Result<(), String> {
     ensure_island(&webview)?;
-    state.lock().map_err(|_| crate::i18n::t("panel.stateMissing").to_string())?.urgent = None;
+    let (levels, dnd) = { let s = settings.lock().map_err(|_| crate::i18n::t("poke.settings").to_string())?; (panel::Levels::from_settings(&s.notify_confirm, &s.notify_personal, &s.notify_other), panel::dnd_active(s.dnd_until, unix_now())) };
+    let again = {
+        let mut st = state.lock().map_err(|_| crate::i18n::t("poke.panel").to_string())?;
+        if let Some(id) = id.or_else(|| st.urgent.clone()) { deal_with(&mut st, &id); }
+        !dnd && resurface_held(&mut st, &levels)
+    };
+    if again { if let Some(bar) = app.get_webview_window("island") { let _ = bar.eval("window.__islandRefresh&&window.__islandRefresh()"); } }
     Ok(())
 }
 
@@ -1703,6 +2072,10 @@ fn island_set_dnd(webview: Webview, app: AppHandle, settings: tauri::State<'_, S
     next.dnd_until = until;
     save_settings(&app, &next)?;
     *s = next;
+    drop(s);
+
+    notify_island(&app);
+    reconcile_strong_pokes(&app, false, true);
     Ok(until)
 }
 
@@ -1717,6 +2090,21 @@ fn island_set_sound(webview: Webview, app: AppHandle, settings: tauri::State<'_,
     *s = next;
     drop(s);
     if let Some(frame) = app.get_webview("chrome") { let _ = frame.eval(format!("window.dispatchEvent(new CustomEvent('shell-setting',{{detail:['notify_sound',{on}]}}))")); }
+    notify_island(&app);
+    Ok(())
+}
+
+/// 原生播放灵动岛强提醒双音（macOS NSSound / Windows PlaySoundW），播完即释放音频设备。
+#[tauri::command]
+fn island_play_chime(webview: Webview, app: AppHandle, settings: tauri::State<'_, SharedSettings>) -> Result<(), String> {
+    ensure_island(&webview)?;
+    let allowed = settings
+        .lock()
+        .map(|s| s.notify_sound && !panel::dnd_active(s.dnd_until, unix_now()))
+        .unwrap_or(false);
+    if allowed {
+        sound::play_chime(&app);
+    }
     Ok(())
 }
 
@@ -1946,6 +2334,7 @@ fn island_begin_drag(webview: Webview, app: AppHandle) -> Result<(), String> {
         rt.pending_fly = None;
         rt.user_drag_at = Some(Instant::now());
     }
+    wake_island_worker(false);
     if let Err(err) = window.start_dragging() {
         if let Ok(mut rt) = ISLAND.lock() {
             rt.user_drag_at = None;
@@ -1977,6 +2366,7 @@ fn island_commit_fly_top(webview: Webview, app: AppHandle) -> Result<(), String>
     if let Some((x, y)) = start_pt {
         let _ = window.set_position(tauri::LogicalPosition::new(x, y));
     }
+    wake_island_worker(false);
     Ok(())
 }
 
@@ -2065,6 +2455,7 @@ fn island_set_notch_docked(webview: Webview, app: AppHandle, settings: tauri::St
                 }
             }
             let _ = window.eval(format!("window.__islandPrepareFlyTop&&window.__islandPrepareFlyTop({was_up})"));
+            wake_island_worker(false);
         }
     } else {
         let saved_mon = {
@@ -2122,6 +2513,7 @@ fn island_set_notch_docked(webview: Webview, app: AppHandle, settings: tauri::St
             apply_slot_to_rt(&mut rt, None);
         }
         let _ = window.eval("window.__islandRefresh&&window.__islandRefresh()");
+        wake_island_worker(false);
     }
     Ok(())
 }
@@ -2183,41 +2575,73 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
     let _ = window.set_ignore_cursor_events(true);
     let app = app.clone();
     let mut tick = 0u32;
-    let mut last_slot_refresh = Instant::now();
+    let mut last_slot_refresh = Instant::now() - Duration::from_secs(2);
     let mut slot_miss_count: u8 = 0;
     #[cfg(target_os = "macos")]
     let mut main_scale = 0f64;
     let mut cached_pos = ISLAND.lock().map(|rt| rt.last_pos).unwrap_or((0, 0));
     let mut cached_scale = window.scale_factor().unwrap_or(2.0).max(0.5);
     let mut cached_visible = window.is_visible().unwrap_or(true);
+    let mut cached_inner_w = window.inner_size().map(|s| s.width as f64).unwrap_or(0.);
+    #[cfg(target_os = "macos")]
+    mac_island::refresh_notch_input(&app, cached_visible);
     std::thread::spawn(move || loop {
-        let (fast_mode, notch) = ISLAND.lock().map(|rt| (
+        let (fast_mode, notch, rt_over) = ISLAND.lock().map(|rt| (
             rt.flight.is_some() || rt.user_drag_at.is_some() || rt.moved_at.is_some(),
             cfg!(target_os = "macos") && rt.strict_hit && rt.docked && !rt.drag_away,
+            rt.over,
         )).unwrap_or_default();
-        // Legacy notch movement is event-driven. Keep a slower sample for cursor
-        // warps, visibility changes and when AppKit cannot install a monitor.
         #[cfg(target_os = "macos")]
-        let monitored = notch && mac_island::NOTCH_MONITORED.load(Ordering::Relaxed);
+        let monitored = mac_island::NOTCH_MONITORED.load(Ordering::Relaxed);
         #[cfg(not(target_os = "macos"))]
         let monitored = false;
-        let interval = if fast_mode { 8 } else if monitored || !cached_visible { 100 } else { 25 };
-        std::thread::sleep(std::time::Duration::from_millis(interval));
+        let mut do_topology_check = false;
+        if fast_mode {
+            std::thread::sleep(Duration::from_millis(8));
+        } else if monitored {
+            let (lock, cv) = island_wake_pair();
+            if let Ok(mut st) = lock.lock() {
+                if st.1 > 0 {
+                    st.1 -= 1;
+                    do_topology_check = true;
+                    let seq = st.0;
+                    let _ = cv.wait_timeout_while(st, Duration::from_secs(1), |s| s.0 == seq);
+                } else {
+                    let seq = st.0;
+                    let guard = cv.wait_while(st, |s| s.0 == seq);
+                    if let Ok(mut after) = guard {
+                        if after.1 > 0 {
+                            after.1 -= 1;
+                            do_topology_check = true;
+                        }
+                    }
+                }
+            }
+        } else {
+            let interval = if !cached_visible { 100 } else { 25 };
+            std::thread::sleep(Duration::from_millis(interval));
+            do_topology_check = !selftest() && last_slot_refresh.elapsed().as_millis() >= 1000;
+        }
         tick = tick.wrapping_add(1);
         let Some(window) = app.get_webview_window("island") else { return };
-        if fast_mode || notch || !cached_visible || tick % 20 == 1 {
+        let prev_visible = cached_visible;
+        if fast_mode || monitored || !cached_visible || tick % 20 == 1 {
             cached_visible = window.is_visible().unwrap_or(false);
         }
         #[cfg(target_os = "macos")]
-        mac_island::set_island_app_nap_disabled(cached_visible, notch);
+        {
+            if cached_visible != prev_visible {
+                mac_island::refresh_notch_input(&app, cached_visible);
+            }
+            mac_island::set_island_app_nap_disabled(cached_visible && (fast_mode || rt_over), fast_mode);
+        }
         if !cached_visible { continue; }
-        #[cfg(target_os = "macos")]
-        if notch { mac_island::refresh_notch_input(&app, true); }
-        if fast_mode || tick % 20 == 1 || cached_pos == (0, 0) {
+        if fast_mode || do_topology_check || tick % 20 == 1 || cached_pos == (0, 0) {
             if let (Ok(at), Ok(s)) = (window.outer_position(), window.scale_factor()) {
                 cached_pos = (at.x, at.y);
                 cached_scale = s.max(0.5);
             }
+            if let Ok(size) = window.inner_size() { cached_inner_w = size.width as f64; }
         }
         let pos = cached_pos;
         let scale = cached_scale;
@@ -2300,8 +2724,8 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
             continue;
         }
 
-        // 2) 低频刷新屏幕拓扑（约每秒一次），处理外接屏插拔、合盖/开盖或分辨率缩放变更。
-        if !selftest() && last_slot_refresh.elapsed().as_millis() >= 1000 {
+        // 2) 仅在屏幕拓扑变更、工作区切换、唤醒后的确认窗口（或无系统监听兜底时每秒一次）刷新屏幕拓扑。
+        if !selftest() && do_topology_check {
             last_slot_refresh = Instant::now();
             refresh_top_cutout(&app);
             let (pref, saved_mon) = app
@@ -2388,15 +2812,16 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
             }
         }
 
-        // 3) 鼠标穿透命中与眼睛跟随。
-        let cursor = if notch { None } else { app.cursor_position().ok() };
+        // 3) 鼠标穿透命中与眼睛跟随（macOS 正常监听时由 AppKit 事件直接驱动，此处仅处理非监听兜底与拖拽态）。
+        let poll_cursor = !monitored;
+        let cursor = if !poll_cursor || notch { None } else { app.cursor_position().ok() };
         #[cfg(target_os = "macos")]
         let cursor = {
-            if !notch && (tick % 30 == 1 || main_scale <= 0.) { main_scale = app.primary_monitor().ok().flatten().map(|m| m.scale_factor()).unwrap_or(scale); }
+            if poll_cursor && !notch && (tick % 30 == 1 || main_scale <= 0.) { main_scale = app.primary_monitor().ok().flatten().map(|m| m.scale_factor()).unwrap_or(scale); }
             cursor.map(|c| tauri::PhysicalPosition::new(c.x / main_scale * scale, c.y / main_scale * scale))
         };
         let (mut let_through, mut tell, mut settle, mut start_snap_back) = (None, Vec::new(), None, false);
-        let held = mouse_left_down();
+        let held = if fast_mode || !monitored { mouse_left_down() } else { false };
         let saved_mon = if fast_mode {
             app.state::<SharedSettings>().lock().ok().and_then(|s| s.island_monitor.clone())
         } else {
@@ -2405,23 +2830,30 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
         {
             let Ok(mut rt) = ISLAND.lock() else { return };
             // A mode switch can occur during the sleep. Only one path owns a notch edge.
+            // How many real pixels a pixel of the page is: the window's real width over the page's own width. It
+            // is looked at here and not taken from the page, which is not told when only the screen's scale changes.
+            // On the Mac the mouse was put into the window's scale just above, and that is kept.
+            let page_scale = match rt.hit_view_w {
+                Some(view_w) if !cfg!(target_os = "macos") && cached_inner_w > 0. => Some(cached_inner_w / view_w).filter(|s| (0.5..=6.).contains(s)).unwrap_or(scale),
+                _ => scale,
+            };
             if let Some(cursor) = cursor.filter(|_| !(cfg!(target_os = "macos") && rt.strict_hit && rt.docked && !rt.drag_away)) {
                 let over = if rt.strict_hit {
                     island::on_notch_hit((cursor.x, cursor.y), pos, rt.hit, rt.notch_drop, scale)
                 } else {
-                    island::on_bar((cursor.x, cursor.y), pos, rt.hit, scale)
+                    island::on_bar((cursor.x, cursor.y), pos, rt.hit, page_scale)
                 };
                 let at_px = (cursor.x.round() as i32, cursor.y.round() as i32);
                 if over != rt.over {
                     rt.over = over;
                     rt.told_cursor = at_px;
                     let_through = Some(!over);
-                    let (cx, cy) = island::cursor_in_window((cursor.x, cursor.y), pos, scale);
+                    let (cx, cy) = island::cursor_in_window((cursor.x, cursor.y), pos, page_scale);
                     tell.push(format!("window.__islandPointer&&window.__islandPointer({over},{cx},{cy})"));
                 }
                 if rt.idle && !rt.strict_hit && tick % 4 == 0 && at_px != rt.told_cursor {
                     rt.told_cursor = at_px;
-                    let (x, y) = island::cursor_in_window((cursor.x, cursor.y), pos, scale);
+                    let (x, y) = island::cursor_in_window((cursor.x, cursor.y), pos, page_scale);
                     tell.push(format!("window.__islandCursor&&window.__islandCursor({x},{y})"));
                 }
             }
@@ -2464,6 +2896,24 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
             mac_island::set_island_ignore_mouse(&app, through);
             #[cfg(not(target_os = "macos"))]
             let _ = window.set_ignore_cursor_events(through);
+        }
+        // The window is only told when the mouse comes onto the bar or leaves it. Twice a second it is looked at:
+        // a window that takes the mouse while the mouse is not on the bar is put right, whatever undid it.
+        #[cfg(windows)]
+        if let_through.is_none() && tick % 20 == 7 {
+            use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TRANSPARENT};
+            let want_through = ISLAND.lock().map(|rt| !rt.over).unwrap_or(true);
+            if let Ok(hwnd) = window.hwnd() {
+                let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+                // Letting the mouse through takes both marks; taking it needs only the first one gone.
+                let both = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize;
+                let right = if want_through { style & both == both } else { style & (WS_EX_TRANSPARENT.0 as isize) == 0 };
+                if style != 0 && !right {
+                    eprintln!("悬浮条点击穿透状态不对，重新设置（应为 {want_through}）");
+                    let _ = window.set_ignore_cursor_events(!want_through);
+                    let _ = window.set_ignore_cursor_events(want_through);
+                }
+            }
         }
         for script in tell { let _ = window.eval(script); }
 
@@ -2552,34 +3002,86 @@ fn start_island(app: &AppHandle, saved: Option<(i32, i32)>, saved_rel: Option<(i
     });
 }
 
+/// What the page is told back about a report: whether the floating bar is on. Where it is, the bar keeps 被 @、
+/// 派给我、等你定 open until they are dealt with (口径第 32 条), and the page does not put up its own reminder for
+/// them; where it is switched off, the page does, except for a kind the client keeps quiet (`quiet`).
+#[derive(Serialize)]
+struct InboxAnswer {
+    island: bool,
+    quiet: QuietKinds,
+}
+/// Which reminders the client keeps quiet now, by the levels of its settings and do-not-disturb: 等你定 (要我确认的)
+/// and 被 @、派给我 (私聊我或点名我的).
+#[derive(Serialize)]
+struct QuietKinds {
+    confirm: bool,
+    personal: bool,
+}
+impl QuietKinds {
+    fn of(levels: &panel::Levels, dnd: bool) -> Self {
+        Self { confirm: dnd || levels.confirm == panel::Level::Silent, personal: dnd || levels.personal == panel::Level::Silent }
+    }
+}
+
+fn set_panel_duty(app: &AppHandle, on: bool) -> Result<(), String> {
+    let state = app.state::<SharedPanel>();
+    {
+        let mut st = state.lock().map_err(|_| crate::i18n::t("poke.panel").to_string())?;
+        if st.duty == on { return Ok(()); }
+        st.duty = on;
+    }
+    if let Some(bar) = app.get_webview_window("island") { let _ = bar.eval("window.__islandRefresh&&window.__islandRefresh()"); }
+    Ok(())
+}
+
+#[tauri::command]
+fn panel_report_duty(webview: Webview, app: AppHandle, on: bool) -> Result<(), String> {
+    ensure_panel(&webview)?;
+    set_panel_duty(&app, on)
+}
+
 /// From the panel page's own script: how many messages are unread and, for each, its number, who sent it, the first
 /// 40 characters and whether it needs the person's own decision. Nothing else is taken in.
 #[tauri::command]
-fn panel_report_inbox(webview: Webview, app: AppHandle, settings: tauri::State<'_, SharedSettings>, state: tauri::State<'_, SharedPanel>, count: u32, items: Vec<panel::RawInboxItem>) -> Result<(), String> {
+fn panel_report_inbox(webview: Webview, app: AppHandle, settings: tauri::State<'_, SharedSettings>, state: tauri::State<'_, SharedPanel>, count: u32, items: Vec<panel::RawInboxItem>) -> Result<InboxAnswer, String> {
     ensure_panel(&webview)?;
     let (count, items) = panel::sanitize_inbox(count, items)?;
-    let (levels, dnd) = { let s = settings.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?; (panel::Levels::from_settings(&s.notify_confirm, &s.notify_personal, &s.notify_other), panel::dnd_active(s.dnd_until, unix_now())) };
+    let (levels, dnd, island) = { let s = settings.lock().map_err(|_| crate::i18n::t("poke.settings").to_string())?; (panel::Levels::from_settings(&s.notify_confirm, &s.notify_personal, &s.notify_other), panel::dnd_active(s.dnd_until, unix_now()), s.island_enabled) };
     let in_front = panel_in_front(&app);
-    let alerts = {
-        let mut st = state.lock().map_err(|_| crate::i18n::t("panel.stateMissing").to_string())?;
+    let (alerts, state_changed) = {
+        let mut st = state.lock().map_err(|_| crate::i18n::t("poke.panel").to_string())?;
+        let before = (st.count, st.items.clone(), st.urgent.clone(), st.alert.as_ref().map(|a| a.seq));
         let fresh = st.inbox.take(&items);
         st.count = count;
         // A strong reminder whose message is no longer unread (read somewhere else) is over.
         if st.urgent.as_ref().is_some_and(|id| !items.iter().any(|item| &item.id == id)) { st.urgent = None; }
+        st.held.retain(|id| items.iter().any(|item| &item.id == id));
         st.items = items;
         let alerts = panel::plan_alerts(&fresh, &levels, in_front, cfg!(target_os = "macos"), dnd);
         if alerts.notified.is_some() { st.notified = alerts.notified.clone(); }
+        // Every one of this batch that opens the card waits its turn, not only the one shown; the newest last, so that
+        // it comes back first. (The page lists the newest first.)
+        for id in alerts.held.iter().rev() {
+            if !st.held.contains(id) { st.held.push(id.clone()); }
+        }
         if let Some((level, item)) = &alerts.show {
-            if *level == panel::Show::Urgent { st.urgent = Some(item.id.clone()); }
+            if *level == panel::Show::Urgent {
+                st.urgent = Some(item.id.clone());
+                st.held.retain(|held| held != &item.id);
+                st.held.push(item.id.clone());
+            }
             let seq = st.alert.as_ref().map_or(0, |a| a.seq) + 1;
             st.alert = Some(IslandAlert { seq, level: *level, item: item.clone() });
         }
-        alerts
+        // The card went with a message read somewhere else: one that opened it earlier and still waits opens it again.
+        if !dnd { resurface_held(&mut st, &levels); }
+        let after = (st.count, st.items.clone(), st.urgent.clone(), st.alert.as_ref().map(|a| a.seq));
+        (alerts, before != after)
     };
     if selftest() {
         eprintln!("[dazi-desktop] selftest: {} notification(s), attention {:?}", alerts.toasts.len(), alerts.attention);
         if let Some(bar) = app.get_webview_window("island") { let _ = bar.eval("window.__islandRefresh&&window.__islandRefresh()"); }
-        return Ok(());
+        return Ok(InboxAnswer { island, quiet: QuietKinds::of(&levels, dnd) });
     }
     for (title, body) in alerts.toasts {
         let _ = app.notification().builder().title(title).body(body).show();
@@ -2592,9 +3094,11 @@ fn panel_report_inbox(webview: Webview, app: AppHandle, settings: tauri::State<'
         panel::Attention::None => None,
     };
     if let (Some(kind), Some(main)) = (attention, app.get_window("main")) { let _ = main.request_user_attention(Some(kind)); }
-    // The floating bar asks again at once instead of waiting for its next look.
-    if let Some(bar) = app.get_webview_window("island") { let _ = bar.eval("window.__islandRefresh&&window.__islandRefresh()"); }
-    Ok(())
+    // 只有收件箱状态真变了才通知灵动岛，避免相同列表上报反复唤醒岛侧。
+    if state_changed {
+        notify_island(&app);
+    }
+    Ok(InboxAnswer { island, quiet: QuietKinds::of(&levels, dnd) })
 }
 
 /// From the panel page's own script: the theme the page shows now, `light` or `dark` and nothing else. The shell's
@@ -2606,31 +3110,35 @@ fn panel_report_inbox(webview: Webview, app: AppHandle, settings: tauri::State<'
 /// The settings the panel page may change, by name. Not the theme or 主题色: the page has its own, which the client
 /// follows (panel_report_theme, panel_report_accent); nor what the client keeps only for itself (where the floating
 /// bar was left, 勿扰 until when).
-const PANEL_SETTING_KEYS: [&str; 19] = [
-    "glass",
-    "autostart", "close_action", "shortcut", "handoff_agent", "icon",
+const PANEL_SETTING_KEYS: [&str; 23] = [
+    "glass", "autostart", "close_action", "shortcut", "record_shortcut", "handoff_agent", "icon",
     "island_enabled", "notify_sound", "clock_reminders", "island_fun",
     "notify_confirm", "notify_personal", "notify_other",
     "wake_enabled", "wake_dry_run", "wake_claude", "wake_codex", "wake_antigravity", "wake_interval_secs",
+    "poke_enter_style", "poke_sound_enabled", "poke_meeting_mode",
 ];
 
 /// What the 客户端 tab shows of the settings: exactly the ones it may change.
 #[derive(Serialize)]
 struct PanelClientValues {
     glass: String,
-    autostart: bool, close_action: String, shortcut: String, handoff_agent: String, icon: String,
+    autostart: bool, close_action: String, shortcut: String, record_shortcut: String, handoff_agent: String, icon: String,
     island_enabled: bool, notify_sound: bool, clock_reminders: bool, island_fun: bool,
     notify_confirm: String, notify_personal: String, notify_other: String,
     wake_enabled: bool, wake_dry_run: bool, wake_claude: bool, wake_codex: bool, wake_antigravity: bool, wake_interval_secs: u64,
+    poke_enter_style: String, poke_sound_enabled: bool, poke_meeting_mode: bool,
 }
 impl From<&Settings> for PanelClientValues {
     fn from(s: &Settings) -> Self {
         Self {
-            glass: s.glass.clone(), autostart: s.autostart, close_action: s.close_action.clone(), shortcut: s.shortcut.clone(), handoff_agent: s.handoff_agent.clone(), icon: appearance::icon_or_default(&s.icon).into(),
+            glass: s.glass.clone(), autostart: s.autostart, close_action: s.close_action.clone(), shortcut: s.shortcut.clone(), record_shortcut: s.record_shortcut.clone(), handoff_agent: s.handoff_agent.clone(), icon: appearance::icon_or_default(&s.icon).into(),
             island_enabled: s.island_enabled, notify_sound: s.notify_sound, clock_reminders: s.clock_reminders, island_fun: s.island_fun,
             notify_confirm: s.notify_confirm.clone(), notify_personal: s.notify_personal.clone(), notify_other: s.notify_other.clone(),
             wake_enabled: s.wake_enabled, wake_dry_run: s.wake_dry_run, wake_claude: s.wake_claude, wake_codex: s.wake_codex, wake_antigravity: s.wake_antigravity,
             wake_interval_secs: s.wake_interval_secs,
+            poke_enter_style: strong_poke::poke_style_or_default(&s.poke_enter_style).into(),
+            poke_sound_enabled: s.poke_sound_enabled,
+            poke_meeting_mode: s.poke_meeting_mode,
         }
     }
 }
@@ -2638,6 +3146,7 @@ impl From<&Settings> for PanelClientValues {
 struct PanelClientSettings {
     installed_agents: Vec<&'static str>,
     handoff_agents: &'static [&'static str],
+    record_shortcut_ok: bool,
     values: PanelClientValues,
     platform: &'static str,
     version: &'static str,
@@ -2653,7 +3162,7 @@ async fn panel_client_settings(webview: Webview, app: AppHandle, state: tauri::S
         Err(_) => Vec::new(),
     };
     let values = PanelClientValues::from(&*state.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?);
-    Ok(PanelClientSettings { installed_agents, handoff_agents: &wake::HANDOFF_AGENTS, values, platform: std::env::consts::OS, version: env!("CARGO_PKG_VERSION"), update: update::channel().map(|_| update_view(&app)) })
+    Ok(PanelClientSettings { record_shortcut_ok: record_shortcut_ok(RECORD_AVAILABLE.load(Ordering::SeqCst), &values.record_shortcut, RECORD_KEY.load(Ordering::SeqCst) != 0), installed_agents, handoff_agents: &wake::HANDOFF_AGENTS, values, platform: std::env::consts::OS, version: env!("CARGO_PKG_VERSION"), update: update::channel().map(|_| update_view(&app)) })
 }
 
 /// Whether the panel page may change this setting.
@@ -2738,14 +3247,14 @@ fn settings_ready(webview: Webview) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn panel_report_theme(webview: Webview, app: AppHandle, state: tauri::State<'_, SharedSettings>, theme: String) -> Result<(), String> {
+fn panel_report_theme(webview: Webview, app: AppHandle, state: tauri::State<'_, SharedSettings>, theme: String, mode: Option<String>) -> Result<(), String> {
     ensure_panel(&webview)?;
     if THEME_SEED.load(Ordering::SeqCst) { return Ok(()) }
     let next = {
         let mut settings = state.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?;
         // Asking Windows for its theme takes a moment; it only matters while the setting follows the system.
         let system_dark = !matches!(settings.theme.as_str(), "light" | "dark") && system_is_dark();
-        match panel::theme_after_report(&settings.theme, &theme, system_dark)? {
+        match panel::theme_after_report(&settings.theme, &theme, system_dark, mode.as_deref())? {
             Some(next) => {
                 let mut changed = settings.clone();
                 changed.theme = next.into();
@@ -2792,11 +3301,11 @@ fn panel_handoff(webview: Webview, app: AppHandle, settings: tauri::State<'_, Sh
     ensure_panel(&webview)?;
     if !wake::is_message_id(&message_id) { return Err(crate::i18n::t("message.invalidId").into()); }
     // If this one was pressed on the floating bar, the panel has now taken it: it is no longer waited for.
-    runtime.panel_took(&message_id);
+
     let default = settings.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?.handoff_agent.clone();
     let chosen = wake::pick_handoff_agent(agent.as_deref(), &default)?;
     let home = server::instance(&app).ok_or(crate::i18n::t("server.unconfigured"))?;
-    if !runtime.hand_off(Handoff { agent: chosen.into(), id: message_id, home, note: note.as_deref().and_then(wake::clean_note), at: Instant::now(), unrecorded: false }) { return Err(crate::i18n::t("handoff.queueFull").into()); }
+    if !runtime.panel_hand_off(Handoff { agent: chosen.into(), id: message_id, home, note: note.as_deref().and_then(wake::clean_note), at: Instant::now(), unrecorded: false }) { return Err(crate::i18n::t("handoff.queueFull").into()); }
     Ok(())
 }
 
@@ -2866,14 +3375,13 @@ async fn panel_duty_pick(
     let Ok(preferred) = settings.lock().map(|settings| settings.handoff_agent.clone()) else {
         return Ok(DispatchResult::refused("failed", None));
     };
-    let explicit = preferred_agent.is_some();
     let preferred = preferred_agent.unwrap_or(preferred);
-    if wake::handoff_agent(&preferred).is_none() { return Ok(DispatchResult::refused("unsupported", None)); }
+    if !preferred.is_empty() && wake::handoff_agent(&preferred).is_none() { return Ok(DispatchResult::refused("unsupported", None)); }
     let answer = tauri::async_runtime::spawn_blocking(move || {
         let Ok(home) = wake::duty_home(&instance, &host) else {
             return signed_out();
         };
-        wake_runtime::pick_dispatch_agent(&home, &user, &thread_key, &preferred, explicit)
+        wake_runtime::pick_dispatch_agent(&home, &user, &thread_key, (!preferred.is_empty()).then_some(preferred.as_str()))
     })
     .await;
     Ok(answer.unwrap_or_else(|_| DispatchResult::refused("failed", None)))
@@ -2980,6 +3488,471 @@ fn wake_check_now(webview: Webview, state: tauri::State<'_,Runtime>) -> Result<(
     Ok(())
 }
 
+// ---- 强力拍一拍（催他干活）：桌面正中央置顶无焦点浮窗与灵动岛防投屏保护 ----
+
+fn emit_panel_strong_poke_action(app: &AppHandle, detail: serde_json::Value) {
+    let Ok(payload) = serde_json::to_string(&detail) else { return };
+    if let Some(view) = app.get_webview("panel") {
+        let _ = view.eval(format!("window.dispatchEvent(new CustomEvent('zhiyuan-strong-poke-action',{{detail:{payload}}}))"));
+    }
+}
+
+/// 状态机此刻认为弹窗该不该在屏上。显示和隐藏都是排到主线程才执行的，每 3 秒的巡检和用户的点击可能交错，
+/// 排在后面的旧「显示」会把刚关掉的窗又弹回来：真正动窗口前再问一次，以最新状态为准。
+#[cfg(windows)]
+fn poke_should_show(app: &AppHandle) -> bool {
+    app.try_state::<SharedStrongPokes>()
+        .and_then(|s| s.lock().ok().map(|rt| rt.last_window_visible))
+        .unwrap_or(false)
+}
+
+fn show_poke_window(app: &AppHandle) {
+    if selftest() { return }
+    #[cfg(target_os = "macos")]
+    {
+        mac_island::show_poke_non_activating(app);
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+            HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        };
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if !poke_should_show(&handle) { return }
+            let Some(window) = handle.get_webview_window("poke") else { return };
+            let already_visible = window.is_visible().unwrap_or(false);
+            if !already_visible {
+                let _ = window.center();
+            }
+            if let Ok(hwnd) = window.hwnd() {
+                unsafe {
+                    // 关键修复：绝不设置 WS_EX_NOACTIVATE（否则与 WebView2 子窗口事件链冲突导致所有按钮点击失效、
+                    // 输入框无法聚焦）；改为仅在弹出瞬间使用 SW_SHOWNOACTIVATE 不抢当前打字焦点，用户点击窗口时正常激活响应。
+                    let cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    let next = (cur & !(WS_EX_NOACTIVATE.0 as isize))
+                        | (WS_EX_TOPMOST.0 as isize)
+                        | (WS_EX_TOOLWINDOW.0 as isize);
+                    if next != cur {
+                        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+                    }
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        Some(HWND_TOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            } else {
+                let _ = window.show();
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        if let Some(window) = app.get_webview_window("poke") {
+            if !window.is_visible().unwrap_or(false) {
+                let _ = window.center();
+            }
+            let _ = window.show();
+        }
+    }
+}
+
+fn hide_poke_window(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        mac_island::hide_poke_window(app);
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if poke_should_show(&handle) { return }
+            let Some(window) = handle.get_webview_window("poke") else { return };
+            // 只调 window.hide() 关不掉：窗口是用系统接口直接显示的，窗口库自己记的仍是「没显示」，会当成无事可做。
+            let _ = window.hide();
+            if let Ok(hwnd) = window.hwnd() {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        if let Some(window) = app.get_webview_window("poke") {
+            let _ = window.hide();
+        }
+    }
+}
+
+fn build_poke_snapshot(app: &AppHandle, items: Vec<strong_poke::StrongPokeItem>, seq: u64) -> strong_poke::PokeViewSnapshot {
+    let (enter_style, sound_enabled, theme, accent) = app
+        .try_state::<SharedSettings>()
+        .and_then(|s| s.lock().ok().map(|s| {
+            let dark = shown_dark(&s.theme);
+            (
+                strong_poke::poke_style_or_default(&s.poke_enter_style).to_string(),
+                s.poke_sound_enabled,
+                if dark { "dark".to_string() } else { "light".to_string() },
+                appearance::accent_or_default(&s.accent).to_string(),
+            )
+        }))
+        .unwrap_or_else(|| (strong_poke::POKE_STYLE_WIGGLE.into(), true, "light".into(), appearance::DEFAULT_ACCENT.into()));
+    strong_poke::PokeViewSnapshot { items, enter_style, sound_enabled, theme, accent, seq }
+}
+
+fn refresh_poke_appearance(app: &AppHandle) {
+    let has_any = app
+        .try_state::<SharedStrongPokes>()
+        .and_then(|sp| sp.lock().ok().map(|rt| !rt.incoming.is_empty() || rt.preview_item.is_some()))
+        .unwrap_or(false);
+    if has_any {
+        reconcile_strong_pokes(app, false, true);
+    }
+}
+
+fn reconcile_strong_pokes(app: &AppHandle, force_effects: bool, force_render: bool) {
+    let Some(shared) = app.try_state::<SharedStrongPokes>() else { return };
+    let (manual_meeting, dnd_active) = app
+        .try_state::<SharedSettings>()
+        .and_then(|s| s.lock().ok().map(|s| (s.poke_meeting_mode, panel::dnd_active(s.dnd_until, unix_now()))))
+        .unwrap_or((false, false));
+    let protection = protection::probe_system_protection(manual_meeting, dnd_active);
+    let now_ms = unix_now_ms();
+    let (outcome, seq, badge_changed, need_bg_watch) = {
+        let Ok(mut rt) = shared.lock() else { return };
+        let prev_badge = rt.last_badge.clone();
+        let prev_prot = rt.last_protected;
+        let outcome = rt.reconcile(protection.active, &protection.reason, now_ms);
+        let badge_changed = prev_badge != rt.last_badge || prev_prot != rt.last_protected;
+        let need_bg_watch = !rt.incoming.is_empty() || rt.last_protected;
+        (outcome, rt.seq, badge_changed, need_bg_watch)
+    };
+    if need_bg_watch {
+        wake_poke_worker();
+    }
+    for id in outcome.newly_delivered_ids {
+        emit_panel_strong_poke_action(app, serde_json::json!({ "id": id, "kind": "status", "status": "delivered" }));
+    }
+    for id in outcome.newly_protected_ids {
+        emit_panel_strong_poke_action(app, serde_json::json!({ "id": id, "kind": "status", "status": "protected" }));
+    }
+    if outcome.visible_items.is_empty() {
+        if outcome.was_window_visible || force_render {
+            hide_poke_window(app);
+        }
+    } else {
+        let play_effects = force_effects || outcome.should_play_sound;
+        let mut played_native_sound = false;
+        if force_effects || force_render || outcome.content_changed || outcome.should_play_sound || !outcome.was_window_visible {
+            let snapshot = build_poke_snapshot(app, outcome.visible_items, seq);
+            if play_effects && snapshot.sound_enabled {
+                sound::play_cough(app);
+                played_native_sound = true;
+            }
+            if let (Some(win), Ok(json)) = (app.get_webview_window("poke"), serde_json::to_string(&snapshot)) {
+                let _ = win.eval(format!("window.__pokeUpdate&&window.__pokeUpdate({json},{play_effects})"));
+            }
+        }
+        if !played_native_sound && play_effects {
+            let sound_on = app.try_state::<SharedSettings>().and_then(|s| s.lock().ok().map(|s| s.poke_sound_enabled)).unwrap_or(true);
+            if sound_on {
+                sound::play_cough(app);
+            }
+        }
+        if !outcome.was_window_visible || force_effects || outcome.should_play_sound {
+            show_poke_window(app);
+        }
+    }
+    if badge_changed || force_render || force_effects {
+        notify_island(app);
+    }
+}
+
+#[tauri::command]
+fn panel_sync_strong_pokes(webview: Webview, app: AppHandle, items: Vec<strong_poke::StrongPokeItem>) -> Result<(), String> {
+    ensure_panel(&webview)?;
+    if let Ok(mut rt) = app.state::<SharedStrongPokes>().lock() {
+        rt.sync_incoming(items);
+    }
+    reconcile_strong_pokes(&app, false, false);
+    Ok(())
+}
+
+#[tauri::command]
+fn panel_preview_strong_poke(webview: Webview, app: AppHandle) -> Result<(), String> {
+    ensure_panel(&webview)?;
+    let style = app
+        .state::<SharedSettings>()
+        .lock()
+        .map(|s| strong_poke::poke_style_or_default(&s.poke_enter_style).to_string())
+        .unwrap_or_else(|_| strong_poke::POKE_STYLE_WIGGLE.into());
+    if let Ok(mut rt) = app.state::<SharedStrongPokes>().lock() {
+        rt.trigger_preview(&style);
+    }
+    reconcile_strong_pokes(&app, true, true);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_poke_state(webview: Webview, app: AppHandle) -> Result<strong_poke::PokeViewSnapshot, String> {
+    ensure_poke(&webview)?;
+    let (manual_meeting, dnd_active) = app
+        .state::<SharedSettings>()
+        .lock()
+        .map(|s| (s.poke_meeting_mode, panel::dnd_active(s.dnd_until, unix_now())))
+        .unwrap_or((false, false));
+    let protection = protection::probe_system_protection(manual_meeting, dnd_active);
+    let now_ms = unix_now_ms();
+    let (visible_items, seq) = {
+        let state = app.state::<SharedStrongPokes>();
+        let mut rt = state.lock().map_err(|_| crate::i18n::t("poke.lock").to_string())?;
+        let out = rt.reconcile(protection.active, &protection.reason, now_ms);
+        (out.visible_items, rt.seq)
+    };
+    Ok(build_poke_snapshot(&app, visible_items, seq))
+}
+
+#[tauri::command]
+fn poke_collapse(webview: Webview, app: AppHandle, id: String) -> Result<(), String> {
+    ensure_poke(&webview)?;
+    collapse_poke(&app, id)
+}
+
+/// 收起一张卡：点 ×、按 Esc、系统要求关窗（Alt+F4）都走这里，不丢催办。
+fn collapse_poke(app: &AppHandle, id: String) -> Result<(), String> {
+    let is_preview = app
+        .state::<SharedStrongPokes>()
+        .lock()
+        .map(|mut rt| {
+            let preview = rt.preview_item.as_ref().is_some_and(|p| p.id == id);
+            rt.collapse_to_island(&id);
+            preview
+        })
+        .map_err(|_| crate::i18n::t("poke.lock").to_string())?;
+    reconcile_strong_pokes(app, false, true);
+    if !is_preview {
+        emit_panel_strong_poke_action(
+            app,
+            serde_json::json!({
+                "id": id,
+                "kind": "status",
+                "status": "snoozed",
+                "collapsed": true,
+                "snoozeLabel": strong_poke::COLLAPSED_LABEL
+            }),
+        );
+    }
+    Ok(())
+}
+
+fn parse_poke_snooze(mode: &str, now_ms: u64, id: &str) -> Result<(strong_poke::LocalSnooze, serde_json::Value), String> {
+    match mode.trim() {
+        "15m" | "15" => Ok((
+            strong_poke::LocalSnooze::UntilMs(now_ms.saturating_add(15 * 60_000)),
+            serde_json::json!({ "id": id, "kind": "status", "status": "snoozed", "snoozeMinutes": 15, "snoozeLabel": "15 分钟后" }),
+        )),
+        "1h" | "60m" | "60" => Ok((
+            strong_poke::LocalSnooze::UntilMs(now_ms.saturating_add(60 * 60_000)),
+            serde_json::json!({ "id": id, "kind": "status", "status": "snoozed", "snoozeMinutes": 60, "snoozeLabel": "1 小时后" }),
+        )),
+        "after_meeting" => Ok((
+            strong_poke::LocalSnooze::AfterMeeting,
+            serde_json::json!({ "id": id, "kind": "status", "status": "snoozed", "afterMeeting": true, "snoozeLabel": "散会后" }),
+        )),
+        _ => Err(crate::i18n::t("poke.snoozeError").into()),
+    }
+}
+
+#[tauri::command]
+fn poke_snooze(webview: Webview, app: AppHandle, id: String, mode: String) -> Result<(), String> {
+    ensure_poke(&webview)?;
+    let now_ms = unix_now_ms();
+    let (local_mode, payload) = parse_poke_snooze(&mode, now_ms, &id)?;
+    let is_preview = app
+        .state::<SharedStrongPokes>()
+        .lock()
+        .map(|mut rt| {
+            let preview = rt.preview_item.as_ref().is_some_and(|p| p.id == id);
+            rt.snooze(&id, local_mode);
+            preview
+        })
+        .map_err(|_| crate::i18n::t("poke.lock").to_string())?;
+    reconcile_strong_pokes(&app, false, true);
+    if !is_preview {
+        emit_panel_strong_poke_action(&app, payload);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn poke_quick_reply(webview: Webview, app: AppHandle, id: String, text: String) -> Result<(), String> {
+    ensure_poke(&webview)?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() { return Err(crate::i18n::t("poke.empty").into()) }
+    let capped: String = trimmed.chars().take(500).collect();
+    let now_ms = unix_now_ms();
+    let is_preview = app
+        .state::<SharedStrongPokes>()
+        .lock()
+        .map(|mut rt| {
+            let preview = rt.preview_item.as_ref().is_some_and(|p| p.id == id);
+            rt.resolve_local(&id, now_ms);
+            preview
+        })
+        .map_err(|_| crate::i18n::t("poke.lock").to_string())?;
+    reconcile_strong_pokes(&app, false, true);
+    if !is_preview {
+        emit_panel_strong_poke_action(&app, serde_json::json!({ "id": id, "kind": "reply", "text": capped }));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn poke_handoff_ai(webview: Webview, app: AppHandle, settings: tauri::State<'_, SharedSettings>, runtime: tauri::State<'_, Runtime>, id: String) -> Result<(), String> {
+    ensure_poke(&webview)?;
+    let now_ms = unix_now_ms();
+    let item = {
+        let state = app.state::<SharedStrongPokes>();
+        let mut rt = state.lock().map_err(|_| crate::i18n::t("poke.lock").to_string())?;
+        let found = rt.incoming.iter().find(|i| i.id == id).cloned();
+        rt.resolve_local(&id, now_ms);
+        found
+    };
+    reconcile_strong_pokes(&app, false, true);
+    let Some(item) = item else { return Ok(()) };
+    let default_agent = settings.lock().map_err(|_| crate::i18n::t("poke.settings").to_string())?.handoff_agent.clone();
+    let chosen = wake::pick_handoff_agent(None, &default_agent)?;
+    emit_panel_strong_poke_action(&app, serde_json::json!({ "id": id, "kind": "handoff_ai", "agent": chosen }));
+    if wake::is_message_id(&item.message_id) {
+        if let Some(home) = server::instance(&app) {
+            let note = (!item.note.trim().is_empty()).then_some(item.note);
+            let _ = runtime.hand_off(Handoff {
+                agent: chosen.into(),
+                id: item.message_id,
+                home,
+                note,
+                at: Instant::now(),
+                unrecorded: false,
+            });
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn poke_open_chat(webview: Webview, app: AppHandle, id: String) -> Result<(), String> {
+    ensure_poke(&webview)?;
+    let now_ms = unix_now_ms();
+    let item = {
+        let state = app.state::<SharedStrongPokes>();
+        let mut rt = state.lock().map_err(|_| crate::i18n::t("poke.lock").to_string())?;
+        let found = rt.incoming.iter().find(|i| i.id == id).cloned();
+        rt.resolve_local(&id, now_ms);
+        found
+    };
+    reconcile_strong_pokes(&app, false, true);
+    show_and_focus_main(&app);
+    if let Some(item) = item {
+        emit_panel_strong_poke_action(&app, serde_json::json!({ "id": id, "kind": "open", "poke": item }));
+    }
+    Ok(())
+}
+
+fn validate_poke_external_url(raw: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(raw.trim()).map_err(|_| crate::i18n::t("poke.invalid").to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(crate::i18n::t("poke.http").into());
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+fn poke_open_url(webview: Webview, url: String) -> Result<(), String> {
+    ensure_poke(&webview)?;
+    let parsed = validate_poke_external_url(&url)?;
+    open_outside(&parsed);
+    Ok(())
+}
+
+#[tauri::command]
+fn poke_focus_input(webview: Webview, app: AppHandle) -> Result<(), String> {
+    ensure_poke(&webview)?;
+    #[cfg(target_os = "macos")]
+    mac_island::focus_poke_window(&app);
+    #[cfg(not(target_os = "macos"))]
+    if let Some(win) = app.get_webview_window("poke") {
+        let _ = win.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn panel_recording_available(webview: Webview, app: AppHandle, on: bool) -> Result<(), String> {
+    ensure_panel(&webview)?;
+    set_recording_available(&app, on)
+}
+
+#[tauri::command]
+fn panel_recording_show_window(webview: Webview, app: AppHandle) -> Result<(), String> {
+    ensure_panel(&webview)?;
+    show_and_focus_main(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn panel_report_recording(webview: Webview, app: AppHandle, state: serde_json::Value) -> Result<(), String> {
+    ensure_panel(&webview)?;
+    recording::update(&app, recording::State::parse(&state)?)
+}
+
+#[tauri::command]
+fn island_recording(webview: Webview, app: AppHandle) -> Result<recording::State, String> {
+    ensure_island(&webview)?;
+    recording::current(&app)
+}
+
+#[tauri::command]
+fn island_recording_action(webview: Webview, app: AppHandle, action: String, id: Option<serde_json::Value>) -> Result<(), String> {
+    ensure_island(&webview)?;
+    if !recording::island_action(&action) { return Err(crate::i18n::t("rec.unsupported").into()); }
+    if action == "open" { show_and_focus_main(&app); }
+    recording::send(&app, &action, id.as_ref().and_then(|v| v.as_str()))
+}
+
+#[tauri::command]
+fn island_open_pokes(webview: Webview, app: AppHandle) -> Result<(), String> {
+    ensure_island(&webview)?;
+    if let Ok(mut rt) = app.state::<SharedStrongPokes>().lock() {
+        rt.expand_from_island();
+    }
+    reconcile_strong_pokes(&app, false, true);
+    Ok(())
+}
+
+#[tauri::command]
+fn island_set_meeting_mode(webview: Webview, app: AppHandle, settings: tauri::State<'_, SharedSettings>, on: bool) -> Result<(), String> {
+    ensure_island(&webview)?;
+    {
+        let mut s = settings.lock().map_err(|_| crate::i18n::t("poke.settings").to_string())?;
+        let mut next = s.clone();
+        next.poke_meeting_mode = on;
+        save_settings(&app, &next)?;
+        *s = next;
+    }
+    reconcile_strong_pokes(&app, false, true);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // The strong reminder's two notes are made in the floating bar's page, which nobody has clicked: on Windows the
@@ -3004,6 +3977,13 @@ pub fn run() {
         context.config_mut().identifier = boot::selftest_identifier(&real, std::env::var("DAZI_SELFTEST_INSTANCE").ok().as_deref());
     }
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|view| {
+        if view.label() == "panel" {
+            recording::reset(view.app_handle());
+            set_panel_settings(view.app_handle(), false);
+        }
+    });
     // One running copy, and this has to be the first plugin: started again, the client does not start a second
     // time (with a second floating bar); the copy already running shows its main window in front instead.
     #[cfg(not(target_os = "macos"))]
@@ -3019,10 +3999,27 @@ pub fn run() {
         .manage(Runtime::default())
         .manage(Mutex::new(Settings::default()))
         .manage(SharedPanel::default())
+        .manage(Mutex::new(recording::State::default()))
+        .manage(SharedStrongPokes::default())
+        .manage(Mutex::new(panel::Downloads::default()))
         .manage(Updates::default())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app, _shortcut, event| {
-            if event.state() == ShortcutState::Pressed { let state = toggle_main_visibility(app); eprintln!("[dazi-desktop] global shortcut -> main {state}"); }
+        .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app, shortcut, event| {
+            let record = shortcut.id() == RECORD_KEY.load(Ordering::SeqCst);
+            if !record && shortcut.id() != MAIN_KEY.load(Ordering::SeqCst) { return }
+            let pressed = event.state() == ShortcutState::Pressed;
+            if held_key(record).swap(pressed, Ordering::SeqCst) || !pressed { return }
+            if record {
+                if !RECORD_AVAILABLE.load(Ordering::SeqCst) { return }
+                // The bridge holds the latest toggle until the panel has installed its listener.
+                if recording::send(app, "toggle", None).is_err() || !PANEL_READY.load(Ordering::SeqCst)
+                    || !PANEL_SETTINGS.load(Ordering::SeqCst) {
+                    show_and_focus_main(app);
+                }
+            } else {
+                let state = toggle_main_visibility(app);
+                eprintln!("[dazi-desktop] global shortcut -> main {state}");
+            }
         }).build())
         .setup(|app| {
             let handle = app.handle();
@@ -3039,9 +4036,6 @@ pub fn run() {
             let main = WindowBuilder::new(app, "main")
                 .title(product_name).inner_size(1120.0, 760.0).min_inner_size(820.0, 560.0)
                 .decorations(false).shadow(true).center().visible(false);
-            #[cfg(target_os = "macos")]
-            let main = main.transparent(true).effects(tauri::window::EffectsBuilder::new().effect(tauri::window::Effect::Sidebar).build());
-            #[cfg(not(target_os = "macos"))]
             let main = main.background_color(initial_bg);
             let main = main.build()?;
             #[cfg(windows)]
@@ -3051,7 +4045,11 @@ pub fn run() {
             let popup_app = app.handle().clone();
             let nav_app = app.handle().clone();
             let panel = WebviewBuilder::new("panel", WebviewUrl::External(panel_url().clone()))
-                .zoom_hotkeys_enabled(false).on_navigation(move |url| handle_panel_navigation(&nav_app, url))
+                .zoom_hotkeys_enabled(false)
+                // Let the panel page's own HTML5 drag-and-drop handlers receive dropped files instead of Tauri swallowing them.
+                .disable_drag_drop_handler()
+                .on_download(panel_download)
+                .on_navigation(move |url| handle_panel_navigation(&nav_app, url))
                 .on_new_window(move |url, features| open_sign_in_window(&popup_app, &url, features))
                 .initialization_script(include_str!("../../src/panel-bridge.js")
                     .replace("__DAZI_BRIDGE_LABELS__", &bridge_labels().to_string())
@@ -3061,7 +4059,14 @@ pub fn run() {
                 .background_color(initial_bg)
                 .on_page_load(move |webview, payload| {
                     // Another page: it has the 客户端 tab of 设置 only once it says so again.
-                    if payload.event() == PageLoadEvent::Started { set_panel_settings(&panel_app, false); }
+                    if payload.event() == PageLoadEvent::Started {
+                        recording::reset(&panel_app);
+                        set_panel_settings(&panel_app, false);
+                        let _ = set_panel_duty(&panel_app, false);
+                        // Another page (signed out, another person, the other host): the numbers handed to the
+                        // page before it mean nothing any more.
+                        if let Ok(mut records) = panel_app.state::<Mutex<panel::Downloads>>().lock() { records.clear(); }
+                    }
                     if payload.event() == PageLoadEvent::Finished {
                         if panel::is_blank(payload.url()) {
                             if let Ok(mut waiting) = BLANK_LOADED.lock() {
@@ -3079,9 +4084,11 @@ pub fn run() {
                         main_view_loaded(&panel_app, payload.url());
                     }
                 });
+            let _panel_view = main.add_child(panel, tauri::LogicalPosition::new(0.0, CHROME_HEIGHT), tauri::LogicalSize::new(1120.0, 760.0 - CHROME_HEIGHT))?;
+            #[cfg(windows)]
+            recording::install_permissions(&_panel_view);
             #[cfg(target_os = "macos")]
-            let panel = panel.transparent(true).background_color(Color(0, 0, 0, 0));
-            main.add_child(panel, tauri::LogicalPosition::new(0.0, CHROME_HEIGHT), tauri::LogicalSize::new(1120.0, 760.0 - CHROME_HEIGHT))?;
+            mac_island::install_recording_permissions(&_panel_view);
             let chrome = WebviewBuilder::new("chrome", WebviewUrl::App("chrome.html".into())).zoom_hotkeys_enabled(false).background_color(initial_bg)
                 .initialization_script(boot::theme_script(dark));
             main.add_child(chrome, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(1120.0, CHROME_HEIGHT))?;
@@ -3090,7 +4097,14 @@ pub fn run() {
             // under test is shown too (its pages have to run), where nobody sees it and without the focus.
             if selftest() { let _ = main.set_position(PhysicalPosition::new(OFF_SCREEN, OFF_SCREEN)); let _ = main.show(); }
             else { let _ = main.show(); let _ = main.set_focus(); }
-            if let Ok(shortcut) = loaded.shortcut.parse::<Shortcut>() { if let Err(err) = app.global_shortcut().register(shortcut) { eprintln!("[dazi-desktop] failed to register shortcut: {err}"); } }
+            // Only the window shortcut is global until the current panel opts into recording.
+            match loaded.shortcut.parse::<Shortcut>() {
+                Ok(key) => match app.global_shortcut().register(key) {
+                    Ok(()) => MAIN_KEY.store(key.id(), Ordering::SeqCst),
+                    Err(err) => eprintln!("[dazi-desktop] failed to register main shortcut: {err}"),
+                },
+                Err(err) => eprintln!("[dazi-desktop] invalid main shortcut: {err}"),
+            }
             let notify_app = app.handle().clone();
             let _ = app.notification().on_action(move |_action| { show_main_at_unread(&notify_app, true); });
             if let Some(island) = app.get_webview_window("island") {
@@ -3135,6 +4149,8 @@ pub fn run() {
             #[cfg(not(target_os = "macos"))]
             { tray = tray.icon(tauri::image::Image::from_bytes(appearance::tray_icon(&loaded.icon, taskbar_is_dark()))?); }
             tray.build(app)?;
+            #[cfg(target_os = "macos")]
+            mac_island::install_power_observers(app.handle().clone());
             refresh_app_icon(&app.handle());
             if configured.is_none() { server::show(app.handle())?; }
             let update_app = app.handle().clone();
@@ -3146,15 +4162,54 @@ pub fn run() {
                     let began = Instant::now();
                     look_for_update(&update_app, false);
                     loop {
-                        std::thread::sleep(std::time::Duration::from_secs(if selftest() { 1 } else { 30 }));
                         let failed = update_app.state::<Updates>().retry_soon.load(Ordering::SeqCst);
-                        if update::next_look_due(began.elapsed(), failed, selftest()) { break }
+                        let waited = began.elapsed();
+                        if update::next_look_due(waited, failed, selftest()) { break }
+                        let target = if failed {
+                            if selftest() { update::RETRY_AFTER_UNDER_TEST } else { update::RETRY_AFTER }
+                        } else {
+                            update::CHECK_EVERY
+                        };
+                        let remain = target.saturating_sub(waited).max(Duration::from_secs(1));
+                        let (lock, cv) = UPDATE_WAKE.get_or_init(|| (Mutex::new(0), Condvar::new()));
+                        if let Ok(guard) = lock.lock() {
+                            let seq = *guard;
+                            let _ = cv.wait_timeout_while(guard, remain, |s| *s == seq);
+                        }
                     }
                 }
             });
             if let Some(home) = server::instance(app.handle()) {
                 fs::create_dir_all(&home)?;
                 wake_runtime::start(app.handle().clone(), home, app.path().home_dir()?);
+            }
+            if !selftest() {
+                let poke_app = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    let need_check = poke_app
+                        .try_state::<SharedStrongPokes>()
+                        .and_then(|sp| sp.lock().ok().map(|rt| !rt.incoming.is_empty() || rt.last_protected))
+                        .unwrap_or(false);
+                    let (lock, cv) = POKE_WAKE.get_or_init(|| (Mutex::new(0), Condvar::new()));
+                    if !need_check {
+                        if let Ok(guard) = lock.lock() {
+                            let seq = *guard;
+                            drop(cv.wait_while(guard, |s| *s == seq));
+                        }
+                        continue;
+                    }
+                    if let Ok(guard) = lock.lock() {
+                        let seq = *guard;
+                        let _ = cv.wait_timeout_while(guard, Duration::from_secs(3), |s| *s == seq);
+                    }
+                    let still_need = poke_app
+                        .try_state::<SharedStrongPokes>()
+                        .and_then(|sp| sp.lock().ok().map(|rt| !rt.incoming.is_empty() || rt.last_protected))
+                        .unwrap_or(false);
+                    if still_need {
+                        reconcile_strong_pokes(&poke_app, false, false);
+                    }
+                });
             }
             Ok(())
         })
@@ -3165,6 +4220,20 @@ pub fn run() {
             if matches!(event, WindowEvent::ThemeChanged(_)) {
                 let theme = window.app_handle().state::<SharedSettings>().lock().ok().map(|s| s.theme.clone());
                 if let Some(theme) = theme { apply_window_appearance(window, &theme, false); }
+            }
+            if window.label() == "poke" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    if !ALLOW_EXIT.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        // 跟点 × 一样收起最上面那张；没有卡却还留着窗，就直接藏掉。
+                        let app = window.app_handle();
+                        let top = app.try_state::<SharedStrongPokes>().and_then(|s| s.lock().ok().and_then(|rt| rt.top_visible_id.clone()));
+                        match top {
+                            Some(id) => { let _ = collapse_poke(app, id); }
+                            None => hide_poke_window(app),
+                        }
+                    }
+                }
             }
             if window.label() == "main" {
                 match event {
@@ -3188,7 +4257,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![ui_language, set_ui_language, server::open_server_settings, server::current_server, server::switch_server, get_update_state, update_check_now, update_install, set_update_bar, panel_report_inbox, panel_report_theme, panel_report_accent, panel_handoff, panel_duty_start, panel_duty_pick, panel_duty_dispatch, panel_duty_confirm_wide, panel_duty_cancel, get_island_state, island_hit, island_placed, island_open, island_handoff, island_ack, island_set_dnd, island_set_sound, island_set_notch_docked, island_begin_drag, island_commit_fly_top, island_open_settings, island_quit, get_wake_status, wake_check_now, get_settings, set_setting, open_settings, settings_ready, window_action, toggle_island, panel_ready, boot_state, splash_done, boot_retry, sign_out, panel_sign_out, panel_forget_sign_in, panel_open_sign_in, panel_sign_in_with_browser, panel_diagnostics, panel_client_settings, panel_set_client_setting, panel_update_check, panel_update_install, panel_wake_status, panel_wake_check_now, panel_settings_ready])
+        .invoke_handler(tauri::generate_handler![panel_recording_available, panel_recording_show_window, panel_report_recording, island_recording, island_recording_action, panel_download_open, panel_download_reveal, panel_report_duty, panel_sync_strong_pokes, panel_preview_strong_poke, get_poke_state, poke_collapse, poke_snooze, poke_quick_reply, poke_handoff_ai, poke_open_chat, poke_open_url, poke_focus_input, island_open_pokes, island_set_meeting_mode, island_play_chime, ui_language, set_ui_language, server::open_server_settings, server::current_server, server::switch_server, get_update_state, update_check_now, update_install, set_update_bar, panel_report_inbox, panel_report_theme, panel_report_accent, panel_handoff, panel_duty_start, panel_duty_pick, panel_duty_dispatch, panel_duty_confirm_wide, panel_duty_cancel, get_island_state, island_hit, island_placed, island_open, island_handoff, island_ack, island_set_dnd, island_set_sound, island_set_notch_docked, island_begin_drag, island_commit_fly_top, island_open_settings, island_quit, get_wake_status, wake_check_now, get_settings, set_setting, open_settings, settings_ready, window_action, toggle_island, panel_ready, boot_state, splash_done, boot_retry, sign_out, panel_sign_out, panel_forget_sign_in, panel_open_sign_in, panel_sign_in_with_browser, panel_diagnostics, panel_client_settings, panel_set_client_setting, panel_update_check, panel_update_install, panel_wake_status, panel_wake_check_now, panel_settings_ready])
         .build(context)
         .expect("error while running dazi desktop application")
         .run(|_app, _event| {
@@ -3202,7 +4271,70 @@ pub fn run() {
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
+    fn unread(id: &str) -> panel::InboxItem {
+        panel::InboxItem { id: id.into(), from: "陈小安".into(), preview: "@我".into(), confirm: false, kind: panel::Kind::Mention, at: 0, hold: true }
+    }
+
+    #[test]
+    fn 常驻卡_处理掉新的一条或它在别处读掉_还在等的旧一条重新展开() {
+        let d = panel::Levels::default();
+        let mut st = PanelState { items: vec![unread("a"), unread("b")], held: vec!["a".into(), "b".into()], urgent: Some("b".into()), ..PanelState::default() };
+        // 卡片还被 b 占着：不动。
+        assert!(!resurface_held(&mut st, &d));
+        // 本人处理了 b：a 还在等，重新展开，不响强提醒的铃（hold）。
+        deal_with(&mut st, "b");
+        assert!(resurface_held(&mut st, &d));
+        assert_eq!(st.urgent.as_deref(), Some("a"));
+        assert_eq!(st.held, vec!["a".to_string()]);
+        let alert = st.alert.as_ref().expect("a 又上了卡片");
+        assert_eq!((alert.level, alert.item.id.as_str(), alert.item.hold), (panel::Show::Urgent, "a", true));
+        // a 在别处读掉了（不在未读里）：不再展开，记录也清掉。
+        deal_with(&mut st, "a");
+        st.held = vec!["a".into()];
+        st.items = vec![unread("b")];
+        assert!(!resurface_held(&mut st, &d));
+        assert!(st.held.is_empty() && st.urgent.is_none());
+    }
+
+    #[test]
+    fn 常驻卡_等着的那类后来改成静默_不再重新展开() {
+        let silent = panel::Levels { personal: panel::Level::Silent, ..panel::Levels::default() };
+        let mut st = PanelState { items: vec![unread("a")], held: vec!["a".into()], ..PanelState::default() };
+        assert!(!resurface_held(&mut st, &silent));
+        assert!(st.held.is_empty() && st.urgent.is_none() && st.alert.is_none());
+    }
+
+    #[test]
+    fn 常驻卡_同一批来了两条_都排上队_处理掉展示的那条后另一条接着展开() {
+        let d = panel::Levels::default();
+        // 页面按新到旧上报：b 比 a 新。两条都是普通档的被 @、都该常驻。
+        let fresh = vec![unread("b"), unread("a")];
+        let alerts = panel::plan_alerts(&fresh, &d, false, true, false);
+        assert_eq!(alerts.held, vec!["b".to_string(), "a".to_string()]);
+        let mut st = PanelState { items: fresh.clone(), ..PanelState::default() };
+        for id in alerts.held.iter().rev() { if !st.held.contains(id) { st.held.push(id.clone()); } }
+        let (_, shown) = alerts.show.expect("有一条上卡");
+        assert_eq!(shown.id, "b");
+        st.urgent = Some(shown.id.clone());
+        // 处理掉 b：a 接着展开。
+        deal_with(&mut st, "b");
+        assert!(resurface_held(&mut st, &d));
+        assert_eq!(st.urgent.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn 悬浮条关着时告诉页面哪几类是静默的() {
+        let d = panel::Levels::default();
+        let q = QuietKinds::of(&d, false);
+        assert_eq!((q.confirm, q.personal), (false, false));
+        let q = QuietKinds::of(&panel::Levels { personal: panel::Level::Silent, ..d }, false);
+        assert_eq!((q.confirm, q.personal), (false, true));
+        let q = QuietKinds::of(&d, true);
+        assert_eq!((q.confirm, q.personal), (true, true));
+        assert_eq!(serde_json::to_value(InboxAnswer { island: false, quiet: QuietKinds::of(&d, true) }).unwrap(), serde_json::json!({ "island": false, "quiet": { "confirm": true, "personal": true } }));
+    }
+
+        #[cfg(windows)]
     #[test]
     fn registered_protocol_keys_are_visible() {
         assert!(windows_scheme_registered("https"));
@@ -3257,6 +4389,62 @@ mod tests {
         let gone = concat!("set_shell", "_mode");
         assert!(!commands.contains(gone) && !local.contains(&gone.replace('_', "-")) && !registered.contains(&gone));
         assert!(!include_str!("lib.rs").contains(&format!("fn {gone}(")));
+    }
+
+    #[test]
+    fn strong_poke_commands_enforce_panel_and_local_boundaries() {
+        let commands = include_str!("../build.rs");
+        let remote = include_str!("../panel-capability.json");
+        let local = include_str!("../capabilities/island-local.json");
+        let registered = registered_commands();
+        for name in ["panel_sync_strong_pokes", "panel_preview_strong_poke"] {
+            assert!(commands.contains(&format!("\"{name}\"")), "{name}");
+            assert!(registered.contains(&name), "{name}");
+            assert!(remote.contains(&format!("\"allow-{}\"", name.replace('_', "-"))), "{name}");
+            assert!(!local.contains(&format!("\"allow-{}\"", name.replace('_', "-"))), "{name}");
+        }
+        for name in [
+            "get_poke_state",
+            "poke_collapse",
+            "poke_snooze",
+            "poke_quick_reply",
+            "poke_handoff_ai",
+            "poke_open_chat",
+            "poke_open_url",
+            "poke_focus_input",
+            "island_open_pokes",
+            "island_set_meeting_mode",
+        ] {
+            assert!(commands.contains(&format!("\"{name}\"")), "{name}");
+            assert!(registered.contains(&name), "{name}");
+            assert!(local.contains(&format!("\"allow-{}\"", name.replace('_', "-"))), "{name}");
+            assert!(!remote.contains(&format!("\"allow-{}\"", name.replace('_', "-"))), "{name}");
+        }
+        assert!(local.contains("\"poke\""));
+    }
+
+    #[test]
+    fn strong_poke_snooze_and_url_and_windows_click_regressions() {
+        // 回归 1：兼容 15m/15、1h/60m/60、after_meeting，拒绝非法值
+        assert!(parse_poke_snooze("15m", 1_000, "p1").is_ok());
+        assert!(parse_poke_snooze("15", 1_000, "p1").is_ok());
+        assert!(parse_poke_snooze("1h", 1_000, "p1").is_ok());
+        assert!(parse_poke_snooze("60", 1_000, "p1").is_ok());
+        assert!(parse_poke_snooze("after_meeting", 1_000, "p1").is_ok());
+        assert!(parse_poke_snooze("invalid", 1_000, "p1").is_err());
+
+        // 回归 2：强拍外链仅允许 http/https
+        assert!(validate_poke_external_url("https://files.example.org/docx/abc").is_ok());
+        assert!(validate_poke_external_url("http://127.0.0.1:8080/a").is_ok());
+        assert!(validate_poke_external_url("file:///etc/passwd").is_err());
+        assert!(validate_poke_external_url("javascript:alert(1)").is_err());
+
+        // 回归 3：Windows 弹强拍窗不得强加 WS_EX_NOACTIVATE，避免吞掉 WebView2 按钮点击
+        let shell = include_str!("lib.rs");
+        let start = shell.find("fn show_poke_window(").expect("show_poke_window");
+        let body = &shell[start..start + 1600.min(shell.len() - start)];
+        assert!(!body.contains("| (WS_EX_NOACTIVATE.0 as isize)"), "Windows 强拍窗不能叠加 WS_EX_NOACTIVATE");
+        assert!(body.contains("SW_SHOWNOACTIVATE"));
     }
 
     // 值守: started from the panel page alone, by naming the agent (and, after a `wide_allow`, whether the person said
@@ -3509,6 +4697,17 @@ mod tests {
             assert_eq!(settable_shortcut(refused).unwrap_err(), "这个组合是打开设置用的，换一个", "{refused}");
         }
         for ok in ["Ctrl+Alt+Comma", "Alt+Comma", "Alt+Shift+KeyZ", "Ctrl+KeyA"] { assert!(settable_shortcut(ok).is_ok(), "{ok}"); }
+    }
+
+    #[test]
+    fn selftest_download_actions_validate_before_simulating() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(show_download(&dir.join("missing-download.pdf"), true, true), Err("文件已经不在原来的位置了".into()));
+        assert_eq!(show_download(&dir.join("missing-download.pdf"), false, true), Err("文件已经不在原来的位置了".into()));
+        assert!(show_download(&dir.join("../README.md"), true, true).is_ok());
+        let blocked = dir.join("Cargo.toml");
+        assert!(show_download(&blocked, false, true).is_ok());
+        assert_eq!(show_download(&blocked, true, true), Err("这类文件不直接打开，已在文件夹中显示".into()));
     }
 
     #[test]

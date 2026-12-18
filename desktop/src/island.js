@@ -13,9 +13,10 @@
   var WIN_W = 400, WIN_H = 440, EDGE = 10;
 
   // What the shell last said, and what follows from it.
-  var shell = { theme: 'system', accent: 'blue', icon: 'pill', count: 0, items: [], note: '', up: false, dnd_until: 0, sound: true, fun: true, clock: true, working: null, assistants: null, alert: null, urgent: null, notch_available: false, notch_docked: false, notch_drag_away: false, notch_width: 0, notch_style: '', notch_safe_top: 0, notch_menu_bar: 0, notch_max_half_w: 0, natural_scroll: true };
+  var shell = { theme: 'system', accent: 'blue', icon: 'pill', count: 0, items: [], note: '', up: false, dnd_until: 0, sound: true, fun: true, clock: true, duty: false, working: null, assistants: null, alert: null, urgent: null, notch_available: false, notch_docked: false, notch_drag_away: false, notch_width: 0, notch_style: '', notch_safe_top: 0, notch_menu_bar: 0, notch_max_half_w: 0, natural_scroll: true, strong_poke_count: 0, strong_poke_protected: false, strong_poke_label: '', meeting_mode: false };
   var data = [], dismissed = {}, busyRows = {}, started = false, seenAlert = 0, seenNote = '', seenMark = '', seenNotchLogo = '', shownRows = '', saidUpdate = '', isDark = true;
-  var state = 'idle', peekTimer = 0, hoverTimer = 0, hoverOutTimer = 0, clickTimer = 0, nudgeTimer = 0, diffTimer = 0, lastLine = -1, lastStir = Date.now(), lastApplyAt = Date.now(), up = false;
+  var state = 'idle', peekTimer = 0, hoverTimer = 0, hoverOutTimer = 0, clickTimer = 0, nudgeTimer = 0, diffTimer = 0, lastLine = -1, lastStir = Date.now(), up = false;
+  var systemSlept = false, dndExpireTimer = 0, blinkTimer = 0, sleepTimer = 0, clockTimer = 0;
   var wantUp = null, dragAway = false, prevNotchSnap = null;
   function isVisualDocked() { return Boolean(shell.notch_docked) && !dragAway; }
   function notchMode() { return isVisualDocked() && shell.notch_style === 'notch'; }
@@ -28,20 +29,196 @@
   var handled = function () { return L.handledToday(stored('zy.handled'), L.dayKey(new Date())); };
   var handledOneMore = function () { store('zy.handled', L.handledPlusOne(stored('zy.handled'), L.dayKey(new Date()))); };
 
-  // ---- Spring: one each for width, height, radius and horizontal offset (plus top bar in notch mode) ----
+  // ---- Spring: one each for width, height, radius and horizontal offset (non-notch) ----
   var cur = { w: 0, h: 36, r: 18, x: 0, nw: 217, nh: 32, nr: 10, nx: -16 }, vel = { w: 0, h: 0, r: 0, x: 0, nw: 0, nh: 0, nr: 0, nx: 0 }, to = { w: 0, h: 36, r: 18, x: 0, nw: 217, nh: 32, nr: 10, nx: -16 }, raf = 0, last = 0, K = 250, C = 21;
+  // ---- Notch-mode real-time spring, fixed-box clip-path & content staging ----
+  var nCur = { l: 75.5, r: 324.5, bh: 0, rad: 10, nh: 32 };
+  var nVel = { l: 0, r: 0, bh: 0, rad: 0, nh: 0 };
+  var nTo  = { l: 75.5, r: 324.5, bh: 0, rad: 10, nh: 32 };
+  var nBox = { boxL: 75.5, boxR: 324.5, boxW: 249, boxH: 32 };
+  var nSpringParams = L.NOTCH_SPRING.expand;
+  var nAnimating = false, nReady = false;
+  var nTopMeta = { cut: 185, iconSize: 20, contentW: 300, idleLeft: 32, openLeft: 57.5, restLogoX: 81.5, restRightCx: 308.5, targetTop: null };
+  var nContent = { activeEl: null, activeU: 0, exitEl: null, exitU: 0, needGate: false, moreU: 0, idleRightU: 0, targetRightHasIdle: false };
+  function easeOutPow(u, p) { var c = u <= 0 ? 0 : u >= 1 ? 1 : u; return 1 - Math.pow(1 - c, p); }
+  function clearNotchLayerStyle(el) {
+    if (!el) return;
+    el.style.removeProperty('opacity');
+    el.style.removeProperty('transform');
+    el.style.removeProperty('pointer-events');
+  }
+  function applyNotchBox(box, topLay, view, contentW) {
+    var cut = topLay.cut || 185;
+    var cw = contentW || 300;
+    var topW = topLay.left + cut + topLay.right;
+    var topL = WIN_W / 2 - cut / 2 - topLay.left;
+    stage.style.setProperty('--n-box-l', box.boxL.toFixed(2));
+    stage.style.setProperty('--n-box-w', box.boxW.toFixed(2));
+    stage.style.setProperty('--n-box-h', box.boxH.toFixed(2));
+    stage.style.setProperty('--n-layer-x', ((WIN_W / 2 - box.boxL) - cw / 2).toFixed(2));
+    stage.style.setProperty('--n-top-x', (topL - box.boxL).toFixed(2));
+    stage.style.setProperty('--n-top-w', topW.toFixed(2));
+    stage.style.setProperty('--n-left', topLay.left + 'px');
+    stage.style.setProperty('--n-right', topLay.right + 'px');
+    stage.style.setProperty('--n-icon', topLay.iconSize + 'px');
+    stage.style.setProperty('--nh', String(nTo.nh));
+    $('nTop').dataset.view = view;
+    $('nLeft').classList.toggle('is-empty', topLay.left <= 0);
+    $('nRight').classList.toggle('is-flush', topLay.right <= 0);
+    var restPadL = view === 'idle'
+      ? Math.max(0, (topLay.left - topLay.iconSize) / 2)
+      : Math.max(0, Math.min(18, topLay.left - topLay.iconSize));
+    nTopMeta.cut = cut;
+    nTopMeta.iconSize = topLay.iconSize;
+    nTopMeta.contentW = cw;
+    nTopMeta.restLogoX = topL + restPadL;
+    nTopMeta.restRightCx = (WIN_W / 2 + cut / 2) + topLay.right / 2;
+  }
+  function writeNotchFrame() {
+    var cut = nTopMeta.cut || 185;
+    var ins = L.notchClipInsets(nBox, nCur, WIN_W / 2, cut / 2);
+    var surf = $('nSurface'), earL = $('nEarL'), earR = $('nEarR');
+    var cp = 'inset(0px ' + ins.clipR.toFixed(2) + 'px ' + ins.clipB.toFixed(2) + 'px ' + ins.clipL.toFixed(2) + 'px round 0px 0px ' + ins.rad.toFixed(2) + 'px ' + ins.rad.toFixed(2) + 'px)';
+    surf.style.clipPath = cp;
+    earL.style.transform = 'translate3d(' + ins.earLX.toFixed(2) + 'px,0,0)';
+    earR.style.transform = 'translate3d(' + ins.earRX.toFixed(2) + 'px,0,0)';
+    earR.style.opacity = ins.earROpacity.toFixed(3);
+    // Left logo glides smoothly with left wing via translate3d (zero width/padding reflow).
+    var camL = WIN_W / 2 - cut / 2, camR = WIN_W / 2 + cut / 2;
+    var curLW = Math.max(0, camL - ins.visL);
+    var iconSize = nTopMeta.iconSize || 20;
+    var idleLW = nTopMeta.idleLeft, openLW = nTopMeta.openLeft;
+    var idlePadL = Math.max(0, (idleLW - iconSize) / 2);
+    var openPadL = Math.max(0, Math.min(18, openLW - iconSize));
+    var curPadL = openLW > idleLW + 0.5
+      ? idlePadL + (openPadL - idlePadL) * Math.max(0, Math.min(1.06, (curLW - idleLW) / (openLW - idleLW)))
+      : Math.max(0, (curLW - iconSize) / 2);
+    var curLogoX = ins.visL + curPadL;
+    $('nlogo').style.transform = 'translate3d(' + (curLogoX - nTopMeta.restLogoX).toFixed(2) + 'px,0,0)';
+    // Right top indicators glide with right wing via translate3d + staged opacity.
+    var curRW = Math.max(0, ins.visR - camR);
+    var rShift = (camR + curRW / 2) - nTopMeta.restRightCx;
+    var mp = easeOutPow(nContent.moreU, 2.2);
+    $('nMoreBtn').style.opacity = mp.toFixed(3);
+    $('nMoreBtn').style.transform = 'translate3d(' + rShift.toFixed(2) + 'px,0,0) scale(' + (0.88 + 0.12 * mp).toFixed(3) + ')';
+    var ip = easeOutPow(nContent.idleRightU, 2.0);
+    $('nRightIdle').style.opacity = ip.toFixed(3);
+    // Content layers: opacity + 5px translateY + scale(.97 -> 1), zero blur.
+    if (nContent.activeEl) {
+      var ap = easeOutPow(nContent.activeU, 2.4);
+      nContent.activeEl.style.opacity = ap.toFixed(3);
+      nContent.activeEl.style.transform = 'translate3d(0,' + (-5 * (1 - ap)).toFixed(2) + 'px,0) scale(' + (0.97 + 0.03 * ap).toFixed(4) + ')';
+    }
+    if (nContent.exitEl && nContent.exitEl !== nContent.activeEl) {
+      var eu = nContent.exitU <= 0 ? 0 : nContent.exitU >= 1 ? 1 : nContent.exitU;
+      var ep = Math.pow(eu, 1.8);
+      nContent.exitEl.style.opacity = ep.toFixed(3);
+      nContent.exitEl.style.transform = 'translate3d(0,' + (-4 * (1 - ep)).toFixed(2) + 'px,0) scale(' + (0.975 + 0.025 * ep).toFixed(4) + ')';
+      nContent.exitEl.style.pointerEvents = 'none';
+    }
+  }
+  function stepNotchContent(dt) {
+    var moving = false;
+    var isWide = state === 'open' || state === 'menu';
+    var moreTarget = isWide ? 1 : 0;
+    var idleTarget = (state === 'idle' && nContent.targetRightHasIdle) ? 1 : 0;
+    if (nContent.needGate && nTo.bh > 0) {
+      if (nCur.bh / nTo.bh >= 0.30) nContent.needGate = false;
+    } else if (nContent.needGate) {
+      nContent.needGate = false;
+    }
+    if (nContent.activeEl) {
+      if (!nContent.needGate && nContent.activeU < 1) {
+        nContent.activeU = Math.min(1, nContent.activeU + dt / 0.200);
+      }
+      if (nContent.activeU < 1) moving = true;
+    }
+    if (nContent.exitEl && nContent.exitEl !== nContent.activeEl) {
+      nContent.exitU = Math.max(0, nContent.exitU - dt / 0.085);
+      if (nContent.exitU > 0) {
+        moving = true;
+      } else {
+        clearNotchLayerStyle(nContent.exitEl);
+        nContent.exitEl = null;
+      }
+    }
+    if (moreTarget === 1) {
+      if (!nContent.needGate && nContent.moreU < 1) nContent.moreU = Math.min(1, nContent.moreU + dt / 0.190);
+      if (nContent.moreU < 1) moving = true;
+    } else if (nContent.moreU > 0) {
+      nContent.moreU = Math.max(0, nContent.moreU - dt / 0.085);
+      if (nContent.moreU > 0) moving = true;
+    }
+    if (idleTarget === 1) {
+      if (nCur.bh <= 24 && nContent.idleRightU < 1) nContent.idleRightU = Math.min(1, nContent.idleRightU + dt / 0.140);
+      if (nContent.idleRightU < 1) moving = true;
+    } else if (nContent.idleRightU > 0) {
+      nContent.idleRightU = Math.max(0, nContent.idleRightU - dt / 0.085);
+      if (nContent.idleRightU > 0) moving = true;
+    }
+    return moving;
+  }
+  function finishNotchAnim() {
+    nCur = { l: nTo.l, r: nTo.r, bh: nTo.bh, rad: nTo.rad, nh: nTo.nh };
+    nVel = { l: 0, r: 0, bh: 0, rad: 0, nh: 0 };
+    nAnimating = false;
+    stage.classList.remove('notch-animating');
+    var targetTop = nTopMeta.targetTop;
+    var restBox = L.notchClipBox(nTo, nTo, 0, 0, WIN_W, WIN_H, EDGE);
+    nBox = restBox;
+    if (targetTop) {
+      applyNotchBox(restBox, targetTop, state, nTopMeta.contentW);
+      stage.classList.toggle('notch-flush', targetTop.right <= 0);
+    }
+    var nw = nTo.r - nTo.l, nx = (nTo.l + nTo.r) / 2 - WIN_W / 2;
+    stage.style.setProperty('--r', nTo.rad.toFixed(2));
+    stage.style.setProperty('--nw', nw.toFixed(2));
+    stage.style.setProperty('--nh', nTo.nh.toFixed(2));
+    stage.style.setProperty('--nx', nx.toFixed(2));
+    stage.style.setProperty('--h', nTo.bh.toFixed(2));
+    stage.style.setProperty('--n-ear-l', '-6');
+    stage.style.setProperty('--n-ear-r', (restBox.boxW - 1).toFixed(2));
+    $('nSurface').style.removeProperty('clip-path');
+    $('nEarL').style.removeProperty('transform');
+    $('nEarR').style.removeProperty('transform');
+    $('nEarR').style.removeProperty('opacity');
+    $('nlogo').style.removeProperty('transform');
+    $('nMoreBtn').style.removeProperty('transform');
+    $('nMoreBtn').style.removeProperty('opacity');
+    $('nRightIdle').style.removeProperty('opacity');
+    clearNotchLayerStyle(isle.querySelector('.l-peek'));
+    clearNotchLayerStyle(isle.querySelector('.l-open'));
+    clearNotchLayerStyle(isle.querySelector('.l-menu'));
+    nContent.exitEl = null; nContent.exitU = 0; nContent.needGate = false;
+    nContent.activeEl = state === 'idle' ? null : isle.querySelector('.l-' + state);
+    nContent.activeU = nContent.activeEl ? 1 : 0;
+    nContent.moreU = (state === 'open' || state === 'menu') ? 1 : 0;
+    nContent.idleRightU = (state === 'idle' && targetTop && targetTop.right > 0) ? 1 : 0;
+    cur = { w: nw, h: nTo.bh, r: nTo.rad, x: 0, nw: nw, nh: nTo.nh, nr: targetTop ? targetTop.nr : 10, nx: nx };
+    to = Object.assign({}, cur);
+  }
   function write() {
     stage.style.setProperty('--w', cur.w.toFixed(2));
     stage.style.setProperty('--h', cur.h.toFixed(2));
     stage.style.setProperty('--r', cur.r.toFixed(2));
     stage.style.setProperty('--x', cur.x.toFixed(2));
-    if (notchMode()) {
-      stage.style.setProperty('--nw', cur.nw.toFixed(2));
-      stage.style.setProperty('--nh', cur.nh.toFixed(2));
-      stage.style.setProperty('--nx', cur.nx.toFixed(2));
-    }
   }
   function tick(now) {
+    if (notchMode()) {
+      var ndt = Math.min(.033, Math.max(.001, (now - last) / 1000 || .016));
+      last = now;
+      var springMoving = L.notchSpringStep(nCur, nVel, nTo, nSpringParams, ndt);
+      var contentMoving = stepNotchContent(ndt);
+      if (springMoving || contentMoving) {
+        writeNotchFrame();
+        raf = requestAnimationFrame(tick);
+      } else {
+        raf = 0;
+        finishNotchAnim();
+        reportNotchHit('settle');
+      }
+      return;
+    }
     var dt = Math.min(.032, (now - last) / 1000 || .016); last = now; var moving = false;
     ['w', 'h', 'r', 'x', 'nw', 'nh', 'nr', 'nx'].forEach(function (k) {
       var a = -K * (cur[k] - to[k]) - C * vel[k];
@@ -62,19 +239,28 @@
     } catch (e) { return fallback; }
   }
   function resetNotchRuntime() {
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    nAnimating = false; nReady = false;
     prevNotchSnap = null;
     wheelSum = 0; wheelLocked = false; clearTimeout(wheelTimer); clearTimeout(wheelUnlockTimer);
     notchInside = false; rowsOwnWheel = false;
     clearTimeout(hoverTimer); hoverTimer = 0; clearTimeout(hoverOutTimer);
     $('nRight').removeAttribute('data-diff');
     clearTimeout(diffTimer);
-    stage.classList.remove('notch-wide', 'notch-flush');
-    stage.style.removeProperty('--nw');
-    stage.style.removeProperty('--nh');
-    cancelAnimationFrame(notchHitAnimation);
-    notchHitAnimation = 0;
+    stage.classList.remove('notch-wide', 'notch-flush', 'notch-animating');
+    ['--nw', '--nh', '--nx', '--n-box-l', '--n-box-w', '--n-box-h', '--n-top-x', '--n-top-w', '--n-ear-l', '--n-ear-r', '--n-layer-x'].forEach(function (p) { stage.style.removeProperty(p); });
+    $('nSurface').style.removeProperty('clip-path');
+    $('nEarL').style.removeProperty('transform');
+    $('nEarR').style.removeProperty('transform');
+    $('nEarR').style.removeProperty('opacity');
+    $('nlogo').style.removeProperty('transform');
+    $('nMoreBtn').style.removeProperty('transform');
+    $('nMoreBtn').style.removeProperty('opacity');
+    $('nRightIdle').style.removeProperty('opacity');
+    clearNotchLayerStyle(isle.querySelector('.l-peek'));
+    clearNotchLayerStyle(isle.querySelector('.l-open'));
+    clearNotchLayerStyle(isle.querySelector('.l-menu'));
     lastNotchHit = '';
-    stage.style.removeProperty('--nx');
   }
   function syncNotchVisual() {
     var docked = isVisualDocked();
@@ -120,25 +306,48 @@
   }
   function measureNotchTop(view) {
     var v = view || state;
-    var kind = L.notchRight({ count: shownCount(), dnd: dnd(), working: shell.working, assistants: shell.assistants });
+    var snap = currentNotchSnap();
+    var kind = L.notchRight(snap);
     var nr = $('nRight');
-    nr.dataset.kind = kind;
-    var n = shownCount();
-    $('ncountNum').textContent = n > 99 ? '99+' : String(n);
-    var badgeW = (kind === 'count' || kind === 'dnd-count') ? $('ncount').offsetWidth : 0;
-    var lay = L.notchLayout({ cut: shell.notch_width || 185, safeTop: shell.notch_safe_top || 32, badgeW: badgeW, maxHalfW: shell.notch_max_half_w || 0, rightKind: kind, view: v });
+    if (nr.dataset.kind !== kind) nr.dataset.kind = kind;
+    var bubble = L.notchBubble(snap.count);
+    var svg = $('ncount');
+    if (svg.dataset.text !== bubble.text) {
+      svg.dataset.text = bubble.text;
+      svg.style.setProperty('--bubble-width', bubble.width + 'px');
+      svg.setAttribute('viewBox', '0 0 ' + bubble.width + ' 17.5');
+      $('nShape').setAttribute('d', bubble.path);
+      $('nRim').setAttribute('d', bubble.path);
+      $('ncountNum').setAttribute('x', bubble.width / 2);
+      $('ncountNum').setAttribute('y', snap.count ? 11.9 : 11.6);
+      $('ncountNum').textContent = bubble.text;
+    }
+    if (v === 'peek') {
+      var peekKind = snap.dnd ? (snap.count ? 'dnd-count' : 'dnd') : snap.count ? 'count' : shell.working ? 'working' : '';
+      var preview = $('nPeekIndicator');
+      if (preview.dataset.kind !== peekKind) preview.dataset.kind = peekKind;
+      if ($('nPeekCount').textContent !== bubble.text) $('nPeekCount').textContent = bubble.text;
+    }
+    // Use the intrinsic width even when space on a scaled display limited the previous state.
+    var idleIndicator = $('nRightIdle');
+    var contentWidth = parseFloat(getComputedStyle(idleIndicator).width) || 0;
+    var baseArgs = { cut: shell.notch_width || 185, safeTop: shell.notch_safe_top || 32, contentWidth: contentWidth, maxHalfW: shell.notch_max_half_w || 0, windowWidth: WIN_W };
+    var lay = L.notchLayout(Object.assign({ view: v }, baseArgs));
+    var idleLay = v === 'idle' ? lay : L.notchLayout(Object.assign({ view: 'idle' }, baseArgs));
+    var inset = Math.min(6, Math.max(0, (idleLay.right - 20) / 2));
+    idleIndicator.style.left = inset + 'px';
+    idleIndicator.style.setProperty('--n-fit', contentWidth ? Math.min(1, (idleLay.right - 2 * inset) / contentWidth) : 1);
+    var openLay = v !== 'idle' ? lay : L.notchLayout(Object.assign({ view: 'open' }, baseArgs));
     var nh = Math.max(30, Math.round(shell.notch_safe_top || 32));
     var isWide = v === 'open' || v === 'menu' || v === 'peek';
-    stage.style.setProperty('--n-left', lay.left + 'px');
-    stage.style.setProperty('--n-right', lay.right + 'px');
-    stage.style.setProperty('--n-icon', lay.iconSize + 'px');
     if (isWide) stage.style.setProperty('--n-content', String(lay.w));
-    $('nLeft').classList.toggle('is-empty', lay.left <= 0);
-    nr.classList.toggle('is-flush', lay.right <= 0);
-    stage.classList.toggle('notch-flush', lay.right <= 0);
-    $('nTop').dataset.view = v;
-    nr.setAttribute('aria-label', v === 'menu' ? t('island.notch.back') : v === 'open' ? t('island.notch.settings') : t('island.notch.inbox'));
-    return { nw: lay.w, nh: nh, nr: lay.radius, nx: lay.x, left: lay.left, right: lay.right, kind: kind };
+    else if (!stage.style.getPropertyValue('--n-content')) stage.style.setProperty('--n-content', String(openLay.w));
+    var modeLabel = snap.rec ? t('rec.mode') : snap.dnd ? t('bar.dnd') : snap.duty ? t('bar.duty') : '';
+    var label = v === 'menu' ? t('bar.back') : v === 'open' ? t('bar.quick') : modeLabel + t('bar.unread', { n: snap.count });
+    if (nr.getAttribute('aria-label') !== label) nr.setAttribute('aria-label', label);
+    var l = WIN_W / 2 + lay.x - lay.w / 2;
+    var idleHitRight = v === 'open' ? WIN_W / 2 + idleLay.cut / 2 + idleLay.right : 0;
+    return { nw: lay.w, nh: nh, nr: lay.radius, nx: lay.x, l: l, r: l + lay.w, left: lay.left, right: lay.right, cut: lay.cut, iconSize: lay.iconSize, kind: kind, idleLeft: idleLay.left, idleHitRight: idleHitRight, openLeft: openLay.left, contentW: openLay.w };
   }
   function measure(name) {
     var el = isle.querySelector('.l-' + name);
@@ -176,27 +385,21 @@
     return { w: el.offsetWidth, h: el.offsetHeight, x: 0 };
   }
 
-  // The shell is told where the bar is inside the window, so that only the bar takes the mouse. Not waited for:
-  // the shape starts to change at once. While it changes, the larger of the old and the new shape counts.
-  var hitTimer = 0, notchHitAnimation = 0, notchHitUntil = 0, lastNotchHit = '';
-  function reportNotchFrame() {
-    notchHitAnimation = 0;
+  // The shell is told where the bar is inside the window, so that only the bar takes the mouse.
+  // In notch mode, hit rects are pure math: union at expand start, final at settle, idle immediately on collapse.
+  var hitTimer = 0, lastNotchHit = '';
+  function reportNotchHit(mode, fromState) {
     if (!notchMode()) return;
-    var rect = $('nFrame').getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    var hit = L.notchHitFrame(rect, to.nh);
-    var key = [state === 'idle', rect.left, rect.top, rect.width, rect.height, hit.h].join('/');
-    if (key !== lastNotchHit) {
-      lastNotchHit = key;
-      tellHit(hit.x, hit.y, hit.w, hit.h, hit.drop);
-    }
-    var targetLeft = (window.innerWidth - to.nw) / 2 + to.nx;
-    // WebKit rounds layout to fractions of a point. Stop sampling at rest.
-    var moving = Math.abs(rect.left - targetLeft) > .05 || Math.abs(rect.width - to.nw) > .05 ||
-      Math.abs(rect.height - to.nh - to.h) > .05;
-    if (moving && performance.now() < notchHitUntil) {
-      notchHitAnimation = requestAnimationFrame(reportNotchFrame);
-    }
+    var hit = L.notchHitMath(fromState || nCur, nTo, mode, EDGE, mode === 'expand' ? nBox : null);
+    var d = hit.drop;
+    var key = [
+      state === 'idle',
+      hit.x.toFixed(1), hit.y.toFixed(1), hit.w.toFixed(1), hit.h.toFixed(1),
+      d ? [d.x.toFixed(1), d.y.toFixed(1), d.w.toFixed(1), d.h.toFixed(1)].join(',') : 'none'
+    ].join('/');
+    if (key === lastNotchHit) return;
+    lastNotchHit = key;
+    tellHit(hit.x, hit.y, hit.w, hit.h, d);
   }
   function tellHit(x, y, w, h, drop) {
     var clampedW = Math.max(1, Math.min(WIN_W, w));
@@ -212,13 +415,21 @@
       invoke('island_hit', payload).catch(quiet);
       return;
     }
-    invoke('island_hit', { x: clampedX, y: y, w: clampedW, h: h, idle: state === 'idle' }).catch(quiet);
+    // The bar is in the middle of the page as it really is. The shell is told that size and the page's pixel ratio
+    // too: a window left at another screen's scale is not 400 wide in these pixels, and the bar is not where the
+    // sums above put it.
+    var vw = window.innerWidth || WIN_W, vh = window.innerHeight || WIN_H;
+    var offX = (vw - WIN_W) / 2, offY = up ? vh - WIN_H : 0;
+    // Only the part of the bar that is on the page counts.
+    var x0 = Math.max(0, clampedX + offX), y0 = Math.max(0, y + offY);
+    var x1 = Math.min(vw, clampedX + offX + clampedW), y1 = Math.min(vh, y + offY + h);
+    invoke('island_hit', { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0), idle: state === 'idle', viewW: vw, viewH: vh, dpr: window.devicePixelRatio || 1 }).catch(quiet);
   }
+  window.addEventListener('resize', function () { if (!notchMode()) reportHit(); });
   function reportHit() {
     if (notchMode()) {
       clearTimeout(hitTimer);
-      notchHitUntil = performance.now() + 320;
-      if (!notchHitAnimation) reportNotchFrame();
+      reportNotchHit('settle');
       return;
     }
     var curLeft = (WIN_W - cur.w) / 2 + (cur.x || 0), curRight = curLeft + cur.w;
@@ -237,19 +448,80 @@
   }
 
   function go(next) {
+    if (next === 'idle' && recHeld()) next = 'rec';
     if (notchMode()) {
-      if (raf) { cancelAnimationFrame(raf); raf = 0; }
       if (!stage.classList.contains('notch-mode')) syncNotchVisual();
+      var prevState = state;
       state = next === 'hover' ? 'open' : next;
+      syncNotchLogo();
       stage.classList.toggle('notch-wide', state === 'open' || state === 'menu');
       if (state !== 'idle') { stir(); if (actBusy) actClear(); }
       var nm = measure(state);
-      var radius = state === 'idle' ? nm.top.nr : state === 'peek' ? 12 : 16;
-      cur = { w: nm.w, h: nm.h, r: radius, x: 0, nw: nm.top.nw, nh: nm.top.nh, nr: nm.top.nr, nx: nm.top.nx };
-      to = Object.assign({}, cur);
+      var top = nm.top;
+      var radius = state === 'idle' ? top.nr : state === 'peek' ? 12 : 16;
+      var target = { l: top.l, r: top.r, bh: nm.h, rad: radius, nh: top.nh, idleHitRight: top.idleHitRight };
+      var fromSnap = nReady ? { l: nCur.l, r: nCur.r, bh: nCur.bh, rad: nCur.rad, nh: nCur.nh } : Object.assign({}, target);
+      nTopMeta.targetTop = top;
+      nTopMeta.idleLeft = top.idleLeft;
+      nTopMeta.openLeft = top.openLeft;
+      nTopMeta.contentW = top.contentW;
+      nTo = target;
       isle.dataset.state = state;
-      write();
-      reportHit();
+      var reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      var dist = Math.abs(fromSnap.l - target.l) + Math.abs(fromSnap.r - target.r) + Math.abs(fromSnap.bh - target.bh) + Math.abs(fromSnap.rad - target.rad) + Math.abs(fromSnap.nh - target.nh);
+      if (!nReady || reduced || (dist < 0.4 && prevState === state && !nAnimating)) {
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        nReady = true;
+        finishNotchAnim();
+        reportNotchHit('settle');
+        return;
+      }
+      var collapsing = state === 'idle' && (prevState !== 'idle' || (target.r - target.l) < (fromSnap.r - fromSnap.l));
+      var expanding = state !== 'idle' && (prevState === 'idle' || fromSnap.bh < 1);
+      nSpringParams = collapsing ? L.NOTCH_SPRING.collapse : expanding ? L.NOTCH_SPRING.expand : L.NOTCH_SPRING.morph;
+      // Fix container once to max bounds (plus overshoot pad on expand/morph); keep existing box on reversal if it already covers target.
+      var padX = collapsing ? 0 : 6, padY = collapsing ? 0 : 6;
+      var needBox = L.notchClipBox(fromSnap, target, padX, padY, WIN_W, WIN_H, EDGE);
+      var boxCovered = nAnimating && nBox.boxL <= needBox.boxL + 0.5 && nBox.boxR >= needBox.boxR - 0.5 && nBox.boxH >= needBox.boxH - 0.5;
+      if (!boxCovered) {
+        nBox = needBox;
+        var camL = WIN_W / 2 - top.cut / 2, camR = WIN_W / 2 + top.cut / 2;
+        var maxLeft = Math.max(top.left, Math.max(0, camL - fromSnap.l));
+        var maxRight = Math.max(top.right, Math.max(0, fromSnap.r - camR));
+        var boxView = (state !== 'idle' || prevState !== 'idle') ? (state === 'idle' ? prevState : state) : 'idle';
+        applyNotchBox(nBox, { cut: top.cut, left: maxLeft, right: maxRight, iconSize: top.iconSize }, boxView, top.contentW);
+      }
+      // Configure content layer choreography (slow-in after ~30% open, 0ms fast-out on collapse).
+      var nextEl = state === 'idle' ? null : isle.querySelector('.l-' + state);
+      if (prevState !== state) {
+        if (nContent.activeEl && nContent.activeEl !== nextEl) {
+          if (nContent.exitEl && nContent.exitEl !== nContent.activeEl) clearNotchLayerStyle(nContent.exitEl);
+          nContent.exitEl = nContent.activeEl;
+          nContent.exitU = nContent.activeU;
+        }
+        if (nextEl && nContent.exitEl === nextEl) {
+          nContent.activeEl = nextEl;
+          nContent.activeU = nContent.exitU;
+          nContent.exitEl = null;
+          nContent.exitU = 0;
+        } else {
+          nContent.activeEl = nextEl;
+          nContent.activeU = 0;
+        }
+        nContent.needGate = Boolean(nextEl && target.bh > 0 && (nCur.bh / target.bh) < 0.30);
+      } else if (nextEl) {
+        nContent.activeEl = nextEl;
+        if (!nAnimating) nContent.activeU = 1;
+        nContent.needGate = false;
+      }
+      nContent.targetRightHasIdle = state === 'idle' && top.right > 0;
+      nAnimating = true;
+      stage.classList.add('notch-animating');
+      writeNotchFrame();
+      // Only a real fold (card or menu back to the bar) gives the mouse back at once; idle-to-idle width changes keep
+      // the larger shape until they settle, so a visible wing never counts as outside.
+      reportNotchHit(state === 'idle' && prevState !== 'idle' ? 'collapse' : 'expand', fromSnap);
+      if (!raf) { last = performance.now(); raf = requestAnimationFrame(tick); }
       return;
     }
     clearTimeout(hoverOutTimer);
@@ -258,18 +530,21 @@
     if (next === 'hover') sayIdle();
     if (next !== 'idle') { stir(); if (actBusy) actClear(); }
     var m = measure(next);
-    var r = next === 'open' ? 26 : next === 'menu' ? 20 : (isVisualDocked() && (next === 'hover' || next === 'peek') ? 20 : idleRadius(m));
+    var r = next === 'open' ? 26 : next === 'menu' ? 20 : next === 'rec' ? Math.min(24, m.h / 2) : (isVisualDocked() && (next === 'hover' || next === 'peek') ? 20 : idleRadius(m));
     if (next === 'idle') {
       spring({ w: m.w, h: m.h, r: r, x: m.x || 0 }, 330, 34);
     } else {
       spring({ w: m.w, h: m.h, r: r, x: m.x || 0 }, 250, 21);
     }
     reportHit();
+    if (wantUp !== null && (next === 'idle' || next === 'hover')) place();
+    scheduleSleep();
+    scheduleAct();
   }
 
   // ---- Small movements of the whole bar: position and scale only, never the spring's width and height ----
   function triggerNotchDiff(kind) {
-    if (!notchMode() || !kind || kind === 'none') return;
+    if (!notchMode() || state !== 'idle' || !kind || kind === 'none') return;
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     var nr = $('nRight');
     clearTimeout(diffTimer);
@@ -313,17 +588,11 @@
       d.animate([{ opacity: 0, transform: 'translate(0,0) scale(.4)' }, { opacity: 1, transform: 'translate(' + v[0] * .6 + 'px,' + (v[1] * .6 + 6) + 'px) scale(1)', offset: .35 }, { opacity: 0, transform: 'translate(' + v[0] + 'px,' + (v[1] + 22) + 'px) scale(.6)' }], { duration: 700, delay: i * 60, easing: 'cubic-bezier(.2,.7,.3,1)' }).onfinish = function () { d.remove(); };
     });
   }
-  // The strong reminder's sound: two very short notes, made here (no audio file).
+  // The strong reminder's sound: played natively in Rust (macOS NSSound / Windows PlaySoundW)
+  // so this resident WebView never opens a long-lived AudioContext or holds coreaudiod awake.
   function chime() {
     if (!shell.sound || dnd()) return;
-    try {
-      var A = window.AudioContext || window.webkitAudioContext, ctx = chime.ctx || (chime.ctx = new A());
-      [[880, 0], [1174.7, .13]].forEach(function (n) {
-        var o = ctx.createOscillator(), g = ctx.createGain(), at = ctx.currentTime + n[1];
-        o.type = 'sine'; o.frequency.value = n[0]; g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(.16, at + .012); g.gain.exponentialRampToValueAtTime(.0001, at + .42);
-        o.connect(g).connect(ctx.destination); o.start(at); o.stop(at + .45);
-      });
-    } catch (e) { /* no sound on this machine */ }
+    invoke('island_play_chime').catch(quiet);
   }
 
   // ---- Idle: a greeting on hover, eyes, dozing off ----
@@ -335,14 +604,80 @@
     el.appendChild(document.createTextNode(line.rest));
     $('live').hidden = !line.live;
   }
-  function stir() { lastStir = Date.now(); }
-  function awake() {
-    if (isle.classList.contains('sleepy')) { isle.classList.remove('sleepy'); if (state === 'idle') nod(); }
-    stir();
+  function stir() { lastStir = Date.now(); wakeMotion(); scheduleSleep(); }
+  // ---- 省显卡：悬浮窗永远在最上层、不会被盖住，只要有一个动画在跑，WindowServer 就得每帧重画它 ----
+  // 20 秒内没人碰、状态没变，就给 <html> 挂 zy-rest（island.html 里的规则让循环动画停在原地）；一有动静就摘掉。
+  var REST_AFTER_MS = 20000, restTimer = 0, rootEl = document.documentElement;
+  function stopBlink() { clearTimeout(blinkTimer); blinkTimer = 0; }
+  function scheduleBlink() {
+    stopBlink();
+    if (document.hidden || rootEl.classList.contains('zy-rest') || isle.classList.contains('sleepy') || isle.classList.contains('happy') || notchMode()) return;
+    blinkTimer = setTimeout(function () {
+      blinkTimer = 0;
+      if (document.hidden || rootEl.classList.contains('zy-rest') || isle.classList.contains('sleepy') || isle.classList.contains('happy') || notchMode()) return;
+      document.querySelectorAll('.eyes').forEach(function (eyes) {
+        eyes.classList.remove('blink'); void eyes.offsetWidth; eyes.classList.add('blink');
+        setTimeout(function () { eyes.classList.remove('blink'); }, 450);
+      });
+      scheduleBlink();
+    }, 5200);
   }
-  setInterval(function () {
-    if (L.shouldSleep({ fun: shell.fun, state: state, urgent: urgent(), idleMs: Date.now() - lastStir })) isle.classList.add('sleepy');
-  }, 5000);
+  function wakeMotion() {
+    rootEl.classList.remove('zy-rest');
+    clearTimeout(restTimer);
+    restTimer = setTimeout(function () {
+      rootEl.classList.add('zy-rest');
+      stopBlink();
+    }, REST_AFTER_MS);
+    scheduleBlink();
+  }
+  function syncHidden() {
+    rootEl.classList.toggle('zy-hidden', document.hidden);
+    if (document.hidden) {
+      stopBlink();
+      clearTimeout(actTimer); actTimer = 0;
+    } else {
+      scheduleBlink();
+      scheduleAct();
+      scheduleClock();
+      if (started) refresh();
+    }
+  }
+  document.addEventListener('visibilitychange', syncHidden);
+  window.addEventListener('online', function () { if (started) refresh(); });
+  syncHidden();
+  // 状态、表情、提醒一变就算有动静（只看 class 和 data-state，不看眼睛跟鼠标时改的内联样式）。
+  // classList.add 加一个已有的 class 也会报一次变动，所以只认值真变了的。
+  if (typeof MutationObserver === 'function') {
+    var changed = new MutationObserver(function (records) {
+      if (records.some(function (r) { return r.oldValue !== r.target.getAttribute(r.attributeName); })) wakeMotion();
+    });
+    changed.observe(isle, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'data-state'] });
+    changed.observe(stage, { attributes: true, attributeOldValue: true, attributeFilter: ['class'] });
+  }
+  wakeMotion();
+  function scheduleSleep() {
+    clearTimeout(sleepTimer);
+    sleepTimer = 0;
+    if ((rec && rec.view) || !shell.fun || state !== 'idle' || urgent() || isle.classList.contains('sleepy')) return;
+    var wait = Math.max(0, L.SLEEP_AFTER_MS - (Date.now() - lastStir));
+    sleepTimer = setTimeout(function () {
+      sleepTimer = 0;
+      if (!(rec && rec.view) && L.shouldSleep({ fun: shell.fun, state: state, urgent: urgent(), idleMs: Date.now() - lastStir })) {
+        isle.classList.add('sleepy');
+        stopBlink();
+        clearTimeout(actTimer); actTimer = 0;
+      } else {
+        scheduleSleep();
+      }
+    }, wait + 50);
+  }
+  function awake() {
+    var wasSleepy = isle.classList.contains('sleepy');
+    if (wasSleepy) { isle.classList.remove('sleepy'); if (state === 'idle') nod(); }
+    stir();
+    if (wasSleepy) scheduleAct();
+  }
   // The shell says where the mouse is (in this window's pixels) a few times a second while the bar is idle: the
   // window itself lets the mouse through, so the page would not know.
   window.__islandCursor = function (x, y) {
@@ -417,7 +752,7 @@
   }
   function actOff() { actClear(); if (state === 'idle') go('idle'); }
   function playAct(name) {
-    if (notchMode()) return false;
+    if (notchMode() || rec.view) return false;
     var a = ACTS[name];
     if (!a || !L.canAct({ fun: shell.fun, state: state, urgent: urgent(), sleepy: isle.classList.contains('sleepy'), dnd: dnd(), busy: actBusy })) return false;
     if (!L.actFits(name, data.length > 0, Boolean(shell.notch_docked))) return false;
@@ -437,9 +772,13 @@
   }
   function scheduleAct() {
     clearTimeout(actTimer);
+    actTimer = 0;
+    if (document.hidden || !shell.fun || dnd() || shell.working || showing || isle.classList.contains('sleepy') || notchMode()) return;
     actTimer = setTimeout(function () {
+      actTimer = 0;
+      if (document.hidden || !shell.fun || dnd() || shell.working || showing || isle.classList.contains('sleepy') || notchMode()) return;
       var now = new Date(), when = { minutes: now.getHours() * 60 + now.getMinutes(), now: now.getTime(), played: L.actLog(stored('zy.acts'), L.dayKey(now)).at, docked: Boolean(shell.notch_docked) };
-      if (!shell.working && !showing) playAct(L.pickAct(data.length > 0, lastAct, Math.random(), when));
+      playAct(L.pickAct(data.length > 0, lastAct, Math.random(), when));
       scheduleAct();
     }, L.actDelayMs(Math.random()));
   }
@@ -452,7 +791,7 @@
       if (workShown) { workShown = ''; actClear(); }
       return;
     }
-    var want = Boolean(agent) && shell.fun && state === 'idle' && !urgent();
+    var want = Boolean(agent) && shell.fun && state === 'idle' && !urgent() && !rec.view;
     if (want && !workShown) {
       if (actBusy) actClear();
       isle.classList.remove('sleepy'); actBusy = true; workShown = agent;
@@ -484,13 +823,86 @@
     clearTimeout(peekTimer); go('peek'); peekTimer = setTimeout(function () { go('idle'); }, ms);
   }
 
+  // ---- Recording: what the panel is doing with the microphone, shown on the same pill ----
+  // Pushed by the shell a few times a second while recording (window.__islandRecording), asked once at the start.
+  // A card (nobody has spoken for a while, saved, not sent) takes the place of the idle pill until it is answered or
+  // has been up long enough; a message or the open list still comes over it.
+  var rec = { phase: 'idle', view: null, last: null, asking: null, shown: '', cardUntil: 0, timer: 0 };
+  scheduleSleep();
+  function recHeld() { return Boolean(rec.view && rec.view.card) && Date.now() < rec.cardUntil && !notchMode(); }
+  // asking: the recording a discard is being asked about ({ id }). The answer goes to that one; another that has started
+  // meanwhile takes the question away.
+  function recAct(action) {
+    if (action === 'keep') { rec.asking = null; return recShow(rec.last); }
+    if (action === 'discard' && !rec.asking && rec.last && rec.last.elapsedMs > 60000) { rec.asking = { id: rec.last.id || '' }; return recShow(rec.last); }
+    var id = rec.asking ? rec.asking.id : rec.last && rec.last.id || '';
+    rec.asking = null; rec.cardUntil = 0;
+    invoke('island_recording_action', { action: action, id: id }).catch(function (err) { peek('!', t('rec.title'), String(err || t('rec.error')), false, 2600); });
+    // A strong reminder that is open stays open: it is not this button's to put away.
+    if (state !== 'idle' && !urgent()) go('idle');
+  }
+  function recPaint(r) {
+    Array.prototype.forEach.call(document.querySelectorAll('.rec-text'), function (el) { if (el.textContent !== rec.view.text) el.textContent = rec.view.text; });
+    if ($('nRecText').textContent !== rec.view.text) $('nRecText').textContent = rec.view.text;
+    if (rec.view.card) { $('recTitle').textContent = rec.view.card.title; $('recSub').textContent = rec.view.card.sub; $('recCard').classList.toggle('ask', Boolean(rec.view.card.sub)); }
+    if (!rec.view.live || document.hidden) return;
+    var bars = L.recBars(r.phase === 'recording' ? r.level : 0, Math.random);
+    Array.prototype.forEach.call(document.querySelectorAll('.rec-wave'), function (w) {
+      if (w.offsetParent === null) return;
+      bars.forEach(function (v, i) { w.children[i].style.transform = 'scaleY(' + v.toFixed(2) + ')'; });
+    });
+  }
+  function recShow(r) {
+    if (!r || (r.phase !== 'recording' && r.phase !== 'quiet') || (rec.asking && rec.asking.id !== (r.id || ''))) rec.asking = null;
+    var view = rec.asking ? L.recAsk(r.elapsedMs) : L.recView(r), wide = rec.view ? rec.view.text.length : 0;
+    rec.last = r; rec.phase = view ? r.phase : 'idle'; rec.view = view;
+    var showing = rec.asking ? 'asking' : rec.phase, ended = rec.phase === 'saved' || rec.phase === 'failed';
+    isle.classList.toggle('rec-on', Boolean(view)); isle.classList.toggle('rec-live', Boolean(view && view.live));
+    $('recRow').hidden = !view;
+    if (view) recPaint(r);
+    if (showing === rec.shown) {
+      if (view && view.text.length !== wide && (state === 'idle' || state === 'hover')) go(state);
+      return;
+    }
+    rec.shown = showing;
+    clearTimeout(rec.timer);
+    if (actBusy) actClear();
+    isle.classList.toggle('sleepy', showing === 'quiet'); isle.classList.toggle('happy', showing === 'saved'); isle.classList.toggle('wide', showing === 'failed');
+    Array.prototype.forEach.call(document.querySelectorAll('.rec-acts'), function (box) {
+      box.textContent = '';
+      (view ? view.acts : []).forEach(function (a) {
+        var b = document.createElement('button'); b.type = 'button'; b.textContent = a[1]; if (a[2]) b.className = a[2];
+        b.addEventListener('click', function (e) { e.stopPropagation(); recAct(a[0]); }); box.appendChild(b);
+      });
+    });
+    // A question stays until it is answered (or somebody speaks); how it ended is said for a while.
+    var ms = rec.phase === 'failed' ? 15000 : 8000;
+    rec.cardUntil = view && view.card ? (ended ? Date.now() + ms : Infinity) : 0;
+    if (ended) rec.timer = setTimeout(function () { isle.classList.remove('happy', 'wide'); if (state === 'rec') go('idle'); }, ms + 100);
+    stir();
+    if (urgent()) return;
+    if (notchMode()) {
+      // The list, open, has the buttons; a notch is too small for them.
+      if ((showing === 'quiet' || showing === 'asking') && state !== 'menu') openCard();
+      else if (ended && state === 'idle') peek(t('avatar'), view.card.title, view.card.sub, false, 4000);
+      else go(state);
+    } else if (state === 'idle' || state === 'hover' || state === 'rec') {
+      go('idle');
+      if (showing === 'quiet') { nod(); chime(); }
+    }
+  }
+  window.__islandRecording = recShow;
+  // A button that takes the focus while the bar is still changing shape would scroll it out of place inside its own frame.
+  isle.addEventListener('scroll', function () { isle.scrollTop = 0; isle.scrollLeft = 0; });
+  invoke('island_recording').then(function (r) { if (r && !rec.last) recShow(r); }).catch(quiet);
+
   // ---- The card ----
   function visible() { return shell.items.filter(function (item) { return !dismissed[item.id]; }); }
   function shownCount() { return Math.max(0, shell.count - shell.items.filter(function (item) { return dismissed[item.id]; }).length); }
   function renderCounts() {
     var n = shownCount();
     var text = n > 99 ? '99+' : String(n);
-    $('count').textContent = $('count2').textContent = $('ncountNum').textContent = text;
+    $('count').textContent = $('count2').textContent = text;
     $('count').hidden = $('count2').hidden = !n;
   }
   function syncNotchSubnote() {
@@ -606,7 +1018,8 @@
   function dealt(id) {
     dismissed[id] = true; handledOneMore();
     data = visible().slice(0, 5);
-    if (!notchMode() || !urgent() || shell.urgent === id) calm();
+    // 常驻（口径第 32 条）：点开、转走的是另一行时，高亮着的那条还没处理，接着留着。
+    if (!urgent() || shell.urgent === id) calm();
     shownRows = signature();
     renderRows();
     syncNotchDiffNow();
@@ -621,7 +1034,8 @@
   function calm() {
     var was = urgent();
     isle.classList.remove('urgent'); stage.classList.remove('urgent'); clearInterval(nudgeTimer);
-    if (was) invoke('island_ack').catch(quiet);
+    // 带上卡片上那条的编号：这期间换上卡片的新一条不会被当成它处理掉。
+    if (was) invoke('island_ack', { id: shell.urgent || null }).catch(quiet);
   }
   function menuHasUrgent() { return notchMode() && state === 'menu' && urgent(); }
   function settle() {
@@ -665,7 +1079,8 @@
     if (!notchMode()) {
       isle.style.setProperty('--ex', '1.6'); setTimeout(function () { if (!actBusy) isle.style.setProperty('--ex', '0'); }, 900);
     }
-    if (notchMode() && level === 'peek' && (urgent() || state === 'menu')) return;
+    // 卡片正为一条强提醒或常驻的展开着：普通的一条只进列表，不打断它（不收起，也不换成只露几秒）。
+    if (level === 'peek' && (urgent() || (notchMode() && state === 'menu'))) return;
     if (level === 'quiet') { if (state === 'idle') { go('idle'); bump(); } return; }
     fillPeek(Array.from(item.from)[0] || '', item.from, item.preview || t('preview.empty'), item.confirm);
     clearTimeout(peekTimer); clearTimeout(clickTimer);
@@ -682,7 +1097,8 @@
       go('peek'); drop();
       peekTimer = setTimeout(function () { go('open'); }, 900);
     }
-    chime();
+    // 只因常驻才展开的（普通档的被 @、派给我；或处理掉新的一条后、旧的一条重新展开）：不响强提醒的铃。
+    if (!item.hold) chime();
     clearInterval(nudgeTimer);
     nudgeTimer = setInterval(nod, 6000);
   }
@@ -705,6 +1121,7 @@
       $('menuDnd2').hidden = isDnd;
       $('soundFlag').textContent = shell.sound ? t('on') : t('off');
       $('soundFlag').parentNode.classList.toggle('on', shell.sound);
+      if ($('meetingFlag')) { $('meetingFlag').textContent = shell.meeting_mode ? t('on') : t('off'); $('meetingFlag').parentNode.classList.toggle('on', Boolean(shell.meeting_mode)); }
       $('menuSetText').textContent = t('island.notch.moreSettings');
     } else {
       $('dnd1Label').textContent = t('dnd.hour');
@@ -713,6 +1130,7 @@
       $('menuDnd2').hidden = false;
       $('soundFlag').textContent = shell.sound ? t('on') : t('off');
       $('soundFlag').parentNode.classList.toggle('on', shell.sound);
+      if ($('meetingFlag')) { $('meetingFlag').textContent = shell.meeting_mode ? t('on') : t('off'); $('meetingFlag').parentNode.classList.toggle('on', Boolean(shell.meeting_mode)); }
       $('menuSetText').textContent = t('notifications');
     }
     // A newer version is waiting: one more line, which leads to 更新并重启 in the settings.
@@ -727,6 +1145,14 @@
     invoke('island_set_dnd', { choice: want, offsetMinutes: new Date().getTimezoneOffset() }).then(function (until) {
       shell.dnd_until = until;
       isle.classList.toggle('dnd', dnd());
+    isle.classList.toggle('has-poke', Number(shell.strong_poke_count || 0) > 0);
+    if ($('pokeBanner')) {
+      var hasPoke = Number(shell.strong_poke_count || 0) > 0;
+      $('pokeBanner').hidden = !hasPoke;
+      if (hasPoke && $('pokeBannerText')) {
+        $('pokeBannerText').textContent = shell.strong_poke_label || (t('poke.count', { n: shell.strong_poke_count }));
+      }
+    }
       if (notchMode()) {
         syncNotchDiffNow();
         go(state);
@@ -742,6 +1168,7 @@
     if (m === 'dnd1') return setDnd('hour');
     if (m === 'dnd2') return setDnd('morning');
     if (m === 'sound') { shell.sound = !shell.sound; invoke('island_set_sound', { on: shell.sound }).catch(quiet); openMenu(); if (shell.sound) chime(); return; }
+    if (m === 'meeting') { shell.meeting_mode = !shell.meeting_mode; invoke('island_set_meeting_mode', { on: shell.meeting_mode }).then(refresh).catch(quiet); openMenu(); return; }
     if (menuHasUrgent()) openCard(); else go('idle');
     if (m === 'open') invoke('island_open', {}).catch(quiet);
     if (m === 'notch') {
@@ -794,6 +1221,7 @@
   isle.addEventListener('click', function (e) {
     clearTimeout(hoverTimer); hoverTimer = 0; awake();
     if (swallowClick) { swallowClick = false; return; }
+    if (e.target.closest('.rec-acts')) return;
     clearTimeout(clickTimer);
     if (notchMode()) {
       if (state === 'peek') { openCard(); return; }
@@ -910,9 +1338,6 @@
       if (state === 'hover') go('idle');
     }
   }
-  $('nFrame').addEventListener('transitionend', function (e) {
-    if (e.target === this && notchMode()) reportHit();
-  });
   isle.addEventListener('mouseenter', function () { if (!notchMode()) pointer(true); });
   isle.addEventListener('mouseleave', function () { if (!notchMode()) pointer(false); });
   // The shell says so too: once the mouse has left the bar the window lets it through, and the page may not hear it leave.
@@ -924,43 +1349,76 @@
   $('fold').addEventListener('click', function (e) { e.stopPropagation(); settle(); });
   $('nViewAll').addEventListener('click', function (e) { e.stopPropagation(); invoke('island_open', {}).catch(quiet); settle(); });
   $('openMain').addEventListener('click', function (e) { e.stopPropagation(); invoke('island_open', {}).catch(quiet); settle(); });
+  if ($('pokeBanner')) {
+    $('pokeBanner').addEventListener('click', function (e) {
+      e.stopPropagation();
+      invoke('island_open_pokes', {}).catch(quiet);
+      settle();
+    });
+  }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') settle(); });
   // A click anywhere else takes the focus away: the card or the menu goes back, unless a strong reminder holds it open.
   window.addEventListener('blur', function () { if ((!notchMode() || !notchInside) && (state === 'open' || state === 'menu') && (!urgent() || menuHasUrgent())) settle(); });
 
-  // ---- By the clock: lunch and going home ----
-  var lastLook = Date.now(), resumedAt = Date.now();
-  setInterval(function () {
-    var now = Date.now();
-    if (L.sleptBetween(now - lastLook)) resumedAt = now;
-    lastLook = now;
-    var d = new Date(), said = stored('zy.clock') || {};
+  // ---- By the clock: lunch and going home (scheduled directly to the next due slot) ----
+  var resumedAt = Date.now();
+  function checkClockDue() {
+    var now = Date.now(), d = new Date(now), said = stored('zy.clock') || {};
     var due = L.clockDue({ enabled: shell.clock, dnd: dnd(), urgent: urgent(), sinceResumeMs: now - resumedAt, minutes: d.getHours() * 60 + d.getMinutes(), day: L.dayKey(d), said: said });
-    if (!due) return;
-    said[due] = L.dayKey(d); store('zy.clock', said);
-    // Said only when the bar is free to say it; either way it counts as said for today.
-    if (state !== 'idle' && state !== 'hover') return;
-    var words = L.clockWords(due, data.length);
-    awake(); peek(words.avatar, words.who, words.msg, false, 3600); nod();
-  }, 30000);
+    if (due) {
+      said[due] = L.dayKey(d); store('zy.clock', said);
+      if (state === 'idle' || state === 'hover') {
+        var words = L.clockWords(due, data.length);
+        awake(); peek(words.avatar, words.who, words.msg, false, 3600); nod();
+      }
+    }
+    scheduleClock();
+  }
+  function scheduleClock() {
+    clearTimeout(clockTimer);
+    clockTimer = 0;
+    if (!shell.clock || document.hidden) return;
+    var now = Date.now(), d = new Date(now), said = stored('zy.clock') || {};
+    var wait = L.nextClockDelayMs(d, said);
+    if (wait === 0) {
+      var resumeLeft = L.RESUME_QUIET_MS - (now - resumedAt);
+      wait = resumeLeft > 0 ? resumeLeft + 250 : 1000;
+    }
+    clockTimer = setTimeout(checkClockDue, Math.min(wait, 2147483000));
+  }
+  function scheduleDndExpire() {
+    clearTimeout(dndExpireTimer);
+    dndExpireTimer = 0;
+    if (!shell.dnd_until) return;
+    var wait = shell.dnd_until * 1000 - Date.now();
+    if (wait <= 0) return;
+    dndExpireTimer = setTimeout(function () {
+      dndExpireTimer = 0;
+      refresh();
+    }, Math.min(wait + 200, 2147483000));
+  }
+  window.__islandSystemPower = function (sleeping) {
+    if (sleeping) {
+      systemSlept = true;
+      clearTimeout(clockTimer); clockTimer = 0;
+    } else {
+      resumedAt = Date.now();
+      scheduleClock();
+      refresh();
+    }
+  };
+  scheduleClock();
 
   // ---- What the shell knows: asked once a second, and at once when the shell says something changed ----
   function syncNotchLogo() {
-    var src = L.notchLogoPath(shell.icon, shell.accent);
+    var src = L.notchLogoPath(shell.icon, shell.accent, notchMode());
     if (src !== seenNotchLogo) {
       seenNotchLogo = src;
       $('nlogo').src = src;
     }
   }
   function currentNotchSnap() {
-    var cnt = shownCount(), d = dnd();
-    return {
-      count: cnt,
-      dnd: d,
-      working: shell.working || null,
-      rightKind: L.notchRight({ count: cnt, dnd: d, working: shell.working, assistants: shell.assistants }),
-      alertSeq: shell.alert ? shell.alert.seq : 0,
-    };
+    return { count: shownCount(), dnd: dnd(), duty: shell.duty === true, rec: Boolean(rec.view && rec.view.live) };
   }
   function applyTheme() {
     isDark = shell.theme === 'dark' || (shell.theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -992,6 +1450,14 @@
     }
     syncNotchLogo();
     isle.classList.toggle('dnd', dnd());
+    isle.classList.toggle('has-poke', Number(shell.strong_poke_count || 0) > 0);
+    if ($('pokeBanner')) {
+      var hasPoke = Number(shell.strong_poke_count || 0) > 0;
+      $('pokeBanner').hidden = !hasPoke;
+      if (hasPoke && $('pokeBannerText')) {
+        $('pokeBannerText').textContent = shell.strong_poke_label || (t('poke.count', { n: shell.strong_poke_count }));
+      }
+    }
     isle.classList.toggle('plain', !shell.fun);
     if (!shell.fun) isle.classList.remove('sleepy', 'happy');
     for (var id in dismissed) if (!shell.items.some(function (item) { return item.id === id; })) delete dismissed[id];
@@ -1000,8 +1466,12 @@
     renderCounts();
     $('last').textContent = shell.note || '';
     syncNotchVisual();
-    var now = Date.now(), slept = L.sleptBetween(now - lastApplyAt);
-    lastApplyAt = now;
+    var slept = systemSlept;
+    systemSlept = false;
+    scheduleDndExpire();
+    scheduleSleep();
+    scheduleAct();
+    scheduleClock();
     if (!started) {
       // What was there when the bar started is not announced again; a strong reminder still open is shown as such.
       started = true; seenAlert = shell.alert ? shell.alert.seq : 0; seenNote = shell.note || '';
@@ -1011,14 +1481,22 @@
       var m = measure('idle'); var r0 = idleRadius(m);
       if (notchMode()) {
         var t0 = m.top;
-        cur = { w: m.w, h: m.h, r: r0, x: 0, nw: t0.nw, nh: t0.nh, nr: t0.nr, nx: t0.nx };
-        to = { w: m.w, h: m.h, r: r0, x: 0, nw: t0.nw, nh: t0.nh, nr: t0.nr, nx: t0.nx };
+        nTo = { l: t0.l, r: t0.r, bh: 0, rad: t0.nr, nh: t0.nh };
+        nCur = Object.assign({}, nTo);
+        nVel = { l: 0, r: 0, bh: 0, rad: 0, nh: 0 };
+        nTopMeta.targetTop = t0;
+        nTopMeta.idleLeft = t0.idleLeft;
+        nTopMeta.openLeft = t0.openLeft;
+        nTopMeta.contentW = t0.contentW;
+        nReady = true;
         prevNotchSnap = currentNotchSnap();
+        finishNotchAnim();
+        reportNotchHit('settle');
       } else {
         cur = { w: m.w, h: m.h, r: r0, x: m.x || 0, nw: 217, nh: 32, nr: 10, nx: -16 };
         to = { w: cur.w, h: cur.h, r: cur.r, x: cur.x, nw: 217, nh: 32, nr: 10, nx: -16 };
+        write(); reportHit();
       }
-      write(); reportHit();
       if (shell.urgent) { isle.classList.add('urgent'); stage.classList.add('urgent'); openCard(); nudgeTimer = setInterval(nod, 6000); }
       setTimeout(function () { showOff(shell.acts); }, 600);
       return;
@@ -1030,17 +1508,21 @@
     var notchGeometryChanged = isVisualDocked() !== prevDocked || (shell.notch_width || 0) !== prevWidth || (shell.notch_style || '') !== prevStyle || (shell.notch_safe_top || 0) !== prevSafe || (shell.notch_menu_bar || 0) !== prevMenu || (shell.notch_max_half_w || 0) !== prevHalf;
     if (notchMode()) {
       var curSnap = currentNotchSnap();
-      var diff = (!prevWasNotch || slept || !prevNotchSnap) ? { kind: 'none' } : L.notchDiff(prevNotchSnap, curSnap);
+      var diff = L.notchDiff(prevNotchSnap, curSnap);
+      if (notchGeometryChanged || !prevNotchSnap || diff.kind !== 'none' || prevNotchSnap.count !== curSnap.count ||
+          (state === 'peek' && !curSnap.count && !curSnap.dnd)) {
+        var topM = measureNotchTop();
+        var topSizeChanged = Math.abs(topM.l - nTo.l) > .2 || Math.abs(topM.r - nTo.r) > .2 || Math.abs(topM.nh - nTo.nh) > .2 || (state === 'idle' && Math.abs(topM.nr - nTo.rad) > .2);
+        var hitChanged = state === 'open' && topM.idleHitRight !== nTo.idleHitRight;
+        if (notchGeometryChanged || topSizeChanged || hitChanged) go(state);
+      }
+      if (prevWasNotch && !slept && diff.kind !== 'none') triggerNotchDiff(diff.kind);
       prevNotchSnap = curSnap;
-      var topM = measureNotchTop();
-      var topSizeChanged = Math.abs(topM.nw - to.nw) > .2 || Math.abs(topM.nh - to.nh) > .2 || Math.abs(topM.nr - to.nr) > .2 || Math.abs(topM.nx - to.nx) > .2;
-      if (notchGeometryChanged || topSizeChanged) go(state);
-      if (diff.kind !== 'none') triggerNotchDiff(diff.kind);
     } else if (notchGeometryChanged) {
       go(state);
     }
     // The shell has the bar growing the other way (it can know only after the page first asked).
-    if (shell.up !== up && wantUp === null) wantUp = shell.up;
+    if (shell.up !== up && wantUp === null) { wantUp = shell.up; place(); }
     // Dealt with somewhere else (read in the panel, say): the ring goes.
     if (urgent() && !shell.urgent) {
       isle.classList.remove('urgent'); stage.classList.remove('urgent'); clearInterval(nudgeTimer);
@@ -1060,7 +1542,7 @@
     // A new version has been downloaded and is ready: said once, like an ordinary message.
     var version = shell.update || '';
     if (version !== saidUpdate) {
-      var say = L.canSayUpdate({ version: version, said: saidUpdate, dnd: dnd(), urgent: urgent(), state: state });
+      var say = L.canSayUpdate({ version: version, said: saidUpdate, silent: shell.update_silent, dnd: dnd(), urgent: urgent(), state: state });
       saidUpdate = version;
       if (say) { var u = L.updateWords(version); awake(); peek(u.avatar, u.who, u.msg, false, L.UPDATE_PEEK_MS); nod(); return; }
     }
@@ -1075,14 +1557,17 @@
       }
     }
   }
-  var asking = false;
+  var asking = false, refreshPending = false;
   function refresh() {
-    if (asking) return;
+    if (asking) { refreshPending = true; return; }
     asking = true;
-    invoke('get_island_state').then(apply).then(showWork).catch(quiet).then(function () { asking = false; });
+    refreshPending = false;
+    invoke('get_island_state').then(apply).then(showWork).catch(quiet).then(function () {
+      asking = false;
+      if (refreshPending) { refreshPending = false; refresh(); }
+    });
   }
   window.__islandRefresh = refresh;
-  setInterval(refresh, 1000);
   refresh();
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
@@ -1168,5 +1653,4 @@
     refresh();
   };
   window.__islandSnapTop = window.__islandLandTop;
-  setInterval(place, 700);
 })();

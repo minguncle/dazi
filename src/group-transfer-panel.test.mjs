@@ -1,6 +1,6 @@
 // @vitest-environment node
+import { readPanelHtml } from '../server/panel-page.mjs'
 import { it, expect } from 'vitest'
-import { readFile } from 'node:fs/promises'
 import { JSDOM } from 'jsdom'
 import { pageI18n, t as say } from './test/i18n.mjs'
 
@@ -8,7 +8,7 @@ import { pageI18n, t as say } from './test/i18n.mjs'
 // topic group at each step of handing it over. They draw their words with the page's t and fmt, in `locale` (Chinese
 // unless a test says otherwise: docs/i18n.md).
 async function load(locale = 'zh-CN') {
-  const page = await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')
+  const page = await readPanelHtml()
   const cut = name => {
     const from = page.indexOf(`  function ${name}(`), to = page.indexOf('\n  }\n', from)
     expect(from).toBeGreaterThan(0)
@@ -171,7 +171,7 @@ it('抽屉里的接线：入口只看服务端给的 canTransfer，转让走 /tr
 // The click itself, run with the page's own executeTransferGroup, guard and handleGroupError; everything they reach
 // for is stood in for and writes down what it was asked. Their words are the page's, in `locale`.
 async function wired({ respond, locale = 'zh-CN' } = {}) {
-  const page = await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')
+  const page = await readPanelHtml()
   const cut = head => {
     const from = page.indexOf(head), to = page.indexOf('\n  }\n', from)
     expect(from).toBeGreaterThan(0)

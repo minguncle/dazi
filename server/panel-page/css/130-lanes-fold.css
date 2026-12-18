@@ -1,0 +1,26 @@
+/* 设置 › 值守: what the AI took for me, one thing a line (what waits for me first, answered where it stands), and the rules it keeps to. */
+.duty-item{padding:10px 0;border-bottom:1px solid var(--hairline);font-size:13.5px}
+.duty-item-head{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:10px;align-items:center}
+.duty-log.has-dates .duty-item-head{grid-template-columns:86px minmax(0,1fr) auto}
+.duty-item time{font:12px ui-monospace,"Cascadia Code",Consolas,monospace;color:var(--ink-3);white-space:nowrap}
+.duty-item-what{min-width:0;padding:2px 6px;margin:-2px -6px;border-radius:6px;text-align:left;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.duty-item-what strong{color:var(--ink);font-weight:600;margin-right:6px}
+.duty-item-more{display:grid;gap:6px;margin:8px 0 2px 54px;font-size:13px;line-height:1.65;color:var(--ink-2)}
+.duty-log.has-dates .duty-item-more{margin-left:96px}
+.duty-item-more b{font-weight:500;color:var(--ink-3);margin-right:8px}
+.duty-item-more .settings-inline-form{margin:2px 0 0}
+.duty-item.is-follow{padding-left:22px}
+.duty-open-note{margin:0 0 8px;font-size:13.5px;line-height:1.7;color:var(--ink-2)}
+.duty-open-note>span{color:var(--amber);font-weight:600}
+.duty-rule{padding:12px 0 4px}
+.duty-rule-head{display:flex;align-items:center;gap:8px;min-height:28px;margin-bottom:4px;font-size:14px;font-weight:550;color:var(--ink)}
+.duty-rule-head .act-link{margin-left:auto}
+.duty-rule textarea{display:block;width:100%;resize:vertical;font-size:13.5px;line-height:1.7}
+.duty-rule-locked{padding:10px 14px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--hairline-strong);font-size:13.5px;line-height:1.7;color:var(--ink-2);white-space:pre-wrap}
+.duty-count{display:block;margin-top:4px;text-align:right;font-size:12px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.duty-groups{display:grid;margin:2px 0 8px}
+.duty-groups label{display:flex;align-items:center;gap:10px;padding:7px 0;font-size:14px;cursor:pointer}
+.duty-groups input{-webkit-appearance:none;appearance:none;flex:none;width:18px;height:18px;padding:0;border:1.5px solid var(--hairline-strong);border-radius:6px;background:transparent center/11px no-repeat;cursor:pointer}
+.duty-groups input:checked{background-color:var(--cta-bg);border-color:var(--cta-bg);background-image:var(--check)}
+.duty-foot{display:flex;align-items:center;gap:8px;margin-top:22px}
+#settings-back{display:inline-flex}

@@ -1,0 +1,201 @@
+
+/* ---- Main Conversation Stage ---- */
+#messages{grid-template-rows:1fr}
+.chat-workspace{display:grid;grid-template-columns:minmax(0,1fr);height:100%;min-height:0;overflow:hidden}
+.chat-workspace.lanes-open{grid-template-columns:minmax(0,1fr) minmax(250px,32%)}
+.group-lanes{min-width:0;min-height:0;overflow-y:auto;border-inline-start:1px solid var(--hairline);background:var(--surface)}
+.group-lanes[hidden]{display:none}
+.group-lanes-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;background:var(--surface);border-bottom:1px solid var(--hairline)}
+.group-lanes .chat-timeline{padding:12px;min-width:0}
+@media(max-width:860px){
+  .chat-workspace.lanes-open{position:relative;grid-template-columns:minmax(0,1fr)}
+  .lanes-open .group-lanes{position:absolute;inset:0 0 0 auto;width:min(100%,380px);z-index:5;box-shadow:0 4px 24px rgba(0,0,0,.16)}
+}
+.chat-workspace.drawer-open{grid-template-columns:minmax(0,1fr) 308px}
+.chat-pane{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;position:relative}
+
+/* Borderless Floating Header with Soft Fade */
+.chat-head{display:flex;align-items:center;justify-content:space-between;gap:16px;height:56px;padding:0 32px;background:var(--head-fade);flex:none;z-index:4}
+.chat-head-left{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.expand-side-btn{display:none;align-self:center}
+html.sidebar-collapsed .expand-side-btn{display:grid}
+.chat-back{display:none;align-self:center}
+.chat-head h2{margin:0;font-size:15.5px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;letter-spacing:-.015em}
+.chat-head h2.is-group-trigger{cursor:pointer;border-radius:8px;padding:3px 7px;margin:-3px -7px;transition:background-color .14s ease}
+.chat-head h2.is-group-trigger:hover{background:var(--hover)}
+.chat-head h2.is-group-trigger:focus-visible{outline:none;box-shadow:var(--ring)}
+.chat-head-meta{font-size:12.5px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.chat-head-tools{display:flex;align-items:center;gap:4px;flex:none}
+.head-action{height:30px;padding:0 11px;border-radius:999px;font-size:12.5px;font-weight:500;color:var(--ink-3);display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.head-action:hover{color:var(--ink);background:var(--hover)}
+.head-action[aria-pressed="true"]{color:var(--ink);background:var(--selected);font-weight:600}
+
+/* ---- Grok Canvas-First Message Stream (NO Speech-Bubble Boxes on Incoming!) ---- */
+.chat-scroll{padding:18px 40px 28px;overflow-y:auto;flex:1;scroll-behavior:smooth;overflow-anchor:none}
+.chat-scroll.instant-scroll{scroll-behavior:auto}
+.chat-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;height:100%;min-height:280px;color:var(--ink-3);text-align:center}
+.chat-empty strong{font-size:19px;color:var(--ink);font-weight:600;letter-spacing:-.02em}
+.chat-empty p{margin:0;max-width:360px;font-size:14px;line-height:1.65}
+.chat-timeline{display:flex;flex-direction:column;gap:32px;max-width:740px;margin:0 auto;width:100%;padding-bottom:16px}
+.timeline-item.flash-target{background:var(--hover);border-radius:14px}
+
+/* Subtle Editorial Group Topic Note (No boxy banner!) */
+.stream-topic{display:flex;align-items:baseline;gap:10px;padding:0 0 18px;border-bottom:1px solid var(--hairline);color:var(--ink-3);font-size:13px;line-height:1.6}
+.stream-topic span.label{font-size:11.5px;font-weight:600;color:var(--ink-2);letter-spacing:.03em;flex:none}
+
+/* Incoming = Pure Editorial Prose on Canvas; Outgoing = Sculptural Grok Capsule on Right */
+.msg-item{display:flex;gap:14px;align-items:flex-start;width:100%;position:relative;outline:0}
+.msg-item.mine{justify-content:flex-end}
+.msg-avatar{width:28px;height:28px;border-radius:50%;overflow:hidden;flex:none;margin-top:3px;background:var(--surface)}
+.msg-item.mine .msg-avatar{display:none}
+.msg-col{display:flex;flex-direction:column;align-items:flex-start;min-width:0;max-width:min(100%,640px);flex:1}
+.msg-item.mine .msg-col{align-items:flex-end;flex:initial;max-width:78%}
+
+.msg-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;font-size:12px;color:var(--ink-3);line-height:1.3;font-variant-numeric:tabular-nums}
+.msg-author{font-weight:600;color:var(--ink);font-size:13.5px}
+.msg-item.mine .msg-author{display:none}
+.state-dot{width:6px;height:6px;border-radius:50%;background:var(--amber);flex:none}
+.msg-status{color:var(--ink-3);font-size:12px}
+.msg-status.ok{color:var(--emerald)}
+.msg-status.cancelled{color:var(--ink-4);text-decoration:line-through}
+.msg-progress{margin-top:6px;display:flex;align-items:baseline;gap:6px;font-size:12.5px;line-height:1.55;color:var(--ink-3);min-width:0;max-width:100%}
+.msg-progress-tag{flex:none;color:var(--ink-3)}
+.msg-progress-text{min-width:0;color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere;text-align:left}
+.msg-progress-text.is-clamped{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.msg-progress>.meta-link{flex:none}
+.msg-item.mine .msg-progress{justify-content:flex-end}
+.msg-item.task-settled .msg-surface{opacity:.76}
+
+.msg-meta-tools{display:inline-flex;align-items:center;gap:2px;opacity:0;transition:opacity .14s ease}
+.msg-item:hover .msg-meta-tools,.msg-item:focus-within .msg-meta-tools{opacity:1}
+.msg-meta-tools:has(.emoji-tool-wrap>[aria-expanded="true"]),.msg-meta-tools:has(.agent-trigger[aria-expanded="true"]),.msg-meta-tools:has(.agent-trigger.is-busy),.msg-meta-tools:has(.agent-trigger.is-failed){opacity:1}
+.meta-link{padding:1px 7px;border-radius:6px;font-size:11.5px;color:var(--ink-3)}
+.meta-link:hover{color:var(--ink);background:var(--hover)}
+.meta-link.danger:hover{color:var(--danger);background:var(--danger-soft)}
+.meta-link.is-unavailable{opacity:.5}
+
+/* Incoming sits directly on canvas with zero box! Outgoing is a tactile Grok capsule! */
+.msg-surface{width:100%;color:var(--ink);font-size:15px;line-height:1.74;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg-item.mine .msg-surface{width:fit-content;max-width:100%;padding:10px 18px;border-radius:22px 22px 6px 22px;background:var(--mine-pill);color:var(--mine-ink);line-height:1.62;box-shadow:var(--sheen)}
+.msg-body{margin:0}
+.mention-chip{font-weight:600;color:var(--ink)}
+.mention-chip.me{color:var(--amber)}
+.body-link{color:var(--sky);text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--hairline-strong);word-break:break-all}
+.body-link:hover{text-decoration-color:currentColor}
+/* Rich text in a message: the same quiet scale as the words around it; blocks sit 6px apart, a line break stays one. */
+.chat-md{display:grid;gap:6px;justify-items:start;min-width:0}
+.chat-md>*{max-width:100%;min-width:0}
+.chat-md p{margin:0;white-space:pre-wrap}
+.chat-h{font-weight:650;color:inherit;line-height:1.45;white-space:pre-wrap;margin-top:2px}
+.chat-h1,.chat-h2{font-size:16px}
+.chat-h3,.chat-h4{font-size:15px}
+.chat-list{margin:0;padding-left:22px;display:grid;gap:2px}
+.chat-list li{white-space:pre-wrap;padding-left:2px}
+.chat-list li::marker{color:var(--ink-3)}
+.chat-quote{margin:0;padding:1px 0 1px 12px;border-left:2px solid var(--hairline-strong);color:var(--ink-2);white-space:pre-wrap}
+.chat-pre{margin:0;padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--hairline);overflow-x:auto;white-space:pre;font:12.5px/1.6 ui-monospace,"Cascadia Code",Consolas,monospace;color:var(--ink-2);justify-self:stretch}
+.chat-code{padding:1px 5px;border-radius:5px;background:var(--surface-hover);font:12.5px/1.4 ui-monospace,"Cascadia Code",Consolas,monospace;color:inherit}
+.chat-hr{border:0;border-top:1px solid var(--hairline-strong);margin:2px 0;justify-self:stretch}
+.msg-item.mine .chat-code,.msg-item.mine .chat-pre{background:var(--stage);border-color:var(--hairline)}
+.chat-btn{display:inline-flex;align-items:center;gap:5px;margin:3px 6px 3px 0;padding:3px 11px;border-radius:8px;border:1px solid var(--hairline-strong);background:var(--stage);color:var(--ink);font-size:13px;font-weight:550;line-height:1.55;text-decoration:none;cursor:pointer;vertical-align:baseline;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.chat-btn:hover{border-color:var(--ink-3);background:var(--elevated)}
+.chat-btn:focus-visible{outline:none;box-shadow:var(--ring)}
+.chat-btn svg{flex:none;opacity:.7}
+.chat-btn.ai{border-color:var(--accent);color:var(--accent)}
+.chat-btn.ai:hover{background:var(--surface);background:color-mix(in srgb,var(--accent) 8%,var(--stage))}
+.chat-btn[disabled]{cursor:default;opacity:.55}
+.chat-btn[disabled]:hover{border-color:var(--hairline-strong);background:var(--stage)}
+.chat-btn.ai[disabled]:hover{border-color:var(--accent)}
+.chat-img-chip{display:inline-flex;align-items:center;gap:4px;padding:0 6px;border-radius:6px;background:var(--surface);color:var(--ink-2);font-size:12.5px;vertical-align:baseline;cursor:zoom-in}
+.chat-md .msg-gallery{margin:2px 0}
+/* A card: one quiet frame, a band of its colour on top, parts 10px apart. Never wider than a comfortable reading line. */
+.msg-card{--card-tint:var(--tag-blue-2);width:min(100%,480px);border-radius:14px;border:1px solid var(--hairline-strong);background:var(--stage);overflow:hidden;white-space:normal;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.msg-card[data-tint="teal"]{--card-tint:#0FA596}.msg-card[data-tint="green"]{--card-tint:var(--tag-green-2)}.msg-card[data-tint="orange"]{--card-tint:var(--tag-orange-2)}
+.msg-card[data-tint="red"]{--card-tint:var(--danger)}.msg-card[data-tint="purple"]{--card-tint:#7A4FF0}.msg-card[data-tint="grey"]{--card-tint:var(--ink-3)}
+.msg-card-head{padding:11px 16px 10px;background:var(--surface);background:color-mix(in srgb,var(--card-tint) 11%,var(--stage));border-bottom:1px solid var(--hairline-strong)}
+.msg-card-title{font-size:15px;font-weight:650;line-height:1.45;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.msg-card-sub{margin-top:1px;font-size:12.5px;color:var(--ink-3);overflow-wrap:anywhere}
+.msg-card-body{display:grid;gap:10px;padding:12px 16px 14px;font-size:14.5px;line-height:1.68;color:var(--ink)}
+.msg-card-body .msg-body{margin:0}
+.msg-card-fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px 16px}
+.msg-card-field{display:flex;flex-direction:column;min-width:0}
+.msg-card-label{font-size:12px;color:var(--ink-3);line-height:1.5}
+.msg-card-value{font-size:14px;color:var(--ink);overflow-wrap:anywhere;white-space:pre-wrap}
+.msg-card-hr{border:0;border-top:1px solid var(--hairline-strong);margin:0}
+.msg-card-note{margin:0;font-size:12px;color:var(--ink-3);line-height:1.55}
+.msg-card-actions{display:flex;flex-wrap:wrap;gap:8px}
+.msg-card-input{display:grid;gap:4px}.msg-card-input>span{font-size:12.5px;color:var(--ink-2)}.msg-card-input em{font-style:normal;color:var(--danger);margin-left:2px}
+.msg-card-input input,.msg-card-input textarea,.msg-card-input select{width:100%;padding:7px 10px;border-radius:9px;border:1px solid var(--hairline-strong);background:var(--stage);color:var(--ink);font:inherit;font-size:14px;line-height:1.5}
+.msg-card-input textarea{min-height:64px;resize:vertical}
+.msg-card-input input:focus-visible,.msg-card-input textarea:focus-visible,.msg-card-input select:focus-visible{outline:none;box-shadow:var(--ring)}
+.msg-card-image img{display:block;max-width:100%;max-height:360px;border-radius:10px}
+.app-composer{display:flex;align-items:flex-end;gap:8px;margin:0 auto;max-width:720px;padding:8px 8px 8px 16px;border-radius:18px;border:1px solid var(--hairline-strong);background:var(--stage)}
+.app-composer textarea{flex:1;min-height:26px;max-height:160px;padding:4px 0;border:0;background:transparent;color:var(--ink);font:inherit;font-size:14.5px;line-height:1.6;resize:none;outline:none}
+.app-composer textarea:focus,.app-composer textarea:focus-visible{outline:none;box-shadow:none;border:0}
+.app-composer .primary{flex:none}
+.app-composer>.inline-plus-btn{margin-bottom:1px}
+.app-composer-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.app-composer-main textarea{width:100%}
+.card-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:5px 14px;border-radius:9px;border:1px solid var(--hairline-strong);background:var(--stage);color:var(--ink);font-size:13.5px;font-weight:550;text-decoration:none;cursor:pointer;max-width:100%}
+.card-btn:hover{background:var(--elevated);border-color:var(--ink-4)}
+.card-btn:focus-visible{outline:none;box-shadow:var(--ring)}
+.card-btn svg{flex:none;opacity:.7}
+.card-btn.primary{background:var(--cta-bg);color:var(--cta-fg);border-color:transparent}
+.card-btn.primary:hover{background:var(--cta-bg);opacity:.88}
+.card-btn.danger{color:var(--danger);border-color:var(--danger)}
+.card-btn.ai:not(.primary){color:var(--accent);border-color:var(--accent)}
+.card-btn[disabled]{cursor:default;opacity:.55}
+.card-btn.primary[disabled]:hover{background:var(--cta-bg)}
+/* Who it is from when that is no person: an app or a webhook bot. Its picture is a rounded square, a person's a circle. */
+.sender-tag{display:inline-flex;align-items:center;height:17px;padding:0 6px;border-radius:5px;background:var(--surface);color:var(--ink-2);font-size:11px;font-weight:600;letter-spacing:.02em}
+.avatar-img.app-avatar,.avatar-initial.app-avatar{border-radius:8px!important}
+.msg-surface.has-card{white-space:normal}
+.composer-note{display:flex;align-items:center;gap:8px;margin:0 auto;max-width:720px;padding:12px 16px;border-radius:14px;background:var(--surface);color:var(--ink-2);font-size:13px;line-height:1.6}
+.composer-note svg{flex:none;color:var(--accent)}
+/* 设置 · 应用 */
+.app-row summary .settings-row-main strong{display:flex;align-items:center;gap:8px}
+em.sender-tag{font-style:normal}
+.settings-lead>.primary{flex:none;white-space:nowrap}
+.app-actions{flex-wrap:wrap;margin-top:12px}
+.app-actions-gap{flex:1}
+.app-stopped{color:var(--danger);margin:6px 0 0}
+.app-row summary .avatar-img,.app-row summary .avatar-initial{width:32px;height:32px;flex:none}
+.app-body .settings-link-row code.app-secret{letter-spacing:.04em}
+.app-confirm{margin-top:8px;padding:10px 12px;border-radius:10px;background:var(--surface)}
+.app-confirm .settings-parent-note{margin:0 0 4px}
+.settings-member-meta.is-bad{color:var(--danger)}
+/* 群信息 · 应用和机器人 */
+.machine-choose{display:grid;gap:8px;margin:4px 0 8px}
+.machine-choice{display:grid;gap:2px;text-align:left;padding:10px 12px;border-radius:10px;background:var(--surface);color:var(--ink)}
+.machine-choice:hover{background:var(--surface-hover)}
+.machine-choice strong{font-size:13.5px}
+.machine-choice span{font-size:12px;color:var(--ink-3);line-height:1.5}
+.machine-form{display:grid;gap:8px;margin:4px 0 8px}
+.machine-check{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;color:var(--ink-2);line-height:1.5}
+.machine-check input{margin-top:3px;accent-color:var(--accent)}
+.machine-gid{display:grid;gap:4px;margin-top:8px;font-size:12.5px;color:var(--ink-2)}.machine-gid-row{display:flex;align-items:center;gap:8px;min-width:0}.machine-gid-row code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.machine-gid-row button{flex:none}
+.machine-address{margin:4px 0 2px}
+.machine-address .settings-link-row{margin-top:4px}
+.fmt-btn .fmt-glyph{font-size:12.5px;font-weight:700;letter-spacing:-.02em;line-height:1}
+.msg-item.mine .msg-surface.has-card{width:auto;padding:0;background:transparent;box-shadow:none;border-radius:0}
+.avatar-initial.app-avatar{background:var(--surface);background:color-mix(in srgb,var(--accent) 14%,var(--surface));color:var(--accent)}
+/* An app's picture keeps its corners wherever it sits: the conversation list and the group's drawer draw people round. */
+.conv-avatar:has(>.app-avatar){border-radius:8px}
+.conv-avatar>.avatar-initial.app-avatar{width:100%;height:100%;display:grid;place-items:center}
+.drawer-member .app-avatar{width:24px;height:24px;flex:none;border-radius:7px!important;display:grid;place-items:center;font-size:12px;font-weight:650}
+.msg-avatar:has(>.app-avatar){border-radius:8px}
+.msg-avatar>.avatar-initial.app-avatar{width:100%;height:100%;display:grid;place-items:center;font-size:13px;font-weight:650}
+
+/* Hairline Quote Reference */
+.quote-ref{display:grid;gap:2px;width:100%;margin-bottom:10px;padding:1px 0 1px 12px;border:0;border-left:1.5px solid var(--hairline-strong);border-radius:0;background:transparent;text-align:left;color:var(--ink-3)}
+.quote-ref[role="button"]{cursor:pointer}
+.quote-ref[role="button"]:hover{border-left-color:var(--ink-2);color:var(--ink-2);background:transparent}
+.quote-ref:focus-visible{outline:none;box-shadow:var(--ring);border-radius:4px}
+.quote-who{font-size:11.5px;font-weight:550}
+.quote-snippet{font-size:13px;line-height:1.5;color:var(--ink-3);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+
+/* Grok "Thought-Style" Collapsible AI Context (`▸ AI 上下文 · 122 字`) */
+.ai-appendix{margin-top:8px;width:100%}
+.ai-appendix-toggle{display:inline-flex;align-items:center;gap:6px;padding:2px 0;border-radius:0;background:transparent!important;color:var(--ink-3);font-size:12.5px;font-weight:450}
+.ai-appendix-toggle:hover{color:var(--ink)}
+.ai-appendix-body{margin-top:8px;padding:8px 0 8px 13px;border-left:1.5px solid var(--hairline-strong);color:var(--ink-2);font-size:13px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}

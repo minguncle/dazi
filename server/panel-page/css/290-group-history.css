@@ -1,0 +1,6 @@
+.remind-host{position:fixed;right:26px;bottom:var(--remind-bottom,26px);z-index:130;display:flex;flex-direction:column;align-items:flex-end;gap:8px;max-width:min(380px,calc(100vw - 32px));pointer-events:none;transition:bottom .18s ease}
+@media(max-width:860px){.remind-host{left:12px;right:12px;bottom:auto;top:calc(env(safe-area-inset-top,0px) + 10px);align-items:center;max-width:none}}
+@media(prefers-reduced-motion:reduce){.remind-host{transition:none}}
+html[data-theme="dark"] .toast.remind-toast:hover{background:rgba(44,44,52,calc(var(--gl-toast-a-dark,.82) + .06))}
+html[data-theme="dark"] .toast-ico.is-remind{background:rgba(245,158,11,.18)}
+html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,113,.18)}

@@ -25,6 +25,7 @@
  * A new dictionary set needs no change here: put it in a `locales` directory laid out the same way. To have its keys
  * checked against the code that names them as well, add a line to SCANS.
  */
+import { readPanelHtmlSync } from '../server/panel-page.mjs'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { createRequire } from 'node:module'
@@ -124,7 +125,8 @@ export function checkSet(set, root = set.dir) {
   return { problems, keys, codes }
 }
 
-const read = file => readFileSync(file, 'utf8')
+const read = file => posix(file).endsWith('server/panel-page/page.html')
+  ? readPanelHtmlSync(dirname(file)) : readFileSync(file, 'utf8')
 function filesUnder(dir, test) {
   const out = []
   if (!existsSync(dir)) return out
@@ -178,7 +180,7 @@ export function shadowedNames(script, fileName = 'page.js') {
   return found
 }
 
-const PAGES = ['server/skill-assets/home.html', 'server/skill-assets/panel.html']
+const PAGES = ['server/skill-assets/home.html', 'server/panel-page/page.html']
 /**
  * Where each set's keys are named in code. `set`: the set's directory; `sources`: files, or directories whose files
  * ending in one of `extensions` are read (all from the repository root); `except`: files left out. `appError`: the
@@ -289,7 +291,7 @@ const posix = path => path.split(sep).join('/')
 const HAN = /\p{Script=Han}/u
 /** Where Chinese literals are looked for: the two pages, the management page's code (not its tests), the Skill's Python. */
 export const LITERAL_TARGETS = [
-  { files: ['server/skill-assets/panel.html', 'server/skill-assets/home.html'] },
+  { files: ['server/panel-page/page.html', 'server/skill-assets/home.html'] },
   // Tests and their setup keep Chinese test data (docs/i18n.md, "Tests"): they are not what a person reads.
   { dir: 'src/admin', extensions: ['.vue', '.ts'], except: /(?:\.test\.ts|[\\/]test-setup\.ts)$/ },
   { dir: 'server/skill-assets', extensions: ['.py'], depth: 1 },

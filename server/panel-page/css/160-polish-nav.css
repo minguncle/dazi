@@ -1,0 +1,17 @@
+/* 设置 › 客户端 › 图标: the four marks side by side, each a picture with its name under it; the chosen one is ringed in the 主题色. */
+.icon-pick{display:flex;gap:4px;align-items:stretch}
+.icon-pick button{display:flex;flex-direction:column;align-items:center;gap:5px;min-width:66px;padding:8px 6px 6px;border-radius:12px;font-size:11.5px;color:var(--ink-3)}
+.icon-pick img{display:block;width:40px;height:40px}
+.icon-pick button:hover{background:var(--surface)}
+.icon-pick button[aria-pressed="true"]{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:inset 0 0 0 1.5px var(--accent)}
+.icon-pick button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.accent-pick button{width:22px;height:22px;padding:0;border-radius:50%;background:var(--accent-l);box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)}
+html[data-theme="dark"] .accent-pick button{background:var(--accent-d);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16)}
+@media (prefers-color-scheme:dark){html[data-theme="auto"] .accent-pick button{background:var(--accent-d);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16)}}
+.accent-pick button:hover{transform:scale(1.08);background:var(--accent-l)}
+html[data-theme="dark"] .accent-pick button:hover{background:var(--accent-d)}
+@media (prefers-color-scheme:dark){html[data-theme="auto"] .accent-pick button:hover{background:var(--accent-d)}}
+/* The ring for the one in use and the one under the keyboard are outlines, apart from the swatch's own edge (a box-shadow that the dark rules above replace). */
+.accent-pick button[aria-pressed="true"]{outline:2px solid var(--ink-3);outline-offset:2px}
+.accent-pick button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+@media (max-width:700px){.settings-view{width:100%;padding:26px 18px 80px}.settings-head{align-items:flex-start;margin-bottom:20px}.settings-tabs{width:100%;margin-left:0}.settings-inline-form{align-items:stretch;flex-direction:column}.settings-inline-form button{align-self:flex-start}#settings-back{display:grid}.onboard{padding:36px 18px 72px}.onboard-foot{align-items:flex-start;flex-direction:column}}

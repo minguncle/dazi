@@ -1,0 +1,25 @@
+/* 群信息侧栏在窄宽度下不溢出（12-11）。抽屉的滚动区是一列弹性盒，按钮有写死的最小高度，不关掉收缩会被压到 28px、字掉出卡片。 */
+#context-drawer .drawer-section{flex:none;height:auto;line-height:1.5}
+/* 分页（文件、全部成员）顶上已有返回条，第一张卡片的标题按普通小标题排，不再当顶栏撑 56px。 */
+#context-drawer .drawer-page-section>.drawer-head{height:auto;min-height:24px;margin:0 0 8px;padding:0;border-bottom:0;font-size:12px;color:var(--ink-3)}
+/* 资料页和群搜索「资料」结果里的链接：靠左，最多两行，放不下截断带省略号，整条地址悬停看。 */
+.gsearch-item>.group-material-link{justify-content:flex-start;align-items:flex-start;box-sizing:border-box;width:100%;min-width:0;height:auto;padding:6px 9px;border-radius:10px;line-height:1.4;white-space:normal;text-decoration:none}
+.gsearch-item>.group-material-link>.ico{margin-top:1px}
+.gsearch-item>.group-material-link>span{flex:1;min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;word-break:break-all;text-decoration:underline;text-underline-offset:2px}
+.gsearch-item>.file-chip-group{align-self:flex-start;max-width:100%}
+#context-drawer [data-group-info="members"]>.drawer-head{gap:6px}
+#context-drawer [data-group-info="members"]>.drawer-head>span:first-child{margin-right:auto}
+.gsearch-file-acts{min-width:0}
+.gsearch-file-acts>.gsearch-file-sub{flex:1;min-width:0}
+/* 值守名单：单列网格要写明可以收窄，不然一行里不换行的字把列撑宽，名单就出横向滚动条。放不下时状态折到第二行。 */
+.head-duty-list{grid-template-columns:minmax(0,1fr);overflow-x:hidden}
+.head-duty-row{flex-wrap:wrap;row-gap:2px}
+.head-duty-who{max-width:100%}
+.head-duty-meta{flex:0 1 auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.drawer-duty-card{grid-template-columns:minmax(0,1fr)}
+.head-duty-rule{grid-template-columns:minmax(0,1fr)}
+.head-duty-rule-cap{gap:8px}
+.head-duty-rule-cap>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.head-duty-rule-cap>.drawer-duty-head-tag{flex:none}
+/* 三段选择：字多或侧栏窄时一格里折行，不裁字。 */
+.group-duty-seg button{height:auto;min-height:28px;padding:4px 6px;line-height:1.25;white-space:normal;overflow-wrap:anywhere}

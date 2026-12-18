@@ -1,10 +1,10 @@
 // @vitest-environment node
+import { readPanelHtml } from '../server/panel-page.mjs'
 import { it, expect } from 'vitest'
-import { readFile } from 'node:fs/promises'
 
 // 点头像看大图（王小雨 12-09 提）：群成员行和消息旁的头像，用现成的看图浮层。这里守住页面里的几处约定；
 // 真实点击（成员行直接开、消息旁等一小会儿、双击拍一拍不弹）在本机样机上用浏览器验过。
-const page = await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')
+const page = await readPanelHtml()
 const cut = (from, to) => { const a = page.indexOf(from); expect(a).toBeGreaterThan(0); return page.slice(a, page.indexOf(to, a)) }
 
 it('只认群成员行和消息旁的头像，按钮和链接里的头像不抢点击', () => {

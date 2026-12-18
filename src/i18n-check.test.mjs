@@ -39,11 +39,17 @@ function repo(files) {
   roots.push(root)
   const base = {
     'server/skill-assets/home.html': '<html><body><script nonce="__NONCE__">\nvar I18N = __I18N_RUNTIME__; var t = I18N.t;\n</script></body></html>',
-    'server/skill-assets/panel.html': '<html><body><script nonce="__NONCE__">\n(() => { const I18N = __I18N_RUNTIME__; const { t, fmt } = I18N })()\n</script></body></html>',
+    'server/panel-page/page.html': '<html><body><script nonce="__NONCE__">\n(() => { const I18N = __I18N_RUNTIME__; const { t, fmt } = I18N })()\n</script></body></html>',
     'server/i18n/locales/zh-CN/demo.json': { 'demo.ok': '好' },
     'server/i18n/locales/en/demo.json': { 'demo.ok': 'OK' },
   }
-  for (const [path, text] of Object.entries({ ...base, ...files })) {
+  const sources = { ...base, ...files }
+  const panel = 'server/panel-page/page.html'
+  const [head, ...lines] = sources[panel].split('\n')
+  sources[panel] = '<style>\n__PANEL_CSS__\n</style>\n' + head + '\n__PANEL_JS__\n</script></body></html>\n'
+  sources['server/panel-page/css/010-test.css'] = '\n'
+  sources['server/panel-page/js/010-test.js'] = lines.join('\n').split('</script>')[0] + '\n'
+  for (const [path, text] of Object.entries(sources)) {
     if (text === null) continue
     mkdirSync(dirname(join(root, path)), { recursive: true })
     writeFileSync(join(root, path), typeof text === 'string' ? text : JSON.stringify(text))
@@ -99,15 +105,15 @@ test('it reports an appError code no dictionary has, a key the code names that i
     'server/i18n/locales/zh-CN/demo.json': { 'demo.ok': '好', 'demo.error.KNOWN': '知道' },
     'server/i18n/locales/en/demo.json': { 'demo.ok': 'OK', 'demo.error.KNOWN': 'Known' },
     'server/routes.mjs': "throw appError('KNOWN', 400)\nthrow appError('UNKNOWN_ONE')\nconst x = t(locale, 'demo.missing')\nconst y = t(locale, 'demo.ok')\nconst prefix = 'demo.dynamic.' + name",
-    'server/skill-assets/panel.html': '<html><body><b data-i18n="demo.absent"></b><script nonce="__NONCE__">\n(() => { const I18N = __I18N_RUNTIME__; const { t, fmt } = I18N; const list = [1].map(t => t + 1) })()\n</script></body></html>',
+    'server/panel-page/page.html': '<html><body><b data-i18n="demo.absent"></b><script nonce="__NONCE__">\n(() => { const I18N = __I18N_RUNTIME__; const { t, fmt } = I18N; const list = [1].map(t => t + 1) })()\n</script></body></html>',
   })
   const { problems } = runCheck(root)
   expect(problems).toEqual(expect.arrayContaining([
     "server/routes.mjs: appError('UNKNOWN_ONE') has no <namespace>.error.UNKNOWN_ONE in server/i18n/locales",
     'server/routes.mjs: demo.missing is not in the dictionaries',
-    'server/skill-assets/panel.html: demo.absent is not in the dictionaries',
+    'server/panel-page/page.html: demo.absent is not in the dictionaries',
   ]))
-  expect(problems.some(problem => problem.startsWith('server/skill-assets/panel.html: the script declares its own t'))).toBe(true)
+  expect(problems.some(problem => problem.startsWith('server/panel-page/page.html: the script declares its own t'))).toBe(true)
   expect(problems.join('\n')).not.toMatch(/KNOWN'\)|demo\.ok|demo\.dynamic/)
 })
 
@@ -236,7 +242,7 @@ test('the repository\'s Chinese in the code is all in the dictionaries or on the
   expect(Object.keys(literals.kinds).every(kind => Object.hasOwn(ALLOWLIST_KINDS, kind))).toBe(true)
   // What is read: both pages, the management page's code without its tests, the Skill's Python beside it.
   const read = literalFiles(REPO).map(file => relative(REPO, file).replaceAll('\\', '/'))
-  expect(read).toEqual(expect.arrayContaining(['server/skill-assets/panel.html', 'server/skill-assets/home.html', 'server/skill-assets/dazi.py',
+  expect(read).toEqual(expect.arrayContaining(['server/panel-page/page.html', 'server/skill-assets/home.html', 'server/skill-assets/dazi.py',
     'server/skill-assets/dazi_hooks.py', 'src/admin/components/LanguageSwitch.vue', 'src/admin/i18n/runtime.ts']))
   expect(read.filter(file => /\.test\.ts$|test-setup\.ts$|[\\/]locales[\\/]/.test(file))).toEqual([])
   expect(literals.files).toBe(read.length)
@@ -328,7 +334,7 @@ test('in a page: text says the elements it is inside, attributes, scripts and st
 
 test('the allowlist takes in a literal by its words and where it sits; an entry needs a kind and a reason, and one nothing needs any more is reported', () => {
   const root = repo({
-    'server/skill-assets/panel.html': [
+    'server/panel-page/page.html': [
       '<html><body><div id="art" aria-hidden="true">字</div><script nonce="__NONCE__">',
       '(() => { const I18N = __I18N_RUNTIME__; const { t, fmt } = I18N',
       '  const head = /^【决策】/',
@@ -339,24 +345,24 @@ test('the allowlist takes in a literal by its words and where it sits; an entry 
     ].join('\n'),
   })
   const problemsWith = allowlist => checkLiterals(root, { allowlist }).problems
-  const unlisted = (line, text) => `server/skill-assets/panel.html:${line}: Chinese in the code, ${JSON.stringify(text)}: put the words in the dictionaries and call t(), or, if a program reads it, add it to scripts/i18n-allowlist.json with the reason`
-  expect(problemsWith({})).toEqual([unlisted(1, '字'), unlisted(3, '/^【决策】/'), unlisted(4, '日志'), unlisted(5, '新的话')])
+  const unlisted = (line, text) => `server/panel-page/page.html:${line}: Chinese in the code, ${JSON.stringify(text)}: put the words in the dictionaries and call t(), or, if a program reads it, add it to scripts/i18n-allowlist.json with the reason`
+  expect(problemsWith({})).toEqual([unlisted(4, '字'), unlisted(6, '/^【决策】/'), unlisted(7, '日志'), unlisted(8, '新的话')])
   const good = [
     { within: '#art', kind: 'decoration', why: 'A picture drawn with a character.' },
     { match: '/\\^【决策】/', kind: 'marker', why: 'The head the server writes.' },
     { call: 'noteDiagnosticEvent', kind: 'log', why: 'A diagnostic record.' },
   ]
-  expect(problemsWith({ 'server/skill-assets/panel.html': good })).toEqual([unlisted(5, '新的话')])
-  expect(checkLiterals(root, { allowlist: { 'server/skill-assets/panel.html': [...good, { text: '新的话', kind: 'name', why: 'Said as it is.' }] } }))
+  expect(problemsWith({ 'server/panel-page/page.html': good })).toEqual([unlisted(8, '新的话')])
+  expect(checkLiterals(root, { allowlist: { 'server/panel-page/page.html': [...good, { text: '新的话', kind: 'name', why: 'Said as it is.' }] } }))
     .toEqual({ problems: [], files: 2, literals: 4, entries: 4, kinds: { decoration: 1, marker: 1, log: 1, name: 1 } })
   // Words and place both hold: the same words elsewhere, or other words in the same place, are not taken in.
-  expect(problemsWith({ 'server/skill-assets/panel.html': [...good, { text: '新的话', call: 'noteDiagnosticEvent', kind: 'log', why: 'x' }] }))
-    .toEqual([unlisted(5, '新的话'), 'scripts/i18n-allowlist.json: server/skill-assets/panel.html entry 4 ("新的话") takes in nothing any more; remove it'])
-  expect(problemsWith({ 'server/skill-assets/panel.html': [...good, { match: '新的', kind: 'name', why: 'x' }] }))
-    .toEqual([unlisted(5, '新的话'), 'scripts/i18n-allowlist.json: server/skill-assets/panel.html entry 4 takes in nothing any more; remove it'])
+  expect(problemsWith({ 'server/panel-page/page.html': [...good, { text: '新的话', call: 'noteDiagnosticEvent', kind: 'log', why: 'x' }] }))
+    .toEqual([unlisted(8, '新的话'), 'scripts/i18n-allowlist.json: server/panel-page/page.html entry 4 ("新的话") takes in nothing any more; remove it'])
+  expect(problemsWith({ 'server/panel-page/page.html': [...good, { match: '新的', kind: 'name', why: 'x' }] }))
+    .toEqual([unlisted(8, '新的话'), 'scripts/i18n-allowlist.json: server/panel-page/page.html entry 4 takes in nothing any more; remove it'])
   // An entry without its reason, with a kind not on the list, with a pattern that is none, with neither words nor place, and a file not read.
   const bad = problemsWith({
-    'server/skill-assets/panel.html': [
+    'server/panel-page/page.html': [
       { within: '#art', kind: 'decoration' },
       { text: '/^【决策】/', kind: 'words', why: 'x' },
       { match: '(', call: 'noteDiagnosticEvent', kind: 'log', why: 'x' },
@@ -366,10 +372,10 @@ test('the allowlist takes in a literal by its words and where it sits; an entry 
     '$about': 'A note, not a file.',
   })
   expect(bad).toEqual(expect.arrayContaining([
-    'scripts/i18n-allowlist.json: server/skill-assets/panel.html entry 1: has no reason (why)',
-    `scripts/i18n-allowlist.json: server/skill-assets/panel.html entry 2 ("/^【决策】/"): kind must be one of ${Object.keys(ALLOWLIST_KINDS).join(', ')}`,
-    'scripts/i18n-allowlist.json: server/skill-assets/panel.html entry 3 (in noteDiagnosticEvent()): match is not a regular expression',
-    'scripts/i18n-allowlist.json: server/skill-assets/panel.html entry 4: says neither the words (text, match) nor where they are (call, within)',
+    'scripts/i18n-allowlist.json: server/panel-page/page.html entry 1: has no reason (why)',
+    `scripts/i18n-allowlist.json: server/panel-page/page.html entry 2 ("/^【决策】/"): kind must be one of ${Object.keys(ALLOWLIST_KINDS).join(', ')}`,
+    'scripts/i18n-allowlist.json: server/panel-page/page.html entry 3 (in noteDiagnosticEvent()): match is not a regular expression',
+    'scripts/i18n-allowlist.json: server/panel-page/page.html entry 4: says neither the words (text, match) nor where they are (call, within)',
     'scripts/i18n-allowlist.json: server/elsewhere.mjs is not one of the files the check reads',
   ]))
   expect(bad.join('\n')).not.toMatch(/\$about/)

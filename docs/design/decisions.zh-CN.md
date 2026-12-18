@@ -3,7 +3,7 @@
 # 决策模式
 
 > 更新：2026-11-27
-> 代码：`server/decisions.mjs`（服务端），`server/skill-assets/panel.html`（面板），`server/skill-assets/dazi.py`（命令行）
+> 代码：`server/decisions.mjs`（服务端），`server/panel-page/js/050-decisions.js`（面板），`server/skill-assets/dazi.py`（命令行）
 
 请几个人、或者一个群，在几个选项里拍板。发起人写问题和 2 到 10 个选项，每个人点一个（可多选时点几个），可以附一句理由。发起人随时看汇总，可以催没投的人，最后写一句结论发给大家。
 

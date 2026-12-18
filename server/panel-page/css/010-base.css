@@ -1,0 +1,166 @@
+/* Bespoke Craft System: Grok × Linear Editorial Minimalism (Zero Widget-Soup) */
+/* 主题色: each preset is a pair, the light-mode tone and the dark-mode tone (the same five as the Dazi mark).
+   The theme blocks below pick one of the pair as --accent; buttons, links and what is in progress take it. */
+html,html[data-accent="blue"],.accent-pick [data-accent="blue"]{--accent-l:#2F6FF2;--accent-d:#5C9BFF}
+html[data-accent="teal"],.accent-pick [data-accent="teal"]{--accent-l:#0FA596;--accent-d:#2DD4BF}
+html[data-accent="violet"],.accent-pick [data-accent="violet"]{--accent-l:#7A4FF0;--accent-d:#A78BFA}
+html[data-accent="olive"],.accent-pick [data-accent="olive"]{--accent-l:#64805C;--accent-d:#9DB894}
+html[data-accent="graphite"],.accent-pick [data-accent="graphite"]{--accent-l:#1B1E22;--accent-d:#F2F4F3}
+:root,
+html[data-theme="light"]{
+  color-scheme:light;
+  --frame:#f1f1f3;
+  --stage:#ffffff;
+  --stage-rim:rgba(0,0,0,.06);
+  --elevated:#f7f7f9;
+  --surface:#f3f3f6;
+  --surface-hover:#ebebf0;
+  --mine-pill:#ededf1;
+  --mine-ink:#111113;
+  --dock:#f6f6f8;
+  --dock-focus:#ffffff;
+  --ink:#111113;
+  --ink-2:#4a4a52;
+  --ink-3:#868692;
+  --ink-4:#b0b0ba;
+  --hairline:rgba(0,0,0,.06);
+  --hairline-strong:rgba(0,0,0,.11);
+  --hover:rgba(0,0,0,.038);
+  --selected:rgba(0,0,0,.06);
+  --accent:var(--accent-l);
+  --accent-fg:#ffffff;
+  --cta-bg:var(--accent);
+  --cta-fg:var(--accent-fg);
+  --toast-bg:#141416;
+  --toast-fg:#ffffff;
+  --amber:#d97706;
+  --amber-soft:rgba(217,119,6,.10);
+  --teal:var(--accent);
+  --emerald:#16a34a;
+  --sky:var(--accent);
+  --tag-orange:#FF9A2E;--tag-orange-2:#F07800;--tag-blue:#5B93FF;--tag-blue-2:#2F6BF2;--tag-green:#34B877;--tag-green-2:#159A58;--tag-rose:#F7748F;--tag-rose-2:#E84C6E;--tag-violet:#9B7BFF;--tag-violet-2:#7A58F0;--tag-orange-3:#C56200;--tag-blue-3:#2758C6;--tag-green-3:#117E48;--tag-rose-3:#BE3E5A;--tag-violet-3:#6448C5;
+  --danger:#dc2626;
+  --danger-soft:rgba(220,38,38,.08);
+  --head-fade:linear-gradient(180deg,#ffffff 72%,rgba(255,255,255,0));
+  --dock-shadow:0 10px 32px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04);
+  --pop-shadow:0 20px 50px rgba(0,0,0,.14),0 2px 8px rgba(0,0,0,.05);
+  --sheen:inset 0 1px 0 rgba(255,255,255,.8);
+  --ring:0 0 0 2px rgba(0,0,0,.14);
+  --check:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5 6.5 11.5 12.5 5'/%3E%3C/svg%3E")
+}
+@media (prefers-color-scheme:dark){
+  html[data-theme="auto"]{
+    color-scheme:dark;
+    --frame:#09090b;
+    --stage:#121215;
+    --stage-rim:rgba(255,255,255,.065);
+    --elevated:#18181c;
+    --surface:#1a1a1f;
+    --surface-hover:#222228;
+    --mine-pill:#232329;
+    --mine-ink:#f4f4f6;
+    --dock:#19191e;
+    --dock-focus:#1e1e24;
+    --ink:#f3f3f6;
+    --ink-2:#a8a8b3;
+    --ink-3:#6e6e7a;
+    --ink-4:#484852;
+    --hairline:rgba(255,255,255,.06);
+    --hairline-strong:rgba(255,255,255,.115);
+    --hover:rgba(255,255,255,.042);
+    --selected:rgba(255,255,255,.075);
+    --accent:var(--accent-d);
+    --accent-fg:#0c0c0e;
+    --cta-bg:var(--accent);
+    --cta-fg:var(--accent-fg);
+    --toast-bg:#f4f4f6;
+    --toast-fg:#0c0c0e;
+    --amber:#f59e0b;
+    --amber-soft:rgba(245,158,11,.12);
+    --teal:var(--accent);
+    --emerald:#4ade80;
+    --sky:var(--accent);
+    --tag-orange:#FFB45C;--tag-orange-2:#FF9A2E;--tag-blue:#8DB6FF;--tag-blue-2:#6BA0FF;--tag-green:#5ADB9A;--tag-green-2:#3CCB85;--tag-rose:#FF98AE;--tag-rose-2:#FF7D98;--tag-violet:#BBA6FF;--tag-violet-2:#A68CFF;--tag-orange-3:#D17E26;--tag-blue-3:#5883D1;--tag-green-3:#31A66D;--tag-rose-3:#D1677D;--tag-violet-3:#8873D1;
+    --danger:#f87171;
+    --danger-soft:rgba(248,113,113,.12);
+    --head-fade:linear-gradient(180deg,#121215 72%,rgba(18,18,21,0));
+    --dock-shadow:0 18px 44px rgba(0,0,0,.48),inset 0 1px 0 rgba(255,255,255,.06);
+    --pop-shadow:0 24px 60px rgba(0,0,0,.68),0 0 0 1px rgba(255,255,255,.09);
+    --sheen:inset 0 1px 0 rgba(255,255,255,.055);
+    --ring:0 0 0 2px rgba(255,255,255,.18)
+  }
+}
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --frame:#09090b;
+  --stage:#121215;
+  --stage-rim:rgba(255,255,255,.065);
+  --elevated:#18181c;
+  --surface:#1a1a1f;
+  --surface-hover:#222228;
+  --mine-pill:#232329;
+  --mine-ink:#f4f4f6;
+  --dock:#19191e;
+  --dock-focus:#1e1e24;
+  --ink:#f3f3f6;
+  --ink-2:#a8a8b3;
+  --ink-3:#6e6e7a;
+  --ink-4:#484852;
+  --hairline:rgba(255,255,255,.06);
+  --hairline-strong:rgba(255,255,255,.115);
+  --hover:rgba(255,255,255,.042);
+  --selected:rgba(255,255,255,.075);
+  --accent:var(--accent-d);
+  --accent-fg:#0c0c0e;
+  --cta-bg:var(--accent);
+  --cta-fg:var(--accent-fg);
+  --toast-bg:#f4f4f6;
+  --toast-fg:#0c0c0e;
+  --amber:#f59e0b;
+  --amber-soft:rgba(245,158,11,.12);
+  --teal:var(--accent);
+  --emerald:#4ade80;
+  --sky:var(--accent);
+  --tag-orange:#FFB45C;--tag-orange-2:#FF9A2E;--tag-blue:#8DB6FF;--tag-blue-2:#6BA0FF;--tag-green:#5ADB9A;--tag-green-2:#3CCB85;--tag-rose:#FF98AE;--tag-rose-2:#FF7D98;--tag-violet:#BBA6FF;--tag-violet-2:#A68CFF;--tag-orange-3:#D17E26;--tag-blue-3:#5883D1;--tag-green-3:#31A66D;--tag-rose-3:#D1677D;--tag-violet-3:#8873D1;
+  --danger:#f87171;
+  --danger-soft:rgba(248,113,113,.12);
+  --head-fade:linear-gradient(180deg,#121215 72%,rgba(18,18,21,0));
+  --dock-shadow:0 18px 44px rgba(0,0,0,.48),inset 0 1px 0 rgba(255,255,255,.06);
+  --pop-shadow:0 24px 60px rgba(0,0,0,.68),0 0 0 1px rgba(255,255,255,.09);
+  --sheen:inset 0 1px 0 rgba(255,255,255,.055);
+  --ring:0 0 0 2px rgba(255,255,255,.18)
+}
+
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;background:var(--frame);color:var(--ink);font:15px/1.7 -apple-system,BlinkMacSystemFont,"Inter","PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;letter-spacing:-.008em}
+button,input,select,textarea{font:inherit;color:inherit;letter-spacing:inherit}
+button{cursor:pointer;border:0;background:transparent;border-radius:999px;padding:6px 12px;transition:color .14s ease,background-color .14s ease,opacity .14s ease,transform .12s ease}
+button:hover{background:var(--hover)}
+button:active{transform:scale(.985)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none;box-shadow:var(--ring)}
+button.primary{background:var(--cta-bg);color:var(--cta-fg);font-weight:600;font-size:13.5px}
+button.primary:hover{background:var(--cta-bg);opacity:.88}
+button.ghost{border:1px solid var(--hairline-strong);color:var(--ink-2);font-size:13.5px}
+button.ghost:hover{color:var(--ink);background:var(--hover)}
+button.danger{color:var(--danger)}
+button.danger:hover{background:var(--danger-soft)}
+button:disabled{opacity:.28;pointer-events:none}
+input,select,textarea{border:1px solid var(--hairline-strong);border-radius:12px;background:var(--surface);padding:9px 13px;font-size:14px;transition:border-color .14s ease,background-color .14s ease}
+input:focus,select:focus,textarea:focus{outline:0;border-color:var(--ink-3);background:var(--elevated)}
+textarea::placeholder,input::placeholder{color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ico{display:block;flex:none}
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-thumb{background:rgba(140,140,155,.18);border-radius:999px}
+::-webkit-scrollbar-thumb:hover{background:rgba(140,140,155,.34)}
+
+/* A conversation something just came into hops a few times, the way an app asking for attention does in the Dock. */
+@keyframes convHop{0%,100%{transform:none}30%{transform:translateY(-6px)}55%{transform:none}75%{transform:translateY(-3px)}}
+.conv-btn.is-hopping>:first-child{animation:convHop .6s ease 4}
+/* Where the system asks for less movement nothing moves: the row's ground lights up a few times instead. */
+@keyframes convGlow{0%,100%{background-color:transparent}50%{background-color:var(--amber-soft)}}
+@media (prefers-reduced-motion:reduce){.conv-btn.is-hopping>:first-child{animation:none}.conv-btn.is-hopping{animation:convGlow .8s ease 3}}
+@keyframes rise{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+@keyframes bloom{from{opacity:0;transform:scale(.97) translateY(3px)}to{opacity:1;transform:none}}
+@keyframes menuFade{from{opacity:0}to{opacity:1}}
+.view-enter{animation:rise .18s cubic-bezier(.2,1,.3,1) both}

@@ -5,7 +5,7 @@
     { "within": ".press-bed", "kind": "decoration", "why": "The type set in the press of the same picture, hidden from screen readers the same way." },
     { "text": "中", "within": "#langSwitch", "kind": "name", "why": "The language switch names Chinese in Chinese whatever the page is in; its title says it in the page's language." }
   ],
-  "server/skill-assets/panel.html": [
+  "server/panel-page/page.html": [
     { "text": "已暂时收起", "kind": "protocol", "why": "Snooze receipt shared with the desktop client." },
     { "text": "/^性质=/", "kind": "protocol", "why": "Canonical nature tag read from the context API." },
     { "text": "AI加工", "kind": "protocol", "why": "Canonical nature tag read from the context API." },

@@ -247,7 +247,7 @@ export function cardText(card, { maxLength = 4000, locale = DEFAULT_LOCALE } = {
   return prefix + suffix
 }
 
-// The plain text of a message as every part of Dazi makes it: the panel (panel.html chatPlain) and the hooks
+// The plain text of a message as every part of Dazi makes it: the panel (panel-page/js/030-message-parts.js chatPlain) and the hooks
 // (dazi_hooks.py plain_text) write [图片] and 【button】 the same way, and vault-hooks.test.mjs holds the hooks to
 // this. The three change language together, with the command line's batch (docs/i18n.md), not this one alone.
 export function markdownToPlain(text, max = Infinity) {
@@ -260,7 +260,7 @@ export function markdownToPlain(text, max = Infinity) {
   for (const button of [...parseInlineButtons(result).buttons].reverse()) {
     result = `${result.slice(0, button.index)}【${button.text}】${result.slice(button.index + button.length)}`
   }
-  // The same marks the panel draws (panel.html chatPlain), strikethrough among them.
+  // The same marks the panel draws (panel-page/js/030-message-parts.js chatPlain), strikethrough among them.
   result = result.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1').replace(/~~([^~]+)~~/g, '$1').replace(/`([^`]+)`/g, '$1')
   result = result.replace(/\\([*_`\[\]#\\~])/g, '$1').replace(/\s+/g, ' ').trim()
   if (chars(result) > max) return `${Array.from(result).slice(0, Math.max(0, max - 1)).join('')}…`

@@ -1,8 +1,7 @@
 // @vitest-environment node
+import { readPanelHtmlSync } from '../server/panel-page.mjs'
 import { describe, it, expect } from 'vitest'
 import express from 'express'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { createMemoryMessageStore, createMessages } from '../server/messages.mjs'
 import { createMemoryGroupStore, createGroups } from '../server/groups.mjs'
 import { createMemoryStrongPokeStore, createStrongPokes, STRONG_POKE_COOLDOWN_MS, STRONG_POKE_EXPIRE_MS } from '../server/strong-pokes.mjs'
@@ -250,8 +249,8 @@ describe('strong-pokes 服务端核心规则', () => {
     }
   })
 
-  it('panel.html 内联脚本语法完整且包含强力拍一拍设置与动效钩子', () => {
-    const html = readFileSync(join(process.cwd(), 'server/skill-assets/panel.html'), 'utf8')
+  it('面板内联脚本语法完整且包含强力拍一拍设置与动效钩子', () => {
+    const html = readPanelHtmlSync()
     const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1])
     expect(scripts.length).toBeGreaterThan(0)
     for (const code of scripts) {

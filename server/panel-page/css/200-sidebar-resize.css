@@ -1,0 +1,4 @@
+#side-resizer{position:fixed;z-index:4;inset-block:8px;inset-inline-start:calc(var(--side-width,256px) + 6px);width:7px;cursor:col-resize;touch-action:none}
+#side-resizer:focus-visible{outline:2px solid var(--accent)}
+html.sidebar-collapsed #side-resizer{display:none}
+@media(max-width:860px){#side-resizer{display:none}}

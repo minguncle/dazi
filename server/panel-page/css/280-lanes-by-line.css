@@ -1,0 +1,15 @@
+.toast.remind-toast{display:flex;align-items:flex-start;gap:10px;width:min(340px,calc(100vw - 32px));padding:10px 6px 10px 12px;cursor:pointer;text-align:left;-webkit-user-select:none;user-select:none}
+.toast.remind-toast:hover{background:rgba(252,252,254,calc(var(--gl-toast-a,.80) + .08))}
+.toast.remind-toast:focus-visible{outline:2px solid var(--accent,#0a84ff);outline-offset:2px}
+.toast.remind-toast .toast-ico{margin-top:1px}
+.toast-ico.is-remind{border-radius:50%;background:rgba(217,119,6,.14);color:var(--amber)}
+.toast-ico.is-remind.is-calls{background:rgba(220,38,38,.12);color:var(--danger)}
+.remind-toast-text{flex:1;min-width:0;display:grid;gap:2px}
+.remind-toast-head{display:flex;align-items:baseline;gap:6px;min-width:0}
+.remind-toast-head strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:650;color:var(--ink)}
+.remind-toast-kind{flex:none;font-size:12px;font-weight:600;color:var(--amber)}
+.toast.remind-toast.is-calls .remind-toast-kind{color:var(--danger)}
+.remind-toast-body{font-size:13px;font-weight:400;line-height:1.45;color:var(--ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.toast.remind-toast .remind-toast-x{flex:none;width:24px;height:24px;min-height:0;padding:0;margin:-3px 0 0;border-radius:50%;display:grid;place-items:center;background:transparent;box-shadow:none;color:var(--ink-3);transition:background-color .14s ease,color .14s ease}
+.toast.remind-toast .remind-toast-x:hover{background:var(--hover);color:var(--ink)}
+.toast.remind-toast .remind-toast-x:focus-visible{outline:2px solid var(--accent,#0a84ff);outline-offset:1px}

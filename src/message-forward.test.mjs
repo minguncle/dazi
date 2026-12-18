@@ -1,8 +1,8 @@
+import { readPanelHtmlSync } from '../server/panel-page.mjs'
 import { t, DEFAULT_LOCALE } from '../server/i18n/index.mjs'
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createMemoryMessageStore, createMessages } from '../server/messages.mjs'
 import { createMemoryGroupStore, createGroups } from '../server/groups.mjs'
@@ -622,12 +622,12 @@ describe('站内消息原生转发', () => {
     expect(overCardFwd.message.forward.originalBody).toBe('照卡片办')
   })
 
-  it('splitAiContext 正确拆分正文与 AI 背景段，且 panel.html 与 dazi.py 集成契约完整', () => {
+  it('splitAiContext 正确拆分正文与 AI 背景段，且 组装后的面板与 dazi.py 集成契约完整', () => {
     const parsed = splitAiContext('第一段\n\n—— 背景（给你的 AI 看）——\n背景细节 A\n背景细节 B')
     expect(parsed.humanBody).toBe('第一段')
     expect(parsed.aiContext).toBe('背景细节 A\n背景细节 B')
 
-    const panelHtml = readFileSync(resolve(process.cwd(), 'server/skill-assets/panel.html'), 'utf8')
+    const panelHtml = readPanelHtmlSync()
     expect(panelHtml).toContain('id="forward-modal"')
     expect(panelHtml).toContain('function openForwardModal(')
     expect(panelHtml).toContain('function renderForwardSurface(')

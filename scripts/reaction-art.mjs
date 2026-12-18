@@ -3,7 +3,7 @@
 //   node reaction-art.mjs <checkout of microsoft/fluentui-emoji> <SourceHanSansCN-Bold.otf> <output folder>
 // Faces: the Fluent Emoji "Color" drawing, 96×96. Word tags: only the letters' shape, white on clear, 64 high and as wide
 // as the word needs — the panel fills it with the tag's colour. After adding a word, copy the width ÷ height it prints
-// into the [data-art] rules of panel.html.
+// into the [data-art] rules of server/panel-page/css/040-tasks-pills.css.
 import { Resvg } from '@resvg/resvg-js'
 import sharp from 'sharp'
 import { readFileSync } from 'node:fs'

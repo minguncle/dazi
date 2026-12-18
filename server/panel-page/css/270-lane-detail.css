@@ -1,0 +1,7 @@
+.forward-note-block{margin-bottom:8px}
+.forward-card{border-radius:12px;padding:10px 12px;background:var(--in-bubble-quote-bg);box-shadow:inset 0 0 0 1px var(--hairline);display:flex;flex-direction:column;gap:6px;text-align:left}
+.forward-card-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:12px;color:var(--ink-3);padding-bottom:6px;border-bottom:1px solid var(--hairline)}
+.forward-card-origin{display:inline-flex;align-items:center;gap:5px;color:var(--ink-2);font-weight:550}
+.forward-card-by{font-size:11px;color:var(--ink-3)}
+.forward-card-body{font-size:13px;line-height:1.6;color:var(--ink)}
+.forward-card-omitted{margin-top:4px;padding-top:6px;border-top:1px dashed var(--hairline);font-size:12px;color:var(--ink-3);line-height:1.45}

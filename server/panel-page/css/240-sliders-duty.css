@@ -1,0 +1,5 @@
+.fwd-target-list{display:flex;flex-wrap:wrap;gap:6px;max-height:132px;overflow:auto;padding:2px 0;margin-top:6px}
+.fwd-target-chip{display:inline-flex;align-items:center;gap:6px;height:28px;min-height:0;padding:0 10px 0 6px;border-radius:999px;border:1px solid var(--hairline-strong);background:var(--film);color:var(--ink);font-size:12px;cursor:pointer;max-width:100%;transition:background-color .14s ease,border-color .14s ease}
+.fwd-target-chip:hover{background:var(--film-hover)}
+.fwd-target-chip.is-selected{border-color:var(--accent);background:var(--mine-quote-bg);color:var(--accent);font-weight:550}
+.fwd-target-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

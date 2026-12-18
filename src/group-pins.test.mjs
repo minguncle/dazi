@@ -1,12 +1,12 @@
 // @vitest-environment node
 // 群消息置顶：存储规则（谁能置顶、上限、撤回联动）、接口、命令行、面板顶栏。
+import { readPanelHtml } from '../server/panel-page.mjs'
 import { it, expect } from 'vitest'
 import express from 'express'
 import { JSDOM } from 'jsdom'
 import { once } from 'node:events'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -209,7 +209,7 @@ except ValueError as e: print(json.dumps([str(e), calls], ensure_ascii=False))`
 })
 
 it('面板顶栏：默认只显示最新一条和「还有 N 条置顶」，展开后一条一行；点了跳到那条；没权限看不到置顶和取消置顶', async () => {
-  const page = await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')
+  const page = await readPanelHtml()
   const cut = name => {
     const from = page.indexOf(`  function ${name}(`), to = page.indexOf('\n  }\n', from)
     expect(from).toBeGreaterThan(0)
@@ -269,7 +269,7 @@ it('面板顶栏：默认只显示最新一条和「还有 N 条置顶」，展�
 })
 
 it('the pinned row in English: the page\'s words in English, who pinned what as they wrote it', async () => {
-  const page = await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')
+  const page = await readPanelHtml()
   const cut = name => {
     const from = page.indexOf(`  function ${name}(`), to = page.indexOf('\n  }\n', from)
     expect(from).toBeGreaterThan(0)

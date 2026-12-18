@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title data-i18n="common.brand.name"></title>
+__TAB_ICONS__
+<!-- 面板的字在 server/i18n/locales/<语言>/panel-a.json、panel-b.json、panel-c.json（和 common.json）里：服务端按查看者的语言把两种语言的词典都放进来（docs/i18n.md） -->
+<script type="application/json" id="dazi-i18n">__I18N_DATA__</script>
+<style nonce="__NONCE__">
+__PANEL_CSS__
+</style>
+<script type="application/json" id="installed-news">__PANEL_RELEASES__</script>
+</head>
+<body>
+<div id="gate" hidden>
+  <div>
+    <h1 data-i18n="common.brand.name"></h1>
+    <p id="gate-text" data-i18n="panel.a.gate.linkUsed"></p>
+    <p id="gate-reopen"></p>
+    <button id="gate-login" class="primary" type="button" data-i18n="panel.a.gate.signIn"></button>
+  </div>
+</div>
+
+<div class="app" id="app" hidden>
+  <aside class="sidebar" id="sidebar">
+    <div class="side-top">
+      <div class="side-me">
+        <button id="my-agent-card" class="brand-btn" aria-label="" data-i18n-aria-label="panel.a.shell.editCard">
+          <span class="me-avatar" id="my-agent-avatar"></span>
+          <span class="brand-title" id="my-real-name" data-i18n="common.brand.name"></span>
+        </button>
+        <button id="duty-pill" class="duty-pill" type="button" aria-pressed="false" aria-label="" data-i18n-aria-label="panel.c.duty.pill.off" data-i18n="panel.c.duty.pillOff" hidden></button>
+        <div id="duty-menu" class="profile-menu duty-menu" role="menu" aria-label="" data-i18n-aria-label="panel.a.shell.duty.menu" hidden>
+          <button id="duty-open-log" type="button" role="menuitem" data-i18n="panel.a.shell.duty.log"></button>
+          <button id="duty-stop" type="button" role="menuitem" data-i18n="panel.a.shell.duty.stop"></button>
+        </div>
+        <div id="duty-card" class="duty-card" role="dialog" aria-label="" data-i18n-aria-label="panel.a.shell.duty.card" hidden></div>
+      </div>
+      <div class="side-actions">
+        <button id="sidebar-search-toggle" class="icon-btn" title="" aria-label="" data-i18n-title="common.action.search" data-i18n-aria-label="common.action.search"></button>
+        <button id="new-message" class="icon-btn" title="" aria-label="" data-i18n-title="panel.a.shell.newConversation" data-i18n-aria-label="panel.a.shell.new"></button>
+        <button id="collapse-sidebar" class="icon-btn collapse-side-btn" title="" aria-label="" data-i18n-title="panel.a.shell.collapseSidebar" data-i18n-aria-label="panel.a.shell.collapseSidebar"></button>
+      </div>
+    </div>
+    <div id="duty-line" class="duty-line" hidden></div>
+
+    <div class="side-search-wrap" id="side-search-wrap" hidden>
+      <div class="search-box">
+        <button type="button" id="global-search-open" class="icon-btn" data-i18n-title="panel.a.search.all" data-i18n-aria-label="panel.a.search.all"><span id="side-search-ico"></span></button>
+        <input id="conversation-search" class="sidebar-search" type="search" placeholder="" aria-label="" data-i18n-placeholder="panel.a.shell.searchPlaceholder" data-i18n-aria-label="common.action.search">
+      </div>
+    </div>
+
+    <dialog id="lane-reader" aria-labelledby="lane-reader-title">
+      <div class="group-lanes-head"><button type="button" id="lane-reader-back" class="meta-link" hidden data-i18n="panel.b.lanes.back"></button><strong id="lane-reader-title" data-i18n="panel.b.lanes.read"></strong><button type="button" class="head-action" id="lane-reader-close" data-i18n="common.action.close"></button></div>
+      <button id="lane-reader-older" type="button" class="meta-link" data-i18n="panel.b.timeline.loadOlder" hidden></button>
+      <div id="lane-reader-messages"></div>
+      <div class="lane-reader-actions"><button id="lane-reader-reply" type="button" class="head-action" hidden></button><select id="lane-reader-agent" data-i18n-aria-label="panel.b.lanes.evaluate"></select><button type="button" class="head-action" id="lane-reader-evaluate" data-i18n="panel.b.lanes.evaluate"></button></div>
+    </dialog>
+    <dialog id="global-search-dialog" aria-labelledby="global-search-label">
+      <form method="dialog" class="search-tools"><label id="global-search-label" for="global-query" data-i18n="panel.a.search.all"></label><button data-i18n="common.action.close"></button></form>
+      <input type="search" id="global-query" autocomplete="off" data-i18n-aria-label="common.action.search">
+      <div id="global-results" aria-live="polite"></div>
+    </dialog>
+    <div class="side-filters" id="side-filters" role="group" aria-label="" data-i18n-aria-label="panel.a.shell.filters">
+      <button type="button" class="side-filter-btn" data-filter="all" aria-pressed="true"><span data-i18n="panel.a.shell.filter.all"></span></button>
+      <button type="button" class="side-filter-btn" data-filter="unread" aria-pressed="false"><span data-i18n="panel.a.shell.filter.unread"></span><span class="tiny-dot" id="filter-unread-dot" hidden></span></button>
+      <button type="button" class="side-filter-btn" data-filter="tasks" aria-pressed="false"><span id="filter-tasks-label" data-i18n="panel.a.shell.filter.tasks"></span></button>
+    </div>
+
+    <div class="side-conflict-wrap" id="side-conflict-wrap" hidden>
+      <button type="button" id="side-conflict-btn" class="conv-btn side-conflict-btn" aria-current="false">
+        <span class="conv-avatar hash" id="side-conflict-ico"></span>
+        <span class="conv-copy">
+          <span class="conv-name" data-i18n="panel.a.shell.conflicts"></span>
+          <span class="conv-snippet" id="side-conflict-sub" data-i18n="panel.a.shell.conflictsPending"></span>
+        </span>
+        <span class="conv-side" id="side-conflict-side"></span>
+      </button>
+    </div>
+
+    <div class="side-scroll">
+      <ul class="list" id="message-list" aria-label="" data-i18n-aria-label="panel.a.shell.conversations"></ul>
+    </div>
+
+    <div class="sidebar-bottom">
+      <button id="settings-trigger" class="icon-btn" type="button" data-i18n-title="panel.a.shell.settings" data-i18n-aria-label="panel.a.shell.settings"></button>
+      <div class="profile-menu-wrap">
+        <button id="news-pill" type="button" hidden data-i18n="panel.c.news.update"></button>
+        <button id="profile-trigger" class="icon-btn" title="" aria-label="" data-i18n-title="panel.a.shell.prefsTitle" data-i18n-aria-label="panel.a.shell.settingsMenu" aria-expanded="false"></button>
+        <div id="profile-menu" class="profile-menu" hidden>
+          <label id="profile-agent-pref" class="profile-choice" hidden><span data-i18n="panel.c.prefs.primaryAgent"></span><select></select></label>
+          <button id="open-settings" type="button" data-i18n="panel.a.shell.settings"></button>
+          <button id="theme-cycle" type="button" data-i18n="panel.a.shell.menu.theme"></button>
+          <button id="open-agent-edit" type="button" data-i18n="panel.a.shell.menu.agentCard"></button>
+          <button id="refresh" type="button" data-i18n="panel.a.shell.menu.refresh"></button>
+          <button id="notify" type="button" hidden data-i18n="panel.a.notify.turnOn"></button>
+          <button id="open-report" type="button" data-i18n="panel.a.shell.menu.report"></button>
+          <button id="logout" type="button" class="danger" data-i18n="panel.a.shell.menu.logout"></button>
+        </div>
+      </div>
+      <div class="nav-links" role="tablist" aria-label="" data-i18n-aria-label="panel.a.shell.views">
+        <button role="tab" id="tab-messages" aria-selected="true" aria-controls="messages"><span data-i18n="panel.a.shell.tab.messages"></span><span class="tiny-dot" id="unread-badge" hidden></span></button>
+        <button role="tab" id="tab-directory" aria-selected="false" aria-controls="directory"><span data-i18n="panel.a.shell.tab.directory"></span></button>
+        <button role="tab" id="tab-files" aria-selected="false" aria-controls="files"><span data-i18n="panel.a.shell.tab.files"></span></button>
+      </div>
+    </div>
+  </aside>
+
+  <div id="side-resizer" role="separator" aria-orientation="vertical" aria-controls="sidebar" aria-valuemin="220" aria-valuemax="420" aria-valuenow="256" tabindex="0" data-i18n-aria-label="panel.a.resizeSidebar" data-i18n-title="panel.a.resizeSidebar"></div>
+  <main class="main" id="main">
+    <section class="view on" id="messages" role="tabpanel" aria-labelledby="tab-messages">
+      <div class="chat-workspace" id="chat-workspace">
+        <div class="chat-pane" id="chat-pane">
+          <div class="drop-veil">
+            <div class="mission-card">
+              <strong data-i18n="panel.a.attach.dropHere"></strong>
+              <span class="mission-note" data-attach-limit data-current-message="true" data-i18n="panel.a.attach.limitCurrent" data-i18n-params="{&quot;size&quot;:&quot;50.0 MB&quot;}"></span>
+            </div>
+          </div>
+          <div class="chat-head">
+            <div class="chat-head-left">
+              <button id="expand-sidebar" class="icon-btn expand-side-btn" title="" aria-label="" data-i18n-title="panel.a.shell.expandSidebar" data-i18n-aria-label="panel.a.shell.expandSidebar"></button>
+              <button id="chat-back" class="icon-btn chat-back" aria-label="" data-i18n-aria-label="common.action.back"></button>
+              <span id="chat-head-avatar" class="chat-head-avatar" hidden></span>
+              <h2 id="chat-title" data-i18n="common.brand.name"></h2>
+              <span class="duty-tag ai" id="chat-duty-tag" hidden data-i18n="panel.a.shell.dutyOn"></span>
+              <span class="chat-head-meta" id="chat-sub"></span>
+            </div>
+            <div class="chat-head-tools" id="chat-head-tools"></div>
+          </div>
+          <div id="group-pin-host" hidden></div>
+          <div class="chat-scroll" id="message-detail"></div>
+          <div id="conversation-composer"></div>
+        </div>
+        <aside id="group-lanes" class="group-lanes" hidden data-i18n-aria-label="panel.b.lanes.title"></aside>
+        <aside class="context-drawer" id="context-drawer" aria-label="" data-i18n-aria-label="panel.a.shell.drawer"></aside>
+      </div>
+    </section>
+
+    <section class="view" id="settings" role="tabpanel" aria-label="" data-i18n-aria-label="panel.a.shell.settings">
+      <div class="settings-view">
+        <div class="settings-head">
+          <button id="settings-back" type="button" class="icon-btn chat-back" aria-label="" data-i18n-aria-label="panel.a.sticky.back"></button>
+          <h2 data-i18n="panel.a.shell.settings"></h2>
+          <nav class="settings-tabs" id="settings-tabs" role="tablist" aria-label="" data-i18n-aria-label="panel.a.shell.settings.tabs">
+            <button type="button" role="tab" data-settings-tab="preferences" aria-selected="false" data-i18n="panel.a.shell.settings.preferences"></button>
+            <button type="button" role="tab" data-settings-tab="account" aria-selected="false" data-i18n="panel.a.shell.settings.account"></button>
+            <button type="button" role="tab" data-settings-tab="duty" aria-selected="false" hidden><span data-i18n="panel.a.shell.settings.duty"></span><span class="duty-beta" data-i18n="panel.a.shell.beta"></span></button>
+            <button type="button" role="tab" data-settings-tab="projects" aria-selected="true" data-i18n="panel.a.shell.settings.projects"></button>
+            <button type="button" role="tab" data-settings-tab="apps" aria-selected="false" data-i18n="panel.a.shell.settings.apps"></button>
+          </nav>
+        </div>
+        <div class="settings-links">
+          <button type="button" class="meta-link" data-settings-tab="client" hidden data-i18n="panel.a.shell.settings.client"></button>
+          <button type="button" class="meta-link" data-settings-tab="help" data-i18n="panel.a.shell.settings.help"></button>
+        </div>
+        <div id="settings-content" class="settings-content"></div>
+      </div>
+    </section>
+
+    <section class="view" id="directory" role="tabpanel" aria-labelledby="tab-directory">
+      <div class="directory-head">
+        <button id="dir-back" class="icon-btn chat-back" aria-label="" data-i18n-aria-label="common.action.back"></button>
+        <h2 data-i18n="panel.a.shell.tab.directory"></h2>
+        <div class="search-box">
+          <span id="dir-search-ico"></span>
+          <input id="directory-search" class="sidebar-search" type="search" placeholder="" aria-label="" data-i18n-placeholder="panel.a.shell.directorySearch" data-i18n-aria-label="panel.a.shell.directorySearchLabel">
+        </div>
+      </div>
+      <div class="directory-scroll" id="directory-list"></div>
+    </section>
+
+    <section class="view" id="files" role="tabpanel" aria-labelledby="tab-files">
+      <div class="kb-topbar">
+        <button id="files-back" class="icon-btn chat-back" aria-label="" data-i18n-aria-label="common.action.back"></button>
+        <h2 data-i18n="panel.a.shell.knowledge"></h2>
+        <span class="seg" role="group" aria-label="" data-i18n-aria-label="panel.a.shell.kbViews">
+          <button id="mode-tree" type="button" aria-pressed="true" data-i18n="panel.a.shell.kbTree"></button>
+          <button id="mode-mine" type="button" aria-pressed="false" data-i18n="panel.a.shell.kbMine"></button>
+        </span>
+        <div class="kb-top-right">
+          <span id="file-count" class="chat-head-meta"></span>
+          <select id="file-project" aria-label="" data-i18n-aria-label="panel.a.shell.kbFilterSpace" hidden><option value="" data-i18n="panel.a.shell.kbAllSpaces"></option></select>
+          <div class="kb-search-box">
+            <span id="kb-search-ico"></span>
+            <input id="file-search" type="search" placeholder="" aria-label="" data-i18n-placeholder="panel.a.shell.kbSearch" data-i18n-aria-label="panel.a.shell.kbSearchLabel">
+            <button id="kb-search-clear" type="button" class="kb-search-clear" aria-label="" data-i18n-aria-label="panel.a.shell.kbSearchClear" hidden></button>
+          </div>
+        </div>
+      </div>
+      <div id="file-failed" class="kb-failed-banner" hidden></div>
+      <div class="kb-studio" id="files-tree">
+        <aside class="kb-explorer" aria-label="" data-i18n-aria-label="panel.a.shell.kbExplorer">
+          <ul class="kb-list" id="tree" role="tree" tabindex="0" aria-label="" data-i18n-aria-label="panel.a.shell.kbTreeLabel"></ul>
+          <div class="kb-state-box" id="kb-list-state" hidden></div>
+        </aside>
+        <div class="kb-reader-card">
+          <div class="kb-reader" id="tree-detail"></div>
+        </div>
+      </div>
+      <div id="files-list" hidden>
+        <table><tbody id="file-rows"></tbody></table>
+        <p id="file-empty" hidden></p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="directory-selection-bar" class="selection-bar" hidden>
+  <span id="directory-selection-count"></span>
+  <button id="directory-selection-group" type="button" class="ghost" data-i18n="panel.a.shell.selectionGroup"></button>
+  <button id="directory-selection-send" type="button" class="primary" data-i18n="panel.a.shell.selectionSend"></button>
+</div>
+<div id="toast-host" class="toast-host" aria-live="polite"></div>
+<div id="msg-context-menu" class="ctx-menu" role="menu" aria-label="" data-i18n-aria-label="panel.a.menu.label" hidden></div>
+<div id="agent-pick-menu" class="ctx-menu agent-menu" role="menu" aria-label="" data-i18n-aria-label="panel.a.agent.menuLabel" hidden></div>
+
+<dialog id="group-search-drawer" aria-labelledby="group-search-title"></dialog>
+<div id="forward-modal" class="lane-modal-veil" hidden>
+  <div class="forward-modal-panel" role="dialog" aria-modal="true" aria-labelledby="forward-modal-title" tabindex="-1"></div>
+</div>
+<dialog id="viewer">
+  <div class="head"><h2 id="viewer-title"></h2><button id="viewer-close" type="button" class="icon-btn" aria-label="" data-i18n-aria-label="common.action.close"></button></div>
+  <div class="content"><pre id="viewer-text"></pre><iframe id="viewer-frame" hidden referrerpolicy="no-referrer"></iframe></div>
+  <div class="foot" id="viewer-foot" hidden></div>
+</dialog>
+
+<dialog id="kb-confirm-dialog">
+  <div class="head"><h2 id="kb-confirm-title" data-i18n="panel.a.dialog.confirm.title"></h2><button id="kb-confirm-close" type="button" class="icon-btn" aria-label="" data-i18n-aria-label="common.action.close"></button></div>
+  <div class="content"><p class="kb-confirm-msg" id="kb-confirm-body"></p></div>
+  <div class="foot">
+    <button id="kb-confirm-cancel" type="button" class="ghost" data-i18n="common.action.cancel"></button>
+    <button id="kb-confirm-ok" type="button" class="primary" data-i18n="panel.a.dialog.confirm.ok"></button>
+  </div>
+</dialog>
+
+<dialog id="report-dialog">
+  <div class="head"><h2 data-i18n="panel.a.shell.menu.report"></h2><button id="report-close" type="button" class="icon-btn" aria-label="" data-i18n-aria-label="common.action.close"></button></div>
+  <div class="content">
+    <input id="report-note" type="text" maxlength="500" placeholder="" data-i18n-placeholder="panel.a.report.notePlaceholder">
+    <div class="report-to-row"><span class="report-to-label" id="report-to-label" data-i18n="panel.a.report.to"></span><div class="recipient-box report-to" id="report-to"><div id="report-to-tag"></div><input id="report-to-search" type="text" placeholder="" data-i18n-placeholder="panel.a.report.searchPlaceholder" aria-labelledby="report-to-label" autocomplete="off"></div></div>
+    <ul id="report-to-suggestions" class="suggestions report-to-list" hidden></ul>
+    <p class="report-to-hint" id="report-to-hint" role="status"></p>
+    <p data-i18n="panel.a.report.what"></p>
+    <p data-i18n="panel.a.report.desktop"></p>
+  </div>
+  <div class="foot"><button id="report-cancel" type="button" class="ghost" data-i18n="common.action.cancel"></button><button id="report-submit" type="button" class="primary" data-i18n="panel.a.report.submit"></button></div>
+</dialog>
+
+<dialog id="image-lightbox" class="img-lightbox zoom-fit" aria-label="" data-i18n-aria-label="panel.a.lightbox.label">
+  <div class="lb-topbar" id="lightbox-topbar">
+    <div class="lb-meta">
+      <span class="lb-counter" id="lightbox-counter">1 / 1</span>
+      <span class="lb-caption" id="lightbox-caption"></span>
+    </div>
+    <div class="lb-tools">
+      <button type="button" id="lightbox-zoom" class="lb-btn" title="" data-i18n-title="panel.a.lightbox.zoomTitle"></button>
+      <button type="button" id="lightbox-download" class="lb-btn" title="" data-i18n-title="panel.a.lightbox.download"></button>
+      <button type="button" id="lightbox-newtab" class="lb-btn" title="" data-i18n-title="panel.a.lightbox.newTabTitle"></button>
+      <button type="button" id="lightbox-close" class="lb-icon-btn" aria-label="" data-i18n-aria-label="common.action.close"></button>
+    </div>
+  </div>
+  <button type="button" id="lightbox-prev" class="lb-nav prev" aria-label="" data-i18n-aria-label="panel.a.lightbox.prev"></button>
+  <div class="lb-stage" id="lightbox-stage">
+    <div class="lb-canvas" id="lightbox-canvas">
+      <img id="lightbox-img" alt="">
+      <div class="lb-status" id="lightbox-status" hidden></div>
+    </div>
+  </div>
+  <button type="button" id="lightbox-next" class="lb-nav next" aria-label="" data-i18n-aria-label="panel.a.lightbox.next"></button>
+</dialog>
+
+<dialog id="new-message-dialog">
+  <div class="head">
+    <h2 id="new-message-title" data-i18n="panel.a.dialog.new.title"></h2>
+    <button id="new-message-close" type="button" class="icon-btn" aria-label="" data-i18n-aria-label="common.action.close"></button>
+  </div>
+  <div class="content" id="new-message-content">
+    <div class="seg" id="dialog-mode-seg" role="group" aria-label="" data-i18n-aria-label="panel.a.dialog.new.modes">
+      <button type="button" data-dmode="dm" aria-pressed="true" data-i18n="panel.a.dialog.new.modeDm"></button>
+      <button type="button" data-dmode="group" aria-pressed="false" data-i18n="panel.a.dialog.new.modeGroup"></button>
+    </div>
+
+    <div id="dialog-group-fields" hidden>
+      <div class="field">
+        <span class="field-label" data-i18n="panel.a.dialog.new.groupKind"></span>
+        <div class="seg" id="group-kind-seg">
+          <button type="button" data-gkind="topic" aria-pressed="true" data-i18n="panel.a.dialog.new.groupTopic"></button>
+          <button type="button" data-gkind="project" aria-pressed="false" data-i18n="panel.a.dialog.new.groupProject"></button>
+        </div>
+      </div>
+      <div class="field" id="group-project-field" hidden>
+        <label class="field-label" for="group-project-select" data-i18n="panel.a.dialog.new.groupProjectLabel"></label>
+        <select id="group-project-select"></select>
+      </div>
+      <div class="field">
+        <label class="field-label" for="group-name-input" data-i18n="panel.a.dialog.new.groupName"></label>
+        <input id="group-name-input" maxlength="80" placeholder="" data-i18n-placeholder="panel.a.dialog.new.groupNamePlaceholder">
+      </div>
+      <div class="field">
+        <label class="field-label" for="group-notice-input" data-i18n="panel.a.dialog.new.groupPurpose"></label>
+        <textarea id="group-notice-input" rows="2" maxlength="500" placeholder="" data-i18n-placeholder="panel.a.dialog.new.groupPurposePlaceholder"></textarea>
+      </div>
+    </div>
+
+    <div class="field" id="recipient-field-wrap">
+      <span class="field-label" id="recipient-field-label" data-i18n="panel.a.dialog.new.recipients"></span>
+      <div class="recipient-input">
+        <div class="recipient-box" id="recipient-box">
+          <div id="recipient-tags"></div>
+          <input id="recipient-search" placeholder="" data-i18n-placeholder="panel.a.dialog.new.recipientSearch" autocomplete="off">
+        </div>
+        <ul id="recipient-suggestions" class="suggestions" hidden></ul>
+      </div>
+      <div class="dept-pills" id="dept-pills"></div>
+    </div>
+
+    <div id="dialog-dm-fields">
+      <div class="field">
+        <span class="field-label" data-i18n="panel.a.dialog.new.kind"></span>
+        <div id="new-kind-host"></div>
+      </div>
+      <div id="new-decision-fields" class="decision-fields" hidden></div>
+      <div class="field" id="new-shared-field" hidden>
+        <span class="field-label" data-i18n="panel.a.dialog.new.sharedLabel"></span>
+        <div class="seg" id="new-shared-seg">
+          <button type="button" data-shared="true" aria-pressed="true" data-i18n="panel.a.dialog.new.sharedTrue"></button>
+          <button type="button" data-shared="false" aria-pressed="false" data-i18n="panel.a.dialog.new.sharedFalse"></button>
+        </div>
+        <div id="new-shared-hint" class="share-read-tip" data-i18n="panel.a.dialog.new.sharedHint"></div>
+      </div>
+      <div class="field" id="new-body-field">
+        <label class="field-label" for="new-body" data-i18n="panel.a.dialog.new.body"></label>
+        <textarea id="new-body" rows="4" maxlength="4000" placeholder="" data-i18n-placeholder="panel.a.dialog.new.bodyPlaceholder"></textarea>
+      </div>
+      <div class="field" id="new-agent-field">
+        <label class="field-label" for="new-agent" data-i18n="panel.a.dialog.new.agent"></label>
+        <select id="new-agent">
+          <option value="" data-i18n="panel.a.dialog.new.agentAny"></option>
+          <option value="claude">Claude Code</option>
+          <option value="codex">Codex</option>
+          <option value="antigravity">Antigravity</option>
+          <option value="dsh">DeepSeek Harness</option>
+          <option value="workbuddy">WorkBuddy</option>
+        </select>
+      </div>
+      <div class="field" id="new-attach-field">
+        <span class="field-label" data-i18n="panel.a.dialog.new.attachments"></span>
+        <div id="new-attach-share-tip" class="share-read-tip" hidden data-i18n="panel.a.attach.sharedRead"></div>
+        <div id="new-attach-tags" class="composer-attachments"></div>
+        <div id="new-attach-panel"></div>
+      </div>
+    </div>
+  </div>
+  <div class="foot">
+    <button id="new-message-cancel" type="button" class="ghost" data-i18n="common.action.cancel"></button>
+    <button id="new-message-send" type="button" class="primary" data-i18n="common.action.send"></button>
+  </div>
+</dialog>
+
+<dialog id="decision-dialog">
+  <div class="head">
+    <div class="decision-dialog-head">
+      <h2 data-i18n="panel.a.dialog.decision.title"></h2>
+      <span id="decision-dialog-target" class="decision-dialog-target"></span>
+    </div>
+    <button id="decision-dialog-close" type="button" class="icon-btn" aria-label="" data-i18n-aria-label="common.action.close"></button>
+  </div>
+  <div class="content decision-fields" id="decision-dialog-fields"></div>
+  <div class="foot">
+    <button id="decision-dialog-cancel" type="button" class="ghost" data-i18n="common.action.cancel"></button>
+    <button id="decision-dialog-send" type="button" class="primary" data-i18n="panel.a.dialog.decision.send"></button>
+  </div>
+</dialog>
+
+<dialog id="agent-dialog">
+  <div class="head"><h2 data-i18n="panel.a.dialog.agent.title"></h2><button id="agent-dialog-close" type="button" class="icon-btn" aria-label="" data-i18n-aria-label="common.action.close"></button></div>
+  <div class="content">
+    <div id="agent-preview" class="chat-empty"></div>
+    <div class="field">
+      <span class="field-label" data-i18n="panel.a.dialog.agent.avatar"></span>
+      <input id="agent-avatar-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+      <div id="agent-avatars" class="avatar-grid"></div>
+    </div>
+    <div class="field">
+      <label class="field-label" for="agent-name-input" data-i18n="panel.a.dialog.agent.name"></label>
+      <input id="agent-name-input" maxlength="24" placeholder="" data-i18n-placeholder="panel.a.dialog.agent.namePlaceholder">
+    </div>
+    <div class="field">
+      <label class="field-label" for="agent-bio-input" data-i18n="panel.a.dialog.agent.bio"></label>
+      <input id="agent-bio-input" maxlength="80" placeholder="" data-i18n-placeholder="panel.a.dialog.agent.bioPlaceholder">
+    </div>
+  </div>
+  <div class="foot">
+    <button id="agent-dialog-cancel" type="button" class="ghost" data-i18n="common.action.cancel"></button>
+    <button id="agent-dialog-save" type="button" class="primary" data-i18n="common.action.save"></button>
+  </div>
+</dialog>
+<script nonce="__NONCE__">
+(() => {
+  'use strict'
+__PANEL_JS__
+})()
+</script>
+</body>
+</html>

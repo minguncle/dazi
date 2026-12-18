@@ -30,6 +30,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
+      - run: npm run panel:check
       - name: Type-check and build
         run: npm run build
       - name: Unit tests (MySQL tests skip themselves here)

@@ -1,10 +1,11 @@
 // @vitest-environment node
 // 钉住两件事：下载按钮在文件到手前只认第一下、显示「下载中…」；每条下载路径下完都出提示。
+import { readPanelHtmlSync } from '../server/panel-page.mjs'
 import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
 import { expect, test } from 'vitest'
 
-const html = readFileSync(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')
+const html = readPanelHtmlSync()
 
 const words = JSON.parse(readFileSync(new URL('../server/i18n/locales/zh-CN/panel-a.json', import.meta.url), 'utf8'))
 const translate = (key, args = {}) => words[key].replace(/\{(\w+)\}/g, (_, field) => args[field])

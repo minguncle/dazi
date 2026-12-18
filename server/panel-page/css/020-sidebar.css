@@ -1,0 +1,124 @@
+
+/* ---- Sculptural Inset Frame Layout ---- */
+.app{height:100%;display:grid;grid-template-columns:var(--side-width,256px) minmax(0,1fr);padding:8px;gap:4px;overflow:hidden;background:var(--frame)}
+html.sidebar-collapsed .app{grid-template-columns:0px minmax(0,1fr);gap:0}
+html.sidebar-collapsed .sidebar{opacity:0;pointer-events:none;overflow:hidden}
+.sidebar{display:flex;flex-direction:column;min-height:0;padding:8px 6px 6px;-webkit-user-select:none;user-select:none;transition:opacity .16s ease}
+.main{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--stage);border-radius:18px;box-shadow:0 0 0 1px var(--stage-rim),var(--sheen);position:relative;overflow:hidden}
+.view{display:none;flex:1;min-height:0}
+.view.on{display:grid}
+
+/* ---- Whisper-Quiet Sidebar (Zero Segmented Control Boxes, Zero Badge Confetti) ---- */
+.side-top{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:4px 8px 14px}
+.brand-btn{display:inline-flex;align-items:center;gap:10px;padding:4px 8px 4px 4px;border-radius:10px;min-width:0}
+.me-avatar{width:26px;height:26px;border-radius:50%;overflow:hidden;flex:none;background:var(--surface)}
+.brand-title{font-size:14.5px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side-actions{display:flex;align-items:center;gap:2px;flex:none}
+.icon-btn{width:30px;height:30px;padding:0;border-radius:8px;display:grid;place-items:center;color:var(--ink-3)}
+.icon-btn:hover{color:var(--ink);background:var(--hover)}
+
+/* 值守: the pill beside the name and, while an AI is on duty, one line under it. Accent while it runs, amber once it has
+   gone quiet. With the pill there the row is set a little tighter, so a three-character name still shows whole. */
+.side-me{position:relative;display:flex;align-items:center;gap:2px;min-width:0}
+.side-top.has-duty{gap:2px;padding-right:2px}
+.side-top.has-duty .brand-btn{gap:8px;padding-right:2px}
+.side-top.has-duty .side-actions{gap:0}
+.side-top.has-duty .side-actions .icon-btn{width:24px}
+.side-top.has-duty-line{padding-bottom:8px}
+.duty-pill{flex:none;display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7px;border-radius:999px;font-size:11.5px;font-weight:500;line-height:1;white-space:nowrap;color:var(--ink-3);box-shadow:inset 0 0 0 1px var(--hairline-strong)}
+.duty-pill:hover{color:var(--ink)}
+.duty-pill:disabled{opacity:1;color:var(--ink-2)}
+.duty-pill.is-on,.duty-pill.is-on:hover{background:var(--accent);color:var(--accent-fg);box-shadow:none}
+.duty-pill.is-broken,.duty-pill.is-broken:hover{background:var(--amber-soft);color:var(--amber);box-shadow:none}
+.duty-pill.is-on:hover,.duty-pill.is-broken:hover{opacity:.86}
+.duty-pill:focus-visible{box-shadow:var(--ring)}
+.duty-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+/* 值守 is an experiment: said by a smaller word after its name (the pill while off, the settings tab), and by a note on
+   its settings page. Grey: it is not a state. */
+.duty-beta{font-size:10px;font-weight:600;line-height:1;opacity:.72;white-space:nowrap}
+.settings-tabs .duty-beta{margin-left:4px}
+.duty-card strong .duty-tag{margin-left:6px;vertical-align:1px}
+.duty-beta-note{display:flex;align-items:center;gap:8px;margin:0 0 10px;font-size:12.5px;line-height:1.6;color:var(--ink-3)}
+.profile-menu.duty-menu{top:calc(100% + 6px);bottom:auto;min-width:148px}
+.duty-card{position:absolute;left:0;top:calc(100% + 8px);z-index:30;width:296px;padding:14px 16px;border-radius:16px;background:var(--elevated);box-shadow:var(--pop-shadow);display:grid;gap:10px;font-size:13.5px;line-height:1.6;animation:bloom .12s ease both}
+.duty-card strong{font-size:14.5px;font-weight:600}
+.duty-card dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:0}
+.duty-card dt{color:var(--ink-3)}
+.duty-card dd{margin:0;color:var(--ink)}
+.duty-card p{margin:0;font-size:12.5px;line-height:1.65;color:var(--ink-2);overflow-wrap:anywhere}
+.duty-card .row{display:flex;gap:8px}
+.duty-card .row button{padding:6px 14px}
+.duty-line{display:flex;align-items:center;margin:0 6px 12px;border-radius:10px;background:var(--surface)}
+.duty-line>button{border-radius:10px;font-size:12px;line-height:1.4}
+.duty-line-main{flex:1;min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:2px 6px;padding:7px 10px;color:var(--ink-2);text-align:left}
+.duty-line-main .duty-dot{color:var(--accent)}
+.duty-line.is-broken .duty-dot{color:var(--amber)}
+.duty-line-main .quiet{color:var(--ink-3)}
+.duty-line-main .wait{color:var(--danger);font-weight:600}
+/* An AI on duty that no limit on commands holds: said in amber, the colour of a duty gone quiet. A dot that ends a row
+   keeps its place and is not shown. */
+.duty-line-main .open{color:var(--amber);font-weight:600}
+.duty-line-main .sep.is-end{visibility:hidden}
+.duty-line.is-open .duty-line-main{padding-left:22px}
+.duty-line.is-open .duty-line-main .duty-dot{margin-left:-12px}
+.duty-line-act{flex:none;padding:7px 10px;font-weight:600;color:var(--ink)}
+/* The small tag 值守 puts beside a name or on a line: grey as it stands, accent for what the AI did, red for what waits
+   for the person, amber for what was not done. */
+.duty-tag{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:6px;background:var(--surface);color:var(--ink-3);font-size:11px;font-weight:600;line-height:1;white-space:nowrap;flex:none}
+.duty-tag.ai{background:var(--surface);background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent)}
+.duty-tag.wait{background:var(--danger-soft);color:var(--danger)}
+.duty-tag.no{background:var(--amber-soft);color:var(--amber)}
+.person-real .duty-tag{margin-left:6px;vertical-align:1px}
+
+.side-search-wrap{padding:0 6px 12px}
+.search-box{position:relative;display:flex;align-items:center}
+.search-box>.ico{position:absolute;left:11px;color:var(--ink-3);pointer-events:none}
+.sidebar-search{width:100%;height:34px;padding:0 12px 0 32px;border-radius:10px;border:1px solid var(--hairline);background:var(--surface);font-size:13px}
+
+/* Editorial Underline Filter Strip (Not a boxy segmented widget!) */
+.side-filters{display:flex;align-items:center;gap:14px;padding:0 12px 12px;border-bottom:1px solid var(--hairline);margin:0 4px 8px}
+.side-filter-btn{position:relative;height:26px;padding:0;border-radius:0;font-size:13px;font-weight:500;color:var(--ink-3);display:inline-flex;align-items:center;gap:5px;background:transparent!important}
+.side-filter-btn:hover{color:var(--ink-2)}
+.side-filter-btn[aria-pressed="true"]{color:var(--ink);font-weight:600}
+.side-filter-btn[aria-pressed="true"]::after{content:"";position:absolute;left:0;right:0;bottom:-13px;height:1.5px;background:var(--ink);border-radius:2px}
+.tiny-dot{width:5px;height:5px;border-radius:50%;background:var(--amber);flex:none}
+
+.side-scroll{flex:1;min-height:0;overflow-y:auto;padding:2px 2px 14px}
+.side-empty{padding:28px 14px;font-size:12.5px;line-height:1.7;color:var(--ink-3)}.side-empty span{display:block}
+.list{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.side-section-tag{padding:14px 12px 6px;font-size:11px;font-weight:600;color:var(--ink-3);letter-spacing:.04em}
+
+.conv-btn{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:11px;align-items:center;width:100%;padding:9px 11px;border-radius:11px;text-align:left}
+.conv-btn:hover{background:var(--hover)}
+.conv-btn[aria-current="true"]{background:var(--selected)}
+.conv-avatar{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;flex:none;overflow:hidden;background:var(--surface);color:var(--ink-2);font-size:13px;font-weight:600}
+.conv-avatar.hash{border-radius:8px;font-family:ui-monospace,"Cascadia Code",monospace;font-size:14px;color:var(--ink-2)}
+.conv-copy{min-width:0;display:grid;gap:1px}
+.conv-name{font-size:13.5px;font-weight:450;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35}
+.conv-btn[aria-current="true"] .conv-name,.conv-btn.has-unread .conv-name{color:var(--ink);font-weight:600}
+.conv-snippet{font-size:12px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35}
+.conv-snippet .at-tag{color:var(--amber);font-weight:600;margin-right:4px}
+.conv-snippet .at-tag.ask{color:var(--danger)}
+.conv-side{display:flex;align-items:center;gap:6px;flex:none}
+.conv-await-tag{display:inline-flex;align-items:center;height:19px;padding:0 6.5px;border-radius:999px;background:var(--surface);border:1px solid var(--hairline);color:var(--ink-3);font-size:11px;font-weight:500;line-height:1;white-space:nowrap;font-variant-numeric:tabular-nums}
+.conv-settled-tag{display:inline-flex;align-items:center;height:19px;padding:0 6.5px;border-radius:999px;background:var(--surface);border:1px solid var(--hairline-strong);color:var(--ink-3);font-size:11px;font-weight:500;line-height:1;white-space:nowrap}
+.conv-btn.is-settled-row{opacity:.82}
+.conv-btn.is-settled-row:hover,.conv-btn.is-settled-row[aria-current="true"]{opacity:1}
+.unread-dot{width:6px;height:6px;border-radius:50%;background:var(--ink);flex:none}
+.unread-dot.mention{background:var(--amber)}
+.unread-dot.ask{background:var(--danger)}
+.unread-dot.muted{background:var(--ink-4)}
+
+/* Minimalist Sidebar Footer */
+.sidebar-bottom{display:flex;align-items:center;justify-content:space-between;padding:8px 6px 2px;border-top:1px solid var(--hairline);margin:0 4px}
+.profile-menu-wrap{position:relative}
+.profile-menu{position:absolute;left:0;bottom:calc(100% + 8px);min-width:192px;padding:6px;border-radius:14px;background:var(--elevated);box-shadow:var(--pop-shadow);z-index:30;animation:bloom .12s ease both}
+.profile-menu button{display:flex;align-items:center;gap:9px;width:100%;padding:8px 11px;border-radius:9px;font-size:13px;color:var(--ink-2);text-align:left}
+.profile-menu button:hover{color:var(--ink);background:var(--hover)}
+.profile-menu button.danger{color:var(--danger)}
+.nav-links{display:flex;align-items:center;gap:2px}
+.nav-links button{height:30px;padding:0 10px;border-radius:8px;font-size:12.5px;font-weight:500;color:var(--ink-3);display:inline-flex;align-items:center;gap:5px}
+.nav-links button:hover{color:var(--ink-2);background:var(--hover)}
+.nav-links button[aria-selected="true"]{color:var(--ink);background:var(--hover);font-weight:600}
+
+.avatar-img{display:block;object-fit:cover;background:var(--surface);flex:none}

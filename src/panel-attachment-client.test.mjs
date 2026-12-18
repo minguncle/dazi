@@ -1,11 +1,12 @@
 // @vitest-environment node
 // 钉住：客户端里原件在面板里打开、不去开新标签页；网页版照旧开新标签页；客户端说文件下完了，提示带「打开」
 // 「在文件夹中显示」；PDF 的打开地址不带沙箱（浏览器自带的 PDF 查看器在沙箱里起不来），别的类型照旧带。
+import { readPanelHtmlSync } from '../server/panel-page.mjs'
 import { readFileSync } from 'node:fs'
 import { expect, test, vi } from 'vitest'
 import { openPanelFixture, PANEL } from './panel-open-fixture.mjs'
 
-const html = readFileSync(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')
+const html = readPanelHtmlSync()
 const words = JSON.parse(readFileSync(new URL('../server/i18n/locales/zh-CN/panel-a.json', import.meta.url), 'utf8'))
 const translate = (key, args = {}) => words[key].replace(/\{(\w+)\}/g, (_, field) => args[field])
 const compile = (...args) => new Function('t', ...args).bind(null, translate)

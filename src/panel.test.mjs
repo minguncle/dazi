@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readPanelHtml } from '../server/panel-page.mjs'
 import { openPanelDom, runPanelScript } from './test/panel-dom.mjs'
 import { expect, test, vi } from 'vitest'
 import { JSDOM } from 'jsdom'
@@ -711,7 +712,7 @@ test('settings renders the real project response without changing the panel proj
   expect(personal).toMatchObject({ personal: true, personalSpace: true, role: 'owner' })
   expect((await call('GET', '/api/settings/projects/personal/members', { token: owner })).status).toBe(403)
 
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const normalizeFrom = page.indexOf('  function normalizeSettingsProjects(')
   const normalizeTo = page.indexOf('\n  }\n', normalizeFrom)
   const expandFrom = page.indexOf('  function settingsProjectCanExpand(')
@@ -1117,7 +1118,7 @@ test('from the panel: an answer carries what a message can, a picked entry and a
 // A message keeps what was written for the reader's Agent out of sight until asked for. The function is taken out of the
 // page as served and run on bodies opened the ways Agents have actually opened that part.
 test('a message folds the part written for the reader\'s Agent, however its opening line is written', async () => {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const from = page.indexOf('  function parseMessageLayers(raw) {'), to = page.indexOf('\n  }\n', from)
   expect(from).toBeGreaterThan(0)
   // The words it shows for a quote without a name are the page's, in Chinese here (docs/i18n.md).
@@ -1148,7 +1149,7 @@ test('a message folds the part written for the reader\'s Agent, however its open
 // Rich text and cards are drawn by the page's own functions, taken out as served and run in a DOM: the same buttons as
 // the server finds, no link the page should not open, marks inside marks, and a card's words as words only.
 test('rich text and cards: buttons match the server, unsafe links are not drawn, marks nest, card words stay text', async t => {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const elFrom = page.indexOf('  const el = (tag, attrs = {}, ...kids) => {'), elTo = page.indexOf('\n  }\n', elFrom)
   const from = page.indexOf('  // ---- Rich text: a small, safe part of Markdown'), to = page.indexOf('  const isIncoming = m =>', from)
   expect(elFrom).toBeGreaterThan(0); expect(from).toBeGreaterThan(elFrom); expect(to).toBeGreaterThan(from)
@@ -1230,7 +1231,7 @@ test('rich text and cards: buttons match the server, unsafe links are not drawn,
 })
 
 test('settled group partition keeps current, actionable, and up to 3 recent groups in main while folding archived and invalid timestamps', async () => {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const pFrom = page.indexOf('  function partitionSettledGroups('), pTo = page.indexOf('\n  }\n', pFrom)
   const nFrom = page.indexOf('  function getSettledTimelineNote('), nTo = page.indexOf('\n  }\n', nFrom)
   expect(pFrom).toBeGreaterThan(0)
@@ -1330,7 +1331,7 @@ test('settled group partition keeps current, actionable, and up to 3 recent grou
 })
 
 test('settled group with openForMe within 24h does not consume the 3 recent direct slots', async () => {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const pFrom = page.indexOf('  function partitionSettledGroups('), pTo = page.indexOf('\n  }\n', pFrom)
   expect(pFrom).toBeGreaterThan(0)
   expect(pTo).toBeGreaterThan(pFrom)
@@ -1352,7 +1353,7 @@ test('settled group with openForMe within 24h does not consume the 3 recent dire
 })
 
 test('settled group tie-breaker stays deterministic for numeric ids with identical lastAt', async () => {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const pFrom = page.indexOf('  function partitionSettledGroups('), pTo = page.indexOf('\n  }\n', pFrom)
   expect(pFrom).toBeGreaterThan(0)
   expect(pTo).toBeGreaterThan(pFrom)
@@ -1371,7 +1372,7 @@ test('settled group tie-breaker stays deterministic for numeric ids with identic
 })
 
 test('sidebar scroll cache saves, reads, clamps on shorter list, and evicts oldest beyond 20 keys while keeping refreshed key', async () => {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const sFrom = page.indexOf('  function saveSideScrollTop('), sTo = page.indexOf('\n  }\n', sFrom)
   const rFrom = page.indexOf('  function readSideScrollTop('), rTo = page.indexOf('\n  }\n', rFrom)
   expect(sFrom).toBeGreaterThan(0)
@@ -1413,7 +1414,7 @@ test('sidebar scroll cache saves, reads, clamps on shorter list, and evicts olde
 
 // 目标群一件活一行：判断从页面里原样取出来跑，页面和用例用的是同一份。
 async function goalViewFunctions(locale = 'zh-CN') {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const source = name => {
     const from = page.indexOf(`  function ${name}(`), to = page.indexOf('\n  }\n', from)
     expect(from, name).toBeGreaterThan(0)
@@ -1522,7 +1523,7 @@ test('the seats row and the line above the input box show only what waits on the
 
 // 干着活很久没动作（没动静）和等着的时候断了联系（掉线）分开说；旧的掉线记录在席位回来以后标「已恢复」；掉着的席位一说话，席位栏马上重取。
 test('a seat gone quiet at work reads 没动静, one that dropped out reads 掉线, and an old notice says when it came back', async () => {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const take = name => {
     const from = page.indexOf(`  function ${name}(`), to = page.indexOf('\n  }\n', from)
     expect(from, name).toBeGreaterThan(0)
@@ -1606,7 +1607,7 @@ test('the seats row asks again when its fifteen seconds are up, and at once when
   expect(window.state.groupGoalLater.has('g1')).toBe(false)
 })
 
-// 页面本身：读 panel.html，在 JSDOM 里跑它的脚本，不启动，只把要验的函数和状态挂出来。网络请求全部记下、回空。
+// 页面本身：读面板整页，在 JSDOM 里跑它的脚本，不启动，只把要验的函数和状态挂出来。网络请求全部记下、回空。
 async function livePanel(t) {
   const html = (await panelTemplate({ locale: 'zh-CN' }))
     .replaceAll('__NONCE__', 'n').replaceAll('__AVATARS__', 'v').replaceAll('__PANEL_VERSION__', 'v').replaceAll('__TAB_ICONS__', '')
@@ -1898,7 +1899,7 @@ test('the top of a goal group still lists an open job of an Agent that is not on
 })
 
 test('the seat asking its person is unread for them: counted, a red dot on the group, ahead of @ and muted or not', async () => {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   // The row's tag is the page's word, in Chinese as this test reads it (docs/i18n.md).
   const { t: words } = (await import('./test/i18n.mjs')).pageI18n('zh-CN')
   const take = name => {
@@ -2846,7 +2847,7 @@ test('a seat question that arrives while the install guide is up is not reported
 
 // ---- Copying: one copyText for the whole page, and every caller told the truth about it ----
 test('the panel script declares each top-level function once (a second one silently replaces the first)', async () => {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const script = [...page.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(text => text.includes('const signInUrl'))
   // The page is one function; its own declarations sit two spaces in.
   const names = [...script.matchAll(/^ {2}(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/gm)].map(m => m[1])
@@ -2934,7 +2935,7 @@ test('the settings page copies say 已复制: the install words and a fresh invi
 
 // ---- 转给 AI: one small menu beside the button that was pressed, with how it went shown on that button ----
 async function placeBesideFunction() {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const from = page.indexOf('  function placeBeside('), to = page.indexOf('\n  }\n', from)
   return new Function(`${page.slice(from, to + 4)}; return placeBeside`)()
 }
@@ -2992,7 +2993,7 @@ test('one who uses WorkBuddy finds it in 转给 AI by its own icon, and its link
   expect(rows.map(r => r.textContent)).toEqual(['Claude Code', 'WorkBuddy'])
   expect(rows.map(r => Boolean(r.querySelector('.agent-badge.has-icon span.agent-icon')))).toEqual([true, true])
   // WorkBuddy's own deep link: a new task, the words already in it.
-  const html = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const html = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const from = html.indexOf('  const AGENT_LINKS = {'), to = html.indexOf('\n  }\n', from)
   const links = new Function(`${html.slice(from, to + 4)}; return AGENT_LINKS`)()
   expect(links.workbuddy('查看搭子群「排期」中的消息 m1')).toBe(`workbuddy://task?action=start&prompt=${encodeURIComponent('查看搭子群「排期」中的消息 m1')}`)
@@ -3000,7 +3001,7 @@ test('one who uses WorkBuddy finds it in 转给 AI by its own icon, and its link
 
 test('转给 Antigravity opens it with the words in its input box: the link carries them, and an invite says they are filled in', async t => {
   const { page } = await handoffScene(t, { clients: ['claude', 'antigravity'] })
-  const html = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const html = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const from = html.indexOf('  const AGENT_LINKS = {'), to = html.indexOf('\n  }\n', from)
   const links = new Function(`${html.slice(from, to + 4)}; return AGENT_LINKS`)()
   // Antigravity (2.34 on) takes open?prompt=: back to its home page, the words in the box, nothing sent.
@@ -3179,7 +3180,7 @@ test('转给 AI in the right-click menu opens the same menu where the right-clic
 })
 
 test('the button that opened the agent menu looks pressed while it is open', async () => {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8'))
+  const page = (await readPanelHtml())
   expect(page).toMatch(/\.agent-trigger\[aria-expanded="true"\]\{[^}]*background:var\(--selected\)[^}]*border-radius/)
   // A ring only for the keys: opened with the mouse the menu carries by-pointer, which takes the ring away.
   expect(page).toContain('.agent-menu.by-pointer .ctx-item:focus-visible{box-shadow:none}')
@@ -4343,7 +4344,7 @@ test('a web page kept as an entry\'s original is shown sandboxed through a short
 }, 60_000)
 
 test('知识库阅读区：Markdown 表格画成表格，竖线转义和单元格换行不乱；像块又不成块的行不会让页面卡住', async () => {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const cut = (start, end) => {
     const from = page.indexOf(start), to = page.indexOf(end, from + start.length)
     expect(from).toBeGreaterThan(-1)
@@ -4393,7 +4394,7 @@ test('知识库阅读区：Markdown 表格画成表格，竖线转义和单元�
 })
 
 test('知识库阅读区：网页原件的「原样」框只装面板自己服务发的沙箱页，预览地址总落在面板自己的服务上', async () => {
-  const page = (await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  const page = (await readPanelHtml()).replaceAll('\r\n', '\n')
   const from = page.indexOf('  function kbPreviewSrc('), to = page.indexOf('\n  async function loadKbPreview(', from)
   expect(from).toBeGreaterThan(-1)
   const previewSrc = (base, href) => new Function('base', 'location', `${page.slice(from, to)}\nreturn kbPreviewSrc`)(base, { href, origin: new URL(href).origin })

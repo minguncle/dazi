@@ -1,3 +1,4 @@
+import { readPanelHtml } from './panel-page.mjs'
 import { registerTaskThreadRoutes } from './task-threads.mjs'
 /**
  * Dazi's panel: a page each person opens from their own machine to see their messages and their files, without signing in
@@ -129,7 +130,7 @@ export function createPanelStore(pool) {
 const bearer = authorization => /^Bearer\s+(.+)$/i.exec(String(authorization ?? '').trim())?.[1]?.trim() ?? ''
 const PERSONAL_CLIENT = '个人空间'
 let page
-const pageHtml = async () => page ??= await readFile(join(dirname(fileURLToPath(import.meta.url)), 'skill-assets', 'panel.html'), 'utf8')
+const pageHtml = async () => page ??= await readPanelHtml()
 // The panel's strings: the shared ones and its three parts (panel-a, panel-b, panel-c), written into the page per
 // language once; the visitor's language and setting come with each page sent (docs/i18n.md).
 const panelPages = createPageLocalizer(pageHtml, ['common', 'panel'])

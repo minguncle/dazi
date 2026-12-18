@@ -1,10 +1,10 @@
 // @vitest-environment node
+import { readPanelHtml } from '../server/panel-page.mjs'
 import { it, expect } from 'vitest'
-import { readFile } from 'node:fs/promises'
 
 // 群信息侧栏只有三百来像素宽。JSDOM 不排版，量不出溢出，这里只守住页面里那几条防溢出的写法：
 // 少了任何一条，12-11 王小雨截图里的错位（链接撑出卡片、入口行被压扁、值守名单出横向滚动条）就会回来。
-const page = await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')
+const page = await readPanelHtml()
 
 it('资料页的链接靠左、最多两行、带整条地址的悬停提示', () => {
   expect(page).toContain("class: 'meta-link group-material-link', href: item.url, title: item.url,")

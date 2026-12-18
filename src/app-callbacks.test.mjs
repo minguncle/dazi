@@ -1,11 +1,11 @@
 // @vitest-environment node
 // 应用第二批：回调按钮和输入框、回复转给应用、应用和机器人发图片、应用换卡片。
 // 应用那头是本机起的一个小服务，记下收到的请求、按用例回话；搭子这头是内存存储的整套服务。不连任何真地址。
+import { readPanelHtml } from '../server/panel-page.mjs'
 import express from 'express'
 import { createHmac } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createApps, createMemoryAppStore, registerAppApiRoutes, registerAppPanelRoutes } from '../server/apps.mjs'
 import { createAppCallbacks, createCallbackTransport, createMemoryAppCallbackStore, insideAddress, sniffImage } from '../server/app-callbacks.mjs'
@@ -421,7 +421,7 @@ describe('回调持久重试', () => {
   })
 
   it('面板的「最近的回调」写明第几次、下次什么时候送、最终失败', async () => {
-    const page = await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')
+    const page = await readPanelHtml()
     const from = page.indexOf('  const shortTime = iso'), to = page.indexOf('  const appStatusText', from)
     const { t } = await import('../server/i18n/index.mjs')
     const fmt = { number: String, dateTime: iso => iso }

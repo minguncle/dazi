@@ -1,0 +1,6 @@
+.fwd-target-bar{display:flex;align-items:center;gap:8px}
+.fwd-tabs{display:inline-flex;padding:2px;border-radius:9px;background:var(--track-bg);box-shadow:inset 0 0 0 1px var(--track-edge);flex-shrink:0}
+.fwd-tab{height:26px;min-height:0;padding:0 10px;border:0;border-radius:7px;background:transparent;color:var(--ink-2);font-size:12px;font-weight:500;cursor:pointer}
+.fwd-tab.is-active{background:var(--stage);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.fwd-search{flex:1;min-width:0;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--hairline-strong);background:var(--surface);color:var(--ink);font-size:13px;outline:none}
+.fwd-search:focus{border-color:var(--accent);box-shadow:var(--ring)}

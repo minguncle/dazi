@@ -1,0 +1,9 @@
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+ .sidebar,#lane-reader,#global-search-dialog,.group-lanes-head{background:var(--glass-surface);-webkit-backdrop-filter:blur(var(--glass-strength));backdrop-filter:blur(var(--glass-strength))}
+ .sidebar{border-radius:12px;box-shadow:inset 0 0 0 1px var(--hairline)}
+}
+html[data-native-material="macos"],html[data-native-material="macos"] body,html[data-native-material="macos"] .app{background:transparent}
+@media(prefers-reduced-transparency:reduce){
+ html #image-lightbox::backdrop{background:var(--elevated);backdrop-filter:none;-webkit-backdrop-filter:none}
+ html .app .sidebar,html #lane-reader,html #global-search-dialog,html .group-lanes-head{background:var(--elevated);-webkit-backdrop-filter:none;backdrop-filter:none}
+}

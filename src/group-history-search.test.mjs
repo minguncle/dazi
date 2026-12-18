@@ -1,9 +1,9 @@
 // @vitest-environment node
+import { readPanelHtmlSync } from '../server/panel-page.mjs'
 import { describe, it, expect } from 'vitest'
 import express from 'express'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { createMemoryGroupStore, createGroups, registerGroupRoutes } from '../server/groups.mjs'
 
 const who = id => ({ kind: 'user', id, name: id })
@@ -223,8 +223,8 @@ describe('群内分类搜索与空搜索文件/图片列表', () => {
     }
   })
 
-  it('面板 panel.html 满足顶栏常驻入口、抽屉结构与视觉规范边界', () => {
-    const html = readFileSync('server/skill-assets/panel.html', 'utf8')
+  it('面板整页 满足顶栏常驻入口、抽屉结构与视觉规范边界', () => {
+    const html = readPanelHtmlSync()
     expect(html).toContain('id="group-search-drawer"')
     expect(html).not.toMatch(/id="group-search-drawer"[^>]*context-drawer|context-drawer[^>]*id="group-search-drawer"/)
     expect(html).not.toContain('--rail-island-edge')

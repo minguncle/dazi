@@ -1,0 +1,71 @@
+/* ==== 强力拍一拍（催他干活） · 搭子 Liquid Glass ==== */
+.sp-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:6px}
+.msg-item:not(.mine) .sp-foot{justify-content:flex-start}
+.sp-btn{position:relative;overflow:hidden;display:inline-flex;align-items:center;justify-content:center;gap:5px;height:26px;padding:0 11px;border:0;border-radius:999px;font:500 12px/1 var(--font);color:var(--ink);background:var(--film,rgba(255,255,255,.72));box-shadow:var(--control-edge,0 0 0 1px rgba(0,0,0,.09),0 1px 2px rgba(0,0,0,.06));cursor:pointer;white-space:nowrap;transition:background .18s ease,box-shadow .18s ease,transform .12s ease}
+.sp-btn:hover{background:var(--film-hover,rgba(255,255,255,.92))}
+.sp-btn:active{transform:scale(.97)}
+.sp-btn:disabled{opacity:.76;cursor:not-allowed;transform:none}
+.sp-btn.cooling{color:var(--ink-3)}
+.sp-btn.cooling::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--cd-pct,0%);background:var(--accent-soft);pointer-events:none;transition:width .25s linear}
+.sp-btn>span{position:relative;z-index:1}
+.sp-btn.pri{background:var(--accent);color:var(--accent-fg,#fff);box-shadow:0 1px 3px rgba(0,0,0,.14)}
+.sp-btn.pri:hover{filter:brightness(.94)}
+.sp-receipt-list{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;font-size:12px;color:var(--ink-2)}
+.sp-receipt{display:inline-flex;align-items:center;gap:5px;line-height:1.4}
+.sp-receipt::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ink-3);flex:none}
+.sp-receipt.is-ok{color:var(--green,#0f7743)}.sp-receipt.is-ok::before{background:var(--green,#0f7743)}
+.sp-receipt.is-warn{color:var(--amber,#a55b00)}.sp-receipt.is-warn::before{background:var(--amber,#a55b00)}
+.sp-receipt.is-bad{color:var(--red,#c92a45)}.sp-receipt.is-bad::before{background:var(--red,#c92a45)}
+.sp-receipt.is-accent{color:var(--accent)}.sp-receipt.is-accent::before{background:var(--accent)}
+.sp-picker{margin-top:8px;padding:10px 12px;border-radius:12px;border:1px solid var(--hairline,rgba(0,0,0,.08));background:var(--surface,var(--card));display:flex;flex-direction:column;gap:8px;max-width:420px}
+.sp-picker-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink-3)}
+.sp-picker-chips{display:flex;gap:6px;flex-wrap:wrap}
+.sp-chip{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;border:0;border-radius:999px;background:var(--film,rgba(128,128,136,.1));color:var(--ink);font:500 12px/1 var(--font);cursor:pointer;box-shadow:var(--control-edge,0 0 0 1px rgba(0,0,0,.08))}
+.sp-chip[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent);box-shadow:0 0 0 1.5px var(--accent);font-weight:600}
+.sp-picker-row{display:flex;gap:6px;align-items:center}
+.sp-picker-input{flex:1;min-width:0;height:30px;padding:0 11px;border:1px solid var(--hairline-strong,rgba(0,0,0,.12));border-radius:999px;background:var(--bg,transparent);color:var(--ink);font:13px var(--font);outline:none}
+.sp-picker-input:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+/* 网页版无客户端时的强力拍一拍正中央 Liquid Glass 浮层 */
+.sp-overlay{position:fixed;inset:0;z-index:1200;display:flex;align-items:center;justify-content:center;padding:18px;pointer-events:none}
+.sp-overlay[hidden]{display:none!important}
+.sp-stack{position:relative;width:100%;max-width:440px;pointer-events:auto}
+.sp-stack.has-more::before{content:"";position:absolute;left:12px;right:12px;bottom:-8px;height:20px;border-radius:0 0 22px 22px;background:var(--card,#fff);opacity:.82;border:1px solid var(--hairline,rgba(0,0,0,.08));box-shadow:0 12px 28px -8px rgba(0,0,0,.18);z-index:-1}
+.sp-stack.has-many::after{content:"";position:absolute;left:24px;right:24px;bottom:-15px;height:20px;border-radius:0 0 20px 20px;background:var(--card,#fff);opacity:.6;border:1px solid var(--hairline,rgba(0,0,0,.08));z-index:-2}
+.sp-modal{border-radius:26px;padding:18px 20px;display:flex;flex-direction:column;gap:12px;background:rgba(255,255,255,.88);-webkit-backdrop-filter:blur(calc(33px * var(--gl-blur-k,1))) saturate(calc(100% + 93% * (var(--gl-blur-k,1) * 2 - 1)));backdrop-filter:blur(calc(33px * var(--gl-blur-k,1))) saturate(calc(100% + 93% * (var(--gl-blur-k,1) * 2 - 1)));box-shadow:0 0 0 .5px rgba(0,0,0,.12),0 30px 80px -12px rgba(0,0,0,.3),inset 0 0 0 1px rgba(255,255,255,.45),inset 0 1px 0 rgba(255,255,255,.95);color:var(--ink)}
+html[data-theme="dark"] .sp-modal{background:rgba(44,44,46,.9);box-shadow:0 0 0 .5px rgba(0,0,0,.7),0 30px 90px -12px rgba(0,0,0,.65),inset 0 0 0 1px rgba(255,255,255,.08),inset 0 1px 0 rgba(255,255,255,.16)}
+@media (prefers-color-scheme:dark){html[data-theme="auto"] .sp-modal{background:rgba(44,44,46,.9);box-shadow:0 0 0 .5px rgba(0,0,0,.7),0 30px 90px -12px rgba(0,0,0,.65),inset 0 0 0 1px rgba(255,255,255,.08),inset 0 1px 0 rgba(255,255,255,.16)}}
+@media (prefers-reduced-transparency:reduce){.sp-modal{background:var(--card,#fff)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}
+html[data-shell-material="reduced"] .sp-modal{background:var(--card,#fff)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+.sp-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.sp-modal-sender{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.sp-modal-avatar{width:36px;height:36px;border-radius:50%;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font-weight:700;font-size:14px;flex:none}
+.sp-modal-title{font-size:15px;font-weight:650;color:var(--ink);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sp-modal-sub{font-size:12px;color:var(--ink-3);margin-top:2px}
+.sp-modal-tag{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:7px;background:var(--accent-soft);color:var(--accent);font-size:12px;font-weight:600}
+.sp-modal-tag[hidden]{display:none!important}
+.sp-modal-head-act{position:relative;display:flex;align-items:center;gap:6px;flex:none}
+.sp-btn.sp-close{width:28px;height:28px;padding:0;font-size:16px;line-height:1}
+.sp-snooze-pop{position:absolute;top:34px;right:0;min-width:166px;padding:6px;border-radius:14px;background:var(--card,#fff);border:1px solid var(--hairline,rgba(0,0,0,.09));box-shadow:0 12px 32px -8px rgba(0,0,0,.22);display:flex;flex-direction:column;gap:2px;z-index:20}
+.sp-snooze-pop[hidden]{display:none!important}
+.sp-snooze-opt{border:0;background:transparent;color:var(--ink);text-align:left;padding:7px 10px;border-radius:9px;font:500 13px/1.3 var(--font);cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;white-space:nowrap}
+.sp-snooze-opt:hover{background:var(--track-bg,rgba(0,0,0,.05))}
+.sp-modal-banner{border-radius:10px;padding:8px 11px;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(201,42,69,.10);color:var(--red,#c92a45);border:1px solid rgba(201,42,69,.22)}
+.sp-modal-box{background:var(--card,#fff);border:1px solid var(--hairline,rgba(0,0,0,.08));border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.sp-modal-note{font-size:13px;color:var(--accent);font-weight:600}
+.sp-modal-body{font-size:14px;color:var(--ink);line-height:1.58;font-weight:500;max-height:112px;overflow-y:auto;word-break:break-word;user-select:text}
+.sp-modal-body a{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.sp-modal-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink-3)}
+.sp-modal-status{display:inline-flex;align-items:center;gap:5px;color:var(--amber,#a55b00);font-weight:500}
+.sp-modal-status::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--amber,#a55b00)}
+.sp-reply-wrap{display:flex;flex-direction:column;gap:8px}
+.sp-reply-bar{display:flex;align-items:center;gap:6px;padding:4px 4px 4px 12px;border-radius:999px;background:var(--bg,rgba(255,255,255,.78));border:1px solid var(--hairline-strong,rgba(0,0,0,.12))}
+.sp-reply-bar:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft);background:var(--card,#fff)}
+.sp-reply-input{flex:1;min-width:0;height:28px;border:0;background:transparent;color:var(--ink);font:13px/1.4 var(--font);outline:none}
+.sp-quick-chips{display:flex;gap:6px;flex-wrap:wrap}
+.sp-modal-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:2px}
+.sp-modal-actions-g{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+@keyframes spAnimWiggle{0%{opacity:0;transform:scale(.55) rotate(-14deg) translateY(16px)}28%{opacity:1;transform:scale(1.05) rotate(8deg) translateY(-4px)}46%{transform:scale(.99) rotate(-6deg) translateY(0)}62%{transform:scale(1.01) rotate(4deg)}78%{transform:scale(1) rotate(-2deg)}90%{transform:scale(1) rotate(1deg)}100%{opacity:1;transform:scale(1) rotate(0deg)}}
+@keyframes spAnimShake{0%{opacity:0;transform:scale(.86)}14%{opacity:1;transform:translate(-10px,-6px) scale(1.01)}26%{transform:translate(10px,5px)}38%{transform:translate(-9px,4px)}50%{transform:translate(9px,-5px)}62%{transform:translate(-6px,3px)}74%{transform:translate(5px,-3px)}86%{transform:translate(-3px,1px)}100%{opacity:1;transform:translate(0,0) scale(1)}}
+.sp-modal.anim-wiggle{animation:spAnimWiggle .72s cubic-bezier(.22,1,.36,1) both}
+.sp-modal.anim-shake{animation:spAnimShake .62s ease-out both}
+@media (prefers-reduced-motion:reduce){.sp-modal.anim-wiggle,.sp-modal.anim-shake{animation:none!important}}

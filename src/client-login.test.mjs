@@ -3,6 +3,7 @@
 // their own browser (signed in there with their local account), handed a one-time panel link (never a personal
 // token). The welcome page (/client) and the panel keep the session in the client's own storage so reopening the
 // client needs no new sign-in.
+import { readPanelHtml } from '../server/panel-page.mjs'
 import { expect, test, vi } from 'vitest'
 import express from 'express'
 import { JSDOM, VirtualConsole } from 'jsdom'
@@ -745,7 +746,7 @@ test('a kept session that has ended is forgotten in both places and the client g
   expect(browser.navigations).toEqual([])
   expect(browser.$('gate').hidden).toBe(false)
   // With no session at all the client is sent to /client, not to the web home page.
-  const page = await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')
+  const page = await readPanelHtml()
   expect(page).toContain("const signInPage = () => inClient() ? '/client' : signInUrl")
   expect(page).toContain('if (!token && inClient()) return location.replace(signInPage())')
   expect(page).toContain('if (err instanceof Expired && !token) return location.replace(signInPage())')
@@ -776,7 +777,7 @@ test('退出登录 in the client clears the session and delegates full cleanup t
   expect(signOut).toHaveBeenCalledTimes(1)
   expect(client.navigations).toEqual([])
   expect(client.$('gate').hidden).toBe(true)
-  const page = await readFile(new URL('../server/skill-assets/panel.html', import.meta.url), 'utf8')
+  const page = await readPanelHtml()
   expect(page).toContain("if (typeof window.__zhiyuanShell.signOut === 'function')")
   // Back on /client with nothing kept, and the window still holding a sign-in cookie: the page stays where it is and asks nothing.
   const back = await home({ shell: { openSignIn: vi.fn(async () => {}) }, signedIn: true }); t.onTestFinished(back.close)
@@ -856,8 +857,8 @@ test('提交日志 asks who it is for: any colleague, found by name; nobody pick
 
 // The Mac client's WebView is an older WebKit (Safari 16). What it needs spelled out is kept spelled out.
 test('the pages keep what an older WebKit needs: dialogs that do not collapse, and prefixed twins', async () => {
-  const css = async name => [...(await readFile(new URL(`../server/skill-assets/${name}`, import.meta.url), 'utf8')).matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(m => m[1]).join('\n')
-  const panelCss = await css('panel.html'), homeCss = await css('home.html')
+  const css = html => [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(m => m[1]).join('\n')
+  const panelCss = css(await readPanelHtml()), homeCss = css(await readFile(new URL('../server/skill-assets/home.html', import.meta.url), 'utf8'))
   // A bare `flex:1` on the scrolling part of a dialog came out zero high there (the agent card showed only its title and buttons).
   const content = /dialog \.content\{([^}]*)\}/.exec(panelCss)[1].split(';')
   expect(content).toContain('flex:1 1 auto')

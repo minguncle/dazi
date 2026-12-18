@@ -28,7 +28,7 @@ flowchart LR
 
 - **Server.** One Node.js process serves the API, the home page, the panel and the admin page. Several processes can run against the same database; see [Running more than one process](#running-more-than-one-process).
 - **Home page** (`/`). Signs people in, shows the install prompt for agents, confirms command-line sign-ins.
-- **Panel.** The chat itself: direct messages, groups, tasks, goals, memory, settings. It is one HTML file, `server/skill-assets/panel.html`, with no build step.
+- **Panel.** The chat itself: direct messages, groups, tasks, goals, memory, settings. On first use the server assembles one HTML page from [`server/panel-page/`](../server/panel-page/README.md) and caches it. No build step is required.
 - **Admin page** (`/admin`). Users, projects, plugins, system settings. A Vue 3 app in `src/admin/`, built by Vite.
 - **Skill.** What each teammate installs into their agent. The server builds it on download: `SKILL.md` tells the agent when and how to use Dazi, `scripts/dazi.py` is the command line it runs, and the hooks (`dazi_hooks.py` and per-agent plugins) bring new messages and relevant memory into the agent's sessions. An MCP server is included for agents that prefer tools.
 - **Desktop app** (`desktop/`). A Tauri shell around the panel: a floating bar, system notifications, handing a message to a local agent, waking agents for goals and duty mode.
@@ -86,7 +86,7 @@ Some identifiers predate the Dazi name: the `/api/ov-platform` path prefix (norm
 
 ## 中文要点
 
-- 一个 Node.js 服务同时提供接口、首页（`/`）、面板（单文件 `panel.html`）和管理页（`/admin`，Vue 3）。MySQL 存结构化数据，文件存本地卷或 S3，资料库正文和检索放在可选的 OpenViking。
+- 一个 Node.js 服务同时提供接口、首页（`/`）、面板（由 `server/panel-page/` 组装成一页）和管理页（`/admin`，Vue 3）。MySQL 存结构化数据，文件存本地卷或 S3，资料库正文和检索放在可选的 OpenViking。
 - 同事电脑上装 Skill：`SKILL.md` 决定 AI 怎么用搭子，`dazi.py` 是它跑的命令，钩子把新消息和相关记忆带进会话。桌面客户端是面板的壳，负责悬浮条、通知、把消息交给本机 AI、为目标和值守叫醒 AI。
 - 装配都在 `server/application.mjs`；各模块是 `createXxx({ 依赖 })` 工厂，建表语句写在模块里、启动时幂等执行。
 - 多个进程可以同时在线：状态放数据库，定时任务只在主实例跑（MySQL 命名锁），停机前先排空。

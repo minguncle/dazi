@@ -154,6 +154,29 @@
   }
   // The bar looks at the clock every half minute. A much longer gap between two looks means the computer slept.
   function sleptBetween(gapMs) { return gapMs > 90 * 1000; }
+  // Exact wait in ms until the next unsaid lunch/home clock slot (0 if due right now; tomorrow's first slot if done).
+  function nextClockDelayMs(date, said) {
+    var d = date instanceof Date ? date : new Date(date);
+    var day = dayKey(d);
+    var secOfDay = d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
+    var ms = d.getMilliseconds();
+    var saidMap = said || {};
+    var best = null;
+    for (var i = 0; i < CLOCK.length; i++) {
+      var c = CLOCK[i];
+      if (saidMap[c.kind] === day) continue;
+      var startSec = c.at * 60;
+      var endSec = (c.at + CLOCK_WINDOW_MIN) * 60;
+      if (secOfDay >= startSec && secOfDay < endSec) return 0;
+      if (secOfDay < startSec) {
+        var wait = (startSec - secOfDay) * 1000 - ms;
+        if (best === null || wait < best) best = wait;
+      }
+    }
+    if (best !== null) return Math.max(1000, best);
+    var tomorrowFirstSec = (24 * 60 + CLOCK[0].at) * 60;
+    return Math.max(1000, (tomorrowFirstSec - secOfDay) * 1000 - ms);
+  }
 
   // ---- The day's count of what was dealt with (opened, or handed to an agent) ----
   function dayKey(date) { return date.getFullYear() + '-' + ('0' + (date.getMonth() + 1)).slice(-2) + '-' + ('0' + date.getDate()).slice(-2); }
@@ -182,7 +205,7 @@
   // is free to say it and the person has not asked to be left alone. The button is in the main window.
   var UPDATE_PEEK_MS = 4000;
   function updateWords(version) { return { avatar: t('update.avatar'), who: t('update.version', { version }), msg: t('update.hint') }; }
-  function canSayUpdate(s) { return Boolean(s.version) && s.version !== s.said && !s.dnd && !s.urgent && (s.state === 'idle' || s.state === 'hover'); }
+  function canSayUpdate(s) { return !s.silent && Boolean(s.version) && s.version !== s.said && !s.dnd && !s.urgent && (s.state === 'idle' || s.state === 'hover'); }
   // The line in the bar's menu.
   function updateMenuText(version) { return version ? t('update.ready', { version }) : ''; }
   // 顶部固定态右键菜单项文案：已固定统一显示「解锁位置（自由拖动）」，未固定按当前 Mac 屏幕形态显示对应固定文案。
@@ -196,23 +219,31 @@
     var color = ['blue', 'teal', 'violet', 'olive', 'graphite'].includes(accent) ? accent : 'blue';
     return 'brand/marks/pill-' + color + '-dark.png';
   }
-  function notchLogoPath(icon, accent) { return markPath(icon, accent); }
+  function notchLogoPath(icon, accent, docked) {
+    const mark = markPath(icon, accent);
+    return docked ? mark.replace('-dark.png', '-idle.png') : mark;
+  }
   function notchRight(s) {
     var x = s || {};
-    if (x.count > 0 && x.dnd) return 'dnd-count';
-    if (x.count > 0) return 'count';
-    if (x.dnd) return 'dnd';
-    if (x.working) return 'working';
-    return 'flush';
+    // Recording comes before everything: that the microphone is on has to be seen without opening the bar.
+    if (x.rec) return 'rec';
+    if (x.dnd) return x.count > 0 ? 'dnd-count' : 'dnd';
+    if (x.duty) return x.count > 0 ? 'duty-count' : 'duty';
+    return x.count > 0 ? 'count' : 'zero';
+  }
+  function notchBubble(count) {
+    var text = count > 99 ? '99+' : String(count || 0);
+    var width = 20 + (text.length - 1) * 5.5;
+    return { text: text, width: width,
+      path: 'M5.5 .5h' + (width - 11) + 'a5 5 0 0 1 5 5v4a5 5 0 0 1-5 5H8.6l-2.5 1.75c-.42.3-.98-.06-.88-.56l.24-1.3A5 5 0 0 1 .5 9.5v-4a5 5 0 0 1 5-5z' };
   }
   function notchLayout(s) {
     var x = s || {};
     var cut = Math.max(0, Math.ceil(Number(x.cut) || 185));
     var safeTop = Number(x.safeTop) || 32;
-    var badgeW = Number(x.badgeW) || 0;
+    var contentWidth = Number(x.contentWidth) || 0;
     var maxHalfW = Number(x.maxHalfW) || 0;
     var view = x.view || 'idle';
-    var rightKind = x.rightKind || 'flush';
     var iconSize = safeTop >= 35 ? 21 : 20;
     var radius = view === 'idle' ? 10 : 0;
     var budget = maxHalfW > 0 ? Math.max(0, Math.floor(maxHalfW - cut / 2 - 4)) : Infinity;
@@ -222,14 +253,11 @@
       var ow = budget >= 24 ? Math.min(openWing, budget) : 0;
       return { cut: cut, left: ow, right: ow, w: ow + cut + ow, x: 0, iconSize: iconSize, radius: radius };
     }
+    // Leave the outer ear inside the fixed, transparent window on scaled displays.
+    if (x.windowWidth > 0) budget = Math.min(budget, Math.floor((x.windowWidth - cut) / 2 - 7));
     var left = budget >= iconSize ? Math.min(32, budget) : 0;
-    var needR = 0;
-    if (rightKind === 'count' || rightKind === 'dnd-count') {
-      needR = badgeW > 24 ? Math.ceil(badgeW + 10) : 32;
-    } else if (rightKind === 'working' || rightKind === 'dnd') {
-      needR = 32;
-    }
-    var right = needR > 0 && budget >= 20 ? Math.min(needR, budget) : 0;
+    var needR = Math.max(32, Math.ceil(contentWidth + 12));
+    var right = budget >= 20 ? Math.min(needR, budget) : 0;
     return { cut: cut, left: left, right: right, w: left + cut + right, x: (right - left) / 2, iconSize: iconSize, radius: radius };
   }
   function formatDndUntil(sec, now) {
@@ -244,33 +272,147 @@
   }
   // Bounding box of the single painted surface, in the same logical points as
   // NSWindow. Only the drop has a hit margin; the menu-bar edges stay exact.
-  function notchHitFrame(rect, topHeight) {
+  function notchHitFrame(rect, topHeight, idleHitRight) {
     var h = Math.min(topHeight, rect.height);
     var body = rect.height - h;
-    return { x: rect.left, y: rect.top, w: rect.width, h: h,
+    // Keep a stationary pointer on the idle bubble inside the open list's top bar.
+    var w = idleHitRight > rect.left + rect.width ? idleHitRight - rect.left : rect.width;
+    return { x: rect.left, y: rect.top, w: w, h: h,
       drop: body > 0 ? { x: rect.left, y: rect.top + h, w: rect.width, h: body } : null };
   }
   function notchDiff(prev, next) {
     if (!prev || !next) return { kind: 'none' };
-    var pDnd = Boolean(prev.dnd), nDnd = Boolean(next.dnd);
-    if (pDnd !== nDnd) return { kind: 'dnd-fade' };
-    var pCount = Math.max(0, Number(prev.count) || 0);
-    var nCount = Math.max(0, Number(next.count) || 0);
-    if (nDnd) return nCount !== pCount ? { kind: 'quiet-count' } : { kind: 'none' };
-    if (pCount === 0 && nCount > 0) return { kind: 'first-unread' };
-    if (pCount > 0 && nCount > pCount) return { kind: 'count-up' };
-    if (pCount > 0 && nCount === 0) return { kind: 'cleared' };
-    var pWork = Boolean(prev.working), nWork = Boolean(next.working);
-    if (!pWork && nWork && next.rightKind === 'working') return { kind: 'work-start' };
-    if (pWork && !nWork && nCount === 0) return { kind: 'work-end' };
+    if (Boolean(prev.dnd) !== Boolean(next.dnd) ||
+        (!next.dnd && Boolean(prev.duty) !== Boolean(next.duty))) return { kind: 'mode' };
+    if (Math.min(100, prev.count) !== Math.min(100, next.count)) return { kind: 'count' };
     return { kind: 'none' };
   }
 
+  // ---- Notch-mode spring physics, clip-path silhouette, ear tracking & math hit rects ----
+  // Expand: width stiffer than height (widens horizontally first, then drops down),
+  // damping ratio 0.79 (x) / 0.826 (h) -> settles ~430-480ms with overshoot <= 3px.
+  // Collapse: faster (~280-320ms), damping ratio ~1.025 -> zero overshoot, height retracts first.
+  var NOTCH_SPRING = {
+    expand:   { x: { k: 420, c: 32.4 }, h: { k: 325, c: 29.6 }, r: { k: 350, c: 35.0 } },
+    collapse: { x: { k: 960, c: 63.5 }, h: { k: 1120, c: 68.5 }, r: { k: 1000, c: 65.0 } },
+    morph:    { x: { k: 420, c: 32.4 }, h: { k: 360, c: 31.6 }, r: { k: 380, c: 36.5 } },
+  };
+  var NOTCH_SPRING_KEYS = ['l', 'r', 'bh', 'rad', 'nh'];
+  function notchSpringParam(params, k) {
+    if (k === 'l' || k === 'r') return params.x;
+    if (k === 'rad') return params.r;
+    return params.h;
+  }
+  function notchSpringStep(cur, vel, to, params, dtSec) {
+    var dt = Math.max(0.001, Math.min(0.033, Number(dtSec) || 0.016));
+    var steps = Math.max(1, Math.ceil(dt / 0.002));
+    var h = dt / steps;
+    var i, s, k, p, a;
+    for (s = 0; s < steps; s++) {
+      for (i = 0; i < NOTCH_SPRING_KEYS.length; i++) {
+        k = NOTCH_SPRING_KEYS[i];
+        p = notchSpringParam(params, k);
+        a = -p.k * (cur[k] - to[k]) - p.c * vel[k];
+        vel[k] += a * h;
+        cur[k] += vel[k] * h;
+      }
+    }
+    var moving = false;
+    for (i = 0; i < NOTCH_SPRING_KEYS.length; i++) {
+      k = NOTCH_SPRING_KEYS[i];
+      if (Math.abs(vel[k]) > 3.5 || Math.abs(cur[k] - to[k]) > 0.35) {
+        moving = true;
+      } else {
+        cur[k] = to[k];
+        vel[k] = 0;
+      }
+    }
+    return moving;
+  }
+  function notchClipBox(cur, to, padX, padY, winW, winH, edge) {
+    var px = padX || 0, py = padY || 0;
+    var wMax = winW || 400, hMax = (winH || 440) - (edge == null ? 10 : edge);
+    var minL = Math.min(cur.l, to.l), maxR = Math.max(cur.r, to.r);
+    var maxH = Math.max(cur.nh + cur.bh, to.nh + to.bh);
+    var boxL = px > 0 ? Math.max(6, minL - px) : Math.max(0, minL);
+    var boxR = px > 0 ? Math.min(wMax - 6, maxR + px) : Math.min(wMax, maxR);
+    var boxH = Math.min(hMax, maxH + py);
+    return { boxL: boxL, boxR: boxR, boxW: Math.max(1, boxR - boxL), boxH: Math.max(1, boxH) };
+  }
+  function notchClipInsets(box, cur, cutCenter, cutHalf) {
+    var camL = cutCenter - cutHalf, camR = cutCenter + cutHalf;
+    // Camera cutout must stay 100% covered on every frame, including violent mid-flight reversals.
+    var visL = Math.max(box.boxL, Math.min(cur.l, camL));
+    var visR = Math.min(box.boxR, Math.max(cur.r, camR));
+    var visH = Math.min(box.boxH, Math.max(cur.nh, cur.nh + cur.bh));
+    var clipL = Math.max(0, visL - box.boxL);
+    var clipR = Math.max(0, box.boxR - visR);
+    var clipB = Math.max(0, box.boxH - visH);
+    var rad = Math.max(0, Math.min(cur.rad, visH / 2, (visR - visL) / 2));
+    var rightWing = Math.max(0, visR - camR);
+    var earROpacity = Math.max(0, Math.min(1, (rightWing - 0.5) / 8));
+    return {
+      visL: visL, visR: visR, visW: visR - visL, visH: visH,
+      clipL: clipL, clipR: clipR, clipB: clipB, rad: rad,
+      earLX: visL - box.boxL - 6,
+      earRX: visR - box.boxL - 1,
+      earROpacity: earROpacity,
+    };
+  }
+  // While the shape moves (expand mode) the spring may overshoot both shapes; the fixed container box always holds
+  // what is visible, so it is merged in when given. Collapse and settle report the final shape only.
+  function notchHitMath(from, to, mode, edge, box) {
+    var topY = edge == null ? 10 : edge;
+    if (mode === 'collapse' || mode === 'settle') {
+      return notchHitFrame({ left: to.l, top: topY, width: to.r - to.l, height: to.nh + to.bh }, to.nh, to.idleHitRight);
+    }
+    var left = Math.min(from.l, to.l);
+    var right = Math.max(from.r, to.r);
+    var height = Math.max(from.nh + from.bh, to.nh + to.bh);
+    if (box && box.boxW > 0) {
+      left = Math.min(left, box.boxL);
+      right = Math.max(right, box.boxR);
+      height = Math.max(height, box.boxH);
+    }
+    return notchHitFrame({ left: left, top: topY, width: right - left, height: height }, to.nh, to.idleHitRight);
+  }
+
+  // ---- Recording ----
+  // What the panel says of a recording (phase, elapsedMs, quietMinutes, error) as the bar shows it: the words on the
+  // pill, the buttons that come with the mouse, and, where the person has to decide or is told how it ended, a card.
+  function recClock(ms) {
+    var s = Math.max(0, Math.floor((Number(ms) || 0) / 1000)), h = Math.floor(s / 3600), two = function (n) { return (n < 10 ? '0' : '') + n; };
+    return h ? h + ':' + two(Math.floor(s / 60) % 60) + ':' + two(s % 60) : two(Math.floor(s / 60)) + ':' + two(s % 60);
+  }
+  function recView(r) {
+    var phase = r && r.phase, time = recClock(r && r.elapsedMs);
+    if (phase === 'recording') return { text: time, live: true, acts: [['discard', t('rec.discard'), 'plain'], ['stop', t('rec.stop'), 'go']], card: null };
+    if (phase === 'quiet') return { text: time, live: true, acts: [['continue', t('rec.continue'), ''], ['stop', t('rec.save'), 'go']],
+      card: { title: t('rec.quiet', { n: Number(r.quietMinutes) || 5 }), sub: t('rec.question', { time }) } };
+    if (phase === 'sending') return { text: t('rec.sending'), live: false, acts: [], card: null };
+    if (phase === 'saved') return { text: t('rec.saved'), live: false, acts: [['open', t('rec.open'), '']], card: { title: t('rec.savedTo'), sub: '' } };
+    if (phase === 'failed') return { text: t('rec.failed'), live: false, acts: [['retry', t('rec.retry'), 'go']], card: { title: t('rec.local'), sub: '' } };
+    return null;
+  }
+  // 「不要了」 on something longer than a minute is asked once more, on the bar itself.
+  function recAsk(elapsedMs) {
+    var time = recClock(elapsedMs);
+    return { text: time, live: true, acts: [['keep', t('rec.keep'), ''], ['discard', t('rec.delete'), 'plain']], card: { title: t('rec.confirm'), sub: t('rec.irreversible', { time }) } };
+  }
+  // The height of each bar of the wave for a loudness of 0 to 1: the middle ones reach higher, and no two ticks are alike.
+  function recBars(level, random) {
+    var v = Math.max(0, Math.min(1, Number(level) || 0)), out = [];
+    for (var i = 0; i < 7; i++) out.push(Math.max(.2, Math.min(1, (.22 + .9 * v) * (1 - Math.abs(i - 3) * .12) * (.6 + .4 * random()))));
+    return out;
+  }
+
   root.IslandLogic = {
+    recClock: recClock, recView: recView, recAsk: recAsk, recBars: recBars,
     greeting: greeting, idleLine: idleLine, eyeOffset: eyeOffset, shouldSleep: shouldSleep, comesNear: comesNear, clickAction: clickAction,
-    nextLine: nextLine, clockDue: clockDue, clockWords: clockWords, sleptBetween: sleptBetween, dayKey: dayKey, handledToday: handledToday,
+    nextLine: nextLine, clockDue: clockDue, clockWords: clockWords, nextClockDelayMs: nextClockDelayMs, sleptBetween: sleptBetween, dayKey: dayKey, handledToday: handledToday,
     handledPlusOne: handledPlusOne, canAct: canAct, actKind: actKind, actFits: actFits, actPool: actPool, pickAct: pickAct, actLog: actLog, actLogPlus: actLogPlus, sproutStage: sproutStage, actDelayMs: actDelayMs, rowTime: rowTime, canHandOff: canHandOff, resultWords: resultWords,
-    updateWords: updateWords, canSayUpdate: canSayUpdate, updateMenuText: updateMenuText, notchMenuText: notchMenuText, markPath: markPath, notchLogoPath: notchLogoPath, notchRight: notchRight, notchLayout: notchLayout, notchHitFrame: notchHitFrame, notchDiff: notchDiff, formatDndUntil: formatDndUntil, UPDATE_PEEK_MS: UPDATE_PEEK_MS,
+    updateWords: updateWords, canSayUpdate: canSayUpdate, updateMenuText: updateMenuText, notchMenuText: notchMenuText, markPath: markPath, notchLogoPath: notchLogoPath, notchRight: notchRight, notchBubble: notchBubble, notchLayout: notchLayout, notchHitFrame: notchHitFrame, notchDiff: notchDiff, formatDndUntil: formatDndUntil, UPDATE_PEEK_MS: UPDATE_PEEK_MS,
+    NOTCH_SPRING: NOTCH_SPRING, notchSpringStep: notchSpringStep, notchClipBox: notchClipBox, notchClipInsets: notchClipInsets, notchHitMath: notchHitMath,
     LINES: LINES, ACT_NAMES: ACT_NAMES, ACT_AGAIN_MS: ACT_AGAIN_MS, SLEEP_AFTER_MS: SLEEP_AFTER_MS, NEAR_PX: NEAR_PX, CLICK_DELAY_MS: CLICK_DELAY_MS, CLOCK_WINDOW_MIN: CLOCK_WINDOW_MIN, RESUME_QUIET_MS: RESUME_QUIET_MS,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

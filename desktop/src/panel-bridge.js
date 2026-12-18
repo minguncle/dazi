@@ -89,7 +89,7 @@
 
   // ---- One theme for the page, the shell's frame and the floating bar ----
   // The page keeps its choice itself (localStorage zhiyuan.panel.themeMode: light / dark / auto) and shows it on
-  // <html data-theme>. The shell is told which of the two it shows, whenever that changes; and when the theme is
+  // <html data-theme>. The shell is told both its mode and which theme it shows, whenever either changes; when the theme is
   // changed in the client's settings, the page is switched through its own button where it has one.
   const THEME_KEY = 'zhiyuan.panel.themeMode'
   const systemDark = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)') : { matches: false }
@@ -102,11 +102,15 @@
   function tellTheme(again) {
     if (!document.documentElement) return
     const theme = shownTheme()
-    // The same theme is not reported twice, except when the system switched: then the shell checks itself again.
-    if (theme === toldTheme && !again) return
-    toldTheme = theme
+    let mode = ''
+    try { mode = localStorage.getItem(THEME_KEY) || '' } catch { /* storage is off */ }
+    if (!['auto', 'light', 'dark'].includes(mode)) mode = document.documentElement.getAttribute('data-theme') === 'auto' ? 'auto' : theme
+    const report = `${theme}:${mode}`
+    // The same theme and mode are not reported twice, except when the system switched.
+    if (report === toldTheme && !again) return
+    toldTheme = report
     // A report the shell did not take (it can be too early while the page is still loading) is said again later.
-    invoke('panel_report_theme', { theme }).catch(() => { if (toldTheme === theme) toldTheme = '' })
+    invoke('panel_report_theme', { theme, mode }).catch(() => { if (toldTheme === report) toldTheme = '' })
   }
   // ---- One 主题色 for the page, the shell's frame, the floating bar and the icon ----
   // The page keeps its choice itself (localStorage zhiyuan.panel.accent) and shows it on <html data-accent>. The
@@ -139,7 +143,7 @@
   }
 
   // This script starts before the page is read in: <html> may not be there yet, or may still be replaced by the
-  // one the page brings. So the watch is put on whichever <html> is the document's now, each time it is looked at.
+  // one the page brings. So the watch is put on whichever <html> is the document's now, via MutationObserver and load events.
   let watched = null
   const themeWatch = new MutationObserver(() => { tellTheme(false); tellAccent() })
   function watchTheme() {
@@ -155,7 +159,28 @@
   watchTheme()
   document.addEventListener('DOMContentLoaded', watchTheme)
   window.addEventListener('load', watchTheme)
-  setInterval(watchTheme, 5000)
+  window.addEventListener('storage', watchTheme)
+  // 同页改写 localStorage 不会触发本页 storage 事件；拦截主题/强调色写入，确保旧版面板只改存储也能即时同步外壳，且零轮询。
+  try {
+    const storageTarget = typeof Storage === 'function' && Storage.prototype ? Storage.prototype : localStorage
+    if (storageTarget && typeof storageTarget.setItem === 'function') {
+      const origSetItem = storageTarget.setItem
+      storageTarget.setItem = function (key, value) {
+        const res = origSetItem.apply(this, arguments)
+        if (this === localStorage && (key === THEME_KEY || key === ACCENT_KEY)) Promise.resolve().then(watchTheme)
+        return res
+      }
+    }
+    if (storageTarget && typeof storageTarget.removeItem === 'function') {
+      const origRemoveItem = storageTarget.removeItem
+      storageTarget.removeItem = function (key) {
+        const res = origRemoveItem.apply(this, arguments)
+        if (this === localStorage && (key === THEME_KEY || key === ACCENT_KEY)) Promise.resolve().then(watchTheme)
+        return res
+      }
+    }
+  } catch { /* storage prototype is locked */ }
+
   systemDark.addEventListener?.('change', () => tellTheme(true))
   function setTheme(mode) {
     const root = document.documentElement
@@ -207,10 +232,35 @@
     return cut(shortWho ? `${shortWho}：${text}` : text, MAX_PREVIEW)
   }
 
-  const seen = { direct: null, groups: null, agents: {} }
+  const seen = { direct: null, groups: null, agents: {}, duty: null }
   const supported = { messages: false, groups: false, handoff: false }
-  const requested = { messages: 0, groups: 0 }, applied = { messages: 0, groups: 0 }
+  const requested = { messages: 0, groups: 0, duty: 0, dutyRules: 0 }, applied = { messages: 0, groups: 0, duty: 0, dutyRules: 0 }
+  let reportedDuty = false
   let entries = []
+
+  // 常驻（口径第 32 条）：群里被 @、派给我、等你定，本人没开值守（或这个群设了本群不值守）、此刻也没在看这个群时，
+  // 悬浮条展开到处理完（hold），不再只露几秒；档位和勿扰照客户端设置。开着值守、正看着那个群时照旧。
+  // 值守开没开，看面板自己问的 /api/duty 的回答；正看着哪个群，看面板左栏标着「当前」的那一行和页面在不在前台。
+  const dutyCovers = gid => Boolean(seen.duty?.on) && !seen.duty.exclude.includes(gid)
+  // 悬浮条开着没（每次上报客户端都回一句；没回过当开着）：开着由它常驻，关了就让面板自己弹常驻提醒。客户端还回一句哪几类
+  // 此刻是静默（档位选了静默，或开着勿扰）：悬浮条关着时，这几类面板也不弹。
+  let islandOn = true
+  let quietKinds = { confirm: false, personal: false }
+  // 设置每存一次加一：存之前问出去的上报，回答不再拿来改上面两项。
+  let settingsEpoch = 0
+  // 正看着这个群：和面板「标已读」同一个口径：左栏当前是它、在对话页、页面没藏到后台、对话区真摆在屏幕上（窄屏回到列表、
+  // 切到设置页都不算）、没有弹窗盖着。窗口没焦点但露在屏幕上也算：那时面板照旧把这个群标成已读。
+  function lookingAt(gid) {
+    try {
+      // 面板自己给了判断（和它挂常驻提醒用的同一个，连「只看任务」、预览、暂缓已读都算上）就用它；旧面板没有，照下面看页面。
+      const pageSays = window.__zhiyuanLookingAt
+      if (typeof pageSays === 'function') return pageSays(gid) === true
+      if (document.hidden) return false
+      if (!document.getElementById('messages')?.classList.contains('on')) return false
+      if (document.querySelector('.main')?.offsetParent == null || document.querySelector('dialog[open]')) return false
+      return document.querySelector('.conv-btn[aria-current="true"]')?.getAttribute('data-target') === `group:${gid}`
+    } catch { return false }
+  }
 
   function directEntries() {
     return (seen.direct || [])
@@ -218,7 +268,7 @@
       .sort((a, b) => (+new Date(b.sentAt) || 0) - (+new Date(a.sentAt) || 0))
       .map(m => ({
         at: +new Date(m.sentAt) || 0,
-        item: { id: m.id, from: cut(m.from, MAX_NAME), preview: snippet(m.body), confirm: Array.isArray(m.risk) && m.risk.length > 0, kind: 'direct', at: Math.max(0, Math.floor(+new Date(m.sentAt) || 0)) },
+        item: { id: m.id, from: cut(m.from, MAX_NAME), preview: snippet(m.body), confirm: Array.isArray(m.risk) && m.risk.length > 0, kind: 'direct', at: Math.max(0, Math.floor(+new Date(m.sentAt) || 0)), hold: false },
         // The names its conversation may go by in the panel's list.
         names: [seen.agents?.[m.fromId]?.name, m.from].filter(Boolean),
       }))
@@ -241,9 +291,10 @@
       const remindAt = useRemind && g.remind.at ? (+new Date(g.remind.at) || 0) : 0
       const at = remindAt > 0 ? remindAt : (+new Date(g.lastAt) || 0)
       const preview = (useRemind && groupRemindPreview(g.remind)) || flatSnippet(g.lastSnippet) || labels.message
+      const hold = (calls > 0 || mentions > 0 || handed > 0) && !dutyCovers(g.id) && !lookingAt(g.id)
       return [{
         at,
-        item: { id, from: cut(g.name, MAX_NAME), preview, confirm: calls > 0, kind, at: Math.max(0, Math.floor(at)) },
+        item: { id, from: cut(g.name, MAX_NAME), preview, confirm: calls > 0, kind, at: Math.max(0, Math.floor(at)), hold },
         names: [g.name].filter(Boolean),
         groupId: g.id,
         thread: useRemind && typeof g.remind.thread === 'string' ? g.remind.thread : '',
@@ -254,16 +305,34 @@
     })
   }
 
+  let retryReportTimer = 0
   function report() {
     if (!seen.direct && !seen.groups) return
     // Newest first, whatever it is; the floating bar shows the first three.
     const all = [...directEntries(), ...groupEntries()].sort((a, b) => b.at - a.at)
     entries = all.slice(0, MAX_ITEMS)
-    invoke('panel_report_inbox', { count: all.length, items: entries.map(e => e.item) }).catch(() => {})
+    const epoch = settingsEpoch
+    const payload = { count: all.length, items: entries.map(e => e.item) }
+    invoke('panel_report_inbox', payload)
+      .then(answer => {
+        // 问出去以后设置又改过：这份回答是改之前的，不拿它盖掉刚存的开关和档位（改完那一下会再问一次）。
+        if (epoch !== settingsEpoch) return
+        clearTimeout(retryReportTimer)
+        retryReportTimer = 0
+        if (typeof answer?.island === 'boolean') islandOn = answer.island
+        if (answer?.quiet && typeof answer.quiet === 'object') quietKinds = { confirm: answer.quiet.confirm === true, personal: answer.quiet.personal === true }
+      })
+      .catch(() => {
+        if (!retryReportTimer) {
+          retryReportTimer = setTimeout(() => { retryReportTimer = 0; report() }, RESEND_MS)
+        }
+      })
   }
 
   let pending = 0
   const reportSoon = () => { clearTimeout(pending); pending = setTimeout(report, 300) }
+  // 客户端设置改过（悬浮条开关、提醒档位）：马上再问一次，下一条提醒照新设置走，不等下一次轮询。
+  const settingsChanged = () => { settingsEpoch += 1; report() }
 
   // Which of the panel's own requests this is, from its address alone.
   function kindOf(input, init) {
@@ -272,9 +341,12 @@
     const url = new URL(raw, location.href)
     if (url.origin !== location.origin) return ''
     const method = String(init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase()
+    // 面板改「本群值守 / 本群不值守」：回答里是改完的两张名单，拿来更新值守看的范围。
+    if (method === 'PUT' && /\/api\/duty\/settings$/.test(url.pathname) && !url.search) return 'dutyRules'
     if (method !== 'GET') return ''
     if (/\/api\/messages$/.test(url.pathname) && !url.search) return 'messages'
     if (/\/api\/groups$/.test(url.pathname)) return 'groups'
+    if (/\/api\/duty$/.test(url.pathname) && !url.search) return 'duty'
     return ''
   }
 
@@ -282,7 +354,7 @@
     if (typeof e.detail?.message === 'string' && typeof e.detail?.login === 'string') labels = e.detail
   })
 
-  function takeIn(kind, data) {
+  function takeIn(kind, data, seq) {
     if (!data || typeof data !== 'object') return
     if (kind === 'messages' && Array.isArray(data.inbox)) {
       supported.messages = true
@@ -291,6 +363,23 @@
     } else if (kind === 'groups' && !data.transientError) {
       supported.groups = data.available !== false && Array.isArray(data.groups)
       seen.groups = data.available === false || !Array.isArray(data.groups) ? [] : data.groups
+    } else if (kind === 'duty') {
+      if (seq) applied.duty = seq
+      // 没开放值守的服务端（或不认这个回答）：当没开。
+      seen.duty = typeof data.state === 'string' && data.available !== false
+        // 回答里没带名单（服务端一时核不了）：沿用上一次的，不当成清空。
+        ? { on: data.state === 'on', exclude: Array.isArray(data.excludeGroups) ? data.excludeGroups.filter(x => typeof x === 'string') : (seen.duty?.exclude || []) }
+        : null
+      const on = Boolean(seen.duty?.on)
+      if (reportedDuty !== on) {
+        reportedDuty = on
+        invoke('panel_report_duty', { on }).catch(() => { if (reportedDuty === on) reportedDuty = null })
+      }
+      return
+    } else if (kind === 'dutyRules') {
+      if (seq) applied.dutyRules = seq
+      if (seen.duty && Array.isArray(data.excludeGroups)) seen.duty = { ...seen.duty, exclude: data.excludeGroups.filter(x => typeof x === 'string') }
+      return
     } else return
     reportSoon()
   }
@@ -338,6 +427,7 @@
       answer.then(response => {
         if (response.url && new URL(response.url).origin !== trustedOrigin) return
         if (seq < applied[kind]) return
+        if (kind === "duty" && [401,403,404].includes(response.status)) return takeIn(kind, {available:false}, seq)
         if ([404, 405, 501].includes(response.status)) {
           applied[kind] = seq
           if (!supported[kind]) return
@@ -348,15 +438,14 @@
         } else if (response.ok) response.clone().json().then(data => {
           if (seq < applied[kind]) return
           applied[kind] = seq
-          takeIn(kind, data)
+          takeIn(kind, data, seq)
         }).catch(() => {})
       }).catch(() => {})
     }
     return answer
   }
 
-  // The latest picture again every 30 seconds, so the shell's number is right even if one report was lost.
-  setInterval(report, RESEND_MS)
+  // Retry happens on demand after a failed report (via retryReportTimer), with zero idle polling when unchanged.
 
   // Asked by the shell after a click on a notification or on the floating bar: open the conversation that message
   // is in. The panel has no address for a single message, so this presses the conversation's own row in its list.
@@ -443,6 +532,56 @@
   const openSignIn = url => browserLogin('panel_open_sign_in', url)
   const signInWithBrowser = url => browserLogin('panel_sign_in_with_browser', url)
   const diagnostics = () => invoke('panel_diagnostics')
+  const recordingListeners = new Set()
+  let pendingRecording
+  let recordingAvailable = false
+  let availabilityRequest = 0
+  const flushRecordingCommand = () => {
+    if (!pendingRecording || !recordingListeners.size) return
+    const { action, id, at } = pendingRecording
+    if (action === 'toggle' && !recordingAvailable) return
+    pendingRecording = null
+    if (Date.now() - at <= 10000) {
+      for (const fn of recordingListeners) fn(action === 'toggle' ? { action } : { action, id })
+    }
+  }
+  const recordingCommand = ({ action, id } = {}) => {
+    if (!['toggle', 'stop', 'discard', 'continue', 'retry', 'open'].includes(action)) return
+    const validId = typeof id === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(id)
+    pendingRecording = { action, id: validId ? id : '', at: Date.now() }
+    flushRecordingCommand()
+  }
+  const recording = Object.freeze({
+    async available(on) {
+      const request = ++availabilityRequest
+      if (on !== true) {
+        recordingAvailable = false
+        if (pendingRecording?.action === 'toggle') pendingRecording = null
+      }
+      await invoke('panel_recording_available', { on: on === true })
+      if (request !== availabilityRequest) return
+      recordingAvailable = on === true
+      flushRecordingCommand()
+    },
+    showWindow: () => invoke('panel_recording_show_window'),
+    report: state => invoke('panel_report_recording', { state }),
+    onCommand(fn) {
+      if (typeof fn !== 'function') return () => {}
+      recordingListeners.add(fn)
+      flushRecordingCommand()
+      return () => recordingListeners.delete(fn)
+    },
+  })
+  const downloaded = info => {
+    if (!info || typeof info !== 'object' || typeof info.id !== 'string' || typeof info.name !== 'string') return
+    const { id, name, ok, canOpen } = info
+    window.dispatchEvent(new CustomEvent('zhiyuan-download', { detail: { id, name, ok: Boolean(ok), canOpen: Boolean(canOpen) } }))
+  }
+  const downloadCommand = (cmd, id) => invoke(cmd, { id }).catch(error => { throw new Error(String(error?.message || error)) })
+  const downloads = Object.freeze({
+    open: id => downloadCommand('panel_download_open', id),
+    reveal: id => downloadCommand('panel_download_reveal', id),
+  })
   // 值守 (duty mode, experimental): the page asks for duty to be started on this computer and names the agent and the
   // duty it asked the server for (opts.dutyId), nothing more (the sentence the agent is started with is the client's
   // own). Resolves with the shell's answer as it is: { ok: true }, or { ok: false, reason, detail? } with reason one of
@@ -490,7 +629,12 @@
   // The values stay in the client's settings file on this computer.
   const clientSettings = Object.freeze({
     read: () => invoke('panel_client_settings'),
-    write: (key, value) => invoke('panel_set_client_setting', { key: String(key), value: String(value) }),
+    // 在设置页里开关悬浮条：写成了就记下，下一条提醒马上按新的开关走（不等下一次上报的回答）。
+    write: (key, value) => invoke('panel_set_client_setting', { key: String(key), value: String(value) }).then(done => {
+      if (String(key) === 'island_enabled') islandOn = String(value) === 'true'
+      settingsChanged()
+      return done
+    }),
     ...(__UPDATES_ENABLED__ ? {
       checkUpdate: () => invoke('panel_update_check'),
       installUpdate: () => invoke('panel_update_install'),
@@ -508,5 +652,14 @@
     event.preventDefault()
     window.dispatchEvent(new CustomEvent('zhiyuan-open-settings', { detail: 'client' }))
   })
-  Object.defineProperty(window, '__zhiyuanShell', { value: Object.freeze({ version: 1, glassSettings: true, capabilities: () => ({ ...supported }), authMethods, locate, setTheme, setAccent, handoff, reveal, openSignIn, signInWithBrowser, diagnostics, signOut, forgetSignIn, clientSettings, duty }) })
+  const island = Object.freeze({
+    get: () => invoke('panel_client_settings').then(now => now?.values?.island_enabled),
+    set: on => invoke('panel_set_client_setting', { key: 'island_enabled', value: String(on === true) }).then(done => { islandOn = on === true; settingsChanged(); return done }),
+  })
+  const strongPoke = Object.freeze({
+    sync: items => invoke('panel_sync_strong_pokes', { items: Array.isArray(items) ? items : [] }).catch(() => {}),
+    preview: () => invoke('panel_preview_strong_poke').catch(() => {}),
+  })
+  const remindQuiet = kind => (kind === 'calls' ? quietKinds.confirm : quietKinds.personal) === true
+  Object.defineProperty(window, '__zhiyuanShell', { value: Object.freeze({ version: 1, glassSettings: true, capabilities: () => ({ ...supported }), authMethods, recording, recordingCommand, downloaded, downloads, island, strongPoke, remindQuiet, get holdsReminds() { return islandOn }, handoffOpensApp: true, locate, setTheme, setAccent, handoff, reveal, openSignIn, signInWithBrowser, diagnostics, signOut, forgetSignIn, clientSettings, duty }) })
 })()

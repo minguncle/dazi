@@ -3,9 +3,9 @@ import { readFile } from 'node:fs/promises'
 const source = new URL('../src/', import.meta.url)
 export const assets = [
   'i18n.js', 'server.html', 'server.js', 'chrome.html', 'chrome.js', 'shell-logic.js',
-  'island.html', 'island.js', 'island-logic.js', 'panel-bridge.js',
+  'poke.html', 'poke.js', 'island.html', 'island.js', 'island-logic.js', 'panel-bridge.js',
   ...['blue', 'teal', 'violet', 'olive', 'graphite'].flatMap(accent =>
-    ['light', 'dark'].map(mode => `brand/marks/pill-${accent}-${mode}.png`)),
+    ['light', 'dark', 'idle'].map(mode => `brand/marks/pill-${accent}-${mode}.png`)),
 ]
 
 export async function readAsset(name) {

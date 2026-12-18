@@ -114,6 +114,7 @@ test('a new version is said only once it is downloaded and checked, in a strip w
     assert.deepEqual(plain(S.updateBar(quiet, '')), { shown: false }, JSON.stringify(quiet))
   }
   assert.deepEqual(plain(S.updateBar(ready, '')), { shown: true, title: '新版本 0.5.3 已准备好', notes: '修了两处小问题', full: '修了两处小问题', go: '重启更新', busy: false, later: true })
+  assert.deepEqual(plain(S.updateBar({ ...ready, silent: true }, '')), { shown: false })
   // 稍后: not again in this run for that version; a newer one is said.
   assert.deepEqual(plain(S.updateBar(ready, '0.5.3')), { shown: false })
   assert.equal(S.updateBar({ ...ready, version: '0.5.4' }, '0.5.3').shown, true)
@@ -199,4 +200,11 @@ test('the top bar has a picture for every icon, preset and mode', () => {
   const html = read('chrome.html')
   assert.match(html, /<img class="mark" id="brandMark" alt="" draggable="false">/)
   assert.doesNotMatch(html, /ZY-MARK|<svg class="zy-logo/)
+})
+
+test('panel WebView 关闭 Tauri 原生拖放拦截，把文件拖入交给页面 HTML5 dropTarget 处理', () => {
+  const rust = fs.readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8')
+  const panelBlock = rust.match(/WebviewBuilder::new\("panel"[\s\S]*?\.initialization_script/)
+  assert.ok(panelBlock, 'lib.rs 应创建 panel WebviewBuilder')
+  assert.match(panelBlock[0], /\.disable_drag_drop_handler\(\)/)
 })

@@ -1,6 +1,6 @@
 // 由 dispatch.rs 用 `#[cfg(test)] #[path = "dispatch_tests.rs"] mod tests;` 带进来。全部是纯函数或只碰临时目录的读写，不起任何进程。
 use super::*;
-use crate::wake::{duty_permission_args, duty_settings, DutyRules, DUTY_SETTINGS_FILE, SKIP_GIT};
+use crate::wake::{duty_permission_args, duty_settings, DutyRules, DUTY_SETTINGS_FILE};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -71,8 +71,7 @@ fn 交过来的一件事先验全了才办_钥匙不出现在调试输出里() {
         assert_eq!(check_item(&broken), Err("bad_input"));
     }
     // 试用版 Codex 不接值守（代码里的常量开关，不是设置）：交给 Codex 的一律拒。
-    assert!(!DISPATCH_CODEX_ENABLED);
-    assert_eq!(check_item(&DispatchItem { agent: "codex".into(), ..item() }), Err("codex_off"));
+    assert_eq!(check_item(&DispatchItem { agent: "codex".into(), ..item() }), Ok(()));
     // 交给不走分发的那几家：说不支持。
     for agent in ["antigravity", "workbuddy", "doubao", "", "Claude"] {
         assert_eq!(check_item(&DispatchItem { agent: agent.into(), ..item() }), Err("unsupported"), "{agent}");
@@ -118,7 +117,7 @@ fn 出错对人只说一句人话和下一步_不带路径和报错原文() {
         }
     }
     assert!(DispatchResult::refused("not_found", None).message.contains("Claude Code"));
-    assert_eq!(DispatchResult::refused("codex_off", Some("codex")).message, "Codex 暂时不接值守的事，这件先留在面板里。");
+    assert!(DispatchResult::refused("not_found", None).message.contains("Codex"));
     assert!(DispatchResult::refused("dispatch_off", None).message.contains("关"));
     assert_eq!(DispatchResult::refused("mismatch", None).message, "这件事的信息对不上，先留在面板里。");
     assert_eq!(DispatchResult::refused("wide_allow_unconfirmed", Some("claude")).message, "你的 Claude 设成了跳过所有确认，开值守时确认一次才会替你开会话，这件事先留在面板里。");
@@ -182,22 +181,38 @@ fn 映射读写_坏了当空的_不合规的条目扔掉_原子写不留临时�
 fn 映射条目多了按最久没用的清_太久没用的也清_清掉的交回去好删设置文件() {
     let mut big = RouteMap::new();
     for n in 0..ROUTE_MAP_MAX {
-        assert!(remember(&mut big, &format!("dm:u{n}"), route("codex", SESSION, 0.0), 2000.0 + n as f64).is_empty());
+        assert!(remember(&mut big, &format!("dm:u{n}"), route("claude", SESSION, 0.0), 2000.0 + n as f64).is_empty());
     }
     assert_eq!(big.len(), ROUTE_MAP_MAX);
+    // 没撤回的 Codex 事项不占这 200 条的名额。
+    assert!(remember(&mut big, "dm:codex", route("codex", SESSION, 0.0), 1000.0).is_empty());
     // 用一下最老的那条，它就不是最久没用的了。
-    remember(&mut big, "dm:u0", route("codex", SESSION, 0.0), 5000.0);
-    let dropped = remember(&mut big, "dm:newest", route("codex", SESSION, 0.0), 9000.0);
-    assert_eq!(big.len(), ROUTE_MAP_MAX);
+    remember(&mut big, "dm:u0", route("claude", SESSION, 0.0), 5000.0);
+    let dropped = remember(&mut big, "dm:newest", route("claude", SESSION, 0.0), 9000.0);
+    assert_eq!(big.len(), ROUTE_MAP_MAX + 1);
     assert_eq!(dropped.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["dm:u1"]);
     assert!(big.contains_key("dm:newest") && big.contains_key("dm:u0") && !big.contains_key("dm:u1"));
+    assert!(big.contains_key("dm:codex"));
 
     let mut old = RouteMap::new();
-    remember(&mut old, "dm:old", route("codex", SESSION, 0.0), 100.0);
-    remember(&mut old, "dm:recent", route("codex", SESSION, 0.0), 100.0 + ROUTE_IDLE_SECS);
+    remember(&mut old, "dm:old", route("claude", SESSION, 0.0), 100.0);
+    remember(&mut old, "dm:recent", route("claude", SESSION, 0.0), 100.0 + ROUTE_IDLE_SECS);
+    // 等本人答复多久的 Codex 事项都留着；撤回的（lastAt 记 0）下一次登记时清掉。
+    remember(&mut old, "dm:codex-waiting", route("codex", SESSION, 0.0), 50.0);
+    remember(&mut old, "dm:codex-withdrawn", route("codex", SESSION, 0.0), 60.0);
+    assert!(expire_route(&mut old, "", "dm:codex-withdrawn", 70.0));
     let dropped = remember(&mut old, THREAD, route("claude", SESSION, 0.0), 100.0 + ROUTE_IDLE_SECS + 1.0);
-    assert_eq!(dropped.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["dm:old"]);
-    assert_eq!(old.keys().map(String::as_str).collect::<Vec<_>>(), [THREAD, "dm:recent"]);
+    assert_eq!(dropped.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["dm:codex-withdrawn", "dm:old"]);
+    assert_eq!(old.keys().map(String::as_str).collect::<Vec<_>>(), [THREAD, "dm:codex-waiting", "dm:recent"]);
+
+    // Codex 事项另有一道大得多的上限，只防文件无限长。
+    let mut codex = RouteMap::new();
+    for n in 0..CODEX_ROUTE_MAX {
+        assert!(remember(&mut codex, &format!("dm:c{n}"), route("codex", SESSION, 0.0), 1.0 + n as f64).is_empty());
+    }
+    let dropped = remember(&mut codex, "dm:c-last", route("codex", SESSION, 0.0), 1.0e9);
+    assert_eq!(dropped.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["dm:c0"]);
+    assert_eq!(codex.len(), CODEX_ROUTE_MAX);
 }
 
 #[test]
@@ -225,8 +240,11 @@ fn claude会话在不在_忙不忙_按agents_json里的会话号认() {
         { "pid": 1, "id": "a367bf84", "cwd": "/w", "kind": "background", "startedAt": 1, "sessionId": SESSION, "name": "搭子·阿青·3f2c9a10", "status": "busy", "state": "working" },
         { "pid": 2, "id": "2d5630c0", "cwd": "/w", "kind": "background", "startedAt": 2, "sessionId": "2d5630c0-2611-4615-bf64-886b0caa57ba", "name": "x", "status": "idle", "state": "done" },
         { "id": "4eb49415", "cwd": "/w", "kind": "background", "startedAt": 3, "sessionId": "4eb49415-0000-4000-8000-000000000000", "name": "y" },
-        { "pid": 4, "id": "--all", "cwd": "/w", "kind": "background", "startedAt": 4, "sessionId": "55555555-0000-4000-8000-000000000000", "name": "z", "status": "idle" }
+        { "pid": 4, "id": "--all", "cwd": "/w", "kind": "background", "startedAt": 4, "sessionId": "55555555-0000-4000-8000-000000000000", "name": "z", "status": "idle" },
+        { "id": "66666666", "cwd": "/w", "kind": "background", "startedAt": 5, "sessionId": "66666666-0000-4000-8000-000000000000", "name": "f", "status": "failed", "state": "failed" }
     ]).to_string();
+    // 跑失败的会话也算停了：同一件事的后续消息按编号续上，不在它后面一直排队。
+    assert_eq!(claude_liveness(Some(&json), "66666666-0000-4000-8000-000000000000"), Liveness::Stopped);
     assert_eq!(claude_liveness(Some(&json), SESSION), Liveness::Busy);
     assert_eq!(claude_liveness(Some(&json), "2d5630c0-2611-4615-bf64-886b0caa57ba"), Liveness::Idle { short_id: "2d5630c0".into() });
     // 停了的（列表里没有 status）和列表里没有的：都按停了，续一下试试。
@@ -267,16 +285,32 @@ fn 从claude列表按短号取完整编号() {
 
 #[test]
 fn 会话名带发件人和事项编号前八位_命令行会另作解释的字符一个不留() {
-    assert_eq!(claude_item_session_name("阿青", ITEM), "搭子·阿青·3f2c9a10");
-    assert_eq!(claude_item_session_name("", ITEM), "搭子·同事·3f2c9a10");
-    assert_eq!(claude_item_session_name(" \"%!", ITEM), "搭子·同事·3f2c9a10");
-    let wild = claude_item_session_name("a\"b%c!d^e&f|g<h>i(j)k`l$m\n n'o\\p/q;r 张三李四王五赵六钱七孙八", ITEM);
+    assert_eq!(claude_item_session_name("阿青", None, ITEM), "搭子·阿青·3f2c9a10");
+    assert_eq!(claude_item_session_name("", None, ITEM), "搭子·同事·3f2c9a10");
+    assert_eq!(claude_item_session_name(" \"%!", None, ITEM), "搭子·同事·3f2c9a10");
+    let wild = claude_item_session_name("a\"b%c!d^e&f|g<h>i(j)k`l$m\n n'o\\p/q;r 张三李四王五赵六钱七孙八", None, ITEM);
     for c in "\"%!^&|<>()`$\n '\\/;*?".chars() {
         assert!(!wild.contains(c), "{c:?} in {wild}");
     }
     // 名字只取前 12 个字。
     assert_eq!(wild, "搭子·abcdefghijkl·3f2c9a10");
-    assert_eq!(claude_item_session_name("张三李四王五赵六钱七孙八周九", ITEM), "搭子·张三李四王五赵六钱七孙八·3f2c9a10");
+    assert_eq!(claude_item_session_name("张三李四王五赵六钱七孙八周九", None, ITEM), "搭子·张三李四王五赵六钱七孙八·3f2c9a10");
+}
+
+#[test]
+fn 会话名取首行事由并适配命令行() {
+    assert_eq!(
+        claude_item_session_name("阿青", Some("\n  核对\t 12 月账单 & % !\n第二行"), ITEM),
+        "搭子·阿青·核对 12 月账单"
+    );
+    assert_eq!(
+        claude_item_session_name("阿青", Some("%!"), ITEM),
+        "搭子·阿青·3f2c9a10"
+    );
+    assert_eq!(
+        claude_item_session_name("阿青", Some(&"账".repeat(80)), ITEM),
+        format!("搭子·阿青·{}", "账".repeat(24))
+    );
 }
 
 #[test]
@@ -296,13 +330,6 @@ fn 事项会话的环境_带事项编号和钥匙_不拉消息_不带客户端�
     assert!(!env.contains_key("DAZI_DUTY_ID"));
     assert!(item_session_env("bad id", KEY, home).is_none());
     assert!(item_session_env(ITEM, "not-a-key", home).is_none());
-
-    let codex = codex_item_env(ITEM, KEY, home).unwrap();
-    let has = |k: &str, v: &str| codex.iter().any(|(key, value)| key == k && value == v);
-    assert!(has("DAZI_DUTY_ITEM", ITEM) && has("DAZI_DUTY_ITEM_KEY", KEY) && has("DAZI_MESSAGES", "off") && has("DAZI_HOME", "/Users/someone/.dazi"));
-    assert!(has("DAZI_TOKEN", "") && has("DAZI_URL", "") && has("DAZI_PROJECT", ""));
-    assert!(!codex.iter().any(|(key, _)| key == "DAZI_DUTY_ID"));
-    assert!(codex_item_env(ITEM, "short", home).is_none());
 }
 
 #[test]
@@ -348,7 +375,7 @@ fn 设置文件按归并键各一份_文件名看不出归并键_沿用值守的
 fn claude新开带值守的放行规则和设置文件_续接什么旗子都不带() {
     let vault = Path::new("/u/.claude/skills/dazi/scripts/dazi.py");
     let settings = Path::new("/data/duty-item-0123456789abcdef.json");
-    let name = claude_item_session_name("阿青", ITEM);
+    let name = claude_item_session_name("阿青", None, ITEM);
     for which in [DutyRules::Both, DutyRules::PowerShellOnly] {
         let start = claude_item_start_args(vault, settings, which, &name, ITEM);
         let mut want = vec!["--bg".to_owned()];
@@ -362,55 +389,6 @@ fn claude新开带值守的放行规则和设置文件_续接什么旗子都不�
     let message = item_message(ITEM);
     assert_eq!(claude_item_resume_args(SESSION, ITEM), ["--bg", "--resume", SESSION, message.as_str()]);
     assert_eq!(claude_stop_args("a367bf84"), ["stop", "a367bf84"]);
-}
-
-#[test]
-fn codex新开和续接都在沙箱里_能联网_只放搭子目录可写_环境只放搭子那几样_钥匙不进命令行() {
-    let home = Path::new("/Users/someone/.dazi");
-    let configs = |args: &[String]| -> Vec<String> { args.windows(2).filter(|w| w[0] == "-c").map(|w| w[1].clone()).collect() };
-    let want = [
-        "sandbox_mode=\"workspace-write\"",
-        "sandbox_workspace_write.network_access=true",
-        "sandbox_workspace_write.writable_roots=['/Users/someone/.dazi']",
-        "shell_environment_policy.inherit=\"all\"",
-        "shell_environment_policy.ignore_default_excludes=true",
-    ];
-    let new = codex_item_args(home, true, None).unwrap();
-    assert_eq!(new[0], "exec");
-    assert!(!new.iter().any(|a| a == "resume"));
-    assert!(new.iter().any(|a| a == SKIP_GIT) && new.iter().any(|a| a == "--json"));
-    assert_eq!(new.last().unwrap(), "-");
-    let resume = codex_item_args(home, false, Some(SESSION)).unwrap();
-    assert_eq!(&resume[..2], ["exec", "resume"]);
-    assert!(!resume.iter().any(|a| a == SKIP_GIT) && resume.iter().any(|a| a == "--json"));
-    assert_eq!(&resume[resume.len() - 2..], [SESSION, "-"]);
-    for args in [&new, &resume] {
-        let given = configs(args);
-        for config in want {
-            assert!(given.iter().any(|c| c == config), "{config} in {given:?}");
-        }
-        let only = given.iter().find(|c| c.starts_with("shell_environment_policy.include_only=")).expect("include_only");
-        for name in ["\"DAZI_*\"", "\"PATH\"", "\"HOME\"", "\"CODEX_THREAD_ID\""] {
-            assert!(only.contains(name), "{name} in {only}");
-        }
-        assert!(!only.contains("\"*\""), "{only}");
-        assert!(!args.iter().any(|a| a.contains(KEY) || a.contains("DAZI_DUTY_ITEM_KEY")), "钥匙只走进程环境：{args:?}");
-    }
-    // 线程号不像线程号、搭子目录写不进 TOML 字面量的：不起。
-    assert!(codex_item_args(home, true, Some("--last")).is_none());
-    assert!(codex_item_args(Path::new("/Users/o'neil/.dazi"), true, None).is_none());
-    assert!(codex_item_args(Path::new("/Users/a\nb/.dazi"), true, None).is_none());
-}
-
-#[test]
-fn codex线程号从第一行事件里拿_正忙按报错认() {
-    assert_eq!(codex_thread_started(r#"{"type":"thread.started","thread_id":"01a23cac-70a1-7191-861c-b1437d2478ca"}"#), Some("01a23cac-70a1-7191-861c-b1437d2478ca".to_owned()));
-    assert_eq!(codex_thread_started(r#"{"type":"turn.started"}"#), None);
-    assert_eq!(codex_thread_started(r#"{"type":"thread.started","thread_id":"--last"}"#), None);
-    assert_eq!(codex_thread_started("not json"), None);
-    // 12-04 实测 codex-cli 0.173：线程正在跑一轮时 exec resume 立刻失败，报这句。
-    assert!(codex_busy_error("Error: thread/resume: thread/resume failed: thread 01a23cac-70a1-7191-861c-b1437d2478ca already has an active writer (code -32600)"));
-    assert!(!codex_busy_error("Error: thread/resume: thread/resume failed: no rollout found"));
 }
 
 #[test]
@@ -632,4 +610,25 @@ fn 报错退出又没打印_backgrounded_才算没投出去() {
     assert!(!claude_refused(Some(0), "something odd"));
     assert!(!claude_refused(None, ""));
     assert!(!claude_refused(Some(1), "backgrounded · zzzz · 名字"));
+}
+
+#[test]
+fn 事项被撤回_只标记当前账号的路由() {
+    let route = |agent: &str, last_at: f64| Route { agent: agent.into(), session: SESSION.into(), cwd: "/tmp".into(), name: "n".into(), last_at, owner: "owner".into(), fixed_session_id: true };
+    let now = 100000.0;
+    let mut map = RouteMap::new();
+    map.insert("dm:a".into(), route("claude", now - 5.0));
+    map.insert("dm:b".into(), route("codex", now - 5.0));
+    map.insert("dm:old".into(), route("claude", 1.0));
+    assert!(!expire_route(&mut map, "another-owner", "dm:a", now));
+    assert_eq!(map["dm:a"].last_at, now - 5.0);
+    assert!(expire_route(&mut map, "owner", "dm:a", now));
+    assert!(map["dm:a"].last_at < now - DISPATCH_IDLE_SECS);
+    assert!(!expire_route(&mut map, "owner", "dm:a", now));
+    assert!(!expire_route(&mut map, "owner", "dm:none", now));
+    assert!(expire_route(&mut map, "owner", "dm:b", now));
+    assert!(!expire_route(&mut map, "owner", "dm:b", now));
+    assert!(!expire_route(&mut map, "owner", "dm:old", now));
+    assert_eq!(map["dm:b"].last_at, 0.0);
+    assert_eq!(map["dm:old"].last_at, 1.0);
 }

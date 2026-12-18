@@ -3,7 +3,9 @@ use std::{cell::RefCell, ptr::NonNull, rc::Rc};
 use objc2::{msg_send, rc::Retained, runtime::{AnyObject, NSObjectProtocol, ProtocolObject}, MainThreadMarker};
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSWindow};
 use objc2_foundation::{ns_string, NSActivityOptions, NSProcessInfo, NSUserDefaults, NSEdgeInsets, NSPoint, NSRect};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Webview};
+use super::panel;
+use objc2_foundation::NSString;
 
 static TOP_SLOTS: Mutex<Vec<(Option<String>, Option<String>, super::island::TopCutout)>> = Mutex::new(Vec::new());
 /// 悬浮条窗口在 macOS 全局逻辑坐标系（左上角原点，单位 pt）下的最新原点缓存。
@@ -151,7 +153,10 @@ pub fn set_island_ignore_mouse(app: &AppHandle, ignore: bool) {
     });
 }
 
-pub fn natural_scroll_enabled() -> bool {
+static NATURAL_SCROLL_INIT: AtomicBool = AtomicBool::new(false);
+static NATURAL_SCROLL: AtomicBool = AtomicBool::new(true);
+
+fn read_natural_scroll_uncached() -> bool {
     let defaults = NSUserDefaults::standardUserDefaults();
     let key = ns_string!("com.apple.swipescrolldirection");
     if defaults.objectForKey(key).is_none() {
@@ -160,6 +165,22 @@ pub fn natural_scroll_enabled() -> bool {
     defaults.boolForKey(key)
 }
 
+pub fn refresh_natural_scroll() -> bool {
+    let val = read_natural_scroll_uncached();
+    NATURAL_SCROLL.store(val, Ordering::Relaxed);
+    NATURAL_SCROLL_INIT.store(true, Ordering::Release);
+    val
+}
+
+/// 读取 macOS 系统“自然滚动”开关（启动后缓存，系统偏好变更或唤醒时刷新，避免反复读 NSUserDefaults）。
+pub fn natural_scroll_enabled() -> bool {
+    if !NATURAL_SCROLL_INIT.load(Ordering::Acquire) {
+        return refresh_natural_scroll();
+    }
+    NATURAL_SCROLL.load(Ordering::Relaxed)
+}
+
+/// The main window went into or out of full screen (there are no traffic lights then, so the top bar gives their
 pub fn clear_notch_input() {
     NOTCH_INPUT.with_borrow_mut(|slot| *slot = None);
     NOTCH_MONITORED.store(false, Ordering::Relaxed);
@@ -606,4 +627,244 @@ mod tests {
         assert_eq!(parse_screen_cutout(0.0, 0.0, 1512.0, 993.0, 72.0, 876.0, f64::NAN, 0.0, 726.5, 785.5, 726.5), None);
         assert_eq!(parse_screen_cutout(0.0, 0.0, 1512.0, 993.0, 72.0, 876.0, 40.0, 0.0, 100.0, 1412.0, 100.0), None);
     }
+}
+
+pub fn show_poke_non_activating(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window("poke") else { return };
+        let already_visible = window.is_visible().unwrap_or(false);
+        if !already_visible {
+            let _ = window.center();
+        }
+        let Ok(ns_window) = window.ns_window() else {
+            let _ = window.show();
+            return;
+        };
+        let ns_window: *mut AnyObject = ns_window.cast();
+        if ns_window.is_null() {
+            let _ = window.show();
+            return;
+        }
+        const CAN_JOIN_ALL_SPACES: usize = 1 << 0;
+        const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+        let level: isize = ISLAND_FLOAT_WINDOW_LEVEL + 2;
+        unsafe {
+            let _: () = msg_send![ns_window, setLevel: level];
+            let current: usize = msg_send![ns_window, collectionBehavior];
+            let next = current | CAN_JOIN_ALL_SPACES | FULL_SCREEN_AUXILIARY;
+            let _: () = msg_send![ns_window, setCollectionBehavior: next];
+            let _: () = msg_send![ns_window, setHidesOnDeactivate: false];
+            let _: () = msg_send![ns_window, orderFrontRegardless];
+        }
+    });
+}
+
+/// 在主线程彻底隐藏 macOS 强力拍一拍浮窗（`orderOut` + Tauri `hide` 双保险）。
+pub fn hide_poke_window(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window("poke") else { return };
+        if let Ok(ns_window) = window.ns_window() {
+            let ns_window: *mut AnyObject = ns_window.cast();
+            if !ns_window.is_null() {
+                unsafe {
+                    let nil: *const AnyObject = std::ptr::null();
+                    let _: () = msg_send![ns_window, orderOut: nil];
+                }
+            }
+        }
+        let _ = window.hide();
+    });
+}
+
+/// 仅当用户在强力拍一拍卡片内主动点击输入框时，才显式聚焦该浮窗以接受键盘输入。
+pub fn focus_poke_window(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window("poke") else { return };
+        let _ = window.set_focus();
+    });
+}
+pub fn install_recording_permissions(panel: &Webview) {
+    use objc2::runtime::{AnyClass, ClassBuilder, Sel};
+    use objc2_web_kit::{WKFrameInfo, WKMediaCaptureType, WKPermissionDecision, WKSecurityOrigin, WKWebView};
+    type Decision = block2::Block<dyn Fn(WKPermissionDecision)>;
+    type Request = unsafe extern "C" fn(*const AnyObject, Sel, *const WKWebView, *const WKSecurityOrigin,
+        *const WKFrameInfo, WKMediaCaptureType, *const Decision);
+
+    unsafe extern "C" fn decide(_: *const AnyObject, _: Sel, view: *const WKWebView, origin: *const WKSecurityOrigin,
+        frame: *const WKFrameInfo, kind: WKMediaCaptureType, reply: *const Decision) {
+        let origin = &*origin;
+        let allowed = kind == WKMediaCaptureType::Microphone
+            && matches!(origin.port(), 0 | 443) && origin.protocol().to_string() == "https"
+            && (*view).URL().and_then(|url| url.absoluteString()).is_some_and(|page| {
+                let request = format!("https://{}", origin.host());
+                super::recording::microphone_allowed(super::panel_url(), &request, &page.to_string(), (*frame).isMainFrame())
+            });
+        (*reply).call((if allowed { WKPermissionDecision::Grant } else { WKPermissionDecision::Prompt },));
+    }
+
+    // Keep Wry's window and dialog callbacks. Only this view's delegate gets the
+    // override, with identical object layout and no additional instance data.
+    let _ = panel.with_webview(|platform| unsafe {
+        let view: *mut AnyObject = platform.inner().cast();
+        let delegate: *mut AnyObject = msg_send![view, UIDelegate];
+        let Some(delegate) = delegate.as_ref() else { return };
+        let name = c"DaziPanelUIDelegate";
+        let class = if let Some(class) = AnyClass::get(name) { class } else {
+            let Some(mut builder) = ClassBuilder::new(name, delegate.class()) else { return };
+            builder.add_method(objc2::sel!(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:), decide as Request);
+            builder.register()
+        };
+        AnyObject::set_class(delegate, class);
+        // WebKit caches which optional delegate methods are implemented.
+        let _: () = msg_send![view, setUIDelegate: std::ptr::null_mut::<AnyObject>()];
+        let _: () = msg_send![view, setUIDelegate: delegate];
+    });
+}
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayIsAsleep(display: u32) -> i32;
+}
+
+fn main_display_is_asleep() -> bool {
+    unsafe {
+        let id = CGMainDisplayID();
+        id != 0 && CGDisplayIsAsleep(id) != 0
+    }
+}
+
+thread_local! {
+    static POWER_OBSERVERS: RefCell<Vec<Retained<AnyObject>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn dispatch_system_power(app: &AppHandle, sleeping: bool, reason: &'static str) {
+    if let Some(view) = app.get_webview("panel") {
+        let _ = view.eval(panel::system_power_script(sleeping, reason));
+    }
+    if let Some(bar) = app.get_webview_window("island") {
+        let _ = bar.eval(format!("window.__islandSystemPower&&window.__islandSystemPower({sleeping})"));
+    }
+    if !sleeping {
+        refresh_natural_scroll();
+        super::on_system_wake(app);
+    }
+}
+
+/// 订阅 macOS 系统休眠、亮屏唤醒、屏幕拓扑变更、工作区切换和滚动偏好变更通知：
+/// 休眠时立刻暂停面板的值守长轮询，睡眠期 DarkWake（主屏未亮）保持静默，真亮屏唤醒后立刻恢复；
+/// 同时以系统事件取代灵动岛每秒屏幕枚举和自然滚动轮询。
+pub fn install_power_observers(app: AppHandle) {
+    let on_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let already = POWER_OBSERVERS.with(|slot| !slot.borrow().is_empty());
+        if already {
+            return;
+        }
+        let guard = std::sync::Arc::new(Mutex::new(panel::SystemPowerGuard::default()));
+        unsafe {
+            let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
+            let center: *mut AnyObject = msg_send![&*workspace, notificationCenter];
+            if center.is_null() {
+                return;
+            }
+            let nil_obj: *mut AnyObject = std::ptr::null_mut();
+            let nil_queue: *mut AnyObject = std::ptr::null_mut();
+
+            let mut tokens: Vec<Retained<AnyObject>> = Vec::with_capacity(6);
+            let specs: [(&NSString, u8); 3] = [
+                (ns_string!("NSWorkspaceWillSleepNotification"), 0),
+                (ns_string!("NSWorkspaceDidWakeNotification"), 1),
+                (ns_string!("NSWorkspaceScreensDidWakeNotification"), 2),
+            ];
+            for (name, kind) in specs {
+                let app_cb = on_main.clone();
+                let guard_cb = std::sync::Arc::clone(&guard);
+                let block = block2::RcBlock::new(move |_note: NonNull<AnyObject>| {
+                    let change = {
+                        let Ok(mut st) = guard_cb.lock() else { return };
+                        match kind {
+                            0 => st.on_will_sleep(),
+                            1 => st.on_did_wake(main_display_is_asleep()),
+                            _ => st.on_screens_did_wake(),
+                        }
+                    };
+                    if let Some((sleeping, reason)) = change {
+                        dispatch_system_power(&app_cb, sleeping, reason);
+                    }
+                });
+                let token: *mut AnyObject = msg_send![
+                    center,
+                    addObserverForName: name,
+                    object: nil_obj,
+                    queue: nil_queue,
+                    usingBlock: &*block
+                ];
+                if let Some(retained) = Retained::retain(token) {
+                    tokens.push(retained);
+                }
+            }
+
+            // 切工作区 / 全屏空间：触发灵动岛拓扑与位置复核，无需每秒轮询。
+            {
+                let block = block2::RcBlock::new(move |_note: NonNull<AnyObject>| {
+                    super::wake_island_worker(true);
+                });
+                let token: *mut AnyObject = msg_send![
+                    center,
+                    addObserverForName: ns_string!("NSWorkspaceActiveSpaceDidChangeNotification"),
+                    object: nil_obj,
+                    queue: nil_queue,
+                    usingBlock: &*block
+                ];
+                if let Some(retained) = Retained::retain(token) {
+                    tokens.push(retained);
+                }
+            }
+
+            // 外接显示器插拔、分辨率/缩放变更、合盖开盖：触发灵动岛拓扑复核。
+            let def_cls = objc2::class!(NSNotificationCenter);
+            let def_center: *mut AnyObject = msg_send![def_cls, defaultCenter];
+            if !def_center.is_null() {
+                let block = block2::RcBlock::new(move |_note: NonNull<AnyObject>| {
+                    super::wake_island_worker(true);
+                });
+                let token: *mut AnyObject = msg_send![
+                    def_center,
+                    addObserverForName: ns_string!("NSApplicationDidChangeScreenParametersNotification"),
+                    object: nil_obj,
+                    queue: nil_queue,
+                    usingBlock: &*block
+                ];
+                if let Some(retained) = Retained::retain(token) {
+                    tokens.push(retained);
+                }
+            }
+
+            // 系统“自然滚动”方向切换：刷新缓存并通知灵动岛。
+            let dist_cls = objc2::class!(NSDistributedNotificationCenter);
+            let dist_center: *mut AnyObject = msg_send![dist_cls, defaultCenter];
+            if !dist_center.is_null() {
+                let app_cb = on_main.clone();
+                let block = block2::RcBlock::new(move |_note: NonNull<AnyObject>| {
+                    refresh_natural_scroll();
+                    super::notify_island(&app_cb);
+                });
+                let token: *mut AnyObject = msg_send![
+                    dist_center,
+                    addObserverForName: ns_string!("AppleSwipeScrollDirection"),
+                    object: nil_obj,
+                    queue: nil_queue,
+                    usingBlock: &*block
+                ];
+                if let Some(retained) = Retained::retain(token) {
+                    tokens.push(retained);
+                }
+            }
+
+            POWER_OBSERVERS.with(|slot| *slot.borrow_mut() = tokens);
+        }
+    });
 }

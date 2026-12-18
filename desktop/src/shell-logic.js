@@ -59,7 +59,7 @@
   // run (it is not shown again for that one until the client is started again; a newer one is).
   function updateBar(u, later) {
     u = u || {};
-    if (!u.ready || !u.version || later === u.version) return { shown: false };
+    if (!u.ready || u.silent || !u.version || later === u.version) return { shown: false };
     var st = u.status;
     return {
       shown: true,

@@ -705,6 +705,7 @@ pub struct WakePlan {
     pub duty: bool,
     pub capture_stdout: bool,
     pub dispatch: bool,
+    pub keep_stdin: bool,
 }
 fn identifier(id: &str) -> bool {
     !id.is_empty()
@@ -1237,6 +1238,11 @@ pub fn antigravity_prompt_link(said: &str) -> String {
     let mut link = url::Url::parse("antigravity://open").expect("valid Antigravity URL");
     link.query_pairs_mut().append_pair("prompt", said);
     link.to_string().replace('+', "%20")
+}
+pub fn codex_prompt_link(said: &str) -> String {
+    let mut link = url::Url::parse("codex://threads/new").expect("valid Codex URL");
+    link.query_pairs_mut().append_pair("prompt", said);
+    link.as_str().replace('+', "%20")
 }
 pub fn claude_prompt_link(said: &str) -> String {
     let mut link = url::Url::parse("claude://code/new").expect("valid Claude URL");

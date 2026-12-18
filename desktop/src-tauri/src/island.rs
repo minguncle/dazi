@@ -23,7 +23,7 @@ pub const HIT_MARGIN: f64 = 6.;
 pub const DYNAMIC_ISLAND_MAX_WIDTH_PT: f64 = 120.;
 /// 窄药丸灵动岛融岛态胶囊距屏幕顶边的逻辑间距（pt）：使 39pt 胶囊覆盖 3..42pt，在 45pt 菜单栏中上下各留对称 3pt。
 pub const ISLAND_DOCK_TOP_PT: f64 = 3.;
-/// 清脆利落档二阶弹簧刚度与阻尼（Anson 拍板）：高初速约 240ms 收敛，触顶零越界。
+/// 清脆利落档二阶弹簧刚度与阻尼（小明 拍板）：高初速约 240ms 收敛，触顶零越界。
 pub const SPRING_STIFFNESS: f64 = 520.;
 pub const SPRING_DAMPING: f64 = 38.;
 
@@ -296,8 +296,20 @@ pub fn should_snap_to_notch(anchor: (i32, i32), cutout: &TopCutout, scale: f64) 
 /// The bar's place inside the window as its page reports it (logical pixels), checked: finite, not negative, and
 /// inside the window.
 pub fn checked_hit(x: f64, y: f64, w: f64, h: f64) -> Option<(f64, f64, f64, f64)> {
-    let ok = [x, y, w, h].iter().all(|v| v.is_finite() && *v >= 0.) && x + w <= WINDOW_W + 1. && y + h <= WINDOW_H + 1.;
+    checked_hit_in(x, y, w, h, WINDOW_W, WINDOW_H)
+}
+
+/// The same check against the page's own size (CSS pixels), which is not the window's nominal size when the
+/// window was left at another screen's scale.
+pub fn checked_hit_in(x: f64, y: f64, w: f64, h: f64, view_w: f64, view_h: f64) -> Option<(f64, f64, f64, f64)> {
+    let ok = [x, y, w, h].iter().all(|v| v.is_finite() && *v >= 0.) && x + w <= view_w + 1. && y + h <= view_h + 1.;
     ok.then_some((x, y, w, h))
+}
+
+/// The page's own size and pixel ratio, as it reports them with its bar's place; `None` when they cannot be right.
+pub fn checked_view(view_w: f64, view_h: f64, dpr: f64) -> Option<(f64, f64, f64)> {
+    let ok = [view_w, view_h, dpr].iter().all(|v| v.is_finite()) && (50. ..=4000.).contains(&view_w) && (50. ..=4000.).contains(&view_h) && (0.5..=6.).contains(&dpr);
+    ok.then_some((view_w, view_h, dpr))
 }
 
 /// Whether the mouse is on the bar (with a small margin). Everywhere else the window lets the mouse through to
@@ -421,6 +433,17 @@ mod tests {
         for bad in [(f64::NAN, 0., 1., 1.), (0., 0., f64::INFINITY, 1.), (-1., 0., 10., 10.), (0., 0., 500., 10.), (300., 0., 200., 10.), (0., 400., 10., 100.)] {
             assert!(checked_hit(bad.0, bad.1, bad.2, bad.3).is_none(), "{bad:?}");
         }
+        // A window left at twice its size (it came from a screen at 200% to one at 100%): the page is 800 wide,
+        // its pill is in the middle of that, and the page's own pixel ratio says how big a pixel of it is.
+        assert_eq!(checked_hit_in(350., 10., 100., 36., 800., 880.), Some((350., 10., 100., 36.)));
+        assert!(checked_hit_in(750., 10., 100., 36., 800., 880.).is_none());
+        assert_eq!(checked_view(800., 880., 1.), Some((800., 880., 1.)));
+        for bad in [(f64::NAN, 440., 1.), (400., 440., 0.), (400., 440., 9.), (0., 440., 1.), (400., 99999., 1.)] {
+            assert!(checked_view(bad.0, bad.1, bad.2).is_none(), "{bad:?}");
+        }
+        let wide = (350., 10., 100., 36.);
+        assert!(on_bar((760. + 400., 28.), window, wide, 1.));
+        assert!(!on_bar((760. + 200., 28.), window, wide, 1.), "where the pill would be in a window of the nominal size");
     }
 
     #[test]

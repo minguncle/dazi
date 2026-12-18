@@ -126,6 +126,11 @@
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.repeat && e.key === ',') { e.preventDefault(); openSettings() }
   })
+  const syncIdle = () => document.documentElement.classList.toggle('idle', document.hidden || !document.hasFocus())
+  document.addEventListener('visibilitychange', syncIdle)
+  window.addEventListener('focus', syncIdle)
+  window.addEventListener('blur', syncIdle)
+  syncIdle()
   window.addEventListener('blur', () => $('topbar').classList.add('inactive'))
   window.addEventListener('focus', () => $('topbar').classList.remove('inactive'))
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme)

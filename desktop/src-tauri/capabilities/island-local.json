@@ -3,7 +3,7 @@
   "identifier": "island-local",
   "description": "本地悬浮条窗口和本地顶栏视图的最小权限。远程面板页面不在这里，它只有 panel-remote 里那几条专用命令。",
   "local": true,
-  "windows": ["island"],
+  "windows": ["island", "poke"],
   "webviews": ["chrome"],
   "permissions": [
     "allow-ui-language",
@@ -34,10 +34,23 @@
     "allow-island-ack",
     "allow-island-set-dnd",
     "allow-island-set-sound",
+    "allow-island-play-chime",
     "allow-island-set-notch-docked",
     "allow-island-begin-drag",
     "allow-island-commit-fly-top",
     "allow-island-open-settings",
-    "allow-island-quit"
+    "allow-island-quit",
+    "allow-get-poke-state",
+    "allow-poke-collapse",
+    "allow-poke-snooze",
+    "allow-poke-quick-reply",
+    "allow-poke-handoff-ai",
+    "allow-poke-open-chat",
+    "allow-poke-open-url",
+    "allow-poke-focus-input",
+    "allow-island-open-pokes",
+    "allow-island-recording",
+    "allow-island-recording-action",
+    "allow-island-set-meeting-mode"
   ]
 }

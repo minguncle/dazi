@@ -1,15 +1,24 @@
-use super::{open_external, wake::*, Settings, SharedSettings};
-use super::dispatch::{self, Decision as DispatchDecision, DispatchItem, DispatchResult, How, ItemCheck, Liveness, ResumeOutcome, Route};
+use super::{
+    codex_item::{self, StartError as CodexStartError},
+    dispatch::{
+        self, Decision as DispatchDecision, DispatchItem, DispatchResult, How, ItemCheck, Liveness,
+        ResumeOutcome, Route,
+    },
+    open_external,
+    wake::*,
+    Settings, SharedSettings,
+};
+
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     env, fs,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, Mutex,
+        mpsc, Arc, Condvar, Mutex,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -195,6 +204,69 @@ struct DutySlot {
     busy: Option<(u64, std::sync::Arc<AtomicBool>)>,
     issued: u64,
 }
+const DISPATCH_REASON: &str = "值守分发";
+const DISPATCH_QUEUE_MAX: usize = 50;
+const DISPATCH_RECHECK: Duration = Duration::from_secs(5);
+const DISPATCH_QUEUED_VERIFY_INTERVAL: Duration = Duration::from_secs(60);
+const DISPATCH_RECLAIM_INTERVAL: Duration = Duration::from_secs(60);
+const DISPATCH_RECLAIM_LIMIT: Duration = Duration::from_secs(5);
+const DISPATCH_RECLAIM_MAX: usize = 2;
+const DISPATCH_VERIFY_LIMIT: Duration = Duration::from_secs(15);
+const DISPATCH_WORK_LIMIT: Duration = Duration::from_secs(85);
+const DISPATCH_RESUME_LIMIT: Duration = Duration::from_secs(60);
+const DISPATCH_SESSION_LOOKUP_LIMIT: Duration = Duration::from_secs(5);
+const DISPATCH_SESSION_LOOKUP_INTERVAL: Duration = Duration::from_millis(500);
+const DISPATCH_RESUME_LIST_RESERVE: Duration = Duration::from_secs(12);
+const DISPATCH_GATE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone)]
+struct DispatchJob {
+    item: DispatchItem,
+    home: PathBuf,
+    user: PathBuf,
+    panel_host: String,
+    owner: String,
+}
+
+struct DispatchRequest {
+    job: DispatchJob,
+    deadline: Instant,
+    reply: mpsc::Sender<DispatchResult>,
+}
+
+#[derive(Clone)]
+struct WaitingItem {
+    job: DispatchJob,
+    since: Instant,
+    retry_at: Instant,
+    last_verified_at: Option<Instant>,
+    check: Option<ItemCheck>,
+    unconfirmed_stop: Option<String>,
+}
+
+impl WaitingItem {
+    fn verification_due(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_verified_at.unwrap_or(self.since))
+            >= DISPATCH_QUEUED_VERIFY_INTERVAL
+    }
+}
+
+impl DispatchJob {
+    fn still_signed_in(&self) -> bool {
+        self.home
+            .to_str()
+            .is_some_and(|home| duty_home(Path::new(home), &self.panel_host).is_ok())
+            && dispatch::signed_in_owner(&self.home).as_deref() == Some(self.owner.as_str())
+    }
+
+    fn same_thread(&self, other: &Self) -> bool {
+        self.home == other.home
+            && self.owner == other.owner
+            && self.item.thread_key == other.item.thread_key
+            && self.item.agent == other.item.agent
+    }
+}
+
 /// 交给 AI pressed on the floating bar: the panel page is asked to do its own hand-over (so the server records it)
 /// and the client waits this long for the panel's request to come by before it starts the agent on its own.
 pub const PANEL_WAIT: Duration = Duration::from_secs(5);
@@ -223,6 +295,8 @@ pub struct Runtime {
     at_work: Mutex<String>,
     /// Pressed on the floating bar, waiting for the panel to take them.
     awaited: Mutex<Vec<Awaited>>,
+    /// Each client fallback can account for one late panel request.
+    recent_fallbacks: Mutex<VecDeque<(String, String, Instant)>>,
     /// 值守: the start of duty the panel asked for, if one is waiting or not yet answered.
     duty: Mutex<DutySlot>,
     /// 值守: the rule of the person's own settings the page was last told lets any command through (`wide_allow`),
@@ -232,6 +306,8 @@ pub struct Runtime {
 
     dispatches: Mutex<VecDeque<DispatchRequest>>,
     dispatch_wide_prompt: Mutex<Option<(PathBuf, String, String, Instant)>>,
+    /// 事件唤醒信号：有任何值守请求、派单、转交、设置变更或系统唤醒时立刻唤醒工作线程，取代每秒死循环。
+    wake_signal: (Mutex<u64>, Condvar),
 }
 /// How long after the page was told of a wide rule (`wide_allow`) its "go ahead all the same" is taken.
 pub const WIDE_TOLD_FOR: Duration = Duration::from_secs(600);
@@ -304,6 +380,8 @@ impl Runtime {
         let given_up = std::sync::Arc::new(AtomicBool::new(false));
         slot.busy = Some((token, given_up.clone()));
         slot.waiting.push_back(DutyRequest { agent: agent.into(), home, user, accepted_wide, duty_id, at: Instant::now(), token, given_up, reply });
+        drop(slot);
+        self.wake_loop();
         Ok((token, answer))
     }
     /// The page was told, for this duty, that this rule of the person's own settings (whole) lets any command through
@@ -342,8 +420,7 @@ impl Runtime {
             slot.busy = None;
         }
     }
-    /// Queues a hand-over for the worker, which starts it within a second or after the wake it is busy with.
-    /// At most 20 wait; one pressed beyond that is refused.
+    /// The same worker handles delivery, duty starts, wakes and hand-overs.
     pub fn hand_off(&self, h: Handoff) -> bool {
         let mut queue = self.handoffs.lock().unwrap();
         if queue.len() >= 20 {
@@ -351,13 +428,30 @@ impl Runtime {
         }
         *self.at_work.lock().unwrap() = h.agent.clone();
         if !h.unrecorded {
-            let mut pending = self.pending_links.lock().unwrap();
-            if pending.len() == 20 { pending.remove(0); }
-            pending.push(PendingLink { id: h.id.clone(), agent: h.agent.clone(), since: h.at, done: None });
+            self.expect_panel_link(&h, None);
         }
         queue.push_back(h);
         self.in_flight.fetch_add(1, Ordering::SeqCst);
+        drop(queue);
+        self.wake_loop();
         true
+    }
+    fn expect_panel_link(&self, h: &Handoff, done: Option<Instant>) {
+        let mut pending = self.pending_links.lock().unwrap();
+        if pending.len() == 20 { pending.remove(0); }
+        pending.push(PendingLink { id: h.id.clone(), agent: h.agent.clone(), since: h.at, done });
+    }
+    pub fn panel_hand_off(&self, h: Handoff) -> bool {
+        if !self.panel_took(&h.id) {
+            let mut recent = self.recent_fallbacks.lock().unwrap();
+            recent.retain(|(_, _, at)| h.at.saturating_duration_since(*at) < Duration::from_secs(60));
+            if let Some(i) = recent.iter().position(|(id, agent, _)| id == &h.id && agent == &h.agent) {
+                recent.remove(i);
+                self.expect_panel_link(&h, Some(h.at));
+                return true;
+            }
+        }
+        self.hand_off(h)
     }
     /// The agent at work on something the person handed over, while the result is not in yet: from the press on
     /// the floating bar, through the start, and (where the client keeps the process: Codex) until it ends.
@@ -372,6 +466,8 @@ impl Runtime {
         let mut waiting = self.awaited.lock().unwrap();
         if !waiting.iter().any(|w| w.id == a.id) && waiting.len() < 20 {
             waiting.push(a);
+            drop(waiting);
+            self.wake_loop();
         }
     }
     /// The panel's own hand-over for that message came by: it is no longer waited for.
@@ -382,11 +478,18 @@ impl Runtime {
         waiting.len() != before
     }
     /// Those the panel did not take in time: started by the client itself, marked as not recorded by the server.
-    fn overdue(&self, now: Instant) -> Vec<Handoff> {
+    fn overdue(&self, now: Instant) {
         let mut waiting = self.awaited.lock().unwrap();
-        let (late, still): (Vec<_>, Vec<_>) = waiting.drain(..).partition(|w| now.saturating_duration_since(w.since) >= PANEL_WAIT);
-        waiting.extend(still);
-        late.into_iter().map(|w| Handoff { agent: w.agent, id: w.id, home: w.home, note: None, at: now.checked_sub(HANDOFF_NOTE_WAIT).unwrap_or(now), unrecorded: true }).collect()
+        // Hold the wait lock until panel_took can see every successfully queued fallback.
+        waiting.retain(|w| {
+            if now.saturating_duration_since(w.since) < PANEL_WAIT { return true; }
+            if self.hand_off(Handoff { agent: w.agent.clone(), id: w.id.clone(), home: w.home.clone(), note: None, at: now.checked_sub(HANDOFF_NOTE_WAIT).unwrap_or(now), unrecorded: true }) {
+                let mut recent = self.recent_fallbacks.lock().unwrap();
+                if recent.len() == 20 { recent.pop_front(); }
+                recent.push_back((w.id.clone(), w.agent.clone(), now));
+            }
+            false
+        });
     }
     fn handoff_done(&self) {
         let _ = self.in_flight.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
@@ -425,8 +528,37 @@ impl Runtime {
         queue.extend(later);
         due
     }
+    pub fn wake_loop(&self) {
+        let (lock, cv) = &self.wake_signal;
+        if let Ok(mut seq) = lock.lock() {
+            *seq = seq.wrapping_add(1);
+            cv.notify_all();
+        }
+    }
+    fn wait_for_event(&self, seq_before: u64, dur: Duration) {
+        if dur.is_zero() {
+            return;
+        }
+        let (lock, cv) = &self.wake_signal;
+        if let Ok(guard) = lock.lock() {
+            if *guard != seq_before {
+                return;
+            }
+            let _ = cv.wait_timeout(guard, dur);
+        }
+    }
+    fn signal_seq(&self) -> u64 {
+        self.wake_signal.0.lock().map(|g| *g).unwrap_or(0)
+    }
+    fn has_pending_work(&self) -> bool {
+        !self.duty.lock().unwrap().waiting.is_empty()
+            || !self.dispatches.lock().unwrap().is_empty()
+            || !self.handoffs.lock().unwrap().is_empty()
+            || !self.awaited.lock().unwrap().is_empty()
+    }
     pub fn check(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.wake_loop();
     }
     pub fn is_paused(&self) -> bool { self.paused.load(Ordering::SeqCst) }
     pub fn pause(&self) -> bool {
@@ -509,7 +641,7 @@ fn utc(seconds: f64) -> String {
         t % 60
     )
 }
-fn command(path: &Path) -> Command {
+pub(crate) fn command(path: &Path) -> Command {
     let mut cmd = Command::new(path);
     #[cfg(windows)]
     {
@@ -521,10 +653,73 @@ fn command(path: &Path) -> Command {
         .stderr(Stdio::null());
     cmd
 }
-fn stop(c: &mut Child) {
+// tasklist and taskkill can block for a minute on a busy WMI service. Neither a
+// wake poll nor a cancelled app-server turn can afford that wait.
+#[cfg(windows)]
+mod process_tree {
+    use std::{os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle}, process::Child};
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, INVALID_HANDLE_VALUE},
+        System::{Diagnostics::ToolHelp::*, Threading::*},
+    };
+
+    pub(super) fn snapshot() -> Option<Vec<(u32, u32, String)>> {
+        unsafe {
+            let raw = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if raw == INVALID_HANDLE_VALUE { return None; }
+            let handle = OwnedHandle::from_raw_handle(raw);
+            let mut entry = PROCESSENTRY32W::default();
+            entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+            if Process32FirstW(handle.as_raw_handle(), &mut entry) == 0 { return None; }
+            let mut rows = Vec::new();
+            loop {
+                let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                rows.push((entry.th32ProcessID, entry.th32ParentProcessID, String::from_utf16_lossy(&entry.szExeFile[..end])));
+                if Process32NextW(handle.as_raw_handle(), &mut entry) == 0 { break; }
+            }
+            Some(rows)
+        }
+    }
+
+    fn started(handle: &impl AsRawHandle) -> Option<u64> {
+        let mut times = [FILETIME::default(); 4];
+        let [start, exit, kernel, user] = &mut times;
+        let ok = unsafe { GetProcessTimes(handle.as_raw_handle(), start, exit, kernel, user) };
+        (ok != 0).then_some((start.dwHighDateTime as u64) << 32 | start.dwLowDateTime as u64)
+    }
+
+    pub(super) fn stop_children(child: &Child) -> Option<()> {
+        let root = started(child)?;
+        // Ignore PIDs recycled after the snapshot. FILETIME counts 100 ns since 1601.
+        let cutoff = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() / 100) as u64
+            + 116_444_736_000_000_000;
+        let rows = snapshot()?;
+        let mut pending = vec![(child.id(), root)];
+        let mut children = Vec::new();
+        while let Some((parent, since)) = pending.pop() {
+            for &(pid, ppid, _) in &rows {
+                if ppid != parent || pid == child.id() { continue; }
+                // Reject stale parent IDs. Keep each handle open through termination.
+                let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, pid) };
+                if raw.is_null() { continue; }
+                let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+                if let Some(at) = started(&handle).filter(|&at| at >= since && at <= cutoff) {
+                    pending.push((pid, at));
+                    children.push(handle);
+                }
+            }
+        }
+        for handle in children.into_iter().rev() {
+            unsafe { TerminateProcess(handle.as_raw_handle(), 1); }
+        }
+        Some(())
+    }
+}
+
+pub(crate) fn stop(c: &mut Child) {
     // A Windows CLI installed as a .cmd can have a separate worker process.
     #[cfg(windows)]
-    if matches!(c.try_wait(), Ok(None)) {
+    if matches!(c.try_wait(), Ok(None)) && process_tree::stop_children(c).is_none() {
         let _ = command(Path::new("taskkill.exe"))
             .args(["/PID", &c.id().to_string(), "/T", "/F"])
             .status();
@@ -628,10 +823,75 @@ fn bin(name: &str) -> Option<PathBuf> {
         &env::var("PATHEXT").unwrap_or_default(),
     )
 }
-/// The processes running now, by number: `tasklist` on Windows, `ps` elsewhere. None when they cannot be listed.
+fn duty_installation(user: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    (claude_bin(), duty_cli(user))
+}
+
+fn codex_skill_candidates(user: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    [".codex", ".agents", ".claude"].into_iter()
+        .map(|root| user.join(root).join("skills/dazi/scripts/dazi.py"))
+        .filter(|script| script.is_absolute() && script.is_file())
+}
+
+pub fn pick_dispatch_agent(
+    home: &Path,
+    user: &Path,
+    thread_key: &str,
+    preferred: Option<&str>,
+) -> DispatchResult {
+    pick_dispatch_agent_with(home, user, thread_key, preferred, || bin("codex").is_some())
+}
+
+fn pick_dispatch_agent_with(
+    home: &Path,
+    user: &Path,
+    thread_key: &str,
+    preferred: Option<&str>,
+    has_codex: impl FnOnce() -> bool,
+) -> DispatchResult {
+    let Some(owner) = dispatch::signed_in_owner(home) else {
+        return DispatchResult::refused("not_signed_in", None);
+    };
+    if !dispatch::thread_key_ok(thread_key) {
+        return DispatchResult::refused("bad_input", None);
+    }
+    let map = dispatch::read_route_map(&home.join(dispatch::ROUTE_MAP_FILE));
+    let routed = map
+        .get(thread_key)
+        .filter(|route| route.owner == owner)
+        .map(|route| route.agent.as_str());
+    let (claude, vault) = duty_installation(user);
+    let preferred = preferred.filter(|name| !name.is_empty());
+    let has_codex = has_codex();
+    if let Some(agent) = preferred {
+        if !matches!(agent, "claude" | "codex") { return DispatchResult::refused("unsupported", Some(agent)); }
+        if (agent == "codex" && !has_codex) || (agent == "claude" && claude.is_none()) {
+            return DispatchResult::refused("not_installed", Some(agent));
+        }
+    }
+    let selected = match dispatch::pick_agent(
+        preferred.or(routed),
+        preferred.unwrap_or_default(),
+        claude.is_some(),
+        has_codex,
+    ) {
+        Ok(agent) => agent,
+        Err(reason) => return DispatchResult::refused(reason, preferred.or(routed)),
+    };
+    if selected == "claude" && !vault.is_some_and(|vault| {
+        matches!(dispatch::claude_skill_supports_dispatch(&vault), Ok(true))
+    }) {
+        return DispatchResult::refused("old_skill", Some(selected));
+    }
+    DispatchResult::picked(selected)
+}
+
+/// The processes running now, by number: a Tool Help snapshot on Windows, `ps` elsewhere. None when they cannot be listed.
 fn processes() -> Option<HashMap<u32, String>> {
     #[cfg(windows)]
-    let found = probe_output(Path::new("tasklist.exe"), &["/FO", "CSV", "/NH"]).map(|t| parse_tasklist_csv(&t));
+    let found = process_tree::snapshot()
+        .map(|rows| rows.into_iter().map(|(pid, _, name)| (pid, name)).collect())
+        .or_else(|| probe_output(Path::new("tasklist.exe"), &["/FO", "CSV", "/NH"]).map(|t| parse_tasklist_csv(&t)));
     #[cfg(not(windows))]
     let found = probe_output(Path::new("/bin/ps"), &["-axo", "pid=,comm="]).map(|t| parse_ps(&t));
     found
@@ -834,6 +1094,9 @@ impl HandoffMeans {
     }
 }
 const CLAUDE_LINK_SHOWN: &str = "claude://code/new?q=<prompt>";
+const CODEX_LINK_SHOWN: &str = "codex://threads/new?prompt=<处理搭子消息 编号>";
+#[cfg(test)]
+const CODEX_APP_HINT: &str = "没找到 Codex 应用，装一个或把命令行升级到最新版，再点一次";
 /// 值守: what the floating bar says of a seat on duty that was continued, and of one that could not be woken.
 fn duty_resumed() -> &'static str { crate::i18n::t("duty.resumed") }
 fn duty_gave_up() -> &'static str { crate::i18n::t("duty.gaveUp") }
@@ -883,17 +1146,178 @@ struct DutyMeans {
 impl DutyMeans {
     /// For the person whose folder is `user`.
     fn here(user: &Path) -> Self {
-        let (claude, cli) = duty_installation(user);
-        DutyMeans { claude, cli, wide: wide_allow(user), temp: env::temp_dir(), probe: Duration::from_secs(10), list: list_sessions, each: Duration::from_secs(20), total: Duration::from_secs(80), python: duty_python(bin(DUTY_GATE_PROGRAM)), gate: Duration::from_secs(DUTY_GATE_SECS), try_gate: Worker::gate_selftest }
+        Self::for_agent(user, "claude")
+    }
+
+    fn for_agent(user: &Path, agent: &str) -> Self {
+        let (claude, vault) = duty_installation(user);
+        let (vault, wide) = if agent == "codex" {
+            (codex_skill_candidates(user).next(), None)
+        } else {
+            (vault, wide_allow(user))
+        };
+        DutyMeans { claude, cli: vault, wide, temp: env::temp_dir(), probe: Duration::from_secs(10), list: list_sessions, each: Duration::from_secs(20), total: Duration::from_secs(80), python: duty_python(bin(DUTY_GATE_PROGRAM)), gate: Duration::from_secs(DUTY_GATE_SECS), try_gate: Worker::gate_selftest }
     }
 }
 /// What `claude agents --json --all` prints, if it ends well within that time.
 fn list_sessions(claude: &Path, limit: Duration) -> Option<String> {
     probe_output_within(claude, &["agents", "--json", "--all"], limit)
 }
+struct DispatchMeans {
+    claude: Option<DutyMeans>,
+    codex: Option<PathBuf>,
+}
+
+impl DispatchMeans {
+    fn here(job: &DispatchJob, dry: bool) -> Self {
+        Self {
+            claude: (!dry).then(|| DutyMeans::for_agent(&job.user, &job.item.agent)),
+            codex: (!dry && job.item.agent == "codex")
+                .then(|| bin("codex"))
+                .flatten(),
+        }
+    }
+}
+
+struct DispatchAttempt<'a> {
+    job: &'a DispatchJob,
+    log: &'a Path,
+    deadline: Instant,
+    method: &'static str,
+    rule_count: Option<usize>,
+    notes: Vec<String>,
+    verify_queued: bool,
+    verified_at: Option<Instant>,
+    check: Option<ItemCheck>,
+    unconfirmed_stop: Option<String>,
+    verification: Option<Result<(), &'static str>>,
+    server_rejected: bool,
+    route_listing: Option<String>,
+}
+
+impl DispatchAttempt<'_> {
+    fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    fn resume_cutoff(&self) -> Instant {
+        self.deadline
+            .checked_sub(DISPATCH_RESUME_LIST_RESERVE)
+            .unwrap_or_else(Instant::now)
+    }
+}
+
+enum DispatchDelivery {
+    New(Route),
+    Resumed(Route),
+    ResumedOrigin(String),
+    Copied { route: Route, original: String },
+    Queued { full: bool },
+    Already,
+    Unsure,
+}
+
+struct CodexDispatch<'a> {
+    program: &'a Path,
+    python: &'a Path,
+    vault: &'a Path,
+}
+
+struct ClaudeDispatch<'a> {
+    means: &'a DutyMeans,
+    program: &'a Path,
+    vault: &'a Path,
+}
+
+fn poll_dispatch_session(
+    short_id: &str,
+    deadline: Instant,
+    mut list: impl FnMut(Instant) -> Option<String>,
+) -> Option<(String, String)> {
+    while Instant::now() < deadline {
+        let next = Instant::now() + DISPATCH_SESSION_LOOKUP_INTERVAL;
+        if let Some(json) = list(deadline) {
+            if let Some(session) = dispatch::claude_session_for_short_id(&json, short_id) {
+                return Some((session, json));
+            }
+        }
+        thread::sleep(next.min(deadline).saturating_duration_since(Instant::now()));
+    }
+    None
+}
+
+enum DispatchCliError {
+    BeforeStart(io::Error),
+    AfterStart(io::Error),
+}
+
+impl std::fmt::Display for DispatchCliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BeforeStart(error) | Self::AfterStart(error) => error.fmt(f),
+        }
+    }
+}
+
+struct ActiveCodexTurn {
+    home: PathBuf,
+    owner: String,
+    thread_key: String,
+    item: String,
+    cancel: Arc<AtomicBool>,
+    task: thread::JoinHandle<codex_item::Outcome>,
+}
+
+impl ActiveCodexTurn {
+    fn check_cancel(&self, session: &str, map: &dispatch::RouteMap) {
+        if map.get(&self.thread_key).is_some_and(|route| {
+            route.agent == "codex" && route.session == session
+                && route.owner == self.owner && route.last_at == 0.0
+        }) {
+            self.cancel.store(true, Ordering::Release);
+        }
+    }
+}
+
+fn dispatch_child_key(session: &str) -> String {
+    format!("dispatch:codex:{session}")
+}
+
+fn remove_dispatch_settings(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// Child diagnostics may echo the environment. Keep ordinary error text while dropping item keys.
+pub(crate) fn redact_dispatch_log(text: &str, key: &str) -> String {
+    let text = if key.is_empty() {
+        text.to_owned()
+    } else {
+        text.replace(key, "<钥匙>")
+    };
+    let mut redacted = String::new();
+    let mut start = 0;
+    for (end, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        if !c.is_ascii_hexdigit() {
+            let word = &text[start..end];
+            if word.len() >= 64 {
+                redacted.push_str("<钥匙>");
+            } else {
+                redacted.push_str(word);
+            }
+            if end < text.len() {
+                redacted.push(c);
+            }
+            start = end + c.len_utf8();
+        }
+    }
+    redacted
+}
+
 #[derive(Default)]
 struct Worker {
-    instance_origin: Option<String>,
     // Shared with the stderr reader only while starting a Claude hand-over.
     handoff_deadline: Option<Instant>,
     #[cfg(test)]
@@ -902,6 +1326,12 @@ struct Worker {
     open_fails: bool,
     limiter: Limiter,
     children: HashMap<String, (Child, Instant)>,
+    codex_turns: HashMap<String, ActiveCodexTurn>,
+    waiting_items: VecDeque<WaitingItem>,
+    dispatch_reclaimed_at: Option<Instant>,
+    dispatch_copy_originals: HashMap<PathBuf, HashSet<String>>,
+    dispatch_echo_sessions: HashMap<PathBuf, HashSet<String>>,
+    dispatch_gate_checks: HashMap<(PathBuf, PathBuf), (Instant, GateCheck)>,
     cwds: HashMap<String, PathBuf>,
     /// The folders for which Claude's app was brought up because a wake could not start: once each while the client runs.
     trust_asked: std::collections::HashSet<PathBuf>,
@@ -910,13 +1340,9 @@ struct Worker {
     logs: VecDeque<Log>,
     /// Per codex program: whether its exec resume takes --skip-git-repo-check.
     skip_git: HashMap<PathBuf, bool>,
-
-    dispatch_children: HashMap<String, (String, &'static str)>,
-    waiting_items: VecDeque<WaitingItem>,
-    dispatch_reclaimed_at: Option<Instant>,
-    dispatch_copy_originals: HashMap<PathBuf, HashSet<String>>,
-    dispatch_echo_sessions: HashMap<PathBuf, HashSet<String>>,
-    dispatch_gate_checks: HashMap<(PathBuf, PathBuf), (Instant, GateCheck)>,
+    /// 值守: the host of the panel this client shows (`crate::panel_url`): a seat on duty is continued only in the 搭子
+    /// folder of that 搭子 (`duty_home`).
+    instance_origin: Option<String>,
 }
 impl Worker {
     /// Starts a new background session in the first of these folders that Claude's command line trusts: `plan`
@@ -1140,69 +1566,1533 @@ impl Worker {
         status.island_text = text;
         result
     }
+    fn dispatch_item(
+        &mut self,
+        mut waiting: WaitingItem,
+        means: &DispatchMeans,
+        dry: bool,
+        deadline: Instant,
+        log: &Path,
+        status: &mut WakeStatus,
+        retry_index: Option<usize>,
+    ) -> DispatchResult {
+        let is_retry = retry_index.is_some();
+        let job = &waiting.job;
+        let agent = job.item.agent.as_str();
+        let duplicate = (!is_retry)
+            .then(|| {
+                self.waiting_items.iter().position(|entry| {
+                    entry.job.home == job.home
+                        && entry.job.owner == job.owner
+                        && entry.job.item.item_id == job.item.item_id
+                })
+            })
+            .flatten();
+        if let Some(index) = duplicate {
+            let queued = &self.waiting_items[index];
+            waiting.since = queued.since;
+            waiting.retry_at = queued.retry_at;
+            waiting
+                .unconfirmed_stop
+                .clone_from(&queued.unconfirmed_stop);
+        }
+        let behind = self
+            .waiting_items
+            .iter()
+            .take(retry_index.unwrap_or(self.waiting_items.len()))
+            .any(|entry| entry.job.same_thread(job));
+        let mut attempt = DispatchAttempt {
+            job,
+            log,
+            deadline,
+            method: if agent == "claude" {
+                "claude --bg"
+            } else {
+                codex_item::METHOD
+            },
+            rule_count: None,
+            notes: Vec::new(),
+            verify_queued: !is_retry || waiting.verification_due(Instant::now()),
+            verified_at: None,
+            check: waiting.check.take(),
+            unconfirmed_stop: waiting.unconfirmed_stop.take(),
+            verification: None,
+            server_rejected: false,
+            route_listing: None,
+        };
+        let delivered_file = job.home.join(dispatch::DELIVERED_FILE);
+        let delivery = if let Err(reason) = dispatch::check_item(&job.item) {
+            Err(reason)
+        } else if dry {
+            attempt
+                .notes
+                .push(format!("演练：本该把值守事项交给 {}", agent_title(agent)));
+            Err("dry_run")
+        } else if attempt.remaining().is_zero() {
+            attempt.notes.push("等候分发超时".into());
+            Err("failed")
+        } else if !job.still_signed_in() {
+            Err("not_signed_in")
+        } else if agent == "claude"
+            && means
+                .claude
+                .as_ref()
+                .and_then(|duty| duty.wide.as_deref())
+                .is_some_and(|rule| {
+                    !dispatch::wide_confirmed(
+                        &job.home.join(dispatch::WIDE_CONFIRM_FILE),
+                        &job.owner,
+                        rule,
+                        ts(),
+                    )
+                })
+        {
+            Err("wide_allow_unconfirmed")
+        } else if dispatch::already_delivered(
+            &delivered_file,
+            &job.item.item_id,
+            &job.item.item_key,
+            ts(),
+        ) {
+            attempt.method = "已投递";
+            Ok(DispatchDelivery::Already)
+        } else {
+            self.deliver_item(
+                &mut attempt,
+                means,
+                duplicate.is_some() || behind,
+                waiting.since.elapsed().as_secs_f64() >= TURN_MAX_SECS,
+            )
+        };
+
+        let is_copy = matches!(&delivery, Ok(DispatchDelivery::Copied { .. }));
+        let mut copied_from = None;
+        let (result, route_update) = match delivery {
+            Ok(DispatchDelivery::New(route)) => {
+                (DispatchResult::done(agent, How::New), Some(route))
+            }
+            Ok(DispatchDelivery::Resumed(route)) => {
+                (DispatchResult::done(agent, How::Resumed), Some(route))
+            }
+            Ok(DispatchDelivery::ResumedOrigin(session)) => {
+                let copy = job.item.origin_session.as_deref() != Some(session.as_str());
+                let mut result = DispatchResult::done(agent, if copy { How::New } else { How::Resumed });
+                if copy {
+                    result.message = format!("回音已在 Claude 的新副本继续处理（会话 {session}）。");
+                }
+                self.dispatch_echo_sessions.entry(job.home.clone()).or_default().insert(session);
+                (result, None)
+            }
+            Ok(DispatchDelivery::Copied { route, original }) => {
+                copied_from = Some(original);
+                (DispatchResult::done(agent, How::Resumed), Some(route))
+            }
+            Ok(DispatchDelivery::Already) => (DispatchResult::done(agent, How::Already), None),
+            Ok(DispatchDelivery::Unsure) => (DispatchResult::done(agent, How::Unsure), None),
+            Ok(DispatchDelivery::Queued { full })
+                if is_retry
+                    || duplicate.is_some()
+                    || self.waiting_items.len() < DISPATCH_QUEUE_MAX =>
+            {
+                attempt.method = "排队";
+                let result = if full {
+                    DispatchResult::queued_full(agent)
+                } else {
+                    DispatchResult::done(agent, How::Queued)
+                };
+                (result, None)
+            }
+            Ok(DispatchDelivery::Queued { .. }) => {
+                attempt.method = "排队";
+                attempt.notes.push("排队已满".into());
+                (DispatchResult::refused("failed", Some(agent)), None)
+            }
+            Err(reason) => (DispatchResult::refused(reason, Some(agent)), None),
+        };
+        if matches!(result.how, Some(How::New | How::Resumed | How::Unsure)) {
+            if let Err(error) = dispatch::mark_delivered(
+                &delivered_file,
+                &job.item.item_id,
+                &job.item.item_key,
+                ts(),
+            ) {
+                attempt.notes.push(format!("记录已投递事项：{error}"));
+            }
+            if let Some(route) = route_update {
+                self.update_dispatch_route(&mut attempt, route);
+            }
+            if let Some(original) = copied_from {
+                self.finish_dispatch_copy(&mut attempt, means, &original);
+            }
+        }
+        if result.ok
+            && result.how != Some(How::Already)
+            && (!is_retry || result.how != Some(How::Queued))
+        {
+            if let Some(message) = attempt
+                .check
+                .as_ref()
+                .and_then(|check| check.message_id.as_deref())
+            {
+                if let Err(error) =
+                    dispatch::mark_offered(&job.home.join("offered.json"), message, ts())
+                {
+                    attempt.notes.push(format!("记不下已出卡的消息：{error}"));
+                }
+            }
+        }
+        waiting.last_verified_at = attempt.verified_at.or(waiting.last_verified_at);
+        waiting.check = attempt.check.take();
+        waiting.unconfirmed_stop = attempt.unconfirmed_stop.take();
+        let did_verify = attempt.verified_at.is_some();
+        // A service refusal leaves diagnostics alone too. A continued wait only needs a new line if it has news.
+        if !attempt.server_rejected
+            && (!is_retry || result.how != Some(How::Queued) || !attempt.notes.is_empty())
+        {
+            self.record_dispatch(attempt, &result, status, is_copy);
+        }
+        if result.how == Some(How::Queued) {
+            let now = Instant::now();
+            if waiting.unconfirmed_stop.is_some() {
+                if duplicate.is_none() || waiting.retry_at <= now {
+                    waiting.retry_at = now + DISPATCH_QUEUED_VERIFY_INTERVAL;
+                }
+            } else if duplicate.is_none() {
+                waiting.retry_at = now + DISPATCH_RECHECK;
+            }
+            if let Some(index) = retry_index.filter(|_| !did_verify) {
+                self.waiting_items[index].retry_at = waiting.retry_at;
+            } else if let Some(index) = retry_index.or(duplicate) {
+                self.waiting_items[index] = waiting;
+            } else {
+                self.waiting_items.push_back(waiting);
+            }
+        } else if let Some(index) = retry_index {
+            self.waiting_items.remove(index);
+        }
+        result
+    }
+
+    fn retry_dispatch(
+        &mut self,
+        dry: bool,
+        log: &Path,
+        status: &mut WakeStatus,
+        means_for: impl Fn(&DispatchJob) -> DispatchMeans,
+    ) {
+        let began = Instant::now();
+        loop {
+            // Only the oldest item in each thread can be delivered. Later items still get their periodic
+            // checks so a settled or disabled item can leave the queue before it reaches the front.
+            let mut seen = HashSet::new();
+            let next = self
+                .waiting_items
+                .iter()
+                .enumerate()
+                .filter(|(_, waiting)| {
+                    let job = &waiting.job;
+                    let first =
+                        seen.insert((&job.home, &job.owner, &job.item.thread_key, &job.item.agent));
+                    (first || waiting.verification_due(began)) && waiting.retry_at <= began
+                })
+                .min_by_key(|(_, waiting)| waiting.retry_at)
+                .map(|(index, _)| index);
+            let Some(index) = next else { break };
+            let waiting = self.waiting_items[index].clone();
+            let means = means_for(&waiting.job);
+            self.dispatch_item(
+                waiting,
+                &means,
+                dry,
+                Instant::now() + DISPATCH_WORK_LIMIT,
+                log,
+                status,
+                Some(index),
+            );
+            if began.elapsed() >= DISPATCH_RECHECK {
+                break;
+            }
+        }
+    }
+
+    fn deliver_item(
+        &mut self,
+        attempt: &mut DispatchAttempt<'_>,
+        means: &DispatchMeans,
+        behind: bool,
+        expired: bool,
+    ) -> Result<DispatchDelivery, &'static str> {
+        let DispatchJob {
+            item, home, owner, ..
+        } = attempt.job;
+        let duty = means.claude.as_ref().ok_or("not_found")?;
+        if item.agent == "claude" && duty.claude.is_none() {
+            return Err("not_installed");
+        }
+        let codex_vault;
+        let vault = if item.agent == "codex" {
+            codex_vault = self.codex_dispatch_vault(attempt, duty)?;
+            codex_vault.as_path()
+        } else {
+            let vault = duty.cli.as_deref().ok_or("old_skill")?;
+            match dispatch::claude_skill_supports_dispatch(vault) {
+                Ok(true) => {}
+                Ok(false) => return Err("old_skill"),
+                Err(error) => {
+                    attempt.notes.push(format!("读取搭子 Skill：{error}"));
+                    return Err("failed");
+                }
+            }
+            vault
+        };
+        let mut python = if attempt.verify_queued {
+            Some(self.verify_dispatch_item(attempt, duty, vault)?)
+        } else {
+            None
+        };
+        // Waiting items have a previously verified thread. A retry that can deliver checks it again
+        // before making any changes. Read-only probes while it waits keep the minute throttle.
+        let check = attempt.check.as_ref().ok_or("failed")?;
+        let thread = check.thread_key.clone();
+        let agent = check.agent.clone();
+        let map = dispatch::read_route_map(&home.join(dispatch::ROUTE_MAP_FILE));
+        let mapped_route = map.get(&thread).filter(|route| route.agent == agent);
+        let route = mapped_route.filter(|route| &route.owner == owner);
+        if python.is_some() && item.origin_session.is_none() {
+            dispatch::bound_session_allows(check, route)?;
+        }
+        if behind {
+            return Ok(DispatchDelivery::Queued { full: false });
+        }
+
+        let active = |worker: &mut Self, listing: Option<&str>| {
+            if let Some(json) = listing {
+                worker.prune_echo_sessions(home, json);
+            }
+            let mapped = listing
+                .and_then(|json| dispatch::active_sessions(&map, json))
+                .unwrap_or_else(|| {
+                    map.values().filter(|route| route.agent == "claude").count()
+                });
+            let originals = worker
+                .dispatch_copy_originals
+                .get(home)
+                .into_iter()
+                .flatten();
+            let echoes = worker.dispatch_echo_sessions.get(home);
+            let unmapped = |session: &str| !map.values().any(|route| {
+                route.agent == "claude" && route.session == session
+            });
+            worker.codex_turns.len() + mapped
+                + echoes.into_iter().flatten().filter(|session| unmapped(session)).count()
+                + originals
+                    .filter(|session| {
+                        dispatch::claude_liveness(listing, session) != Liveness::Stopped
+                            && unmapped(session)
+                            && !echoes.is_some_and(|echoes| echoes.contains(*session))
+                    })
+                    .count()
+        };
+        if agent == "claude" {
+            let program = duty.claude.as_deref().ok_or("not_installed")?;
+            let mut listing = self.dispatch_listing(attempt, program, duty.probe);
+            let settings = dispatch::owned_item_settings_path(attempt.log, owner, &thread);
+            if let Some(session) = item.origin_session.as_deref() {
+                let other_owner = map.values().any(|r| r.agent == agent && r.session == session && &r.owner != owner);
+                let bound = attempt.check.as_ref().and_then(|c| c.session.as_deref());
+                let eligible = !other_owner && bound.is_none_or(|bound| bound == session);
+                let cwd = eligible.then(|| item.original_id.as_deref().and_then(|id| dispatch::sent_origin_dir(&attempt.job.home, &attempt.job.user, id, session))).flatten();
+                if let Some(cwd) = cwd {
+                    let busy = dispatch::claude_liveness(listing.as_deref(), session) == Liveness::Busy;
+                    if busy && !expired {
+                        return Ok(DispatchDelivery::Queued { full: false });
+                    }
+                    if !busy {
+                        if active(self, listing.as_deref()) >= dispatch::DISPATCH_ACTIVE_MAX {
+                            return Ok(DispatchDelivery::Queued { full: true });
+                        }
+                        let verified = match python.take() {
+                            Some(python) => python,
+                            None => self.verify_dispatch_item(attempt, duty, vault)?,
+                        };
+                        // A queued item can acquire a server binding between the probe and this verification.
+                        let bound = attempt.check.as_ref().and_then(|c| c.session.as_deref());
+                        if bound.is_none_or(|bound| bound == session) {
+                            let context = ClaudeDispatch { means: duty, program, vault };
+                            if let Some(outcome) = self.resume_origin_claude(attempt, context, verified, session, &cwd)? {
+                                return Ok(outcome);
+                            }
+                            python = Some(self.verify_dispatch_item(attempt, duty, vault)?);
+                            listing = self.dispatch_listing(attempt, program, duty.probe);
+                        } else {
+                            python = Some(verified);
+                        }
+                    }
+                }
+                attempt.notes.push("原对话未能续接，回到事项原有分发路径".into());
+            }
+            let route = route.filter(|route| route.fixed_session_id);
+            if python.is_some() && item.origin_session.is_some() {
+                dispatch::bound_session_allows(attempt.check.as_ref().ok_or("failed")?, route)?;
+            }
+            let live = route.map_or(Liveness::Stopped, |route| {
+                dispatch::claude_liveness(listing.as_deref(), &route.session)
+            });
+            if matches!(live, Liveness::Busy | Liveness::Unknown)
+                && route.is_some_and(|route| {
+                    attempt.unconfirmed_stop.as_deref() == Some(route.session.as_str())
+                })
+            {
+                return Ok(DispatchDelivery::Queued { full: false });
+            }
+            // A route Claude no longer lists is dropped and a new session started, unless the server
+            // has this very session bound to the thread: then it is still tried by its full ID.
+            let bound_to = attempt.check.as_ref().and_then(|check| check.session.clone());
+            let route = route.filter(|route| {
+                bound_to.as_deref() == Some(route.session.as_str())
+                    || dispatch::claude_route_listed(listing.as_deref(), &route.session)
+            });
+            let decision = dispatch::decide(route, &agent, &live);
+            if decision == DispatchDecision::Queue {
+                return Ok(DispatchDelivery::Queued { full: false });
+            }
+            if active(self, listing.as_deref()) >= dispatch::DISPATCH_ACTIVE_MAX {
+                return Ok(DispatchDelivery::Queued { full: true });
+            }
+            let mut python = match python.take() {
+                Some(python) => python,
+                None => self.verify_dispatch_item(attempt, duty, vault)?,
+            };
+            let check = attempt.check.as_ref().ok_or("failed")?;
+            dispatch::bound_session_allows(check, route)?;
+            let bound = check.session.is_some();
+            if let (Some(route), DispatchDecision::Resume | DispatchDecision::ResumeAfterStop(_)) =
+                (route, &decision)
+            {
+                let (outcome, after_resume) = if route.cwd.is_dir() {
+                    attempt.method = "claude --bg --resume";
+                    let resume_cutoff = attempt.resume_cutoff();
+                    if Instant::now() >= resume_cutoff {
+                        attempt.notes.push("等候分发超时".into());
+                        return Err("failed");
+                    }
+                    Self::write_dispatch_settings(attempt, vault, python, &settings)?;
+                    if let DispatchDecision::ResumeAfterStop(short_id) = &decision {
+                        attempt.unconfirmed_stop = Some(route.session.clone());
+                        if let Err(error) =
+                            self.stop_dispatch_claude(program, home, short_id, resume_cutoff)
+                        {
+                            attempt.notes.push(error);
+                            return Ok(DispatchDelivery::Queued { full: false });
+                        }
+                        let probe = duty
+                            .probe
+                            .min(resume_cutoff.saturating_duration_since(Instant::now()));
+                        let after_stop = self.dispatch_listing(attempt, program, probe);
+                        if dispatch::claude_liveness(after_stop.as_deref(), &route.session)
+                            != Liveness::Stopped
+                        {
+                            attempt.notes.push("原会话停止状态未确认".into());
+                            return Ok(DispatchDelivery::Queued { full: false });
+                        }
+                    }
+                    attempt.unconfirmed_stop = None;
+                    if !attempt.job.still_signed_in() {
+                        return Err("not_signed_in");
+                    }
+                    let args = dispatch::claude_item_resume_args(&route.session, &item.item_id);
+                    self.resume_dispatch_claude(attempt, program, &route.session, &route.cwd, &args)
+                } else {
+                    attempt
+                        .notes
+                        .push(format!("原会话目录已不存在：{}", route.cwd.display()));
+                    (ResumeOutcome::NotDelivered, None)
+                };
+                match outcome {
+                    ResumeOutcome::Same => return Ok(DispatchDelivery::Resumed(route.clone())),
+                    ResumeOutcome::Copy(session) => {
+                        attempt.route_listing = after_resume;
+                        return Ok(DispatchDelivery::Copied {
+                            route: Route {
+                                session,
+                                fixed_session_id: true,
+                                ..route.clone()
+                            },
+                            original: route.session.clone(),
+                        });
+                    }
+                    ResumeOutcome::Unsure => return Ok(DispatchDelivery::Unsure),
+                    ResumeOutcome::NotDelivered if bound => return Err("claimed"),
+                    ResumeOutcome::NotDelivered => {}
+                }
+                python = self.verify_dispatch_item(attempt, duty, vault)?;
+                let check = attempt.check.as_ref().ok_or("failed")?;
+                dispatch::bound_session_allows(check, Some(route))?;
+                if check.session.is_some() {
+                    return Err("claimed");
+                }
+                attempt.route_listing = listing;
+                listing = self.dispatch_listing(attempt, program, duty.probe);
+                if active(self, listing.as_deref()) >= dispatch::DISPATCH_ACTIVE_MAX {
+                    return Ok(DispatchDelivery::Queued { full: true });
+                }
+            } else if bound {
+                return Err("claimed");
+            }
+
+            attempt.method = "claude --bg";
+            let context = ClaudeDispatch {
+                means: duty,
+                program,
+                vault,
+            };
+            attempt.route_listing = listing.clone().or(attempt.route_listing.take());
+            let started =
+                self.new_dispatch_claude(attempt, context, python, &settings, listing.as_deref());
+            if started.is_err() && mapped_route.is_none_or(|route| &route.owner != owner) {
+                if let Err(error) = remove_dispatch_settings(&settings) {
+                    attempt
+                        .notes
+                        .push(format!("清理未启动的事项设置文件：{error}"));
+                }
+            }
+            started
+        } else {
+            let program = means.codex.as_deref().ok_or("not_installed")?;
+            // The retired exec path did not register a dazi tool on its threads.
+            let route = route.filter(|route| route.fixed_session_id);
+            if self.codex_turns.values().any(|turn| {
+                turn.home == *home && turn.owner == *owner && turn.thread_key == thread
+            }) || route.is_some_and(|route| self.codex_turns.contains_key(&route.session)) {
+                return Ok(DispatchDelivery::Queued { full: false });
+            }
+            let listing = duty.claude.as_deref()
+                .filter(|_| map.values().any(|route| route.agent == "claude")
+                    || self.dispatch_copy_originals.contains_key(home)
+                    || self.dispatch_echo_sessions.contains_key(home))
+                .and_then(|claude| self.dispatch_listing(attempt, claude, duty.probe));
+            if active(self, listing.as_deref()) >= dispatch::DISPATCH_ACTIVE_MAX {
+                return Ok(DispatchDelivery::Queued { full: true });
+            }
+            let python = match python {
+                Some(python) => python,
+                None => self.verify_dispatch_item(attempt, duty, vault)?,
+            };
+            let check = attempt.check.as_ref().ok_or("failed")?;
+            dispatch::bound_session_allows(check, route)?;
+            let context = CodexDispatch { program, python, vault };
+            match self.dispatch_codex(attempt, &context, route) {
+                Err("resume_rejected") if attempt.check.as_ref().is_some_and(|check| check.session.is_some()) => Err("claimed"),
+                Err("resume_rejected") => {
+                    let python = self.verify_dispatch_item(attempt, duty, vault)?;
+                    dispatch::bound_session_allows(attempt.check.as_ref().ok_or("failed")?, None)?;
+                    self.dispatch_codex(attempt, &CodexDispatch { python, ..context }, None)
+                }
+                result => result,
+            }
+        }
+    }
+
+    fn codex_dispatch_vault(
+        &mut self,
+        attempt: &mut DispatchAttempt<'_>,
+        duty: &DutyMeans,
+    ) -> Result<PathBuf, &'static str> {
+        let mut candidates: Vec<_> = codex_skill_candidates(&attempt.job.user).collect();
+        if let Some(vault) = duty.cli.as_ref().filter(|vault| !candidates.contains(vault)) {
+            candidates.push(vault.clone());
+        }
+        let mut failure = "old_skill";
+        for vault in candidates {
+            match dispatch::claude_skill_supports_dispatch(&vault) {
+                Ok(true) => {
+                    if self.dispatch_python(attempt, duty, &vault).is_ok() {
+                        return Ok(vault);
+                    }
+                    failure = "gate_failed";
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    attempt.notes.push(format!("读取搭子 Skill：{error}"));
+                    if failure == "old_skill" {
+                        failure = "failed";
+                    }
+                }
+            }
+        }
+        Err(failure)
+    }
+
+    fn dispatch_python<'a>(
+        &mut self,
+        attempt: &mut DispatchAttempt<'_>,
+        duty: &'a DutyMeans,
+        vault: &Path,
+    ) -> Result<&'a Path, &'static str> {
+        let home = &attempt.job.home;
+        self.dispatch_gate_checks
+            .retain(|_, (checked_at, _)| checked_at.elapsed() < DISPATCH_GATE_TTL);
+        // Use the very same Python that passed the local command gate.
+        duty
+            .python
+            .iter()
+            .find(|python| {
+                let key = (vault.to_owned(), (*python).clone());
+                if let Some((_, check)) = self.dispatch_gate_checks.get(&key) {
+                    if !check.ok() {
+                        attempt.notes.push(check.note());
+                    }
+                    return check.ok();
+                }
+                let limit = duty.gate.min(attempt.remaining() / DUTY_GATE_PROBES as u32);
+                if limit.is_zero() {
+                    return false;
+                }
+                let check = (duty.try_gate)(self, Some(python), vault, home, limit);
+                attempt.notes.push(check.note());
+                let passed = check.ok();
+                self.dispatch_gate_checks
+                    .insert(key, (Instant::now(), check));
+                passed
+            })
+            .map(PathBuf::as_path)
+            .ok_or_else(|| {
+                if duty.python.is_none() {
+                    attempt.notes.push(GateCheck::no_python().note());
+                }
+                "failed"
+            })
+    }
+
+    fn verify_dispatch_item<'a>(
+        &mut self,
+        attempt: &mut DispatchAttempt<'_>,
+        duty: &'a DutyMeans,
+        vault: &Path,
+    ) -> Result<&'a Path, &'static str> {
+        attempt.verified_at = None;
+        let DispatchJob { item, home, .. } = attempt.job;
+        let python = self.dispatch_python(attempt, duty, vault)?;
+        if !attempt.job.still_signed_in() {
+            return Err("not_signed_in");
+        }
+
+        let plan = WakePlan {
+            agent: "claude".into(),
+            duty: true,
+            dispatch: true,
+            env: dispatch::item_check_env(&item.item_key, home).ok_or("failed")?,
+            ..Default::default()
+        };
+        let deadline = attempt.deadline.min(Instant::now() + DISPATCH_VERIFY_LIMIT);
+        let checked = (|| {
+            let (code, stdout, stderr) = self
+                .run_dispatch_cli(
+                    python,
+                    plan,
+                    &dispatch::item_check_args(vault, &item.item_id),
+                    home,
+                    deadline,
+                )
+                .map_err(|_| "failed")?;
+            let check = dispatch::parse_item_check(code, &stdout, &stderr).inspect_err(|_| {
+                attempt.server_rejected = stdout.lines().last().is_some_and(|line| {
+                    serde_json::from_str::<serde_json::Value>(line)
+                        .is_ok_and(|value| value["ok"].as_bool() == Some(false))
+                });
+            })?;
+            dispatch::match_check(item, &check)?;
+            if !attempt.job.still_signed_in() {
+                return Err("not_signed_in");
+            }
+            Ok(check)
+        })();
+        attempt.verification = Some(checked.as_ref().map(|_| ()).map_err(|&reason| reason));
+        let check = checked?;
+        attempt.verified_at = Some(Instant::now());
+        attempt.check = Some(check);
+        Ok(python)
+    }
+
+    fn dispatch_listing(
+        &self,
+        attempt: &mut DispatchAttempt<'_>,
+        program: &Path,
+        limit: Duration,
+    ) -> Option<String> {
+        match self.dispatch_agents(
+            program,
+            &attempt.job.home,
+            attempt.deadline.min(Instant::now() + limit),
+        ) {
+            Ok(json) => Some(json),
+            Err(error) => {
+                attempt.notes.push(error);
+                None
+            }
+        }
+    }
+
+    fn dispatch_agents(
+        &self,
+        program: &Path,
+        home: &Path,
+        deadline: Instant,
+    ) -> Result<String, String> {
+        let args = ["agents".into(), "--json".into(), "--all".into()];
+        let plan = WakePlan {
+            agent: "claude".into(),
+            duty: true,
+            dispatch: true,
+            ..Default::default()
+        };
+        let (code, stdout, stderr) = self
+            .run_dispatch_cli(program, plan, &args, home, deadline)
+            .map_err(|error| format!("列 Claude 会话：{error}"))?;
+        if code == Some(0) {
+            Ok(stdout)
+        } else {
+            Err(format!(
+                "列 Claude 会话：退出码 {code:?}，{}",
+                stderr.trim()
+            ))
+        }
+    }
+
+    fn run_dispatch_cli(
+        &self,
+        program: &Path,
+        mut plan: WakePlan,
+        args: &[String],
+        home: &Path,
+        deadline: Instant,
+    ) -> Result<(Option<i32>, String, String), DispatchCliError> {
+        if Instant::now() >= deadline {
+            return Err(DispatchCliError::BeforeStart(
+                io::ErrorKind::TimedOut.into(),
+            ));
+        }
+        plan.capture_stdout = true;
+        let (mut child, mut tail) = self
+            .spawn(program, &plan, args, home)
+            .map_err(DispatchCliError::BeforeStart)?;
+        tail.deadline = Some(deadline);
+        let stdout = child.stdout.take().unwrap();
+        let (sender, output) = mpsc::channel();
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let result = stdout
+                .take(8 * 1024 * 1024 + 1)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes);
+            let _ = sender.send(result);
+        });
+        let exit = wait_for(
+            &mut child,
+            deadline.saturating_duration_since(Instant::now()),
+        )
+        .inspect_err(|error| {
+            if error.kind() != io::ErrorKind::TimedOut {
+                stop(&mut child);
+            }
+        })
+        .map_err(DispatchCliError::AfterStart)?;
+        let bytes = output
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+            .map_err(DispatchCliError::AfterStart)?;
+        if bytes.len() > 8 * 1024 * 1024 {
+            return Err(DispatchCliError::AfterStart(
+                io::ErrorKind::InvalidData.into(),
+            ));
+        }
+        Ok((
+            exit.code(),
+            String::from_utf8_lossy(&bytes).into_owned(),
+            tail.text(),
+        ))
+    }
+
+    fn write_dispatch_settings(
+        attempt: &mut DispatchAttempt<'_>,
+        vault: &Path,
+        python: &Path,
+        settings: &Path,
+    ) -> Result<(), &'static str> {
+        let DispatchJob { item, home, .. } = attempt.job;
+        let env =
+            dispatch::item_session_env(&item.item_id, &item.item_key, home).ok_or("failed")?;
+        dispatch::write_item_settings(settings, vault, python, &env).map_err(|error| {
+            attempt.notes.push(format!("写事项设置文件：{error}"));
+            "failed"
+        })
+    }
+
+    fn stop_dispatch_claude(
+        &self,
+        program: &Path,
+        home: &Path,
+        short_id: &str,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        let plan = WakePlan {
+            agent: "claude".into(),
+            duty: true,
+            dispatch: true,
+            ..Default::default()
+        };
+        let deadline = deadline.min(Instant::now() + Duration::from_secs(10));
+        let (code, _, stderr) = self
+            .run_dispatch_cli(
+                program,
+                plan,
+                &dispatch::claude_stop_args(short_id),
+                home,
+                deadline,
+            )
+            .map_err(|error| format!("claude stop：{error}"))?;
+        if code == Some(0) {
+            Ok(())
+        } else {
+            Err(format!("claude stop：退出码 {code:?}，{}", stderr.trim()))
+        }
+    }
+
+    fn resume_origin_claude(
+        &self,
+        attempt: &mut DispatchAttempt<'_>,
+        context: ClaudeDispatch<'_>,
+        python: &Path,
+        session: &str,
+        cwd: &Path,
+    ) -> Result<Option<DispatchDelivery>, &'static str> {
+        let ClaudeDispatch { program, vault, .. } = context;
+        // A personal conversation must never replace a routed session's current item key.
+        let item = &attempt.job.item;
+        let dir = attempt.log.with_file_name("duty-echo");
+        let settings = dispatch::owned_item_settings_path(&dir.join("settings"), &attempt.job.owner, &item.item_id);
+        let prompt = dispatch::item_message(&item.item_id);
+        let fit = duty_resume_fit(program, vault, &settings, session, &prompt);
+        let Some(rules) = fit.rules else {
+            attempt.notes.push(fit.note());
+            return Ok(None);
+        };
+        let args = duty_resume_args(vault, &settings, rules, session, &prompt);
+        if !attempt.job.still_signed_in() {
+            return Err("not_signed_in");
+        }
+        Self::write_dispatch_settings(attempt, vault, python, &settings)?;
+        attempt.method = "claude --bg --resume";
+        let (outcome, _) = self.resume_dispatch_claude(attempt, program, session, cwd, &args);
+        // A personal conversation stays outside the duty route map and its idle-stop lifecycle.
+        Ok(match outcome {
+            ResumeOutcome::Same => Some(DispatchDelivery::ResumedOrigin(session.into())),
+            ResumeOutcome::Copy(session) => Some(DispatchDelivery::ResumedOrigin(session)),
+            ResumeOutcome::Unsure => Some(DispatchDelivery::Unsure),
+            ResumeOutcome::NotDelivered => {
+                if let Err(error) = remove_dispatch_settings(&settings) {
+                    attempt.notes.push(format!("清理未投递回音的设置文件：{error}"));
+                }
+                None
+            }
+        })
+    }
+
+    fn resume_dispatch_claude(
+        &self,
+        attempt: &mut DispatchAttempt<'_>,
+        program: &Path,
+        session: &str,
+        cwd: &Path,
+        args: &[String],
+    ) -> (ResumeOutcome, Option<String>) {
+        let job = attempt.job;
+        let plan = WakePlan {
+            agent: "claude".into(),
+            duty: true,
+            dispatch: true,
+            cwd: Some(cwd.to_owned()),
+            ..Default::default()
+        };
+        let deadline = attempt
+            .resume_cutoff()
+            .min(Instant::now() + DISPATCH_RESUME_LIMIT);
+        let reply = self.run_dispatch_cli(
+            program,
+            plan,
+            args,
+            &job.home,
+            deadline,
+        );
+        let (code, stdout, stderr) = match reply {
+            Ok(reply) => reply,
+            Err(error) => {
+                attempt.notes.push(format!("claude --bg --resume：{error}"));
+                let outcome = match error {
+                    DispatchCliError::BeforeStart(_) => ResumeOutcome::NotDelivered,
+                    DispatchCliError::AfterStart(_) => ResumeOutcome::Unsure,
+                };
+                return (outcome, None);
+            }
+        };
+        if let Some(code) = code.filter(|code| *code != 0) {
+            attempt.notes.push(format!(
+                "claude --bg --resume：退出码 {code}，{}",
+                stderr.trim()
+            ));
+        }
+        let output = format!("{stdout}\n{stderr}");
+        let Some(short_id) = dispatch::backgrounded_short_id(&output) else {
+            // Claude exited with an error and printed nothing about backgrounding: nothing was handed over.
+            if dispatch::claude_refused(code, &output) {
+                return (ResumeOutcome::NotDelivered, None);
+            }
+            attempt.notes.push("Claude 续接时未返回可识别的会话编号".into());
+            return (ResumeOutcome::Unsure, None);
+        };
+        if session.get(..8) == Some(short_id) {
+            return (ResumeOutcome::Same, None);
+        }
+        match self.lookup_dispatch_session(attempt, program, short_id) {
+            Some((session, listing)) => (ResumeOutcome::Copy(session), Some(listing)),
+            None => (ResumeOutcome::Unsure, None),
+        }
+    }
+
+    fn lookup_dispatch_session(
+        &self,
+        attempt: &mut DispatchAttempt<'_>,
+        program: &Path,
+        short_id: &str,
+    ) -> Option<(String, String)> {
+        let deadline = attempt.deadline.min(Instant::now() + DISPATCH_SESSION_LOOKUP_LIMIT);
+        let home = &attempt.job.home;
+        let found = poll_dispatch_session(short_id, deadline, |until| {
+            self.dispatch_agents(program, home, until).ok()
+        });
+        if found.is_none() {
+            attempt.notes.push("未能从 Claude 列表核实已启动会话的完整编号".into());
+        }
+        found
+    }
+
+    fn finish_dispatch_copy(
+        &mut self,
+        attempt: &mut DispatchAttempt<'_>,
+        means: &DispatchMeans,
+        original: &str,
+    ) {
+        let home = &attempt.job.home;
+        let duty = means.claude.as_ref().expect("copy follows Claude resume");
+        let program = duty.claude.as_deref().expect("copy follows Claude resume");
+        let live = dispatch::claude_liveness(attempt.route_listing.as_deref(), original);
+        let Liveness::Idle { short_id } = live else {
+            return;
+        };
+        if let Err(error) = self.stop_dispatch_claude(program, home, &short_id, attempt.deadline) {
+            attempt
+                .notes
+                .push(format!("Claude 原会话停止失败：{error}"));
+            return;
+        }
+        let listing = self.dispatch_listing(attempt, program, duty.probe);
+        if dispatch::claude_liveness(listing.as_deref(), original) == Liveness::Stopped {
+            if let Some(originals) = self.dispatch_copy_originals.get_mut(home) {
+                originals.remove(original);
+                if originals.is_empty() {
+                    self.dispatch_copy_originals.remove(home);
+                }
+            }
+        } else {
+            attempt.notes.push("Claude 原会话的停止状态未确认".into());
+        }
+    }
+
+    fn new_dispatch_claude(
+        &self,
+        attempt: &mut DispatchAttempt<'_>,
+        context: ClaudeDispatch<'_>,
+        python: &Path,
+        settings: &Path,
+        listing: Option<&str>,
+    ) -> Result<DispatchDelivery, &'static str> {
+        let ClaudeDispatch {
+            means,
+            program,
+            vault,
+        } = context;
+        let DispatchJob {
+            item,
+            home,
+            user,
+            owner,
+            ..
+        } = attempt.job;
+        let name = dispatch::claude_item_session_name(
+            item.from.as_deref().unwrap_or_default(),
+            item.preview.as_deref(),
+            &item.item_id,
+        );
+        let args_for = |rules| {
+            dispatch::claude_item_start_args(vault, settings, rules, &name, &item.item_id)
+        };
+        let fit = duty_fit(program, args_for);
+        let Some(rules) = fit.rules else {
+            attempt.notes.push(fit.note());
+            return Err("failed");
+        };
+        let args = args_for(rules);
+        if cmd_unsafe(program, &args) {
+            attempt.notes.push(unsafe_for_cmd_text().into());
+            return Err("failed");
+        }
+        attempt.rule_count = Some(duty_rules(vault, rules).len());
+        let note = fit.note();
+        if !note.is_empty() {
+            attempt.notes.push(note);
+        }
+
+        let live_cwds = listing.map(claude_agent_cwds).unwrap_or_default();
+        let seats: Vec<_> = read_seats(home).into_iter().map(|(_, seat)| seat).collect();
+        let dirs = duty_candidates(
+            &seats,
+            &live_cwds,
+            &user.join(".claude/projects"),
+            user,
+            &means.temp,
+        );
+        if !attempt.job.still_signed_in() {
+            return Err("not_signed_in");
+        }
+        Self::write_dispatch_settings(attempt, vault, python, settings)?;
+        for cwd in dirs {
+            let plan = WakePlan {
+                agent: "claude".into(),
+                cwd: Some(cwd.clone()),
+                duty: true,
+                dispatch: true,
+                ..Default::default()
+            };
+            let until = attempt.deadline.min(Instant::now() + means.each);
+            let (code, stdout, stderr) = match self.run_dispatch_cli(program, plan, &args, home, until) {
+                Ok(reply) => reply,
+                Err(DispatchCliError::BeforeStart(error)) => {
+                    attempt.notes.push(format!("Claude 启动失败：{error}"));
+                    return Err("failed");
+                }
+                Err(DispatchCliError::AfterStart(error)) => {
+                    attempt.notes.push(format!("Claude 启动结果未确认：{error}"));
+                    return Ok(DispatchDelivery::Unsure);
+                }
+            };
+            let output = format!("{stdout}\n{stderr}");
+            if let Some(short_id) = dispatch::backgrounded_short_id(&output) {
+                let Some((session, _)) = self.lookup_dispatch_session(attempt, program, short_id) else {
+                    return Ok(DispatchDelivery::Unsure);
+                };
+                return Ok(DispatchDelivery::New(Route {
+                    agent: "claude".into(),
+                    session,
+                    cwd,
+                    name,
+                    last_at: 0.0,
+                    owner: owner.clone(),
+                    fixed_session_id: true,
+                }));
+            }
+            if code.is_some_and(|code| code != 0) && output.contains(NOT_TRUSTED) {
+                continue;
+            }
+            if dispatch::claude_refused(code, &output) {
+                attempt
+                    .notes
+                    .push(format!("Claude 启动失败，退出码 {code:?}，{}", output.trim()));
+                return Err("failed");
+            }
+            attempt.notes.push(format!(
+                "Claude 启动时未返回可识别的会话编号，退出码 {code:?}，{}",
+                output.trim()
+            ));
+            return Ok(DispatchDelivery::Unsure);
+        }
+        attempt.notes.push("Claude 没有可启动的受信目录".into());
+        Err("failed")
+    }
+
+    fn dispatch_codex(
+        &mut self,
+        attempt: &mut DispatchAttempt<'_>,
+        context: &CodexDispatch<'_>,
+        route: Option<&Route>,
+    ) -> Result<DispatchDelivery, &'static str> {
+        let DispatchJob { item, home, owner, .. } = attempt.job;
+        let check = attempt.check.as_ref().ok_or("failed")?;
+        let cwd = home.join("duty-items");
+        fs::create_dir_all(&cwd).map_err(|error| {
+            attempt.notes.push(format!("创建事项工作目录：{error}"));
+            "failed"
+        })?;
+        let plan = WakePlan {
+            agent: "codex".into(),
+            cwd: Some(cwd.clone()),
+            env: vec![("DAZI_MESSAGES".into(), "off".into())],
+            duty: true,
+            dispatch: true,
+            capture_stdout: true,
+            keep_stdin: true,
+            ..Default::default()
+        };
+        let name = dispatch::claude_item_session_name(
+            item.from.as_deref().unwrap_or_default(), item.preview.as_deref(), &item.item_id,
+        );
+        let began = Instant::now();
+        let until = attempt.deadline.min(began + Duration::from_secs(15));
+        if began >= until || !attempt.job.still_signed_in() {
+            return Err(if began >= until { "failed" } else { "not_signed_in" });
+        }
+        let args = ["app-server".into(), "--stdio".into()];
+        let (child, _) = self.spawn(context.program, &plan, &args, home).map_err(|error| {
+            attempt.notes.push(format!("Codex 启动失败：{error}"));
+            "failed"
+        })?;
+        let mut server = codex_item::Server::new(child);
+        let session = match server.open(&cwd, route.map(|route| route.session.as_str()), &name, until) {
+            Ok(session) => session,
+            Err(CodexStartError::Busy) => return Ok(DispatchDelivery::Queued { full: false }),
+            Err(CodexStartError::ResumeRejected(error)) => {
+                attempt.notes.push(error);
+                return Err("resume_rejected");
+            }
+            Err(CodexStartError::Failed(error)) => {
+                attempt.notes.push(error);
+                return Err("failed");
+            }
+            Err(CodexStartError::Unsure) => unreachable!("opening a thread does not start a turn"),
+        };
+        // Pin the platform the item tools may use, read together with the owner, before the turn starts.
+        let platform = match dispatch::signed_in_credentials(home) {
+            Some((signed, _, platform)) if signed == *owner && attempt.job.still_signed_in() => platform,
+            _ => return Err("not_signed_in"),
+        };
+        let id = match server.start_turn(&session, &item.item_id, until) {
+            Ok(id) => id,
+            Err(CodexStartError::Unsure) => return Ok(DispatchDelivery::Unsure),
+            Err(CodexStartError::Failed(error)) => {
+                attempt.notes.push(error);
+                return Err("failed");
+            }
+            Err(_) => unreachable!("turn/start does not resume a thread"),
+        };
+        let turn = codex_item::Turn {
+            session: session.clone(), id, item: item.item_id.clone(), key: item.item_key.clone(),
+            home: home.clone(), owner: owner.clone(), platform, cwd: cwd.clone(),
+            python: context.python.into(), vault: context.vault.into(),
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = cancel.clone();
+        let until = began + Duration::from_secs(child_limit_secs(&dispatch_child_key(&session)));
+        let task = thread::spawn(move || {
+            server.finish(&turn, until, || cancelled.load(Ordering::Acquire))
+        });
+        self.codex_turns.insert(session.clone(), ActiveCodexTurn {
+            home: home.clone(), owner: owner.clone(), thread_key: check.thread_key.clone(),
+            item: item.item_id.chars().take(8).collect(), cancel, task,
+        });
+        let new_route = Route {
+            agent: "codex".into(), session, cwd, name, last_at: 0.0,
+            owner: owner.clone(), fixed_session_id: true,
+        };
+        Ok(match route {
+            Some(route) => DispatchDelivery::Resumed(Route { name: route.name.clone(), last_at: route.last_at, ..new_route }),
+            None => DispatchDelivery::New(new_route),
+        })
+    }
+
+    fn update_dispatch_route(&mut self, attempt: &mut DispatchAttempt<'_>, route: Route) {
+        let job = attempt.job;
+        let check = attempt
+            .check
+            .as_ref()
+            .expect("route update follows item verification");
+        let file = job.home.join(dispatch::ROUTE_MAP_FILE);
+        let guard = dispatch::lock_route_updates();
+        let mut map = dispatch::read_route_map(&file);
+        // remember() may prune a withdrawn route before the next worker tick sees it.
+        for (session, turn) in &self.codex_turns {
+            if turn.home == job.home && !(route.agent == "codex" && session == &route.session) {
+                turn.check_cancel(session, &map);
+            }
+        }
+        let replaced_running = map
+            .get(&check.thread_key)
+            .filter(|old| {
+                old.agent == "claude"
+                    && old.fixed_session_id
+                    && (old.agent != route.agent || old.session != route.session)
+                    && matches!(
+                        dispatch::claude_liveness(attempt.route_listing.as_deref(), &old.session),
+                        Liveness::Busy | Liveness::Idle { .. }
+                    )
+            })
+            .map(|old| old.session.clone());
+        let replaced_settings = map
+            .get(&check.thread_key)
+            .filter(|old| {
+                old.agent == "claude" && (old.owner != job.owner || check.agent != "claude")
+            })
+            .map(|old| (check.thread_key.clone(), old.owner.clone()));
+        let withdrawn = route.agent == "codex" && map.get(&check.thread_key).is_some_and(|previous| {
+            previous.agent == "codex" && previous.owner == route.owner && previous.last_at == 0.0
+                && route.last_at != 0.0
+        });
+        let dropped = dispatch::remember(&mut map, &check.thread_key, route, ts());
+        if withdrawn {
+            dispatch::expire_route(&mut map, &job.owner, &check.thread_key, ts());
+        }
+        if let Err(error) = dispatch::write_route_map(&file, &map) {
+            attempt.notes.push(format!("记录会话映射：{error}"));
+            return;
+        }
+        drop(guard);
+        if let Some(session) = replaced_running {
+            self.dispatch_copy_originals
+                .entry(job.home.clone())
+                .or_default()
+                .insert(session);
+        }
+        for (key, owner) in dropped
+            .into_iter()
+            .filter(|(_, route)| route.agent == "claude")
+            .map(|(key, route)| (key, route.owner))
+            .chain(replaced_settings)
+        {
+            let path = dispatch::owned_item_settings_path(attempt.log, &owner, &key);
+            if let Err(error) = remove_dispatch_settings(&path) {
+                attempt.notes.push(format!("清理事项设置文件：{error}"));
+            }
+        }
+    }
+
+    fn record_dispatch(
+        &mut self,
+        attempt: DispatchAttempt<'_>,
+        result: &DispatchResult,
+        status: &mut WakeStatus,
+        is_copy: bool,
+    ) {
+        let item = &attempt.job.item;
+        let title = agent_title(&item.agent);
+        let page = match result.how {
+            Some(How::Resumed) if is_copy => crate::i18n::render("dispatch.copy", &[("title", &title)]),
+            Some(How::Resumed) => crate::i18n::render("dispatch.resumeSession", &[("title", &title)]),
+            Some(How::New) if !result.message.is_empty() => result.message.clone(),
+            Some(How::New) => crate::i18n::render("dispatch.newSession", &[("title", &title)]),
+            Some(How::Queued) if !result.message.is_empty() => result.message.clone(),
+            Some(How::Queued) => crate::i18n::render("dispatch.waitSession", &[("title", &title)]),
+            Some(How::Already) => crate::i18n::render("dispatch.sentItem", &[("title", &title)]),
+            Some(How::Unsure) => crate::i18n::t("dispatch.deliveryUnknown").into(),
+            None => result.message.clone(),
+        };
+        let command = match attempt.rule_count {
+            Some(count) => {
+                format!("<值守放行规则 {count} 条> <事项设置文件> <处理搭子值守事项 编号>")
+            }
+            None if matches!(attempt.method, "排队" | "已投递") => String::new(),
+            None => "<处理搭子值守事项 编号>".into(),
+        };
+        let detail = redact_dispatch_log(&attempt.notes.join("；"), &item.item_key);
+        let result_text = if detail.is_empty() {
+            page.clone()
+        } else {
+            format!("{page} {detail}")
+        };
+        let outcome = match result.how {
+            Some(How::New) => "new",
+            Some(How::Resumed) => "resumed",
+            Some(How::Queued) => "queued",
+            Some(How::Already) => "already",
+            Some(How::Unsure) => "unsure",
+            None => &result.reason,
+        };
+        let verification = dispatch::verify_note(attempt.verification);
+        let result_text = format!("{result_text} {verification}；结果：{outcome}");
+        // Malformed panel input can put anything in these fields, even the item key.
+        let agent = match item.agent.as_str() {
+            "claude" => "claude",
+            "codex" => "codex",
+            _ => "",
+        };
+        let session = if dispatch::item_id_ok(&item.item_id) {
+            redact_dispatch_log(&item.item_id, &item.item_key)
+                .chars()
+                .take(8)
+                .collect()
+        } else {
+            String::new()
+        };
+        self.record(
+            attempt.log,
+            Log {
+                at_utc: utc(ts()),
+                agent: agent.into(),
+                session,
+                reason: DISPATCH_REASON.into(),
+                method: if agent == "codex" { codex_item::METHOD } else { attempt.method }.into(),
+                command,
+                result: result_text,
+                dry_run: result.reason == "dry_run",
+                page,
+            },
+            status,
+        );
+    }
+
+    fn prune_echo_sessions(&mut self, home: &Path, agents_json: &str) {
+        if let Some(sessions) = self.dispatch_echo_sessions.get_mut(home) {
+            dispatch::retain_running_echoes(sessions, agents_json);
+            if sessions.is_empty() {
+                self.dispatch_echo_sessions.remove(home);
+            }
+        }
+    }
+
+    fn reclaim_dispatch_sessions(
+        &mut self,
+        home: &Path,
+        log: &Path,
+        program: impl FnOnce() -> Option<PathBuf>,
+    ) {
+        let began = Instant::now();
+        if self
+            .dispatch_reclaimed_at
+            .is_some_and(|last| began - last < DISPATCH_RECLAIM_INTERVAL)
+        {
+            return;
+        }
+        self.dispatch_reclaimed_at = Some(began);
+        // Echoes do not own a route. Keep their settings while background Claude may read
+        // them, then retire them with the same retention as the delivered-item ledger.
+        if let Ok(entries) = fs::read_dir(log.with_file_name("duty-echo")) {
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().starts_with(dispatch::ITEM_SETTINGS_PREFIX)
+                    && entry.metadata().and_then(|m| m.modified()).ok()
+                        .and_then(|modified| modified.elapsed().ok())
+                        .is_some_and(|age| age.as_secs_f64() > dispatch::DELIVERED_KEEP_SECS)
+                {
+                    let _ = remove_dispatch_settings(&entry.path());
+                }
+            }
+        }
+        let file = home.join(dispatch::ROUTE_MAP_FILE);
+        let map = dispatch::read_route_map(&file);
+        let now = ts();
+        let old_claude = |route: &Route| {
+            route.agent == "claude" && now - route.last_at > dispatch::DISPATCH_IDLE_SECS
+        };
+        // Legacy routes learned their IDs by name. Clean up their files without querying or stopping a session.
+        let mut candidates: Vec<_> = map
+            .iter()
+            .filter(|(_, route)| old_claude(route) && !route.fixed_session_id)
+            .take(DISPATCH_RECLAIM_MAX)
+            .map(|(key, _)| (key.clone(), None))
+            .collect();
+        let deadline = began + DISPATCH_RECLAIM_LIMIT;
+        let has_originals = self.dispatch_copy_originals.contains_key(home);
+        let program = if self.dispatch_echo_sessions.contains_key(home)
+            || (candidates.len() < DISPATCH_RECLAIM_MAX
+            && (has_originals
+                || map
+                    .values()
+                    .any(|route| old_claude(route) && route.fixed_session_id)))
+        {
+            program()
+        } else {
+            None
+        };
+        if let Some(program) = &program {
+            if let Ok(json) = self.dispatch_agents(program, home, deadline) {
+                self.prune_echo_sessions(home, &json);
+                let remaining = DISPATCH_RECLAIM_MAX - candidates.len();
+                candidates.extend(
+                    dispatch::idle_to_reclaim(&map, &json, now)
+                        .into_iter()
+                        .filter(|(key, _)| map[key].fixed_session_id)
+                        .take(remaining),
+                );
+                if let Some(originals) = self.dispatch_copy_originals.get_mut(home) {
+                    let mut idle = Vec::new();
+                    originals.retain(|session| {
+                        if map
+                            .values()
+                            .any(|route| route.agent == "claude" && route.session == *session)
+                        {
+                            return false;
+                        }
+                        match dispatch::claude_liveness(Some(&json), session) {
+                            Liveness::Stopped => false,
+                            Liveness::Idle { short_id } => {
+                                idle.push(short_id);
+                                true
+                            }
+                            Liveness::Busy | Liveness::Unknown => true,
+                        }
+                    });
+                    if originals.is_empty() {
+                        self.dispatch_copy_originals.remove(home);
+                    }
+                    for short_id in idle
+                        .into_iter()
+                        .take(DISPATCH_RECLAIM_MAX - candidates.len())
+                    {
+                        // Keep counting it until a later list confirms it is stopped.
+                        let _ = self.stop_dispatch_claude(program, home, &short_id, deadline);
+                    }
+                }
+            }
+        }
+        let mut dropped = Vec::new();
+        for (key, short_id) in candidates {
+            let route = &map[&key];
+            if let Some(short_id) = short_id {
+                let Some(program) = &program else { continue };
+                if self
+                    .stop_dispatch_claude(program, home, &short_id, deadline)
+                    .is_err()
+                {
+                    continue;
+                }
+            }
+            let settings = dispatch::owned_item_settings_path(log, &route.owner, &key);
+            if remove_dispatch_settings(&settings).is_ok() {
+                dropped.push(key);
+            }
+        }
+        let _guard = dispatch::lock_route_updates();
+        let mut latest = dispatch::read_route_map(&file);
+        let before = latest.len();
+        latest.retain(|key, route| {
+            if route.agent == "codex" {
+                // A Codex route holds no process or slot between turns. Keep it while the item may still be
+                // answered (the server keeps the thread bound to it); only a withdrawn route goes here.
+                self.codex_turns.contains_key(&route.session) || dispatch::is_open_codex_route(route)
+            } else {
+                !dropped.contains(key)
+            }
+        });
+        if latest.len() != before && dispatch::write_route_map(&file, &latest).is_err() {
+            let _ = append_log(
+                log,
+                &Log {
+                    at_utc: utc(now),
+                    agent: "claude".into(),
+                    reason: DISPATCH_REASON.into(),
+                    method: "回收空闲会话".into(),
+                    result: "记录回收后的会话映射失败".into(),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
     /// Lets go of the processes that have ended (and stops those that ran too long). Returns the hand-overs among
     /// them, with how each ended (None: stopped for running too long): their result is still to be told.
-    fn reap(&mut self, log: &Path, status: &mut WakeStatus) -> Vec<(String, Option<i32>)> {
+    fn reap(&mut self, log: &Path, status: &mut WakeStatus) -> Vec<(String, String, Option<i32>)> {
         let mut ended = Vec::new();
-        let mut dispatched = Vec::new();
         self.children.retain(|key, (child, start)| {
             let code = match child.try_wait() {
                 Ok(Some(exit)) => Some(exit.code().unwrap_or(-1)),
-                Ok(None) if start.elapsed() < Duration::from_secs(child_limit_secs(key)) => {
-                    return true
-                }
+                Ok(None) if start.elapsed() < Duration::from_secs(child_limit_secs(key)) => return true,
                 _ => {
                     stop(child);
                     None
                 }
             };
-            if key.starts_with("dispatch:") {
-                dispatched.push((key.clone(), code));
-            } else if let Some(id) = key.strip_prefix("handoff:") {
-                ended.push((id.to_owned(), code));
+            if let Some((agent, id)) = key.strip_prefix("handoff:").and_then(|handoff| handoff.split_once(':')) {
+                ended.push((agent.to_owned(), id.to_owned(), code));
             }
             false
         });
-        let mut island = status.island_text.clone();
-        for (key, code) in dispatched {
-            let Some((session, method)) = self.dispatch_children.remove(&key) else {
-                continue;
-            };
-            let result = code.map_or_else(
-                || "值守事项进程超时，已结束".into(),
-                |code| format!("值守事项进程退出（退出码 {code}）"),
-            );
-            let page = if code == Some(0) {
-                "值守事项进程已结束".into()
+        let mut finished = Vec::new();
+        for (session, turn) in &self.codex_turns {
+            if turn.task.is_finished() {
+                finished.push(session.clone());
             } else {
-                island = format!("值守事项 {session} 没办完，回面板看一下");
-                island.clone()
-            };
-            self.record(
-                log,
-                Log {
-                    at_utc: utc(ts()),
-                    agent: "codex".into(),
-                    session,
-                    reason: DISPATCH_REASON.into(),
-                    method: method.into(),
-                    result,
-                    page,
-                    ..Default::default()
-                },
-                status,
-            );
+                turn.check_cancel(session, &dispatch::read_route_map(&turn.home.join(dispatch::ROUTE_MAP_FILE)));
+            }
         }
-        status.island_text = island;
+        for session in finished {
+            let turn = self.codex_turns.remove(&session).unwrap();
+            let outcome = turn.task.join().unwrap_or(codex_item::Outcome {
+                settlement: None, failure: Some("Codex 后台任务异常结束"),
+            });
+            {
+                // Count idle time from the end of a turn, preserving any concurrent withdrawal.
+                let _guard = dispatch::lock_route_updates();
+                let file = turn.home.join(dispatch::ROUTE_MAP_FILE);
+                let mut map = dispatch::read_route_map(&file);
+                if let Some(route) = map.get_mut(&turn.thread_key).filter(|route| {
+                    route.agent == "codex" && route.session == session
+                        && route.owner == turn.owner && route.last_at != 0.0
+                }) {
+                    route.last_at = ts();
+                    if dispatch::write_route_map(&file, &map).is_err() {
+                        let _ = append_log(log, &Log {
+                            at_utc: utc(ts()), agent: "codex".into(), session: turn.item.clone(),
+                            reason: DISPATCH_REASON.into(), method: codex_item::METHOD.into(),
+                            result: "记录 Codex 会话结束时间失败".into(), ..Default::default()
+                        });
+                    }
+                }
+            }
+            use codex_item::Settlement;
+            let result = match (outcome.settlement, outcome.failure) {
+                (Some(Settlement::Done), _) => crate::i18n::t("dispatch.doneLabel").into(),
+                (Some(Settlement::NeedsUser), _) => crate::i18n::t("dispatch.waitLabel").into(),
+                (Some(Settlement::AlreadyHandled), _) => crate::i18n::t("dispatch.alreadyLabel").into(),
+                (None, Some(reason)) => format!("失败：{reason}"),
+                (None, None) => "这一轮结束但没了结".into(),
+            };
+            let page = if outcome.settlement.is_some() {
+                crate::i18n::render("dispatch.itemState", &[("item", &turn.item), ("result", &result)])
+            } else {
+                crate::i18n::render("dispatch.checkPanel", &[("item", &turn.item)])
+            };
+            if matches!(outcome.settlement, None | Some(Settlement::NeedsUser)) {
+                status.island_text.clone_from(&page);
+            }
+            self.record(log, Log {
+                at_utc: utc(ts()), agent: "codex".into(), session: turn.item,
+                reason: DISPATCH_REASON.into(), method: codex_item::METHOD.into(), page,
+                result,
+                ..Default::default()
+            }, status);
+        }
         ended
     }
+
+    fn poll_processes(&mut self, log: &Path, runtime: &Runtime, tell: &impl Fn(&str)) {
+        if self.children.is_empty() && self.codex_turns.is_empty() {
+            return;
+        }
+        let mut status = runtime.status();
+        for (agent, id, code) in self.reap(log, &mut status) {
+            self.handoff_ended(&agent, &id, code, log, &mut status);
+            if agent == "codex" && code != Some(0) {
+                tell(&format!("{} · {}", status.island_text, crate::i18n::t("handoff.codexHint")));
+            }
+            *runtime.status.lock().unwrap() = status.clone();
+            runtime.handoff_done();
+        }
+        *runtime.status.lock().unwrap() = status;
+    }
+
     /// A hand-over whose process the client kept (Codex still at work after the first seconds) has ended: said
     /// on the floating bar and written to the log, like its start.
-    fn handoff_ended(&mut self, id: &str, code: Option<i32>, log: &Path, status: &mut WakeStatus) {
+    fn handoff_ended(&mut self, agent: &str, id: &str, code: Option<i32>, log: &Path, status: &mut WakeStatus) {
         let result = handoff_end_text(code);
         self.record(
             log,
-            Log { at_utc: utc(ts()), agent: "codex".into(), session: id.chars().take(8).collect(), reason: crate::i18n::t("handoff.manual").into(), method: "codex exec".into(), command: String::new(), page: page_result(&result), result: result.clone(), dry_run: false },
+            Log { at_utc: utc(ts()), agent: agent.into(), session: id.chars().take(8).collect(), reason: crate::i18n::t("handoff.manual").into(), method: if agent == "doubao" { "doubao -p" } else { "codex exec" }.into(), command: String::new(), page: page_result(&result), result: result.clone(), dry_run: false },
             status,
         );
         status.island_text = result;
@@ -1235,27 +3125,34 @@ impl Worker {
     fn spawn(&self, program: &Path, p: &WakePlan, args: &[String], home: &Path) -> io::Result<(Child, Tail)> {
         let mut cmd = command(program);
         pass_args(&mut cmd, program, args)?;
-        if let Some(origin) = &self.instance_origin { cmd.env("DAZI_SERVER_ORIGIN", origin); }
-        cmd.env("DAZI_HOME", home).stderr(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+        if !p.keep_stdin {
+            cmd.env("DAZI_HOME", home);
+            if let Some(origin) = &self.instance_origin { cmd.env("DAZI_SERVER_ORIGIN", origin); }
+        }
         for (k, _) in env::vars_os() {
             let key = k.to_string_lossy();
-            // 值守: nothing of a Dazi login, a project or a duty the client itself was started with reaches a duty session
+            // 值守: nothing of a 搭子 login, a project or a duty the client itself was started with reaches a duty session
             // (or the gate's self-test): it goes by the folder given in DAZI_HOME and the duty the plan names.
-            if not_passed_on(&p.agent, p.duty, &key) || (p.dispatch && ["DAZI_DUTY_ITEM", "DAZI_DUTY_ITEM_KEY"].iter().any(|name| name.eq_ignore_ascii_case(&key))) {
+            if (p.keep_stdin && key.to_ascii_uppercase().starts_with("DAZI_"))
+                || not_passed_on(&p.agent, p.duty, &key) || (p.dispatch
+                && ["DAZI_DUTY_ITEM", "DAZI_DUTY_ITEM_KEY"].iter().any(|name| name.eq_ignore_ascii_case(&key))) {
                 cmd.env_remove(k);
             }
         }
-        // What the plan sets on top (a duty session's DUTY_ENV and its duty), after what is taken away.
+        // What the plan sets on top (empty for duty launchers), after what is taken away.
         for (k, v) in &p.env {
             cmd.env(k, v);
         }
         if let Some(cwd) = &p.cwd {
             cmd.current_dir(cwd);
         }
-        if p.stdin.is_some() {
+        if p.keep_stdin || p.stdin.is_some() {
             cmd.stdin(Stdio::piped());
         }
-        if p.capture_stdout { cmd.stdout(Stdio::piped()); }
+        if p.capture_stdout {
+            cmd.stdout(Stdio::piped());
+        }
         let mut child = cmd.spawn()?;
         let tail = Tail::attach(&mut child, self.handoff_deadline);
         if let Some(input) = &p.stdin {
@@ -1276,7 +3173,7 @@ impl Worker {
         }
         #[cfg(not(test))]
         {
-            if url.starts_with("claude:") && (env::var("DAZI_SELFTEST").as_deref() == Ok("1")
+            if (url.starts_with("claude:") || url.starts_with("codex:")) && (env::var("DAZI_SELFTEST").as_deref() == Ok("1")
                 || env::var("DAZI_NO_EXTERNAL_OPEN").as_deref() == Ok("1")) {
                 return Err(crate::i18n::t("process.externalDisabled").into());
             }
@@ -1293,27 +3190,32 @@ impl Worker {
             let program = resolved.as_deref().unwrap_or(program).to_path_buf();
             let mut args = p.args.clone();
             let (mut child, mut tail) = self.spawn(&program, p, &args, home)?;
-            if p.agent == "codex" {
+            if matches!(p.agent.as_str(), "codex" | "doubao") {
+                let title = agent_title(&p.agent);
                 let start = Instant::now();
                 loop {
                     if let Some(exit) = child.try_wait()? {
                         let said = tail.text();
                         if exit.success() {
-                            result = crate::i18n::t("codex.completed").into();
+                            result = crate::i18n::render("handoff.completedAgent", &[("title", &title)]);
                             break;
                         }
-                        if args.iter().any(|a| a == SKIP_GIT) && flag_refused(exit.code(), &said) {
+                        if p.agent == "codex" && args.iter().any(|a| a == SKIP_GIT) && flag_refused(exit.code(), &said) {
                             // Too old for the flag: call it the old way at once, and remember.
                             self.skip_git.insert(program.clone(), false);
                             args.retain(|a| a != SKIP_GIT);
                             (child, tail) = self.spawn(&program, p, &args, home)?;
                             continue;
                         }
-                        return Err(io::Error::other(crate::i18n::render("codex.exitDetails", &[("code", &exit.code().unwrap_or(-1)), ("details", &last_line(&said))])));
+                        return Err(io::Error::other(format!(
+                            "{title} 退出码 {}：{}",
+                            exit.code().unwrap_or(-1),
+                            last_line(&said)
+                        )));
                     }
                     if start.elapsed() >= Duration::from_secs(CODEX_EARLY_SECS) {
                         self.children.insert(session.into(), (child, Instant::now()));
-                        result = crate::i18n::render("codex.started", &[("CODEX_EARLY_SECS", &CODEX_EARLY_SECS)]);
+                        result = crate::i18n::render("handoff.startedAgent", &[("title", &title), ("CODEX_EARLY_SECS", &CODEX_EARLY_SECS)]);
                         break;
                     }
                     thread::sleep(Duration::from_millis(100))
@@ -1336,7 +3238,11 @@ impl Worker {
                             crate::i18n::render("claude.resumeManual", &[("dir", &dir)])
                         }));
                     }
-                    return Err(io::Error::other(crate::i18n::render("claude.exitDetails", &[("code", &exit.code().unwrap_or(-1)), ("details", &last_line(&said))])));
+                    return Err(io::Error::other(format!(
+                        "Claude 退出码 {}：{}",
+                        exit.code().unwrap_or(-1),
+                        last_line(&said)
+                    )));
                 }
                 result = crate::i18n::t("claude.resumed").into();
             }
@@ -1348,16 +3254,16 @@ impl Worker {
         Ok(result)
     }
     fn handoff_claude(&mut self, tell: &impl Fn(&str), h: &Handoff, p: &mut WakePlan, ctx: &PlanCtx,
-        dry: bool, user: &Path, means: &HandoffMeans) -> (String, String) {
+        said: &str, user: &Path, means: &HandoffMeans) -> (String, String) {
         let deadline = Instant::now() + means.total;
         let mut timed_out = false;
         // A `.cmd` these words cannot be handed to whole (`cmd_unsafe`) is not started at all, and that is known
-        // before anything is run: no session is asked for and no folder looked up, the prefilled conversation takes it.
+        // before anything is run: no session is asked for and no folder looked up.
         let reason = if p.program.as_deref().is_some_and(|program| cmd_unsafe(program, &p.args)) {
             unsafe_for_cmd_text().to_owned()
         } else if let Some(claude) = ctx.claude_bin.as_deref() {
             let probe = means.probe.min(deadline.saturating_duration_since(Instant::now()));
-            let live = if dry || probe.is_zero() { Vec::new() } else {
+            let live = if probe.is_zero() { Vec::new() } else {
                 probe_output_within(claude, &["agents", "--json", "--all"], probe)
                     .map(|json| claude_agent_cwds(&json)).unwrap_or_default()
             };
@@ -1371,11 +3277,6 @@ impl Worker {
                 });
                 rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap_or_default()
             };
-            if dry {
-                let folder = dirs.first().map(|d| crate::i18n::render("handoff.directory", &[("dir", &d.display())])).unwrap_or_else(|| crate::i18n::t("directory.none").into());
-                p.display.push_str(&format!("（{folder}）"));
-                return (crate::i18n::t("wake.dryRun").into(), crate::i18n::t("handoff.claudeDryRun").into());
-            }
             let start = if Instant::now() >= deadline {
                 TrustedStart::TimedOut
             } else {
@@ -1387,7 +3288,7 @@ impl Worker {
             };
             match start {
                 TrustedStart::Started(dir) => {
-                    p.display.push_str(&crate::i18n::render("handoff.directorySuffix", &[("dir", &dir.display())]));
+                    p.display.push_str(&format!("（工作目录：{}）", dir.display()));
                     return (crate::i18n::t("claude.started").into(), crate::i18n::t("handoff.claudeStarted").into());
                 }
                 TrustedStart::Untrusted => crate::i18n::t("claude.noTrustedDirectory").into(),
@@ -1398,23 +3299,9 @@ impl Worker {
                 TrustedStart::UnsafeForCmd => unsafe_for_cmd_text().into(),
             }
         } else { crate::i18n::t("claude.cliMissing").into() };
-        p.method = crate::i18n::t("handoff.openClaude");
-        p.display = CLAUDE_LINK_SHOWN.into();
-        if dry {
-            // Without the command line, or with words a `.cmd` cannot be handed: the rehearsal says the way it would
-            // really have gone.
-            return (crate::i18n::t("wake.dryRun").into(), crate::i18n::render("handoff.claudeDryMethod", &[("method", &p.method)]));
-        }
-        let note = h.note.as_deref().and_then(clean_note);
-        let said = handoff_message(&h.id, note.as_deref(), true);
-        if self.open_link(&claude_prompt_link(&said)).is_ok() {
-            let check = if timed_out { crate::i18n::t("handoff.checkSession") } else { "" };
-            tell(&crate::i18n::render("handoff.claudeFallbackInstructions", &[("reason", &reason), ("check", &check), ("said", &said)]));
-            (crate::i18n::render("handoff.claudeFallback", &[("reason", &reason)]), crate::i18n::t("handoff.draft").into())
-        } else {
-            tell(&crate::i18n::render("handoff.claudeManual", &[("reason", &reason), ("said", &said)]));
-            (crate::i18n::render("handoff.claudeLaunchFailed", &[("reason", &reason)]), crate::i18n::render("handoff.failed", &[("reason", &reason)]))
-        }
+        let check = if timed_out { crate::i18n::t("handoff.checkSession") } else { "" };
+        tell(&crate::i18n::render("handoff.manualCheck", &[("reason", &reason), ("check", &check), ("said", &said)]));
+        (crate::i18n::render("handoff.claudeLaunchFailed", &[("reason", &reason)]), crate::i18n::render("handoff.failed", &[("reason", &reason)]))
     }
     /// 一键交给 Agent: starts the new conversation (or, in a rehearsal, only says what it would have run) and puts
     /// what really happened on the floating bar and in the log, the same way a wake is recorded.
@@ -1422,28 +3309,59 @@ impl Worker {
     fn handoff(&mut self, tell: &impl Fn(&str), h: &Handoff, ctx: &PlanCtx, dry: bool, user: &Path, means: &HandoffMeans, log: &Path, status: &mut WakeStatus) -> bool {
         let Some(mut p) = build_handoff_plan(&h.agent, &h.id, h.note.as_deref(), ctx, user) else { return false };
         let name = agent_title(&p.agent);
-        let (result, island) = if p.agent == "claude" {
-            self.handoff_claude(tell, h, &mut p, ctx, dry, user, means)
-        } else if dry {
+        let child_key = format!("handoff:{}:{}", h.agent, h.id);
+        // The validated CLI plan is only a fallback. Never run it after opening a draft.
+        let mut opened = false;
+        let mut said = String::new();
+        if matches!(p.agent.as_str(), "claude" | "codex") {
+            let note = h.note.as_deref().and_then(clean_note);
+            said = handoff_message(&h.id, note.as_deref(), true);
+            let (link, method, display) = if p.agent == "claude" {
+                (claude_prompt_link(&said), crate::i18n::t("handoff.openClaude"), CLAUDE_LINK_SHOWN)
+            } else {
+                (codex_prompt_link(&said), crate::i18n::t("handoff.openCodex"), CODEX_LINK_SHOWN)
+            };
+            opened = !dry && self.open_link(&link).is_ok();
+            if dry || opened {
+                p.method = method;
+                p.display = display.into();
+            }
+        }
+        let (result, island) = if dry {
             (crate::i18n::t("wake.dryRun").to_owned(), crate::i18n::render("handoff.dryRun", &[("name", &name), ("method", &p.method)]))
+        } else if opened {
+            tell(&crate::i18n::render("handoff.draftNotice", &[("name", &name), ("said", &said)]));
+            (crate::i18n::render("handoff.openedApp", &[("name", &name)]), crate::i18n::render("handoff.draftReady", &[("name", &name)]))
+        } else if p.agent == "claude" {
+            self.handoff_claude(tell, h, &mut p, ctx, &said, user, means)
+        } else if p.agent == "codex" && p.program.is_none() {
+            tell(&crate::i18n::render("handoff.codexMissing", &[("said", &said), ("hint", &crate::i18n::t("handoff.codexHint"))]));
+            (crate::i18n::t("handoff.codexNoApp").into(), crate::i18n::t("handoff.codexNoCli").into())
         } else {
-            match self.run_plan(&p, &format!("handoff:{}", h.id), &h.home) {
+            match self.run_plan(&p, &child_key, &h.home) {
                 Ok(done) => {
                     if let Some(hint) = &p.notify {
                         tell(hint)
                     }
                     if p.program.is_some() {
                         (done.clone(), crate::i18n::render("handoff.sent", &[("name", &name), ("done", &done)]))
-                    } else if p.agent == "dsh" {
-                        (done, crate::i18n::render("handoff.openManually", &[("name", &name)]))
                     } else if p.open_url.is_some() {
-                        (done, crate::i18n::render("handoff.draftReady", &[("name", &name)]))
+                        let hint = if p.agent == "dsh" {
+                            crate::i18n::render("handoff.instruction", &[("name", &name)])
+                        } else {
+                            crate::i18n::render("handoff.draftReady", &[("name", &name)])
+                        };
+                        (done, hint)
                     } else {
                         (done, crate::i18n::render("handoff.missingAgent", &[("name", &name)]))
                     }
                 }
                 Err(e) => {
-                    tell(&crate::i18n::render("handoff.agentError", &[("name", &name), ("e", &e)]));
+                    if p.agent == "codex" {
+                        tell(&crate::i18n::render("handoff.codexFailed", &[("e", &e), ("hint", &crate::i18n::t("handoff.codexHint"))]));
+                    } else {
+                        tell(&crate::i18n::render("handoff.agentError", &[("name", &name), ("e", &e)]));
+                    }
                     (crate::i18n::render("process.failed", &[("e", &e)]), crate::i18n::render("handoff.agentFailed", &[("name", &name), ("e", &e)]))
                 }
             }
@@ -1466,7 +3384,7 @@ impl Worker {
         );
         // Started without the panel having recorded it: said so, not passed off as handed over there.
         status.island_text = if h.unrecorded && !dry { crate::i18n::render("handoff.unrecorded", &[("island", &island)]) } else { island };
-        self.children.contains_key(&format!("handoff:{}", h.id))
+        self.children.contains_key(&child_key)
     }
     fn execute(
         &mut self,
@@ -1719,1474 +3637,7 @@ impl Worker {
         self.limiter.forget_missing(&keys)
     }
 
-    fn dispatch_item(
-        &mut self,
-        mut waiting: WaitingItem,
-        means: &DispatchMeans,
-        dry: bool,
-        deadline: Instant,
-        log: &Path,
-        status: &mut WakeStatus,
-        retry_index: Option<usize>,
-    ) -> DispatchResult {
-        let is_retry = retry_index.is_some();
-        let job = &waiting.job;
-        let agent = job.item.agent.as_str();
-        let duplicate = (!is_retry)
-            .then(|| {
-                self.waiting_items.iter().position(|entry| {
-                    entry.job.home == job.home
-                        && entry.job.owner == job.owner
-                        && entry.job.item.item_id == job.item.item_id
-                })
-            })
-            .flatten();
-        if let Some(index) = duplicate {
-            let queued = &self.waiting_items[index];
-            waiting.since = queued.since;
-            waiting.retry_at = queued.retry_at;
-            waiting
-                .unconfirmed_stop
-                .clone_from(&queued.unconfirmed_stop);
-        }
-        let behind = self
-            .waiting_items
-            .iter()
-            .take(retry_index.unwrap_or(self.waiting_items.len()))
-            .any(|entry| entry.job.same_thread(job));
-        let mut attempt = DispatchAttempt {
-            job,
-            log,
-            deadline,
-            method: if agent == "claude" {
-                "claude --bg"
-            } else {
-                "codex exec"
-            },
-            rule_count: None,
-            notes: Vec::new(),
-            verify_queued: !is_retry || waiting.verification_due(Instant::now()),
-            verified_at: None,
-            check: waiting.check.take(),
-            unconfirmed_stop: waiting.unconfirmed_stop.take(),
-            verification: None,
-            server_rejected: false,
-            route_listing: None,
-        };
-        let delivered_file = job.home.join(dispatch::DELIVERED_FILE);
-        let delivery = if let Err(reason) = dispatch::check_item(&job.item) {
-            Err(reason)
-        } else if dry {
-            attempt
-                .notes
-                .push(format!("演练：本该把值守事项交给 {}", agent_title(agent)));
-            Err("dry_run")
-        } else if attempt.remaining().is_zero() {
-            attempt.notes.push("等候分发超时".into());
-            Err("failed")
-        } else if !job.still_signed_in() {
-            Err("not_signed_in")
-        } else if agent == "claude"
-            && means
-                .claude
-                .as_ref()
-                .and_then(|duty| duty.wide.as_deref())
-                .is_some_and(|rule| {
-                    !dispatch::wide_confirmed(
-                        &job.home.join(dispatch::WIDE_CONFIRM_FILE),
-                        &job.owner,
-                        rule,
-                        ts(),
-                    )
-                })
-        {
-            Err("wide_allow_unconfirmed")
-        } else if dispatch::already_delivered(
-            &delivered_file,
-            &job.item.item_id,
-            &job.item.item_key,
-            ts(),
-        ) {
-            attempt.method = "已投递";
-            Ok(DispatchDelivery::Already)
-        } else {
-            self.deliver_item(
-                &mut attempt,
-                means,
-                duplicate.is_some() || behind,
-                waiting.since.elapsed().as_secs_f64() >= TURN_MAX_SECS,
-            )
-        };
-
-        let is_copy = matches!(&delivery, Ok(DispatchDelivery::Copied { .. }));
-        let mut copied_from = None;
-        let (result, route_update) = match delivery {
-            Ok(DispatchDelivery::New(route)) => {
-                (DispatchResult::done(agent, How::New), Some(route))
-            }
-            Ok(DispatchDelivery::Resumed(route)) => {
-                (DispatchResult::done(agent, How::Resumed), Some(route))
-            }
-            Ok(DispatchDelivery::Copied { route, original }) => {
-                copied_from = Some(original);
-                (DispatchResult::done(agent, How::Resumed), Some(route))
-            }
-            Ok(DispatchDelivery::ResumedOrigin(session)) => {
-                let copy = job.item.origin_session.as_deref() != Some(session.as_str());
-                let mut result = DispatchResult::done(agent, if copy { How::New } else { How::Resumed });
-                if copy {
-                    result.message = crate::i18n::t("handoff.echoCopy").replace("{session}", &session);
-                }
-                self.dispatch_echo_sessions.entry(job.home.clone()).or_default().insert(session);
-                (result, None)
-            }
-            Ok(DispatchDelivery::Already) => (DispatchResult::done(agent, How::Already), None),
-            Ok(DispatchDelivery::Unsure) => (DispatchResult::done(agent, How::Unsure), None),
-            Ok(DispatchDelivery::Queued { full })
-                if is_retry
-                    || duplicate.is_some()
-                    || self.waiting_items.len() < DISPATCH_QUEUE_MAX =>
-            {
-                attempt.method = "排队";
-                let result = if full {
-                    DispatchResult::queued_full(agent)
-                } else {
-                    DispatchResult::done(agent, How::Queued)
-                };
-                (result, None)
-            }
-            Ok(DispatchDelivery::Queued { .. }) => {
-                attempt.method = "排队";
-                attempt.notes.push("排队已满".into());
-                (DispatchResult::refused("failed", Some(agent)), None)
-            }
-            Err(reason) => (DispatchResult::refused(reason, Some(agent)), None),
-        };
-        if matches!(result.how, Some(How::New | How::Resumed | How::Unsure)) {
-            if let Err(error) = dispatch::mark_delivered(
-                &delivered_file,
-                &job.item.item_id,
-                &job.item.item_key,
-                ts(),
-            ) {
-                attempt.notes.push(format!("记录已投递事项：{error}"));
-            }
-            if let Some(route) = route_update {
-                self.update_dispatch_route(&mut attempt, route);
-            }
-            if let Some(original) = copied_from {
-                self.finish_dispatch_copy(&mut attempt, means, &original);
-            }
-        }
-        if result.ok
-            && result.how != Some(How::Already)
-            && (!is_retry || result.how != Some(How::Queued))
-        {
-            if let Some(message) = attempt
-                .check
-                .as_ref()
-                .and_then(|check| check.message_id.as_deref())
-            {
-                if let Err(error) =
-                    dispatch::mark_offered(&job.home.join("offered.json"), message, ts())
-                {
-                    attempt.notes.push(format!("记不下已出卡的消息：{error}"));
-                }
-            }
-        }
-        waiting.last_verified_at = attempt.verified_at.or(waiting.last_verified_at);
-        waiting.check = attempt.check.take();
-        waiting.unconfirmed_stop = attempt.unconfirmed_stop.take();
-        let did_verify = attempt.verified_at.is_some();
-        // A service refusal leaves diagnostics alone too. A continued wait only needs a new line if it has news.
-        if !attempt.server_rejected
-            && (!is_retry || result.how != Some(How::Queued) || !attempt.notes.is_empty())
-        {
-            self.record_dispatch(attempt, &result, status, is_copy);
-        }
-        if result.how == Some(How::Queued) {
-            let now = Instant::now();
-            if waiting.unconfirmed_stop.is_some() {
-                if duplicate.is_none() || waiting.retry_at <= now {
-                    waiting.retry_at = now + DISPATCH_QUEUED_VERIFY_INTERVAL;
-                }
-            } else if duplicate.is_none() {
-                waiting.retry_at = now + DISPATCH_RECHECK;
-            }
-            if let Some(index) = retry_index.filter(|_| !did_verify) {
-                self.waiting_items[index].retry_at = waiting.retry_at;
-            } else if let Some(index) = retry_index.or(duplicate) {
-                self.waiting_items[index] = waiting;
-            } else {
-                self.waiting_items.push_back(waiting);
-            }
-        } else if let Some(index) = retry_index {
-            self.waiting_items.remove(index);
-        }
-        result
-    }
-
-    fn retry_dispatch(
-        &mut self,
-        dry: bool,
-        log: &Path,
-        status: &mut WakeStatus,
-        means_for: impl Fn(&DispatchJob) -> DispatchMeans,
-    ) {
-        let began = Instant::now();
-        loop {
-            // Only the oldest item in each thread can be delivered. Later items still get their periodic
-            // checks so a settled or disabled item can leave the queue before it reaches the front.
-            let mut seen = HashSet::new();
-            let next = self
-                .waiting_items
-                .iter()
-                .enumerate()
-                .filter(|(_, waiting)| {
-                    let job = &waiting.job;
-                    let first =
-                        seen.insert((&job.home, &job.owner, &job.item.thread_key, &job.item.agent));
-                    (first || waiting.verification_due(began)) && waiting.retry_at <= began
-                })
-                .min_by_key(|(_, waiting)| waiting.retry_at)
-                .map(|(index, _)| index);
-            let Some(index) = next else { break };
-            let waiting = self.waiting_items[index].clone();
-            let means = means_for(&waiting.job);
-            self.dispatch_item(
-                waiting,
-                &means,
-                dry,
-                Instant::now() + DISPATCH_WORK_LIMIT,
-                log,
-                status,
-                Some(index),
-            );
-            if began.elapsed() >= DISPATCH_RECHECK {
-                break;
-            }
-        }
-    }
-
-    fn deliver_item(
-        &mut self,
-        attempt: &mut DispatchAttempt<'_>,
-        means: &DispatchMeans,
-        behind: bool,
-        expired: bool,
-    ) -> Result<DispatchDelivery, &'static str> {
-        let DispatchJob {
-            home, owner, ..
-        } = attempt.job;
-        let duty = means.claude.as_ref().ok_or("not_found")?;
-        let vault = duty.cli.as_deref().ok_or("not_found")?;
-        match dispatch::claude_skill_supports_dispatch(vault) {
-            Ok(true) => {}
-            Ok(false) => return Err("old_skill"),
-            Err(error) => {
-                attempt.notes.push(format!("读取搭子 Skill：{error}"));
-                return Err("failed");
-            }
-        }
-        let mut python = if attempt.verify_queued {
-            Some(self.verify_dispatch_item(attempt, duty, vault)?)
-        } else {
-            None
-        };
-        // Waiting items have a previously verified thread. A retry that can deliver checks it again
-        // before making any changes. Read-only probes while it waits keep the minute throttle.
-        let check = attempt.check.as_ref().ok_or("failed")?;
-        let thread = check.thread_key.clone();
-        let agent = check.agent.clone();
-        let map = dispatch::read_route_map(&home.join(dispatch::ROUTE_MAP_FILE));
-        let mapped_route = map.get(&thread).filter(|route| route.agent == agent);
-        let route = mapped_route.filter(|route| &route.owner == owner);
-        if python.is_some() && attempt.job.item.origin_session.is_none() {
-            dispatch::bound_session_allows(check, route)?;
-        }
-        if behind {
-            return Ok(DispatchDelivery::Queued { full: false });
-        }
-
-        if agent == "claude" {
-            let program = duty.claude.as_deref().ok_or("not_found")?;
-            let mut listing = self.dispatch_listing(attempt, program, duty.probe);
-            let item = &attempt.job.item;
-            let active = |worker: &mut Self, listing: Option<&str>| {
-                if let Some(json) = listing {
-                    worker.prune_echo_sessions(home, json);
-                }
-                let mapped = listing
-                    .and_then(|json| dispatch::active_sessions(&map, json))
-                    .unwrap_or_else(|| {
-                        map.values().filter(|route| route.agent == "claude").count()
-                    });
-                let originals = worker
-                    .dispatch_copy_originals
-                    .get(home)
-                    .into_iter()
-                    .flatten();
-                let echoes = worker.dispatch_echo_sessions.get(home);
-                let unmapped = |session: &str| !map.values().any(|route| {
-                    route.agent == "claude" && route.session == session
-                });
-                mapped
-                    + echoes.into_iter().flatten().filter(|session| unmapped(session)).count()
-                    + originals
-                        .filter(|session| {
-                            dispatch::claude_liveness(listing, session) != Liveness::Stopped
-                                && unmapped(session)
-                                && !echoes.is_some_and(|echoes| echoes.contains(*session))
-                        })
-                        .count()
-            };
-            if let (Some(original), Some(session)) = (item.original_id.as_deref(), item.origin_session.as_deref()) {
-                let other_owner = map.values().any(|r| r.agent == agent && r.session == session && &r.owner != owner);
-                let bound = attempt.check.as_ref().and_then(|c| c.session.as_deref());
-                let eligible = !other_owner && bound.is_none_or(|bound| bound == session);
-                let cwd = eligible.then(|| dispatch::sent_origin_dir(home, &attempt.job.user, original, session)).flatten();
-                if let Some(cwd) = cwd {
-                    let busy = dispatch::claude_liveness(listing.as_deref(), session) == Liveness::Busy;
-                    if busy && !expired {
-                        return Ok(DispatchDelivery::Queued { full: false });
-                    }
-                    if !busy {
-                        if active(self, listing.as_deref()) >= dispatch::DISPATCH_ACTIVE_MAX {
-                            return Ok(DispatchDelivery::Queued { full: true });
-                        }
-                        let verified = match python.take() {
-                            Some(python) => python,
-                            None => self.verify_dispatch_item(attempt, duty, vault)?,
-                        };
-                        // A queued item can acquire a server binding between the probe and this verification.
-                        let bound = attempt.check.as_ref().and_then(|c| c.session.as_deref());
-                        if bound.is_none_or(|bound| bound == session) {
-                            let context = ClaudeDispatch { means: duty, program, vault };
-                            if let Some(outcome) = self.resume_origin_claude(attempt, context, verified, session, &cwd)? {
-                                return Ok(outcome);
-                            }
-                            python = Some(self.verify_dispatch_item(attempt, duty, vault)?);
-                            listing = self.dispatch_listing(attempt, program, duty.probe);
-                        } else {
-                            python = Some(verified);
-                        }
-                    }
-                }
-                attempt.notes.push("原对话未能续接，回到事项原有分发路径".into());
-            }
-            let route = route.filter(|route| route.fixed_session_id);
-            if python.is_some() && item.origin_session.is_some() {
-                dispatch::bound_session_allows(attempt.check.as_ref().ok_or("failed")?, route)?;
-            }
-            let live = route.map_or(Liveness::Stopped, |route| {
-                dispatch::claude_liveness(listing.as_deref(), &route.session)
-            });
-            if matches!(live, Liveness::Busy | Liveness::Unknown)
-                && route.is_some_and(|route| {
-                    attempt.unconfirmed_stop.as_deref() == Some(route.session.as_str())
-                })
-            {
-                return Ok(DispatchDelivery::Queued { full: false });
-            }
-            // A route Claude no longer lists is dropped and a new session started, unless the server
-            // has this very session bound to the thread: then it is still tried by its full ID.
-            let bound_to = attempt.check.as_ref().and_then(|check| check.session.clone());
-            let route = route.filter(|route| {
-                bound_to.as_deref() == Some(route.session.as_str())
-                    || dispatch::claude_route_listed(listing.as_deref(), &route.session)
-            });
-            let decision = dispatch::decide(route, &agent, &live);
-            if decision == DispatchDecision::Queue && !expired {
-                return Ok(DispatchDelivery::Queued { full: false });
-            }
-
-            if !matches!(decision, DispatchDecision::ResumeAfterStop(_))
-                && active(self, listing.as_deref()) >= dispatch::DISPATCH_ACTIVE_MAX
-            {
-                return Ok(DispatchDelivery::Queued { full: true });
-            }
-            let mut python = match python.take() {
-                Some(python) => python,
-                None => self.verify_dispatch_item(attempt, duty, vault)?,
-            };
-            let check = attempt.check.as_ref().ok_or("failed")?;
-            dispatch::bound_session_allows(check, route)?;
-            let bound = check.session.is_some();
-            let settings = dispatch::owned_item_settings_path(attempt.log, owner, &thread);
-            if let (Some(route), DispatchDecision::Resume | DispatchDecision::ResumeAfterStop(_)) =
-                (route, &decision)
-            {
-                let (outcome, after_resume) = if route.cwd.is_dir() {
-                    attempt.method = "claude --bg --resume";
-                    let resume_cutoff = attempt.resume_cutoff();
-                    if Instant::now() >= resume_cutoff {
-                        attempt.notes.push("等候分发超时".into());
-                        return Err("failed");
-                    }
-                    Self::write_dispatch_settings(attempt, vault, python, &settings)?;
-                    if let DispatchDecision::ResumeAfterStop(short_id) = &decision {
-                        attempt.unconfirmed_stop = Some(route.session.clone());
-                        if let Err(error) =
-                            self.stop_dispatch_claude(program, home, short_id, resume_cutoff)
-                        {
-                            attempt.notes.push(error);
-                            return Ok(DispatchDelivery::Queued { full: false });
-                        }
-                        let probe = duty
-                            .probe
-                            .min(resume_cutoff.saturating_duration_since(Instant::now()));
-                        let after_stop = self.dispatch_listing(attempt, program, probe);
-                        if dispatch::claude_liveness(after_stop.as_deref(), &route.session)
-                            != Liveness::Stopped
-                        {
-                            attempt.notes.push("原会话停止状态未确认".into());
-                            return Ok(DispatchDelivery::Queued { full: false });
-                        }
-                    }
-                    attempt.unconfirmed_stop = None;
-                    if !attempt.job.still_signed_in() {
-                        return Err("not_signed_in");
-                    }
-                    self.resume_dispatch_claude(attempt, program, &route.session, &route.cwd, &dispatch::claude_item_resume_args(&route.session, &attempt.job.item.item_id))
-                } else {
-                    attempt
-                        .notes
-                        .push(format!("原会话目录已不存在：{}", route.cwd.display()));
-                    (ResumeOutcome::NotDelivered, None)
-                };
-                match outcome {
-                    ResumeOutcome::Same => return Ok(DispatchDelivery::Resumed(route.clone())),
-                    ResumeOutcome::Copy(session) => {
-                        attempt.route_listing = after_resume;
-                        return Ok(DispatchDelivery::Copied {
-                            route: Route {
-                                session,
-                                fixed_session_id: true,
-                                ..route.clone()
-                            },
-                            original: route.session.clone(),
-                        });
-                    }
-                    ResumeOutcome::Unsure => return Ok(DispatchDelivery::Unsure),
-                    ResumeOutcome::NotDelivered if bound => return Err("claimed"),
-                    ResumeOutcome::NotDelivered => {}
-                }
-                python = self.verify_dispatch_item(attempt, duty, vault)?;
-                let check = attempt.check.as_ref().ok_or("failed")?;
-                dispatch::bound_session_allows(check, Some(route))?;
-                if check.session.is_some() {
-                    return Err("claimed");
-                }
-                attempt.route_listing = listing;
-                listing = self.dispatch_listing(attempt, program, duty.probe);
-                if active(self, listing.as_deref()) >= dispatch::DISPATCH_ACTIVE_MAX {
-                    return Ok(DispatchDelivery::Queued { full: true });
-                }
-            } else if bound {
-                return Err("claimed");
-            } else if decision == DispatchDecision::Queue {
-                attempt.notes.push("排了两小时，会话仍忙".into());
-            }
-
-            attempt.method = "claude --bg";
-            let context = ClaudeDispatch {
-                means: duty,
-                program,
-                vault,
-            };
-            attempt.route_listing = listing.clone().or(attempt.route_listing.take());
-            let started =
-                self.new_dispatch_claude(attempt, context, python, &settings, listing.as_deref());
-            if started.is_err() && mapped_route.is_none_or(|route| &route.owner != owner) {
-                if let Err(error) = remove_dispatch_settings(&settings) {
-                    attempt
-                        .notes
-                        .push(format!("清理未启动的事项设置文件：{error}"));
-                }
-            }
-            started
-        } else {
-            let program = means.codex.as_deref().ok_or("not_found")?;
-            let live = if route.is_some_and(|route| {
-                self.children
-                    .contains_key(&dispatch_child_key(&route.session))
-                    || self.children.contains_key(&route.session)
-            }) {
-                Liveness::Busy
-            } else {
-                Liveness::Stopped
-            };
-            let decision = dispatch::decide(route, &agent, &live);
-            if decision == DispatchDecision::Queue && !expired {
-                return Ok(DispatchDelivery::Queued { full: false });
-            }
-            if python.is_none() {
-                self.verify_dispatch_item(attempt, duty, vault)?;
-            }
-            let check = attempt.check.as_ref().ok_or("failed")?;
-            dispatch::bound_session_allows(check, route)?;
-            let bound = check.session.is_some();
-            if decision == DispatchDecision::Resume {
-                match self.dispatch_codex(attempt, program, means.codex_resume_wait, route) {
-                    Ok(DispatchDelivery::Queued { .. }) if expired && !bound => attempt
-                        .notes
-                        .push("排了两小时，Codex 仍有另一轮在写".into()),
-                    Ok(delivered) => return Ok(delivered),
-                    Err(reason) if bound => return Err(reason),
-                    Err(_) => {}
-                }
-            } else if decision == DispatchDecision::Queue {
-                attempt.notes.push("排了两小时，Codex 仍在处理".into());
-            }
-            if bound {
-                return Err("claimed");
-            }
-            self.dispatch_codex(attempt, program, means.codex_resume_wait, None)
-        }
-    }
-
-    fn verify_dispatch_item<'a>(
-        &mut self,
-        attempt: &mut DispatchAttempt<'_>,
-        duty: &'a DutyMeans,
-        vault: &Path,
-    ) -> Result<&'a Path, &'static str> {
-        attempt.verified_at = None;
-        let DispatchJob { item, home, .. } = attempt.job;
-        self.dispatch_gate_checks
-            .retain(|_, (checked_at, _)| checked_at.elapsed() < DISPATCH_GATE_TTL);
-        // Use the very same Python that passed the local command gate.
-        let python = duty
-            .python
-            .iter()
-            .find(|python| {
-                let key = (vault.to_owned(), (*python).clone());
-                if let Some((_, check)) = self.dispatch_gate_checks.get(&key) {
-                    if !check.ok() {
-                        attempt.notes.push(check.note());
-                    }
-                    return check.ok();
-                }
-                let limit = duty.gate.min(attempt.remaining() / DUTY_GATE_PROBES as u32);
-                if limit.is_zero() {
-                    return false;
-                }
-                let check = (duty.try_gate)(self, Some(python), vault, home, limit);
-                attempt.notes.push(check.note());
-                let passed = check.ok();
-                self.dispatch_gate_checks
-                    .insert(key, (Instant::now(), check));
-                passed
-            })
-            .ok_or_else(|| {
-                if duty.python.is_none() {
-                    attempt.notes.push(GateCheck::no_python().note());
-                }
-                "failed"
-            })?;
-        if !attempt.job.still_signed_in() {
-            return Err("not_signed_in");
-        }
-
-        let plan = WakePlan {
-            agent: "claude".into(),
-            duty: true,
-            dispatch: true,
-            env: dispatch::item_check_env(&item.item_key, home).ok_or("failed")?,
-            ..Default::default()
-        };
-        let deadline = attempt.deadline.min(Instant::now() + DISPATCH_VERIFY_LIMIT);
-        let checked = (|| {
-            let (code, stdout, stderr) = self
-                .run_dispatch_cli(
-                    python,
-                    plan,
-                    &dispatch::item_check_args(vault, &item.item_id),
-                    home,
-                    deadline,
-                )
-                .map_err(|_| "failed")?;
-            let check = dispatch::parse_item_check(code, &stdout, &stderr).inspect_err(|_| {
-                attempt.server_rejected = stdout.lines().last().is_some_and(|line| {
-                    serde_json::from_str::<serde_json::Value>(line)
-                        .is_ok_and(|value| value["ok"].as_bool() == Some(false))
-                });
-            })?;
-            dispatch::match_check(item, &check)?;
-            if !attempt.job.still_signed_in() {
-                return Err("not_signed_in");
-            }
-            Ok(check)
-        })();
-        attempt.verification = Some(checked.as_ref().map(|_| ()).map_err(|&reason| reason));
-        let check = checked?;
-        attempt.verified_at = Some(Instant::now());
-        attempt.check = Some(check);
-        Ok(python)
-    }
-
-    fn dispatch_listing(
-        &self,
-        attempt: &mut DispatchAttempt<'_>,
-        program: &Path,
-        limit: Duration,
-    ) -> Option<String> {
-        match self.dispatch_agents(
-            program,
-            &attempt.job.home,
-            attempt.deadline.min(Instant::now() + limit),
-        ) {
-            Ok(json) => Some(json),
-            Err(error) => {
-                attempt.notes.push(error);
-                None
-            }
-        }
-    }
-
-    fn lookup_dispatch_session(
-        &self,
-        attempt: &mut DispatchAttempt<'_>,
-        program: &Path,
-        short_id: &str,
-    ) -> Option<(String, String)> {
-        let deadline = attempt.deadline.min(Instant::now() + DISPATCH_SESSION_LOOKUP_LIMIT);
-        let home = &attempt.job.home;
-        let found = poll_dispatch_session(short_id, deadline, |until| {
-            self.dispatch_agents(program, home, until).ok()
-        });
-        if found.is_none() {
-            attempt.notes.push("未能从 Claude 列表核实已启动会话的完整编号".into());
-        }
-        found
-    }
-
-fn dispatch_agents(
-        &self,
-        program: &Path,
-        home: &Path,
-        deadline: Instant,
-    ) -> Result<String, String> {
-        let args = ["agents".into(), "--json".into(), "--all".into()];
-        let plan = WakePlan {
-            agent: "claude".into(),
-            duty: true,
-            dispatch: true,
-            ..Default::default()
-        };
-        let (code, stdout, stderr) = self
-            .run_dispatch_cli(program, plan, &args, home, deadline)
-            .map_err(|error| format!("列 Claude 会话：{error}"))?;
-        if code == Some(0) {
-            Ok(stdout)
-        } else {
-            Err(format!(
-                "列 Claude 会话：退出码 {code:?}，{}",
-                stderr.trim()
-            ))
-        }
-    }
-
-    fn run_dispatch_cli(
-        &self,
-        program: &Path,
-        mut plan: WakePlan,
-        args: &[String],
-        home: &Path,
-        deadline: Instant,
-    ) -> Result<(Option<i32>, String, String), DispatchCliError> {
-        if Instant::now() >= deadline {
-            return Err(DispatchCliError::BeforeStart(
-                io::ErrorKind::TimedOut.into(),
-            ));
-        }
-        plan.capture_stdout = true;
-        let (mut child, mut tail) = self
-            .spawn(program, &plan, args, home)
-            .map_err(DispatchCliError::BeforeStart)?;
-        tail.deadline = Some(deadline);
-        let stdout = child.stdout.take().unwrap();
-        let (sender, output) = mpsc::channel();
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let result = stdout
-                .take(8 * 1024 * 1024 + 1)
-                .read_to_end(&mut bytes)
-                .map(|_| bytes);
-            let _ = sender.send(result);
-        });
-        let exit = wait_for(
-            &mut child,
-            deadline.saturating_duration_since(Instant::now()),
-        )
-        .inspect_err(|error| {
-            if error.kind() != io::ErrorKind::TimedOut {
-                stop(&mut child);
-            }
-        })
-        .map_err(DispatchCliError::AfterStart)?;
-        let bytes = output
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
-            .map_err(DispatchCliError::AfterStart)?;
-        if bytes.len() > 8 * 1024 * 1024 {
-            return Err(DispatchCliError::AfterStart(
-                io::ErrorKind::InvalidData.into(),
-            ));
-        }
-        Ok((
-            exit.code(),
-            String::from_utf8_lossy(&bytes).into_owned(),
-            tail.text(),
-        ))
-    }
-
-    fn write_dispatch_settings(
-        attempt: &mut DispatchAttempt<'_>,
-        vault: &Path,
-        python: &Path,
-        settings: &Path,
-    ) -> Result<(), &'static str> {
-        let DispatchJob { item, home, .. } = attempt.job;
-        let env =
-            dispatch::item_session_env(&item.item_id, &item.item_key, home).ok_or("failed")?;
-        dispatch::write_item_settings(settings, vault, python, &env).map_err(|error| {
-            attempt.notes.push(format!("写事项设置文件：{error}"));
-            "failed"
-        })
-    }
-
-    fn stop_dispatch_claude(
-        &self,
-        program: &Path,
-        home: &Path,
-        short_id: &str,
-        deadline: Instant,
-    ) -> Result<(), String> {
-        let plan = WakePlan {
-            agent: "claude".into(),
-            duty: true,
-            dispatch: true,
-            ..Default::default()
-        };
-        let deadline = deadline.min(Instant::now() + Duration::from_secs(10));
-        let (code, _, stderr) = self
-            .run_dispatch_cli(
-                program,
-                plan,
-                &dispatch::claude_stop_args(short_id),
-                home,
-                deadline,
-            )
-            .map_err(|error| format!("claude stop：{error}"))?;
-        if code == Some(0) {
-            Ok(())
-        } else {
-            Err(format!("claude stop：退出码 {code:?}，{}", stderr.trim()))
-        }
-    }
-
-    fn resume_origin_claude(
-        &self,
-        attempt: &mut DispatchAttempt<'_>,
-        context: ClaudeDispatch<'_>,
-        python: &Path,
-        session: &str,
-        cwd: &Path,
-    ) -> Result<Option<DispatchDelivery>, &'static str> {
-        let ClaudeDispatch { program, vault, .. } = context;
-        // A personal conversation must never replace a routed session's current item key.
-        let item = &attempt.job.item;
-        let dir = attempt.log.with_file_name("duty-echo");
-        let settings = dispatch::owned_item_settings_path(&dir.join("settings"), &attempt.job.owner, &item.item_id);
-        let prompt = dispatch::item_message(&item.item_id);
-        let fit = duty_resume_fit(program, vault, &settings, session, &prompt);
-        let Some(rules) = fit.rules else {
-            attempt.notes.push(fit.note());
-            return Ok(None);
-        };
-        let args = duty_resume_args(vault, &settings, rules, session, &prompt);
-        if !attempt.job.still_signed_in() {
-            return Err("not_signed_in");
-        }
-        Self::write_dispatch_settings(attempt, vault, python, &settings)?;
-        attempt.method = "claude --bg --resume";
-        let (outcome, _) = self.resume_dispatch_claude(attempt, program, session, cwd, &args);
-        // A personal conversation stays outside the duty route map and its idle-stop lifecycle.
-        Ok(match outcome {
-            ResumeOutcome::Same => Some(DispatchDelivery::ResumedOrigin(session.into())),
-            ResumeOutcome::Copy(session) => Some(DispatchDelivery::ResumedOrigin(session)),
-            ResumeOutcome::Unsure => Some(DispatchDelivery::Unsure),
-            ResumeOutcome::NotDelivered => {
-                if let Err(error) = remove_dispatch_settings(&settings) {
-                    attempt.notes.push(format!("清理未投递回音的设置文件：{error}"));
-                }
-                None
-            }
-        })
-    }
-
-    fn resume_dispatch_claude(
-        &self,
-        attempt: &mut DispatchAttempt<'_>,
-        program: &Path,
-        session: &str,
-        cwd: &Path,
-        args: &[String],
-    ) -> (ResumeOutcome, Option<String>) {
-        let job = attempt.job;
-        // With captured output Claude cannot attach interactively. The caller stops a mapped idle
-        // session and confirms it stopped. Resume with only the session's saved options.
-        let plan = WakePlan {
-            agent: "claude".into(),
-            duty: true,
-            dispatch: true,
-            cwd: Some(cwd.to_owned()),
-            ..Default::default()
-        };
-        let deadline = attempt
-            .resume_cutoff()
-            .min(Instant::now() + DISPATCH_RESUME_LIMIT);
-        let reply = self.run_dispatch_cli(
-            program,
-            plan,
-            args,
-            &job.home,
-            deadline,
-        );
-        let (code, stdout, stderr) = match reply {
-            Ok(reply) => reply,
-            Err(error) => {
-                attempt.notes.push(format!("claude --bg --resume：{error}"));
-                let outcome = match error {
-                    DispatchCliError::BeforeStart(_) => ResumeOutcome::NotDelivered,
-                    DispatchCliError::AfterStart(_) => ResumeOutcome::Unsure,
-                };
-                return (outcome, None);
-            }
-        };
-        if let Some(code) = code.filter(|code| *code != 0) {
-            attempt.notes.push(format!(
-                "claude --bg --resume：退出码 {code}，{}",
-                stderr.trim()
-            ));
-        }
-        let output = format!("{stdout}\n{stderr}");
-        let Some(short_id) = dispatch::backgrounded_short_id(&output) else {
-            // Claude exited with an error and printed nothing about backgrounding: nothing was handed over.
-            if dispatch::claude_refused(code, &output) {
-                return (ResumeOutcome::NotDelivered, None);
-            }
-            attempt.notes.push("Claude 续接时未返回可识别的会话编号".into());
-            return (ResumeOutcome::Unsure, None);
-        };
-        if session.get(..8) == Some(short_id) {
-            return (ResumeOutcome::Same, None);
-        }
-        match self.lookup_dispatch_session(attempt, program, short_id) {
-            Some((session, listing)) => (ResumeOutcome::Copy(session), Some(listing)),
-            None => (ResumeOutcome::Unsure, None),
-        }
-    }
-
-    fn finish_dispatch_copy(
-        &mut self,
-        attempt: &mut DispatchAttempt<'_>,
-        means: &DispatchMeans,
-        original: &str,
-    ) {
-        let home = &attempt.job.home;
-        let duty = means.claude.as_ref().expect("copy follows Claude resume");
-        let program = duty.claude.as_deref().expect("copy follows Claude resume");
-        let live = dispatch::claude_liveness(attempt.route_listing.as_deref(), original);
-        let Liveness::Idle { short_id } = live else {
-            return;
-        };
-        if let Err(error) = self.stop_dispatch_claude(program, home, &short_id, attempt.deadline) {
-            attempt
-                .notes
-                .push(format!("Claude 原会话停止失败：{error}"));
-            return;
-        }
-        let listing = self.dispatch_listing(attempt, program, duty.probe);
-        if dispatch::claude_liveness(listing.as_deref(), original) == Liveness::Stopped {
-            if let Some(originals) = self.dispatch_copy_originals.get_mut(home) {
-                originals.remove(original);
-                if originals.is_empty() {
-                    self.dispatch_copy_originals.remove(home);
-                }
-            }
-        } else {
-            attempt.notes.push("Claude 原会话的停止状态未确认".into());
-        }
-    }
-
-    fn new_dispatch_claude(
-        &self,
-        attempt: &mut DispatchAttempt<'_>,
-        context: ClaudeDispatch<'_>,
-        python: &Path,
-        settings: &Path,
-        listing: Option<&str>,
-    ) -> Result<DispatchDelivery, &'static str> {
-        let ClaudeDispatch {
-            means,
-            program,
-            vault,
-        } = context;
-        let DispatchJob {
-            item,
-            home,
-            user,
-            owner,
-            ..
-        } = attempt.job;
-        let name = dispatch::claude_item_session_name(
-            item.from.as_deref().unwrap_or_default(),
-            &item.item_id,
-        );
-        let args_for = |rules| {
-            dispatch::claude_item_start_args(vault, settings, rules, &name, &item.item_id)
-        };
-        let fit = duty_fit(program, args_for);
-        let Some(rules) = fit.rules else {
-            attempt.notes.push(fit.note());
-            return Err("failed");
-        };
-        let args = args_for(rules);
-        if cmd_unsafe(program, &args) {
-            attempt.notes.push(unsafe_for_cmd_text().into());
-            return Err("failed");
-        }
-        attempt.rule_count = Some(duty_rules(vault, rules).len());
-        let note = fit.note();
-        if !note.is_empty() {
-            attempt.notes.push(note);
-        }
-
-        let live_cwds = listing.map(claude_agent_cwds).unwrap_or_default();
-        let seats: Vec<_> = read_seats(home).into_iter().map(|(_, seat)| seat).collect();
-        let dirs = duty_candidates(
-            &seats,
-            &live_cwds,
-            &user.join(".claude/projects"),
-            user,
-            &means.temp,
-        );
-        if !attempt.job.still_signed_in() {
-            return Err("not_signed_in");
-        }
-        Self::write_dispatch_settings(attempt, vault, python, settings)?;
-        for cwd in dirs {
-            let plan = WakePlan {
-                agent: "claude".into(),
-                cwd: Some(cwd.clone()),
-                duty: true,
-                dispatch: true,
-                ..Default::default()
-            };
-            let until = attempt.deadline.min(Instant::now() + means.each);
-            let (code, stdout, stderr) = match self.run_dispatch_cli(program, plan, &args, home, until) {
-                Ok(reply) => reply,
-                Err(DispatchCliError::BeforeStart(error)) => {
-                    attempt.notes.push(format!("Claude 启动失败：{error}"));
-                    return Err("failed");
-                }
-                Err(DispatchCliError::AfterStart(error)) => {
-                    attempt.notes.push(format!("Claude 启动结果未确认：{error}"));
-                    return Ok(DispatchDelivery::Unsure);
-                }
-            };
-            let output = format!("{stdout}\n{stderr}");
-            if let Some(short_id) = dispatch::backgrounded_short_id(&output) {
-                let Some((session, _)) = self.lookup_dispatch_session(attempt, program, short_id) else {
-                    return Ok(DispatchDelivery::Unsure);
-                };
-                return Ok(DispatchDelivery::New(Route {
-                    agent: "claude".into(),
-                    session,
-                    cwd,
-                    name,
-                    last_at: 0.0,
-                    owner: owner.clone(),
-                    fixed_session_id: true,
-                }));
-            }
-            if code.is_some_and(|code| code != 0) && output.contains(NOT_TRUSTED) {
-                continue;
-            }
-            if dispatch::claude_refused(code, &output) {
-                attempt
-                    .notes
-                    .push(format!("Claude 启动失败，退出码 {code:?}，{}", output.trim()));
-                return Err("failed");
-            }
-            attempt.notes.push(format!(
-                "Claude 启动时未返回可识别的会话编号，退出码 {code:?}，{}",
-                output.trim()
-            ));
-            return Ok(DispatchDelivery::Unsure);
-        }
-        attempt.notes.push("Claude 没有可启动的受信目录".into());
-        Err("failed")
-    }
-
-    fn dispatch_codex(
-        &mut self,
-        attempt: &mut DispatchAttempt<'_>,
-        program: &Path,
-        resume_wait: Duration,
-        route: Option<&Route>,
-    ) -> Result<DispatchDelivery, &'static str> {
-        let DispatchJob { item, home, .. } = attempt.job;
-        attempt.method = if route.is_some() {
-            "codex exec resume"
-        } else {
-            "codex exec"
-        };
-        let cwd = if let Some(route) = route {
-            route.cwd.clone()
-        } else {
-            let cwd = home.join("duty-items");
-            if let Err(error) = fs::create_dir_all(&cwd) {
-                attempt.notes.push(format!("创建事项工作目录：{error}"));
-                return Err("failed");
-            }
-            cwd
-        };
-        let plan = WakePlan {
-            agent: "codex".into(),
-            cwd: Some(cwd.clone()),
-            stdin: Some(dispatch::item_message(&item.item_id) + "\n"),
-            env: dispatch::codex_item_env(&item.item_id, &item.item_key, home).ok_or("failed")?,
-            duty: true,
-            dispatch: true,
-            capture_stdout: true,
-            ..Default::default()
-        };
-        let session = route.map(|r| r.session.as_str());
-        let mut skip_git = self.codex_skips_git(program);
-        loop {
-            if !attempt.job.still_signed_in() {
-                return Err("not_signed_in");
-            }
-            let args = dispatch::codex_item_args(home, skip_git, session).ok_or_else(|| {
-                attempt
-                    .notes
-                    .push("搭子目录或 Codex 线程号无法写入启动参数".into());
-                "failed"
-            })?;
-            match self.launch_dispatch_codex(
-                program,
-                &plan,
-                &args,
-                home,
-                session,
-                resume_wait,
-                attempt.deadline,
-            ) {
-                CodexDispatch::Sent { session, child } => {
-                    if let Some(child) = child {
-                        let key = dispatch_child_key(&session);
-                        self.dispatch_children.insert(
-                            key.clone(),
-                            (item.item_id.chars().take(8).collect(), attempt.method),
-                        );
-                        self.children.insert(key, child);
-                    }
-                    return Ok(match route {
-                        Some(route) => DispatchDelivery::Resumed(route.clone()),
-                        None => DispatchDelivery::New(Route {
-                            agent: "codex".into(),
-                            session,
-                            cwd,
-                            name: String::new(),
-                            last_at: 0.0,
-                            owner: attempt.job.owner.clone(),
-                            fixed_session_id: false,
-                        }),
-                    });
-                }
-                CodexDispatch::Busy => return Ok(DispatchDelivery::Queued { full: false }),
-                CodexDispatch::FlagRefused => {
-                    self.skip_git.insert(program.to_owned(), false);
-                    skip_git = false;
-                }
-                CodexDispatch::Failed(error) => {
-                    attempt.notes.push(error);
-                    return Err("failed");
-                }
-            }
-        }
-    }
-
-    fn launch_dispatch_codex(
-        &self,
-        program: &Path,
-        plan: &WakePlan,
-        args: &[String],
-        home: &Path,
-        session: Option<&str>,
-        resume_wait: Duration,
-        deadline: Instant,
-    ) -> CodexDispatch {
-        let started = Instant::now();
-        if started >= deadline {
-            return CodexDispatch::Failed("Codex 启动超时".into());
-        }
-        let waiting = if session.is_some() {
-            resume_wait
-        } else {
-            Duration::from_secs(15)
-        };
-        let until = deadline.min(started + waiting);
-        let (mut child, mut tail) = match self.spawn(program, plan, args, home) {
-            Ok(process) => process,
-            Err(error) => return CodexDispatch::Failed(format!("Codex 启动失败：{error}")),
-        };
-        tail.deadline = Some(until);
-        let mut first_event = child.stdout.take().map(|output| {
-            let (sender, receiver) = mpsc::channel();
-            let session = session.map(str::to_owned);
-            thread::spawn(move || {
-                let mut output = BufReader::new(output);
-                let mut first = String::new();
-                let thread_id = (&mut output)
-                    .take(64 * 1024)
-                    .read_line(&mut first)
-                    .ok()
-                    .and_then(|_| match session {
-                        Some(session) => {
-                            let event: serde_json::Value = serde_json::from_str(&first).ok()?;
-                            event["type"].as_str().map(|_| session)
-                        }
-                        None => dispatch::codex_thread_started(&first),
-                    });
-                let _ = sender.send(thread_id);
-                let _ = io::copy(&mut output, &mut io::sink());
-            });
-            receiver
-        });
-        loop {
-            match child.try_wait() {
-                Ok(Some(exit)) if !exit.success() => {
-                    let said = tail.text();
-                    return if session.is_some() && dispatch::codex_busy_error(&said) {
-                        CodexDispatch::Busy
-                    } else if args.iter().any(|arg| arg == SKIP_GIT)
-                        && flag_refused(exit.code(), &said)
-                    {
-                        CodexDispatch::FlagRefused
-                    } else {
-                        CodexDispatch::Failed(format!(
-                            "Codex 退出码 {}：{}",
-                            exit.code().unwrap_or(-1),
-                            said.trim()
-                        ))
-                    };
-                }
-                Ok(Some(_)) => {
-                    let id = session.map(str::to_owned).or_else(|| {
-                        first_event
-                            .as_ref()?
-                            .recv_timeout(until.saturating_duration_since(Instant::now()))
-                            .ok()
-                            .flatten()
-                    });
-                    return match id {
-                        Some(session) => CodexDispatch::Sent {
-                            session,
-                            child: None,
-                        },
-                        None => CodexDispatch::Failed("Codex 已退出，首行没有线程号".into()),
-                    };
-                }
-                Err(error) => {
-                    stop(&mut child);
-                    return CodexDispatch::Failed(format!("检查 Codex 进程：{error}"));
-                }
-                Ok(None) => {}
-            }
-            if let Some(event) = &first_event {
-                match event.try_recv() {
-                    Ok(Some(session)) => {
-                        return CodexDispatch::Sent {
-                            session,
-                            child: Some((child, started)),
-                        }
-                    }
-                    Ok(None) | Err(mpsc::TryRecvError::Disconnected) if session.is_none() => {
-                        stop(&mut child);
-                        return CodexDispatch::Failed("Codex 首行没有线程号".into());
-                    }
-                    Ok(None) | Err(mpsc::TryRecvError::Disconnected) => first_event = None,
-                    Err(mpsc::TryRecvError::Empty) => {}
-                }
-            }
-            if Instant::now() >= until {
-                if let Some(session) = session.filter(|_| started + resume_wait <= deadline) {
-                    return CodexDispatch::Sent {
-                        session: session.into(),
-                        child: Some((child, started)),
-                    };
-                }
-                stop(&mut child);
-                return CodexDispatch::Failed("等 Codex 接到事项超时".into());
-            }
-            thread::sleep(
-                Duration::from_millis(100).min(until.saturating_duration_since(Instant::now())),
-            );
-        }
-    }
-
-    fn update_dispatch_route(&mut self, attempt: &mut DispatchAttempt<'_>, route: Route) {
-        let job = attempt.job;
-        let check = attempt
-            .check
-            .as_ref()
-            .expect("route update follows item verification");
-        let file = job.home.join(dispatch::ROUTE_MAP_FILE);
-        let mut map = dispatch::read_route_map(&file);
-        let replaced_running = map
-            .get(&check.thread_key)
-            .filter(|old| {
-                old.agent == "claude"
-                    && old.fixed_session_id
-                    && (old.agent != route.agent || old.session != route.session)
-                    && matches!(
-                        dispatch::claude_liveness(attempt.route_listing.as_deref(), &old.session),
-                        Liveness::Busy | Liveness::Idle { .. }
-                    )
-            })
-            .map(|old| old.session.clone());
-        let replaced_settings = map
-            .get(&check.thread_key)
-            .filter(|old| {
-                old.agent == "claude" && (old.owner != job.owner || check.agent != "claude")
-            })
-            .map(|old| (check.thread_key.clone(), old.owner.clone()));
-        let dropped = dispatch::remember(&mut map, &check.thread_key, route, ts());
-        if let Err(error) = dispatch::write_route_map(&file, &map) {
-            attempt.notes.push(format!("记录会话映射：{error}"));
-            return;
-        }
-        if let Some(session) = replaced_running {
-            self.dispatch_copy_originals
-                .entry(job.home.clone())
-                .or_default()
-                .insert(session);
-        }
-        for (key, owner) in dropped
-            .into_iter()
-            .filter(|(_, route)| route.agent == "claude")
-            .map(|(key, route)| (key, route.owner))
-            .chain(replaced_settings)
-        {
-            let path = dispatch::owned_item_settings_path(attempt.log, &owner, &key);
-            if let Err(error) = remove_dispatch_settings(&path) {
-                attempt.notes.push(format!("清理事项设置文件：{error}"));
-            }
-        }
-    }
-
-    fn record_dispatch(
-        &mut self,
-        attempt: DispatchAttempt<'_>,
-        result: &DispatchResult,
-        status: &mut WakeStatus,
-        is_copy: bool,
-    ) {
-        let item = &attempt.job.item;
-        let title = agent_title(&item.agent);
-        let page = match result.how {
-            Some(How::Resumed) if is_copy => format!("值守事项已续接到 {title} 的副本。"),
-            Some(How::Resumed) => format!("值守事项已续回 {title} 原会话。"),
-            Some(How::New) if !result.message.is_empty() => result.message.clone(),
-            Some(How::New) => format!("值守事项已交给 {title} 新会话。"),
-            Some(How::Queued) if !result.message.is_empty() => result.message.clone(),
-            Some(How::Queued) => format!("{title} 原会话暂时接不了，这件事排着等它。"),
-            Some(How::Already) => format!("这件值守事项已交给 {title}。"),
-            Some(How::Unsure) => "值守事项投递结果不明，等服务端改派。".into(),
-            None => result.message.clone(),
-        };
-        let command = match attempt.rule_count {
-            Some(count) => {
-                format!("<值守放行规则 {count} 条> <事项设置文件> <处理搭子值守事项 编号>")
-            }
-            None if matches!(attempt.method, "排队" | "已投递") => String::new(),
-            None => "<处理搭子值守事项 编号>".into(),
-        };
-        let detail = redact_dispatch_log(&attempt.notes.join("；"), &item.item_key);
-        let result_text = if detail.is_empty() {
-            page.clone()
-        } else {
-            format!("{page} {detail}")
-        };
-        let outcome = match result.how {
-            Some(How::New) => "new",
-            Some(How::Resumed) => "resumed",
-            Some(How::Queued) => "queued",
-            Some(How::Already) => "already",
-            Some(How::Unsure) => "unsure",
-            None => &result.reason,
-        };
-        let verification = dispatch::verify_note(attempt.verification);
-        let result_text = format!("{result_text} {verification}；结果：{outcome}");
-        // Malformed panel input can put anything in these fields, even the item key.
-        let agent = match item.agent.as_str() {
-            "claude" => "claude",
-            "codex" => "codex",
-            _ => "",
-        };
-        let session = if dispatch::item_id_ok(&item.item_id) {
-            redact_dispatch_log(&item.item_id, &item.item_key)
-                .chars()
-                .take(8)
-                .collect()
-        } else {
-            String::new()
-        };
-        self.record(
-            attempt.log,
-            Log {
-                at_utc: utc(ts()),
-                agent: agent.into(),
-                session,
-                reason: DISPATCH_REASON.into(),
-                method: attempt.method.into(),
-                command,
-                result: result_text,
-                dry_run: result.reason == "dry_run",
-                page,
-            },
-            status,
-        );
-    }
-
-    fn prune_echo_sessions(&mut self, home: &Path, agents_json: &str) {
-        if let Some(sessions) = self.dispatch_echo_sessions.get_mut(home) {
-            dispatch::retain_running_echoes(sessions, agents_json);
-            if sessions.is_empty() {
-                self.dispatch_echo_sessions.remove(home);
-            }
-        }
-    }
-
-    fn reclaim_dispatch_sessions(
-        &mut self,
-        home: &Path,
-        log: &Path,
-        program: impl FnOnce() -> Option<PathBuf>,
-    ) {
-        let began = Instant::now();
-        if self
-            .dispatch_reclaimed_at
-            .is_some_and(|last| began - last < DISPATCH_RECLAIM_INTERVAL)
-        {
-            return;
-        }
-        self.dispatch_reclaimed_at = Some(began);
-        let file = home.join(dispatch::ROUTE_MAP_FILE);
-        let mut map = dispatch::read_route_map(&file);
-        let now = ts();
-        let old_claude = |route: &Route| {
-            route.agent == "claude" && now - route.last_at > dispatch::DISPATCH_IDLE_SECS
-        };
-        // Legacy routes learned their IDs by name. Clean up their files without querying or stopping a session.
-        let mut candidates: Vec<_> = map
-            .iter()
-            .filter(|(_, route)| old_claude(route) && !route.fixed_session_id)
-            .take(DISPATCH_RECLAIM_MAX)
-            .map(|(key, _)| (key.clone(), None))
-            .collect();
-        let deadline = began + DISPATCH_RECLAIM_LIMIT;
-        let has_originals = self.dispatch_copy_originals.contains_key(home) || self.dispatch_echo_sessions.contains_key(home);
-        let program = if candidates.len() < DISPATCH_RECLAIM_MAX
-            && (has_originals
-                || map
-                    .values()
-                    .any(|route| old_claude(route) && route.fixed_session_id))
-        {
-            program()
-        } else {
-            None
-        };
-        if let Some(program) = &program {
-            if let Ok(json) = self.dispatch_agents(program, home, deadline) {
-                self.prune_echo_sessions(home, &json);
-                let remaining = DISPATCH_RECLAIM_MAX - candidates.len();
-                candidates.extend(
-                    dispatch::idle_to_reclaim(&map, &json, now)
-                        .into_iter()
-                        .filter(|(key, _)| map[key].fixed_session_id)
-                        .take(remaining),
-                );
-                if let Some(originals) = self.dispatch_copy_originals.get_mut(home) {
-                    let mut idle = Vec::new();
-                    originals.retain(|session| {
-                        if map
-                            .values()
-                            .any(|route| route.agent == "claude" && route.session == *session)
-                        {
-                            return false;
-                        }
-                        match dispatch::claude_liveness(Some(&json), session) {
-                            Liveness::Stopped => false,
-                            Liveness::Idle { short_id } => {
-                                idle.push(short_id);
-                                true
-                            }
-                            Liveness::Busy | Liveness::Unknown => true,
-                        }
-                    });
-                    if originals.is_empty() {
-                        self.dispatch_copy_originals.remove(home);
-                    }
-                    for short_id in idle
-                        .into_iter()
-                        .take(DISPATCH_RECLAIM_MAX - candidates.len())
-                    {
-                        // Keep counting it until a later list confirms it is stopped.
-                        let _ = self.stop_dispatch_claude(program, home, &short_id, deadline);
-                    }
-                }
-            }
-        }
-        let mut changed = false;
-        for (key, short_id) in candidates {
-            let route = &map[&key];
-            if let Some(short_id) = short_id {
-                let Some(program) = &program else { continue };
-                if self
-                    .stop_dispatch_claude(program, home, &short_id, deadline)
-                    .is_err()
-                {
-                    continue;
-                }
-            }
-            let settings = dispatch::owned_item_settings_path(log, &route.owner, &key);
-            if remove_dispatch_settings(&settings).is_ok() {
-                map.remove(&key);
-                changed = true;
-            }
-        }
-        if changed && dispatch::write_route_map(&file, &map).is_err() {
-            let _ = append_log(
-                log,
-                &Log {
-                    at_utc: utc(now),
-                    agent: "claude".into(),
-                    reason: DISPATCH_REASON.into(),
-                    method: "回收空闲会话".into(),
-                    result: "记录回收后的会话映射失败".into(),
-                    ..Default::default()
-                },
-            );
-        }
-    }
 }
-/// Brings Claude's desktop app to the front (through its own address, the way a hand-over opens it). Says whether
-/// that was asked of the system. (Never from a test or a copy under test.)
 fn open_claude_app() -> bool {
     if cfg!(test) || env::var("DAZI_SELFTEST").as_deref() == Ok("1") || env::var("DAZI_NO_EXTERNAL_OPEN").as_deref() == Ok("1") {
         return false;
@@ -3258,23 +3709,15 @@ pub fn start(app: AppHandle, home: PathBuf, user: PathBuf) {
         let mut prev = ts();
         let mut grace_until = 0.;
         let mut handled = None;
+        let mut last_island_sig: (String, Option<String>, Option<usize>) = (String::new(), None, None);
         loop {
+            let seq_before = r.signal_seq();
             let now = ts();
             let generation = r.generation.load(Ordering::SeqCst);
             let s = app.state::<SharedSettings>().lock().unwrap().clone();
             let resumed = slept(prev, now, s.wake_interval_secs);
             prev = now;
-            let mut reap_status = r.status();
-            let ended = w.reap(&log, &mut reap_status);
-            *r.status.lock().unwrap() = reap_status;
-            if !ended.is_empty() {
-                let mut status = r.status();
-                for (id, code) in ended {
-                    w.handoff_ended(&id, code, &log, &mut status);
-                    *r.status.lock().unwrap() = status.clone();
-                    r.handoff_done();
-                }
-            }
+            w.poll_processes(&log, &r, &|msg| notify_as(&app, crate::i18n::t("handoff.notification"), msg));
             // 值守 switched on in the panel: started whether or not wakes are switched on (it is the person's own
             // click), rehearsed when rehearsal is on. The page is answered last, when the floating bar has the
             // result and the next start can be asked for.
@@ -3293,9 +3736,7 @@ pub fn start(app: AppHandle, home: PathBuf, user: PathBuf) {
                 let _ = request.reply.send(result);
             }
             // Pressed on the floating bar and not taken by the panel in time: started by the client itself.
-            for late in r.overdue(Instant::now()) {
-                r.hand_off(late);
-            }
+            r.overdue(Instant::now());
             // What the person handed over in the panel: started whether or not wakes are switched on (it is their
             // own click), rehearsed when rehearsal is on.
             let jobs = r.due_handoffs(Instant::now());
@@ -3408,279 +3849,35 @@ pub fn start(app: AppHandle, home: PathBuf, user: PathBuf) {
                 last = now;
                 handled = Some(generation);
             }
-            thread::sleep(Duration::from_secs(1))
+            // 值守状态、展示文案或正在处理的助手发生变化时主动推给灵动岛，不再依赖岛侧每秒轮询。
+            let cur_sig = {
+                let st = r.status();
+                let assistants = (!st.seats.is_empty()).then_some(st.seats.len());
+                (st.island_text, r.working(), assistants)
+            };
+            if cur_sig != last_island_sig {
+                last_island_sig = cur_sig;
+                crate::notify_island(&app);
+            }
+            // 按真实下一个到期点阻塞等待，空闲态不再每秒唤醒拿设置锁。
+            let wait = if !w.children.is_empty() || !w.codex_turns.is_empty() || r.has_pending_work() {
+                Duration::from_millis(250)
+            } else {
+                let mut next_dur = if s.wake_enabled && !r.paused.load(Ordering::SeqCst) {
+                    let remain = (s.wake_interval_secs as f64) - (ts() - last).max(0.0);
+                    Duration::from_secs_f64(remain.clamp(1.0, s.wake_interval_secs.max(1) as f64))
+                } else {
+                    Duration::from_secs(300)
+                };
+                let now_inst = Instant::now();
+                if let Some(earliest_retry) = w.waiting_items.iter().map(|e| e.retry_at).min() {
+                    next_dur = next_dur.min(earliest_retry.saturating_duration_since(now_inst).max(Duration::from_millis(200)));
+                }
+                next_dur
+            };
+            r.wait_for_event(seq_before, wait);
         }
     });
-}
-const DISPATCH_REASON: &str = "值守分发";
-
-const DISPATCH_SESSION_LOOKUP_LIMIT: Duration = Duration::from_secs(5);
-
-const DISPATCH_SESSION_LOOKUP_INTERVAL: Duration = Duration::from_millis(500);
-
-fn poll_dispatch_session(
-    short_id: &str,
-    deadline: Instant,
-    mut list: impl FnMut(Instant) -> Option<String>,
-) -> Option<(String, String)> {
-    while Instant::now() < deadline {
-        let next = Instant::now() + DISPATCH_SESSION_LOOKUP_INTERVAL;
-        if let Some(json) = list(deadline) {
-            if let Some(session) = dispatch::claude_session_for_short_id(&json, short_id) {
-                return Some((session, json));
-            }
-        }
-        thread::sleep(next.min(deadline).saturating_duration_since(Instant::now()));
-    }
-    None
-}
-
-const DISPATCH_QUEUE_MAX: usize = 50;
-
-const DISPATCH_RECHECK: Duration = Duration::from_secs(5);
-
-const DISPATCH_QUEUED_VERIFY_INTERVAL: Duration = Duration::from_secs(60);
-
-const DISPATCH_RECLAIM_INTERVAL: Duration = Duration::from_secs(60);
-
-const DISPATCH_RECLAIM_LIMIT: Duration = Duration::from_secs(5);
-
-const DISPATCH_RECLAIM_MAX: usize = 2;
-
-const DISPATCH_VERIFY_LIMIT: Duration = Duration::from_secs(15);
-
-const DISPATCH_WORK_LIMIT: Duration = Duration::from_secs(85);
-
-const DISPATCH_RESUME_LIMIT: Duration = Duration::from_secs(60);
-
-const DISPATCH_RESUME_LIST_RESERVE: Duration = Duration::from_secs(12);
-
-const DISPATCH_GATE_TTL: Duration = Duration::from_secs(60);
-
-const DISPATCH_CODEX_RESUME_WAIT: Duration = Duration::from_secs(8);
-
-#[derive(Clone)]
-struct DispatchJob {
-    item: DispatchItem,
-    home: PathBuf,
-    user: PathBuf,
-    panel_host: String,
-    owner: String,
-}
-
-struct DispatchRequest {
-    job: DispatchJob,
-    deadline: Instant,
-    reply: mpsc::Sender<DispatchResult>,
-}
-
-#[derive(Clone)]
-struct WaitingItem {
-    job: DispatchJob,
-    since: Instant,
-    retry_at: Instant,
-    last_verified_at: Option<Instant>,
-    check: Option<ItemCheck>,
-    unconfirmed_stop: Option<String>,
-}
-
-impl WaitingItem {
-    fn verification_due(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.last_verified_at.unwrap_or(self.since))
-            >= DISPATCH_QUEUED_VERIFY_INTERVAL
-    }
-}
-
-impl DispatchJob {
-    fn still_signed_in(&self) -> bool {
-        duty_home(&self.home, &self.panel_host).is_ok()
-            && dispatch::signed_in_owner(&self.home).as_deref() == Some(self.owner.as_str())
-    }
-
-    fn same_thread(&self, other: &Self) -> bool {
-        self.home == other.home
-            && self.owner == other.owner
-            && self.item.thread_key == other.item.thread_key
-            && self.item.agent == other.item.agent
-    }
-}
-
-fn duty_installation(user: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
-    (claude_bin(), duty_cli(user))
-}
-
-pub fn pick_dispatch_agent(
-    home: &Path,
-    user: &Path,
-    thread_key: &str,
-    preferred: &str,
-    explicit: bool,
-) -> DispatchResult {
-    let Some(owner) = dispatch::signed_in_owner(home) else {
-        return DispatchResult::refused("not_signed_in", None);
-    };
-    if !dispatch::thread_key_ok(thread_key) {
-        return DispatchResult::refused("bad_input", None);
-    }
-    let map = dispatch::read_route_map(&home.join(dispatch::ROUTE_MAP_FILE));
-    let routed = map
-        .get(thread_key)
-        .filter(|route| route.owner == owner)
-        .map(|route| route.agent.as_str());
-    let (claude, vault) = duty_installation(user);
-    let has_claude = claude.is_some()
-        && vault.is_some_and(|vault| {
-            matches!(dispatch::claude_skill_supports_dispatch(&vault), Ok(true))
-        });
-    if explicit && routed.is_none() {
-        return match preferred {
-            "claude" if has_claude => DispatchResult::picked("claude"),
-            "codex" if !dispatch::DISPATCH_CODEX_ENABLED => DispatchResult::refused("codex_off", Some("codex")),
-            "codex" if bin("codex").is_some() => DispatchResult::picked("codex"),
-            "claude" | "codex" => DispatchResult::refused("not_found", Some(preferred)),
-            _ => DispatchResult::refused("unsupported", Some(preferred)),
-        };
-    }
-    dispatch_agent_choice(routed, preferred, has_claude, || bin("codex").is_some())
-}
-
-fn dispatch_agent_choice(
-    routed: Option<&str>,
-    preferred: &str,
-    has_claude: bool,
-    has_codex: impl FnOnce() -> bool,
-) -> DispatchResult {
-    match dispatch::pick_agent(
-        routed,
-        preferred,
-        has_claude,
-        dispatch::DISPATCH_CODEX_ENABLED && has_codex(),
-    ) {
-        Ok(agent) => DispatchResult::picked(agent),
-        Err(reason) => DispatchResult::refused(reason, None),
-    }
-}
-
-struct DispatchMeans {
-    claude: Option<DutyMeans>,
-    codex: Option<PathBuf>,
-    codex_resume_wait: Duration,
-}
-
-impl DispatchMeans {
-    fn here(job: &DispatchJob, dry: bool) -> Self {
-        Self {
-            claude: (!dry && (job.item.agent == "claude" || dispatch::DISPATCH_CODEX_ENABLED))
-                .then(|| DutyMeans::here(&job.user)),
-            codex: (!dry && dispatch::DISPATCH_CODEX_ENABLED && job.item.agent == "codex")
-                .then(|| bin("codex"))
-                .flatten(),
-            codex_resume_wait: DISPATCH_CODEX_RESUME_WAIT,
-        }
-    }
-}
-
-struct DispatchAttempt<'a> {
-    job: &'a DispatchJob,
-    log: &'a Path,
-    deadline: Instant,
-    method: &'static str,
-    rule_count: Option<usize>,
-    notes: Vec<String>,
-    verify_queued: bool,
-    verified_at: Option<Instant>,
-    check: Option<ItemCheck>,
-    unconfirmed_stop: Option<String>,
-    verification: Option<Result<(), &'static str>>,
-    server_rejected: bool,
-    route_listing: Option<String>,
-}
-
-impl DispatchAttempt<'_> {
-    fn remaining(&self) -> Duration {
-        self.deadline.saturating_duration_since(Instant::now())
-    }
-
-    fn resume_cutoff(&self) -> Instant {
-        self.deadline
-            .checked_sub(DISPATCH_RESUME_LIST_RESERVE)
-            .unwrap_or_else(Instant::now)
-    }
-}
-
-enum DispatchDelivery {
-    New(Route),
-    Resumed(Route),
-    ResumedOrigin(String),
-    Copied { route: Route, original: String },
-    Queued { full: bool },
-    Already,
-    Unsure,
-}
-
-struct ClaudeDispatch<'a> {
-    means: &'a DutyMeans,
-    program: &'a Path,
-    vault: &'a Path,
-}
-
-enum DispatchCliError {
-    BeforeStart(io::Error),
-    AfterStart(io::Error),
-}
-
-impl std::fmt::Display for DispatchCliError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::BeforeStart(error) | Self::AfterStart(error) => error.fmt(f),
-        }
-    }
-}
-
-enum CodexDispatch {
-    Sent {
-        session: String,
-        child: Option<(Child, Instant)>,
-    },
-    Busy,
-    FlagRefused,
-    Failed(String),
-}
-
-fn dispatch_child_key(session: &str) -> String {
-    format!("dispatch:codex:{session}")
-}
-
-fn remove_dispatch_settings(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
-}
-
-fn redact_dispatch_log(text: &str, key: &str) -> String {
-    let text = if key.is_empty() {
-        text.to_owned()
-    } else {
-        text.replace(key, "<钥匙>")
-    };
-    let mut redacted = String::new();
-    let mut start = 0;
-    for (end, c) in text.char_indices().chain([(text.len(), ' ')]) {
-        if !c.is_ascii_hexdigit() {
-            let word = &text[start..end];
-            if word.len() >= 64 {
-                redacted.push_str("<钥匙>");
-            } else {
-                redacted.push_str(word);
-            }
-            if end < text.len() {
-                redacted.push(c);
-            }
-            start = end + c.len_utf8();
-        }
-    }
-    redacted
 }
 
 #[cfg(test)]
@@ -3863,20 +4060,24 @@ mod tests {
         quiet.await_panel(waits(MSG, "claude", t0));
         assert_eq!(quiet.awaited.lock().unwrap().len(), 1, "pressed twice, waited for once");
         assert_eq!(quiet.working().as_deref(), Some("codex"));
-        assert!(quiet.overdue(t0 + Duration::from_millis(4999)).is_empty());
+        quiet.overdue(t0 + Duration::from_millis(4999));
+        assert!(quiet.handoffs.lock().unwrap().is_empty());
         // The panel took it: nothing left to start by the client itself.
         assert!(quiet.panel_took(MSG));
         assert!(!quiet.panel_took(MSG));
-        assert!(quiet.working().is_none() && quiet.overdue(t0 + Duration::from_secs(60)).is_empty());
+        quiet.overdue(t0 + Duration::from_secs(60));
+        assert!(quiet.working().is_none() && quiet.handoffs.lock().unwrap().is_empty());
         // The panel did not: after five seconds the client starts it, marked as not recorded there.
         let other = "11111111-2222-3333-4444-555555555555";
         quiet.await_panel(waits(MSG, "codex", t0));
         quiet.await_panel(waits(other, "claude", t0 + Duration::from_secs(3)));
-        let late = quiet.overdue(t0 + PANEL_WAIT);
+        quiet.overdue(t0 + PANEL_WAIT);
+        let late = quiet.due_handoffs(t0 + PANEL_WAIT);
         assert_eq!(late.iter().map(|h| (h.id.as_str(), h.agent.as_str(), h.unrecorded, h.note.is_none())).collect::<Vec<_>>(), [(MSG, "codex", true, true)]);
         assert!(handoff_ready((t0 + PANEL_WAIT).saturating_duration_since(late[0].at), false), "it does not wait for a note as well");
         assert_eq!(quiet.awaited.lock().unwrap().len(), 1);
-        assert_eq!(quiet.overdue(t0 + Duration::from_secs(8)).len(), 1);
+        quiet.overdue(t0 + Duration::from_secs(8));
+        assert_eq!(quiet.due_handoffs(t0 + Duration::from_secs(8)).len(), 1);
         // The panel taking one leaves the other waiting.
         quiet.await_panel(waits(MSG, "codex", t0));
         quiet.await_panel(waits(other, "claude", t0));
@@ -3910,6 +4111,26 @@ mod tests {
         assert_eq!(child_limit_secs("demo-session"), 600);
         assert_eq!(child_limit_secs(&format!("handoff:{MSG}")), TURN_MAX_SECS as u64);
     }
+
+    #[test]
+    fn leaving_the_panel_menu_open_cancels_only_that_messages_timeout() {
+        let runtime = Runtime::default();
+        let now = Instant::now();
+        let other = "11111111-2222-4333-8444-555555555555";
+        for id in [MSG, other] {
+            runtime.await_panel(Awaited { id: id.into(), agent: "doubao".into(), home: "h".into(), since: now });
+        }
+        assert!(runtime.panel_took(MSG));
+        runtime.overdue(now + PANEL_WAIT);
+        let late = runtime.due_handoffs(now + PANEL_WAIT);
+        assert_eq!(late.len(), 1);
+        assert_eq!(late[0].id, other);
+        assert!(runtime.hand_off(handoff_to("claude", Path::new("h"))));
+        let chosen = runtime.due_handoffs(now + Duration::from_secs(6));
+        assert_eq!(chosen.len(), 1);
+        assert_eq!(chosen[0].id, MSG);
+        assert!(!chosen[0].unrecorded);
+    }
     // Local stand-ins only: a .cmd that writes down what it was given. No real agent is started.
     #[cfg(windows)]
     #[test]
@@ -3928,13 +4149,13 @@ mod tests {
         let ctx = PlanCtx { claude_bin: Some(dir.join("claude.cmd")), codex_bin: Some(dir.join("codex.cmd")), ..Default::default() };
         let said = std::cell::RefCell::new(Vec::new());
         let tell = |m: &str| said.borrow_mut().push(m.to_owned());
-        let mut w = Worker::default();
+        let mut w = Worker { open_fails: true, ..Worker::default() };
         let mut status = WakeStatus::default();
 
         // A rehearsal starts nothing and tells nobody.
         w.handoff(&|_| panic!("a rehearsal notified"), &handoff_to("claude", &home), &ctx, true, &dir, &means, &log, &mut status);
         assert!(!work.join("claude-args.txt").exists());
-        assert_eq!(status.island_text, "演练：本该把消息交给 Claude（claude --bg）");
+        assert_eq!(status.island_text, "演练：本该把消息交给 Claude（打开 Claude 并填好指令）");
         assert_eq!(status.recent[0].result, "演练：未执行");
         assert!(status.recent[0].dry_run);
 
@@ -3964,20 +4185,22 @@ mod tests {
         w.handoff(&tell, &Handoff { unrecorded: true, ..handoff_to("claude", &home) }, &ctx, false, &dir, &means, &log, &mut status);
         assert_eq!(status.island_text, "已交给 Claude · 已启动 Claude 新会话（面板里没记上已转交）");
         w.handoff(&|_| panic!("a rehearsal notified"), &Handoff { unrecorded: true, ..handoff_to("claude", &home) }, &ctx, true, &dir, &means, &log, &mut status);
-        assert_eq!(status.island_text, "演练：本该把消息交给 Claude（claude --bg）");
+        assert_eq!(status.island_text, "演练：本该把消息交给 Claude（打开 Claude 并填好指令）");
 
         // A failure is a failure with its reason, on the bar and to the person.
         w.handoff(&tell, &handoff_to("codex", &home), &ctx, false, &dir, &means, &log, &mut status);
         assert_eq!(fs::read_to_string(dir.join("codex-args.txt")).unwrap().trim(), format!("[exec -] stdin=[处理搭子消息 {MSG}]"));
         assert_eq!(status.island_text, "交给 Codex 失败：Codex 退出码 1：Not inside a trusted directory");
         assert_eq!(status.recent[0].result, "执行失败：Codex 退出码 1：Not inside a trusted directory");
-        assert_eq!(said.borrow().as_slice(), ["交给 Codex 没成：Codex 退出码 1：Not inside a trusted directory"]);
+        assert_eq!(said.borrow().as_slice(), ["交给 Codex 没成：Codex 退出码 1：Not inside a trusted directory。没找到 Codex 应用，装一个或把命令行升级到最新版，再点一次"]);
         said.borrow_mut().clear();
 
+        assert_eq!(std::mem::take(&mut w.opened).len(), 4);
+        w.open_fails = false;
         // Without the CLI, the desktop application gets the prompt.
         w.handoff(&tell, &handoff_to("claude", &home), &PlanCtx::default(), false, &dir, &means, &log, &mut status);
         assert_eq!(status.island_text, "Claude 已打开，指令已填好，回车发送");
-        assert_eq!(said.borrow().as_slice(), [format!("Claude 在后台没起来（找不到 Claude 命令行），已打开 Claude 并把指令填进新对话，回车发送。没填上就自己输入：处理搭子消息 {MSG}")]);
+        assert_eq!(said.borrow().as_slice(), [format!("已打开 Claude，指令填进新对话了，回车发送。没填上就自己输入：处理搭子消息 {MSG}")]);
         assert_eq!(fs::read_to_string(work.join("claude-args.txt")).unwrap().lines().count(), 3);
 
         assert_eq!(w.opened, [claude_prompt_link(&handoff_message(MSG, None, true))]);
@@ -4035,17 +4258,12 @@ mod tests {
             let note = (case == "refused").then_some("先看\n附件");
             let h = Handoff { note: note.map(str::to_owned), ..handoff_to("claude", &home) };
             let said = handoff_message(MSG, note, true);
-            let mut w = Worker::default();
+            let mut w = Worker { open_fails: true, ..Worker::default() };
             let mut status = WakeStatus::default();
             let log = root.join("log.jsonl");
             w.handoff(&|_| panic!("dry notification"), &h, &ctx, true, &user, &means, &log, &mut status);
-            let dry_command = match case {
-                "empty" => "claude --bg <处理搭子消息 编号>（没有可用的工作目录）".into(),
-                "missing" => CLAUDE_LINK_SHOWN.into(),
-                _ => format!("claude --bg <处理搭子消息 编号>（工作目录：{}）", first.display()),
-            };
-            assert_eq!(status.recent[0].command, dry_command);
-            assert_eq!(status.island_text, if case == "missing" { "演练：本该把消息交给 Claude（打开 Claude 并填好指令）" } else { "演练：本该把消息交给 Claude（claude --bg）" });
+            assert_eq!(status.recent[0].command, CLAUDE_LINK_SHOWN);
+            assert_eq!(status.island_text, "演练：本该把消息交给 Claude（打开 Claude 并填好指令）");
             let calls = root.join("calls.txt");
             assert!(!calls.exists() && w.opened.is_empty());
             let notices = std::cell::RefCell::new(Vec::new());
@@ -4061,18 +4279,19 @@ mod tests {
                 assert_eq!(fs::read_to_string(second.join("args.txt")).unwrap().trim(), format!("--bg \"处理搭子消息 {MSG}\""));
                 assert_eq!(entry.command, format!("claude --bg <处理搭子消息 编号>（工作目录：{}）", second.display()));
                 assert_eq!(entry.result, "已启动 Claude 新会话");
-                assert!(w.opened.is_empty() && notices.borrow().is_empty());
+                assert_eq!(w.opened, [claude_prompt_link(&said)]);
+                assert!(notices.borrow().is_empty());
             } else {
                 assert!(!first.join("started.txt").exists() && !second.join("started.txt").exists());
                 assert_eq!(w.opened, [claude_prompt_link(&said)]);
                 let link = url::Url::parse(&w.opened[0]).unwrap();
                 assert_eq!(link.query_pairs().collect::<Vec<_>>(), [("q".into(), said.as_str().into())]);
-                assert_eq!(entry.command, CLAUDE_LINK_SHOWN);
-                assert_eq!(entry.method, "打开 Claude 并填好指令");
-                assert_eq!(entry.result, format!("后台没起来（{reason}），已打开 Claude 并填好指令"));
-                assert_eq!(status.island_text, "Claude 已打开，指令已填好，回车发送");
+                assert_eq!(entry.command, if case == "missing" { "" } else { "claude --bg <处理搭子消息 编号>" });
+                assert_eq!(entry.method, if case == "missing" { "提醒本人" } else { "claude --bg" });
+                assert_eq!(entry.result, format!("执行失败：{reason}；Claude 也没打开"));
+                assert_eq!(status.island_text, format!("没交成：{reason}"));
                 let check = if case == "slow" { "发之前先看一眼是不是已经有这条的会话。" } else { "" };
-                assert_eq!(*notices.borrow(), [format!("Claude 在后台没起来（{reason}），已打开 Claude 并把指令填进新对话，回车发送。{check}没填上就自己输入：{said}")]);
+                assert_eq!(*notices.borrow(), [format!("交给 Claude 没成（{reason}），{check}请自己在 Claude 里输入：{said}")]);
             }
             assert!(!fs::read_to_string(&log).unwrap().contains("附件"));
             if case == "slow" {
@@ -4120,7 +4339,7 @@ mod tests {
             let program = root.join("claude.cmd");
             fs::write(&program, script).unwrap();
             Self { root, project, ctx: PlanCtx { claude_bin: Some(program), ..Default::default() },
-                job: handoff_to("claude", &home), worker: Worker::default(), status: WakeStatus::default() }
+                job: handoff_to("claude", &home), worker: Worker { open_fails: true, ..Worker::default() }, status: WakeStatus::default() }
         }
         fn run(&mut self, means: &HandoffMeans) -> (Duration, Vec<String>) {
             let notices = std::cell::RefCell::new(Vec::new());
@@ -4157,8 +4376,8 @@ mod tests {
         }
         eprintln!("inherited stderr: {elapsed:?}");
         assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
-        assert_eq!(result, "后台没起来（Claude 退出码 2：retained error），已打开 Claude 并填好指令");
-        assert_eq!(stage.worker.opened, [claude_prompt_link(&handoff_message(MSG, None, true))]);
+        assert_eq!(result, "执行失败：Claude 退出码 2：retained error；Claude 也没打开");
+        assert_eq!(stage.worker.opened, vec![claude_prompt_link(&handoff_message(MSG, None, true)); 2]);
         assert_eq!(stage.status.recent[0].result, "已启动 Claude 新会话");
         assert!(notices.is_empty());
     }
@@ -4197,10 +4416,52 @@ mod tests {
             // Stopping a process tree (taskkill, once for the probe and once for the candidate) takes a second or two
             // each on a busy machine. What the budget holds to is what gets started, above; this is only a ceiling.
             assert!(elapsed < total + Duration::from_secs(6), "{name}: {elapsed:?}");
-            assert_eq!(stage.status.recent[0].result, "后台没起来（超时），已打开 Claude 并填好指令");
+            assert_eq!(stage.status.recent[0].result, "执行失败：超时；Claude 也没打开");
             assert_eq!(stage.worker.opened.len(), 1);
             assert!(matches!(notices.as_slice(), [text] if text.contains("发之前先看一眼是不是已经有这条的会话。")));
         }
+    }
+
+    #[test]
+    fn late_panel_handoff_only_consumes_one_link() {
+        let r = Runtime::default();
+        let since = Instant::now();
+        let now = since + PANEL_WAIT;
+        r.await_panel(Awaited { agent: "claude".into(), id: MSG.into(), home: "h".into(), since });
+        r.overdue(now);
+        let job = || Handoff { at: now, ..handoff_to("claude", Path::new("h")) };
+        assert!(r.panel_hand_off(job()));
+        assert_eq!(r.in_flight.load(Ordering::SeqCst), 1);
+        assert_eq!(r.handoffs.lock().unwrap().len(), 1);
+        assert_eq!(r.pending_links.lock().unwrap()[0].done, Some(now));
+        let url = url::Url::parse(&claude_prompt_link(&format!("处理搭子消息 {MSG}"))).unwrap();
+        assert!(r.consume_panel_link(&url, now, true));
+        assert!(!r.consume_panel_link(&url, now, true));
+        assert!(r.panel_hand_off(job()));
+        assert_eq!(r.handoffs.lock().unwrap().len(), 2);
+        // Given to another agent meanwhile: the person chose that, it is not the late request.
+        r.await_panel(Awaited { agent: "claude".into(), id: MSG.into(), home: "h".into(), since });
+        r.overdue(now);
+        assert!(r.panel_hand_off(Handoff { at: now, ..handoff_to("codex", Path::new("h")) }));
+        assert_eq!(r.handoffs.lock().unwrap().iter().filter(|h| h.agent == "codex").count(), 1);
+    }
+
+    #[test]
+    fn panel_handoff_fallback_history_is_bounded_and_expires() {
+        let r = Runtime::default();
+        let since = Instant::now();
+        let now = since + PANEL_WAIT;
+        for i in 0..21 {
+            r.await_panel(Awaited { agent: "claude".into(), id: i.to_string(), home: "h".into(), since });
+            r.overdue(now);
+            assert_eq!(r.due_handoffs(now).len(), 1);
+            r.handoff_done();
+        }
+        assert_eq!(r.recent_fallbacks.lock().unwrap().len(), 20);
+        for (id, seconds) in [("0", 1), ("20", 60)] {
+            assert!(r.panel_hand_off(Handoff { id: id.into(), at: now + Duration::from_secs(seconds), ..handoff_to("claude", Path::new("h")) }));
+        }
+        assert_eq!(r.handoffs.lock().unwrap().len(), 2);
     }
 
     #[test]
@@ -4267,6 +4528,7 @@ mod tests {
         let (calls, log) = (stage.root.join("calls.txt"), stage.root.join("log.jsonl"));
         let note = "他说\"好 再处理";
         stage.job.note = Some(note.into());
+        stage.worker.open_fails = false;
         let said = handoff_message(MSG, Some(note), true);
 
         // A rehearsal says the way it would really go, and runs nothing.
@@ -4281,18 +4543,86 @@ mod tests {
         assert_eq!(stage.status.island_text, "Claude 已打开，指令已填好，回车发送");
         assert_eq!(stage.status.recent[0].method, "打开 Claude 并填好指令");
         assert_eq!(stage.status.recent[0].command, CLAUDE_LINK_SHOWN);
-        assert_eq!(stage.status.recent[0].result, format!("后台没起来（{}），已打开 Claude 并填好指令", unsafe_for_cmd_text()));
-        assert_eq!(notices, [format!("Claude 在后台没起来（{}），已打开 Claude 并把指令填进新对话，回车发送。没填上就自己输入：{said}", unsafe_for_cmd_text())]);
+        assert_eq!(stage.status.recent[0].result, "已打开 Claude 并填好指令");
+        assert_eq!(notices, [format!("已打开 Claude，指令填进新对话了，回车发送。没填上就自己输入：{said}")]);
+        stage.worker.open_fails = true;
+        let (_, notices) = stage.run(&means);
+        assert!(!calls.exists());
+        assert_eq!(std::mem::take(&mut stage.worker.opened), [claude_prompt_link(&said)]);
+        let unsafe_text = unsafe_for_cmd_text();
+        assert_eq!(stage.status.recent[0].result, format!("执行失败：{unsafe_text}；Claude 也没打开"));
+        assert_eq!(notices, [format!("交给 Claude 没成（{unsafe_text}），请自己在 Claude 里输入：{said}")]);
         assert!(!fs::read_to_string(&log).unwrap().contains("再处理"));
 
         // Words cmd passes on as they are go the usual way: asked for its sessions, then started in the background.
         stage.job.note = Some("先看附件".into());
         let (_, notices) = stage.run(&means);
         assert_eq!(fs::read_to_string(&calls).unwrap().lines().map(str::trim).collect::<Vec<_>>(), ["agents", "--bg"]);
-        assert!(stage.worker.opened.is_empty() && notices.is_empty());
+        assert_eq!(stage.worker.opened, [claude_prompt_link(&handoff_message(MSG, Some("先看附件"), true))]);
+        assert!(notices.is_empty());
         assert_eq!(stage.status.recent[0].result, "已启动 Claude 新会话");
         fs::remove_dir_all(stage.root).unwrap();
     }
+    #[test]
+    fn claude_handoff_opens_app_without_cli() {
+        check_app_first("claude", "Claude", "claude://code/new?q=", CLAUDE_LINK_SHOWN);
+    }
+
+    #[test]
+    fn codex_handoff_opens_app_without_cli() {
+        check_app_first("codex", "Codex", "codex://threads/new?prompt=", CODEX_LINK_SHOWN);
+    }
+
+    fn check_app_first(agent: &str, name: &str, prefix: &str, display: &str) {
+        let dir = env::temp_dir().join(format!("handoff-first-{agent}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let program = dir.join(if cfg!(windows) { "fixture.cmd" } else { "fixture" });
+        #[cfg(windows)]
+        fs::write(&program, "@echo off\r\n>\"%~dp0started\" echo called\r\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(&program, "#!/bin/sh\necho called > \"$(dirname \"$0\")/started\"\n").unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let ctx = PlanCtx { claude_bin: Some(program.clone()), codex_bin: Some(program), ..Default::default() };
+        let h = Handoff { note: Some("先看附件\nA+B & #1".into()), ..handoff_to(agent, &dir) };
+        let said = format!("处理搭子消息 {MSG} 补充：先看附件 A+B & #1");
+        let log = dir.join("log.jsonl");
+        let mut w = Worker::default();
+        let mut status = WakeStatus::default();
+        let notices = std::cell::RefCell::new(Vec::new());
+        let tell = |msg: &str| notices.borrow_mut().push(msg.to_owned());
+        for dry in [true, false] {
+            assert!(!w.handoff(&tell, &h, &ctx, dry, &dir, &HandoffMeans::here(), &log, &mut status));
+            assert!(!dir.join("started").exists() && w.children.is_empty());
+            assert_eq!(status.recent[0].method, format!("打开 {name} 并填好指令"));
+            assert_eq!(status.recent[0].command, display);
+            assert!(!fs::read_to_string(&log).unwrap().contains("先看附件"));
+            if dry {
+                assert!(w.opened.is_empty() && notices.borrow().is_empty());
+                assert_eq!(status.island_text, format!("演练：本该把消息交给 {name}（打开 {name} 并填好指令）"));
+            } else {
+                assert_eq!(w.opened.len(), 1);
+                let link = &w.opened[0];
+                assert!(link.starts_with(prefix) && link.contains("%20") && !link.contains('+'));
+                let url = url::Url::parse(link).unwrap();
+                assert_eq!(url.query_pairs().next().unwrap().1, said);
+                assert_eq!(status.island_text, format!("{name} 已打开，指令已填好，回车发送"));
+                assert_eq!(*notices.borrow(), [format!("已打开 {name}，指令填进新对话了，回车发送。没填上就自己输入：{said}")]);
+            }
+        }
+
+        w.open_fails = true;
+        assert!(!w.handoff(&tell, &h, &PlanCtx::default(), false, &dir, &HandoffMeans::here(), &log, &mut status));
+        assert_eq!(w.opened.len(), 2);
+        assert_eq!(status.island_text, format!("没交成：找不到 {name} 命令行"));
+        assert_eq!(status.recent[0].result, format!("执行失败：找不到 {name} 命令行；{name} 也没打开"));
+        assert!(notices.borrow()[1].contains(&said));
+        if agent == "codex" { assert!(notices.borrow()[1].ends_with(CODEX_APP_HINT)); }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn antigravity_handoff_opens_the_prefilled_link_once() {
         let dir = env::temp_dir().join(format!("handoff-ag-{}", std::process::id()));
@@ -5777,8 +6107,10 @@ mod tests {
         assert_eq!(result.how, Some(How::Resumed));
     }
 
-const DISPATCH_STUB: &str = r##"
-        use std::{env, fs, io::{self, Read, Write}, thread, time::Duration};
+    // One native stand-in gets the same argument handling on Windows and Unix. Its behavior is
+    // controlled solely by files in each test's scratch directory, without modifying the process environment.
+    const DISPATCH_STUB: &str = r##"
+        use std::{env, fs, io::{self, BufRead, Read, Write}, thread, time::Duration};
         fn main() {
             let exe = env::current_exe().unwrap();
             let dir = exe.parent().unwrap();
@@ -5787,9 +6119,31 @@ const DISPATCH_STUB: &str = r##"
             let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
             let write = |name: &str, text: &str| fs::write(dir.join(name), text).unwrap();
             let exists = |name: &str| dir.join(name).exists();
+            if program == "python" && args[1] == "duty-skip" {
+                assert_eq!(env::var("CODEX_THREAD_ID").unwrap(), "34567890-0000-4000-8000-000000000003");
+                assert_eq!(env::current_dir().unwrap().canonicalize().unwrap(), dir.join("dazi/duty-items").canonicalize().unwrap());
+                let key = env::var("DAZI_DUTY_ITEM_KEY").unwrap();
+                assert_eq!(key.len(), 64);
+                assert_eq!(args[2], env::var("DAZI_DUTY_ITEM").unwrap());
+                // The command runs with the login that was checked, handed to it, not read from the folder later.
+                assert!(env::var("DAZI_TOKEN").unwrap().starts_with("token-of-"));
+                assert_eq!(env::var("DAZI_URL").unwrap(), "https://test.example");
+                write("codex-tool-token", &env::var("DAZI_TOKEN").unwrap());
+                write("codex-tool-ran", &args[2]);
+                if exists("codex-settlement") {
+                    println!("{}", read("codex-settlement"));
+                } else {
+                    println!(r#"{{"item":{{"state":"skipped"}}}}"#);
+                }
+                eprintln!("办结成功 {key}");
+                return;
+            }
             if program == "python" && args[1] != "duty-item-check" {
                 let mut calls = fs::OpenOptions::new().append(true).create(true).open(dir.join("gate-calls.txt")).unwrap();
                 writeln!(calls, "{}", args[0]).unwrap();
+                if fs::read_to_string(&args[0]).is_ok_and(|text| text.contains("TEST_GATE_FAIL")) {
+                    std::process::exit(1);
+                }
                 let mut input = String::new();
                 io::stdin().read_to_string(&mut input).unwrap();
                 std::process::exit(if input.contains(" duty") { 0 } else { 2 });
@@ -5943,40 +6297,55 @@ const DISPATCH_STUB: &str = r##"
                 return;
             }
 
-            let mut input = String::new();
-            io::stdin().read_to_string(&mut input).unwrap();
-            write("codex-input.txt", &input);
-            write("codex-env.txt", &env::var("DAZI_DUTY_ITEM_KEY").unwrap());
-            if args[1] == "resume" && dir.join("codex-busy").exists() {
-                eprintln!("thread already has an active writer");
-                std::process::exit(1);
-            }
-            let silent = dir.join("codex-silent").exists();
-            if !silent {
-                let event = if dir.join("codex-turn-started").exists() {
-                    r#"{"type":"turn.started"}"#
-                } else {
-                    r#"{"type":"thread.started","thread_id":"34567890-0000-4000-8000-000000000003"}"#
-                };
-                println!("{event}");
-                io::stdout().flush().unwrap();
-            }
-            if dir.join("codex-keep").exists() {
-                // Enough output to fill a pipe. A client that stops reading after the first event
-                // will never see the marker written after the last line.
-                if !silent {
-                    for _ in 0..1024 {
-                        println!("{}", "x".repeat(2048));
+            assert_eq!(program, "codex");
+            assert_eq!(args, ["app-server", "--stdio"]);
+            assert!(env::var_os("DAZI_DUTY_ITEM_KEY").is_none());
+            assert!(env::var_os("DAZI_HOME").is_none());
+            assert_eq!(env::var("DAZI_MESSAGES").unwrap(), "off");
+            let session = fs::read_to_string(dir.join("codex-thread"))
+                .unwrap_or_else(|_| "34567890-0000-4000-8000-000000000003".into());
+            for line in io::stdin().lock().lines() {
+                let line = line.unwrap();
+                let log = |name: &str| write(name, &line);
+                let id = line.split_once("\"id\":").and_then(|(_, rest)| rest.split([',', '}']).next()).unwrap_or("");
+                let result = |value: &str| println!("{{\"id\":{id},\"result\":{value}}}");
+                if line.contains("\"method\":\"initialize\"") {
+                    result("{}");
+                } else if line.contains("\"method\":\"thread/start\"") || line.contains("\"method\":\"thread/resume\"") {
+                    let resume = line.contains("thread/resume");
+                    log(if resume { "codex-resumed" } else { "codex-started" });
+                    if resume && exists("codex-busy") {
+                        println!(r#"{{"id":{id},"error":{{"code":-32600,"message":"already has an active writer"}}}}"#);
+                    } else if resume && exists("codex-broken") {
+                        println!(r#"{{"id":{id},"error":{{"code":-32600,"message":"no rollout found"}}}}"#);
+                    } else {
+                        result(&format!(r#"{{"thread":{{"id":"{session}"}}}}"#));
                     }
+                } else if line.contains("\"method\":\"thread/name/set\"") {
+                    log("codex-named");
+                    result("{}");
+                } else if line.contains("\"method\":\"turn/start\"") {
+                    log("codex-turn");
+                    if exists("codex-cut") { return; }
+                    result(r#"{"turn":{"id":"test-turn"}}"#);
+                    if exists("codex-hold") { continue; }
+                    if exists("codex-hold-tool") {
+                        for _ in 0..500 {
+                            if exists("codex-release-tool") { break; }
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        assert!(exists("codex-release-tool"));
+                    }
+                    let (_, text) = line.split_once("处理搭子值守事项 ").unwrap();
+                    let item = &text[..36];
+                    println!(r#"{{"id":"tool","method":"item/tool/call","params":{{"threadId":"{session}","turnId":"test-turn","tool":"dazi","arguments":{{"command":"duty-skip","args":["{item}"]}}}}}}"#);
+                } else if line.contains("\"id\":\"tool\"") {
+                    log("codex-tool-reply");
+                    println!(r#"{{"method":"turn/completed","params":{{"threadId":"{session}","turn":{{"id":"test-turn","status":"completed"}}}}}}"#);
+                } else if line.contains("\"method\":\"turn/interrupt\"") {
+                    log("codex-interrupt");
+                    result("{}");
                 }
-                write("codex-drained", "");
-                for _ in 0..200 {
-                    if dir.join("codex-release").exists() { break; }
-                    thread::sleep(Duration::from_millis(20));
-                }
-            }
-            if dir.join("codex-fail").exists() {
-                std::process::exit(19);
             }
         }
     "##;
@@ -6127,6 +6496,7 @@ const DISPATCH_STUB: &str = r##"
         fn sign_in(&self, user: &str) {
             let credentials = serde_json::json!({
                 "platformApiBaseUrl": "https://test.example",
+                "token": format!("token-of-{user}"),
                 "user": {"id": user},
             });
             fs::write(self.home.join("credentials.json"), credentials.to_string()).unwrap();
@@ -6149,7 +6519,6 @@ const DISPATCH_STUB: &str = r##"
                     try_gate: Worker::gate_selftest,
                 }),
                 codex: Some(self.dir.join("codex.exe")),
-                codex_resume_wait: Duration::from_millis(300),
             }
         }
 
@@ -6291,38 +6660,7 @@ const DISPATCH_STUB: &str = r##"
             )
         }
 
-        fn dormant_codex(
-            &self,
-            worker: &mut Worker,
-            waiting: WaitingItem,
-            route: Option<&Route>,
-            resume_wait: Duration,
-        ) -> DispatchDelivery {
-            let mut attempt = DispatchAttempt {
-                job: &waiting.job,
-                log: &self.log,
-                deadline: Instant::now() + Duration::from_secs(3),
-                method: "",
-                rule_count: None,
-                notes: Vec::new(),
-                verify_queued: false,
-                verified_at: None,
-                check: None,
-                unconfirmed_stop: None,
-                verification: None,
-                server_rejected: false,
-                route_listing: None,
-            };
-            // Exercise the retained command/child lifecycle directly. Trial dispatch rejects Codex at entry.
-            worker
-                .dispatch_codex(
-                    &mut attempt,
-                    &self.dir.join("codex.exe"),
-                    resume_wait,
-                    route,
-                )
-                .unwrap()
-        }
+
     }
 
     impl Drop for DispatchStage {
@@ -6332,12 +6670,56 @@ const DISPATCH_STUB: &str = r##"
     }
 
     #[test]
-    fn 钥匙不进日志和映射_只进事项设置文件和codex环境() {
+    fn duty_opens_one_session_per_item() {
+        let stage = DispatchStage::new("one-session-per-item");
+        let mut worker = Worker::default();
+        let mut status = WakeStatus::default();
+        let first = format!("dm:{DISPATCH_TEST_ITEM}");
+        let second = format!("dm:{DISPATCH_NEXT_ITEM}");
+        let send = |worker: &mut Worker, status: &mut WakeStatus, thread, item_id, preview, session| {
+            stage.check_reply(thread, Some(DISPATCH_MESSAGE), session);
+            let settings = dispatch::owned_item_settings_path(&stage.log, &stage.owner(), thread);
+            stage.write("settings-path.txt", settings.to_str().unwrap());
+            let mut item = stage.item("claude", item_id, &"a".repeat(64));
+            item.job.item.thread_key = thread.into();
+            item.job.item.preview = Some(preview);
+            stage.send(worker, status, item).how
+        };
+        assert_eq!(
+            send(&mut worker, &mut status, first.as_str(), DISPATCH_TEST_ITEM, "核对十二月账单".into(), None),
+            Some(How::New)
+        );
+        let first_session = stage.started_session();
+        stage.agents(&first_session, Some("idle"));
+        assert_eq!(
+            send(&mut worker, &mut status, second.as_str(), DISPATCH_NEXT_ITEM, "处理办公室门禁".into(), None),
+            Some(How::New)
+        );
+        let second_session = stage.started_session();
+        assert_ne!(first_session, second_session);
+        stage.agents(&first_session, Some("idle"));
+        assert_eq!(
+            send(
+                &mut worker, &mut status, first.as_str(), "cccccccc-0000-4000-8000-000000000001",
+                "补上账单明细".into(), Some(first_session.as_str()),
+            ),
+            Some(How::Resumed)
+        );
+        let map = dispatch::read_route_map(&stage.map_path());
+        assert_eq!(map.len(), 2);
+        assert_eq!(stage.read("resumed-session.txt"), first_session);
+        assert_eq!(map[&first].session, first_session);
+        assert_eq!(map[&second].session, second_session);
+        assert_eq!(map[&first].name, "搭子·阿青·核对十二月账单");
+        assert_eq!(map[&second].name, "搭子·阿青·处理办公室门禁");
+    }
+
+    #[test]
+    fn claude钥匙不进日志和映射_只进事项设置文件() {
         let stage = DispatchStage::new("secrets");
         let mut worker = Worker::default();
         let mut status = WakeStatus::default();
         let claude_key = "a".repeat(64);
-        let codex_key = "b".repeat(64);
         stage.agents(DISPATCH_OLD_SESSION, None);
         assert_eq!(
             stage
@@ -6362,51 +6744,15 @@ const DISPATCH_STUB: &str = r##"
             .unwrap()
             .contains(DISPATCH_MESSAGE));
 
-        stage.write("codex-keep", "");
-        let DispatchDelivery::New(codex_route) = stage.dormant_codex(
-            &mut worker,
-            stage.item("codex", DISPATCH_NEXT_ITEM, &codex_key),
-            None,
-            Duration::from_millis(300),
-        ) else {
-            panic!("Codex stand-in did not start")
-        };
-        assert_eq!(stage.read("codex-env.txt"), codex_key);
-        assert_eq!(
-            stage.read("codex-input.txt"),
-            dispatch::item_message(DISPATCH_NEXT_ITEM) + "\n"
-        );
-        assert_eq!(codex_route.session, DISPATCH_CODEX_THREAD);
-        assert_eq!(codex_route.cwd, stage.home.join("duty-items"));
-        assert!(worker
-            .children
-            .contains_key(&dispatch_child_key(DISPATCH_CODEX_THREAD)));
-        let until = Instant::now() + Duration::from_secs(3);
-        while !stage.dir.join("codex-drained").is_file() && Instant::now() < until {
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(stage.dir.join("codex-drained").is_file());
-        stage.write("codex-release", "");
-        let island = status.island_text();
-        let until = Instant::now() + Duration::from_secs(3);
-        while !worker.children.is_empty() && Instant::now() < until {
-            assert!(worker.reap(&stage.log, &mut status).is_empty());
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(worker.children.is_empty());
-        assert_eq!(status.island_text(), island);
         let log = fs::read_to_string(&stage.log).unwrap();
-        assert!(log.contains("值守事项进程退出"));
-        for key in [&claude_key, &codex_key] {
-            assert!(!log.contains(key));
-            assert!(!fs::read_to_string(stage.map_path()).unwrap().contains(key));
-            assert!(!status.island_text().contains(key));
-            assert!(!stage.read("calls.txt").contains(key));
-        }
+        assert!(!log.contains(&claude_key));
+        assert!(!fs::read_to_string(stage.map_path()).unwrap().contains(&claude_key));
+        assert!(!status.island_text().contains(&claude_key));
+        assert!(!stage.read("calls.txt").contains(&claude_key));
     }
 
     #[test]
-    fn 忙的时候排着_claude闲下来先停再续_codex空出来再送() {
+    fn 忙的时候排着_claude闲下来先停再续() {
         let stage = DispatchStage::new("busy");
         let mut worker = Worker::default();
         let mut status = WakeStatus::default();
@@ -6462,35 +6808,6 @@ const DISPATCH_STUB: &str = r##"
         assert!(stage.read("settings-at-stop.json").contains(&new_key));
         assert!(!stage.read("settings-at-stop.json").contains(&old_key));
 
-        stage.record_route("codex", DISPATCH_CODEX_THREAD);
-        stage.write("codex-busy", "");
-        let map = dispatch::read_route_map(&stage.map_path());
-        let route = Some(&map[DISPATCH_CODEX_KEY]);
-        assert!(matches!(
-            stage.dormant_codex(&mut worker, stage.item("codex", DISPATCH_NEXT_ITEM, &new_key), route, Duration::from_millis(300)),
-            DispatchDelivery::Queued { full: false },
-        ));
-        assert!(worker.waiting_items.is_empty());
-        assert!(stage
-            .calls()
-            .last()
-            .unwrap()
-            .starts_with("codex exec\u{1f}resume\u{1f}"));
-        fs::remove_file(stage.dir.join("codex-busy")).unwrap();
-        assert!(matches!(
-            stage.dormant_codex(&mut worker, stage.item("codex", DISPATCH_NEXT_ITEM, &new_key), route, Duration::from_millis(300)),
-            DispatchDelivery::Resumed(_),
-        ));
-        assert!(worker.waiting_items.is_empty());
-        assert!(stage
-            .calls()
-            .last()
-            .unwrap()
-            .starts_with("codex exec\u{1f}resume\u{1f}"));
-        assert_eq!(
-            stage.read("codex-input.txt"),
-            dispatch::item_message(DISPATCH_NEXT_ITEM) + "\n"
-        );
         assert!(status.island_text().contains("原会话"));
     }
 
@@ -6644,7 +6961,7 @@ const DISPATCH_STUB: &str = r##"
             "not_signed_in"
         );
         assert_eq!(
-            pick_dispatch_agent(&stage.home, &stage.dir, DISPATCH_CLAUDE_KEY, "claude", false).reason,
+            pick_dispatch_agent(&stage.home, &stage.dir, DISPATCH_CLAUDE_KEY, Some("claude")).reason,
             "not_signed_in"
         );
     }
@@ -6726,89 +7043,357 @@ const DISPATCH_STUB: &str = r##"
         assert_eq!(fs::read(stage.map_path()).unwrap(), before);
     }
 
-    #[test]
-    fn codex续接见首条事件就返回_接单后失败或超时提示回面板() {
-        let stage = DispatchStage::new("codex-outcome");
-        let mut worker = Worker::default();
-        let mut status = WakeStatus::default();
-        let key = "a".repeat(64);
-        let child_key = dispatch_child_key(DISPATCH_CODEX_THREAD);
-        let page = format!("值守事项 {} 没办完，回面板看一下", &DISPATCH_TEST_ITEM[..8]);
-        stage.record_route("codex", DISPATCH_CODEX_THREAD);
-        stage.write("codex-turn-started", "");
-        stage.write("codex-keep", "");
-        stage.write("codex-fail", "");
-        let map = dispatch::read_route_map(&stage.map_path());
-        let route = Some(&map[DISPATCH_CODEX_KEY]);
-        assert!(matches!(
-            stage.dormant_codex(
-                &mut worker,
-                stage.item("codex", DISPATCH_TEST_ITEM, &key),
-                route,
-                DISPATCH_CODEX_RESUME_WAIT
-            ),
-            DispatchDelivery::Resumed(_),
-        ));
-        assert!(worker.children.contains_key(&child_key));
-        stage.write("codex-release", "");
-        let until = Instant::now() + Duration::from_secs(3);
-        while worker.children.contains_key(&child_key) && Instant::now() < until {
-            assert!(worker.reap(&stage.log, &mut status).is_empty());
+    fn codex_item_check(stage: &DispatchStage, session: Option<&str>) {
+        stage.write("check-reply.json", &serde_json::json!({
+            "ok": true, "agent": "codex", "threadKey": DISPATCH_CODEX_KEY,
+            "messageId": DISPATCH_MESSAGE, "session": session
+        }).to_string());
+    }
+
+    fn reap_codex_item(stage: &DispatchStage, worker: &mut Worker, status: &mut WakeStatus) {
+        let runtime = Runtime::default();
+        *runtime.status.lock().unwrap() = status.clone();
+        let until = Instant::now() + Duration::from_secs(8);
+        while !worker.codex_turns.is_empty() && Instant::now() < until {
+            worker.poll_processes(&stage.log, &runtime, &|_| panic!("unexpected handoff notification"));
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(worker.children.is_empty());
-        assert_eq!(status.island_text(), page);
-        assert!(fs::read_to_string(&stage.log)
-            .unwrap()
-            .contains("退出码 19"));
-
-        fs::remove_file(stage.dir.join("codex-release")).unwrap();
-        fs::remove_file(stage.dir.join("codex-fail")).unwrap();
-        stage.write("codex-silent", "");
-        assert!(matches!(
-            stage.dormant_codex(
-                &mut worker,
-                stage.item("codex", DISPATCH_TEST_ITEM, &key),
-                route,
-                Duration::from_millis(300)
-            ),
-            DispatchDelivery::Resumed(_),
-        ));
-        worker.children.get_mut(&child_key).unwrap().1 =
-            Instant::now() - Duration::from_secs(child_limit_secs(&child_key));
-        assert!(worker.reap(&stage.log, &mut status).is_empty());
-        assert!(worker.children.is_empty());
-        assert_eq!(status.island_text(), page);
-        assert!(fs::read_to_string(&stage.log)
-            .unwrap()
-            .contains("值守事项进程超时"));
+        assert!(worker.codex_turns.is_empty());
+        *status = runtime.status();
     }
 
     #[test]
-    #[allow(non_snake_case)]
-    fn Codex暂不接值守_忽略此前的Codex映射() {
-        let stage = DispatchStage::new("codex-off");
-        stage.record_route("codex", DISPATCH_CODEX_THREAD);
+    fn codex_item_records_route_resumes_after_busy_and_settles() {
+        let stage = DispatchStage::new("codex-resume");
         let mut worker = Worker::default();
         let mut status = WakeStatus::default();
-        let result = stage.send(
-            &mut worker,
-            &mut status,
-            stage.item("codex", DISPATCH_TEST_ITEM, &"a".repeat(64)),
+        let key = "b".repeat(64);
+        codex_item_check(&stage, None);
+        assert_eq!(stage.send(&mut worker, &mut status, stage.item("codex", DISPATCH_TEST_ITEM, &key)).how, Some(How::New));
+        let map = dispatch::read_route_map(&stage.map_path());
+        let route = &map[DISPATCH_CODEX_KEY];
+        assert!(route.fixed_session_id);
+        assert_eq!(route.session, DISPATCH_CODEX_THREAD);
+        assert!(stage.read("codex-named").contains("搭子·阿青"));
+        reap_codex_item(&stage, &mut worker, &mut status);
+        assert_eq!(stage.read("codex-tool-ran"), DISPATCH_TEST_ITEM);
+        assert!(stage.read("codex-tool-reply").contains("办结成功"));
+        assert!(!stage.read("codex-tool-reply").contains(&key));
+        codex_item_check(&stage, Some(DISPATCH_CODEX_THREAD));
+        stage.write("codex-busy", "");
+        assert_eq!(stage.send(&mut worker, &mut status, stage.item("codex", DISPATCH_NEXT_ITEM, &key)).how, Some(How::Queued));
+        fs::remove_file(stage.dir.join("codex-busy")).unwrap();
+        stage.retry(&mut worker, &mut status);
+        assert!(worker.waiting_items.is_empty());
+        reap_codex_item(&stage, &mut worker, &mut status);
+        assert_eq!(stage.read("codex-tool-ran"), DISPATCH_NEXT_ITEM);
+        let turn: serde_json::Value = serde_json::from_str(&stage.read("codex-turn")).unwrap();
+        assert_eq!(turn["params"]["environments"], serde_json::json!([]));
+        let log = fs::read_to_string(&stage.log).unwrap();
+        assert!(log.contains("已办结") && log.contains("codex app-server"));
+        assert!(!log.contains(&key));
+    }
+
+    #[test]
+    fn codex_item_interrupts_before_running_a_tool_after_account_switch() {
+        let stage = DispatchStage::new("codex-account-switch");
+        let mut worker = Worker::default();
+        let mut status = WakeStatus::default();
+        stage.write("codex-hold-tool", "");
+        codex_item_check(&stage, None);
+        let item = stage.item("codex", DISPATCH_TEST_ITEM, &"b".repeat(64));
+        assert_eq!(stage.send(&mut worker, &mut status, item).how, Some(How::New));
+        stage.sign_in("second-user");
+        stage.write("codex-release-tool", "");
+        reap_codex_item(&stage, &mut worker, &mut status);
+        assert!(!stage.dir.join("codex-tool-ran").exists());
+        let reply: serde_json::Value = serde_json::from_str(&stage.read("codex-tool-reply")).unwrap();
+        assert_eq!(reply["result"]["success"], false);
+        assert_eq!(reply["result"]["contentItems"][0]["text"], "本机搭子换了账号，这件事停下了");
+        let interrupt: serde_json::Value = serde_json::from_str(&stage.read("codex-interrupt")).unwrap();
+        assert_eq!(interrupt["params"]["threadId"], DISPATCH_CODEX_THREAD);
+        assert_eq!(interrupt["params"]["turnId"], "test-turn");
+        assert!(fs::read_to_string(&stage.log).unwrap().contains("本机搭子换了账号"));
+    }
+
+    #[test]
+    fn codex_item_interrupts_before_running_a_tool_after_platform_switch_with_the_same_user() {
+        let stage = DispatchStage::new("codex-platform-switch");
+        let mut worker = Worker::default();
+        let mut status = WakeStatus::default();
+        stage.write("codex-hold-tool", "");
+        codex_item_check(&stage, None);
+        let item = stage.item("codex", DISPATCH_TEST_ITEM, &"b".repeat(64));
+        assert_eq!(stage.send(&mut worker, &mut status, item).how, Some(How::New));
+        let owner = stage.owner();
+        let path = stage.home.join("credentials.json");
+        let mut credentials: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        credentials["platformApiBaseUrl"] = "https://other.example".into();
+        credentials["token"] = "token-on-the-other-platform".into();
+        fs::write(&path, credentials.to_string()).unwrap();
+        assert_eq!(stage.owner(), owner);
+        stage.write("codex-release-tool", "");
+        reap_codex_item(&stage, &mut worker, &mut status);
+        assert!(!stage.dir.join("codex-tool-ran").exists());
+        let reply: serde_json::Value = serde_json::from_str(&stage.read("codex-tool-reply")).unwrap();
+        assert_eq!(reply["result"]["success"], false);
+        assert_eq!(reply["result"]["contentItems"][0]["text"], "本机搭子换了账号，这件事停下了");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_item_route_outlives_idle_recycle_and_resumes_the_same_thread() {
+        let stage = DispatchStage::new("codex-later-message");
+        let mut worker = Worker::default();
+        let mut status = WakeStatus::default();
+        let key = "b".repeat(64);
+        codex_item_check(&stage, None);
+        assert_eq!(stage.send(&mut worker, &mut status, stage.item("codex", DISPATCH_TEST_ITEM, &key)).how, Some(How::New));
+        reap_codex_item(&stage, &mut worker, &mut status);
+        // The item waits for the user for more than an hour; the idle recycle must not forget its thread.
+        let mut map = dispatch::read_route_map(&stage.map_path());
+        map.get_mut(DISPATCH_CODEX_KEY).unwrap().last_at = ts() - dispatch::DISPATCH_IDLE_SECS - 1.0;
+        dispatch::write_route_map(&stage.map_path(), &map).unwrap();
+        worker.reclaim_dispatch_sessions(&stage.home, &stage.log, || None);
+        assert_eq!(dispatch::read_route_map(&stage.map_path())[DISPATCH_CODEX_KEY].session, DISPATCH_CODEX_THREAD);
+        // Nor may another item's delivery prune it after days of waiting: every delivery records its route through
+        // remember(), which also applies the age and size limits.
+        let mut map = dispatch::read_route_map(&stage.map_path());
+        map.get_mut(DISPATCH_CODEX_KEY).unwrap().last_at = ts() - dispatch::ROUTE_IDLE_SECS - 1.0;
+        let other = dispatch::Route { agent: "claude".into(), ..map[DISPATCH_CODEX_KEY].clone() };
+        assert!(dispatch::remember(&mut map, "dm:other", other, ts()).is_empty());
+        dispatch::write_route_map(&stage.map_path(), &map).unwrap();
+        assert_eq!(dispatch::read_route_map(&stage.map_path())[DISPATCH_CODEX_KEY].session, DISPATCH_CODEX_THREAD);
+        // The user's later message comes back bound to the same thread after idle recycling.
+        let later = "bcffffff-0000-4000-8000-0000000000aa";
+        stage.write("check-reply.json", &serde_json::json!({
+            "ok": true, "agent": "codex", "threadKey": DISPATCH_CODEX_KEY,
+            "messageId": later, "session": DISPATCH_CODEX_THREAD
+        }).to_string());
+        let mut item = stage.item("codex", DISPATCH_NEXT_ITEM, &key);
+        item.job.item.message_id = Some(later.into());
+        item.job.item.preview = Some("报价单我看过了".into());
+        assert_eq!(stage.send(&mut worker, &mut status, item).how, Some(How::Resumed));
+        reap_codex_item(&stage, &mut worker, &mut status);
+    }
+
+    #[test]
+    fn codex_item_disconnect_after_turn_is_uncertain_and_never_replays() {
+        let stage = DispatchStage::new("codex-cut");
+        let mut worker = Worker::default();
+        let mut status = WakeStatus::default();
+        let key = "b".repeat(64);
+        codex_item_check(&stage, None);
+        stage.write("codex-cut", "");
+        assert_eq!(stage.send(&mut worker, &mut status, stage.item("codex", DISPATCH_TEST_ITEM, &key)).how, Some(How::Unsure));
+        let calls = stage.calls();
+        assert_eq!(stage.send(&mut worker, &mut status, stage.item("codex", DISPATCH_TEST_ITEM, &key)).how, Some(How::Already));
+        assert_eq!(stage.calls(), calls);
+    }
+
+    #[test]
+    fn codex_item_picker_checks_installation() {
+        let stage = DispatchStage::new("codex-picker");
+        let user = stage.dir.join("user");
+        let pick = |installed| {
+            pick_dispatch_agent_with(&stage.home, &user, DISPATCH_CODEX_KEY, Some("codex"), || installed)
+        };
+        assert_eq!(pick(true).agent.as_deref(), Some("codex"));
+        assert!(pick(true).ok);
+        assert_eq!(pick(false).reason, "not_installed");
+    }
+
+    #[test]
+    fn codex_item_finds_the_verified_skill_on_a_codex_only_install() {
+        let stage = DispatchStage::new("codex-only");
+        let mut worker = Worker::default();
+        let mut status = WakeStatus::default();
+        let item = stage.item("codex", DISPATCH_TEST_ITEM, &"b".repeat(64));
+        let script = item.job.user.join(".agents/skills/dazi/scripts/dazi.py");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::copy(stage.dir.join("dazi.py"), &script).unwrap();
+        let installed = DispatchMeans::here(&item.job, false);
+        let mut means = stage.means();
+        let duty = means.claude.as_mut().unwrap();
+        duty.claude = None;
+        duty.cli = installed.claude.unwrap().cli;
+        assert_eq!(duty.cli.as_deref(), Some(script.as_path()));
+        codex_item_check(&stage, None);
+        let result = worker.dispatch_item(
+            item, &means, false, Instant::now() + Duration::from_secs(20), &stage.log, &mut status, None,
         );
-        assert_eq!(result.reason, "codex_off");
-        assert_eq!(result.message, "Codex 暂时不接值守的事，这件先留在面板里。");
-        assert_eq!(
-            dispatch_agent_choice(Some("codex"), "codex", true, || true)
-                .agent
-                .as_deref(),
-            Some("claude")
+        assert_eq!(result.how, Some(How::New));
+        reap_codex_item(&stage, &mut worker, &mut status);
+        assert_eq!(stage.read("codex-tool-ran"), DISPATCH_TEST_ITEM);
+    }
+
+    #[test]
+    fn codex_item_tries_skills_in_order_until_one_passes_the_gate() {
+        for (case, codex, shared, claude, expected) in [
+            ("preferred", true, true, false, ".codex"),
+            ("fallback", true, true, false, ".agents"),
+            ("old", false, false, false, "old_skill"),
+            ("gate-fail", true, false, false, "gate_failed"),
+        ] {
+            let stage = DispatchStage::new(&format!("codex-skill-{case}"));
+            let item = stage.item("codex", DISPATCH_TEST_ITEM, &"b".repeat(64));
+            let user = &item.job.user;
+            let install = |root: &str, supports: bool, gate_fails: bool| {
+                let script = user.join(root).join("skills/dazi/scripts/dazi.py");
+                fs::create_dir_all(script.parent().unwrap()).unwrap();
+                fs::write(&script, if !supports { "# old" } else if gate_fails {
+                    "# DAZI_DUTY_ITEM_KEY TEST_GATE_FAIL"
+                } else {
+                    "# DAZI_DUTY_ITEM_KEY"
+                }).unwrap();
+                script
+            };
+            let preferred = install(".codex", codex, case != "preferred");
+            let shared = install(".agents", shared, false);
+            let _ = install(".claude", claude, false);
+            let mut means = stage.means();
+            means.claude.as_mut().unwrap().cli = Some(preferred.clone());
+            let mut worker = Worker::default();
+            let mut status = WakeStatus::default();
+            codex_item_check(&stage, None);
+            let result = worker.dispatch_item(
+                item, &means, false, Instant::now() + Duration::from_secs(20), &stage.log, &mut status, None,
+            );
+            match expected {
+                ".codex" | ".agents" => {
+                    assert_eq!(result.how, Some(How::New));
+                    reap_codex_item(&stage, &mut worker, &mut status);
+                    let calls = stage.read("gate-calls.txt");
+                    let paths: Vec<_> = calls.lines().map(Path::new).collect();
+                    assert_eq!(paths[0], preferred);
+                    if expected == ".codex" {
+                        assert!(paths.iter().all(|path| *path == preferred));
+                    } else {
+                        assert!(paths[1..].iter().all(|path| *path == shared));
+                        assert!(paths.len() > 1);
+                    }
+                }
+                reason => {
+                    assert_eq!(result.reason, reason);
+                    assert!(!stage.dir.join("codex-started").exists());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn codex_item_reopens_a_broken_thread_only_when_unbound() {
+        let stage = DispatchStage::new("codex-reopen");
+        let mut worker = Worker::default();
+        let mut status = WakeStatus::default();
+        let key = "b".repeat(64);
+        codex_item_check(&stage, None);
+        assert_eq!(stage.send(&mut worker, &mut status, stage.item("codex", DISPATCH_TEST_ITEM, &key)).how, Some(How::New));
+        reap_codex_item(&stage, &mut worker, &mut status);
+        fs::remove_file(stage.dir.join("codex-started")).unwrap();
+        stage.write("codex-broken", "");
+        codex_item_check(&stage, Some(DISPATCH_CODEX_THREAD));
+        assert_eq!(stage.send(&mut worker, &mut status, stage.item("codex", DISPATCH_NEXT_ITEM, &key)).reason, "claimed");
+        assert!(!stage.dir.join("codex-started").exists());
+        codex_item_check(&stage, None);
+        assert_eq!(stage.send(&mut worker, &mut status, stage.item("codex", DISPATCH_NEXT_ITEM, &key)).how, Some(How::New));
+        reap_codex_item(&stage, &mut worker, &mut status);
+        assert!(stage.dir.join("codex-started").exists());
+    }
+
+    #[test]
+    fn codex_item_opens_a_restricted_thread_for_a_legacy_route() {
+        let stage = DispatchStage::new("codex-legacy");
+        let mut worker = Worker::default();
+        let mut status = WakeStatus::default();
+        let key = "b".repeat(64);
+        stage.record_route("codex", DISPATCH_OLD_SESSION);
+        codex_item_check(&stage, Some(DISPATCH_OLD_SESSION));
+        let item = || stage.item("codex", DISPATCH_TEST_ITEM, &key);
+        assert_eq!(stage.send(&mut worker, &mut status, item()).reason, "claimed");
+        codex_item_check(&stage, None);
+        assert_eq!(stage.send(&mut worker, &mut status, item()).how, Some(How::New));
+        assert!(!stage.dir.join("codex-resumed").exists());
+        reap_codex_item(&stage, &mut worker, &mut status);
+        assert_eq!(stage.read("codex-tool-ran"), DISPATCH_TEST_ITEM);
+    }
+
+    #[test]
+    fn codex_item_separate_threads_share_eight_slots_and_release_them_on_cancel() {
+        let stage = DispatchStage::new("codex-capacity");
+        let mut worker = Worker::default();
+        let mut status = WakeStatus::default();
+        let key = "b".repeat(64);
+        stage.write("codex-hold", "");
+        for index in 0..=dispatch::DISPATCH_ACTIVE_MAX {
+            let thread_key = format!("dm:case-{index}");
+            let item_id = format!("{index:08x}-0000-4000-8000-000000000001");
+            let session = format!("{index:08x}-0000-4000-8000-000000000002");
+            stage.write("codex-thread", &session);
+            stage.write("check-reply.json", &serde_json::json!({
+                "ok":true, "agent":"codex", "threadKey":thread_key, "messageId":null, "session":null
+            }).to_string());
+            let mut item = stage.item("codex", &item_id, &key);
+            item.job.item.thread_key = thread_key.clone();
+            item.job.item.message_id = None;
+            let result = stage.send(&mut worker, &mut status, item);
+            if index < dispatch::DISPATCH_ACTIVE_MAX {
+                assert_eq!(result.how, Some(How::New));
+                assert_eq!(dispatch::read_route_map(&stage.map_path())[&thread_key].session, session);
+            } else {
+                assert_eq!(result, DispatchResult::queued_full("codex"));
+            }
+        }
+        let mut routes = dispatch::read_route_map(&stage.map_path());
+        assert_eq!(routes.len(), dispatch::DISPATCH_ACTIVE_MAX);
+        // Withdraw one turn, then dispatch the waiting item before the following worker poll.
+        let owner = stage.owner();
+        assert!(dispatch::expire_route(&mut routes, &owner, "dm:case-0", ts()));
+        dispatch::write_route_map(&stage.map_path(), &routes).unwrap();
+        let until = Instant::now() + Duration::from_secs(8);
+        let runtime = Runtime::default();
+        while worker.codex_turns.len() == dispatch::DISPATCH_ACTIVE_MAX && Instant::now() < until {
+            worker.poll_processes(&stage.log, &runtime, &|_| panic!("unexpected handoff notification"));
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(worker.codex_turns.len(), dispatch::DISPATCH_ACTIVE_MAX - 1);
+        let mut routes = dispatch::read_route_map(&stage.map_path());
+        assert!(dispatch::expire_route(&mut routes, &owner, "dm:case-1", ts()));
+        dispatch::write_route_map(&stage.map_path(), &routes).unwrap();
+        stage.retry(&mut worker, &mut status);
+        assert!(worker.waiting_items.is_empty());
+        let mut routes = dispatch::read_route_map(&stage.map_path());
+        assert!(routes.contains_key(&format!("dm:case-{}", dispatch::DISPATCH_ACTIVE_MAX)));
+        // Route pruning has removed case 1. Its running turn must still receive the interrupt.
+        assert!(!routes.contains_key("dm:case-1"));
+        for thread_key in routes.keys().cloned().collect::<Vec<_>>() {
+            dispatch::expire_route(&mut routes, &owner, &thread_key, ts());
+        }
+        dispatch::write_route_map(&stage.map_path(), &routes).unwrap();
+        reap_codex_item(&stage, &mut worker, &mut status);
+    }
+
+    #[test]
+    fn codex_item_withdrawal_interrupts_the_running_turn() {
+        let stage = DispatchStage::new("codex-withdraw");
+        let mut worker = Worker::default();
+        let mut status = WakeStatus::default();
+        codex_item_check(&stage, None);
+        stage.write("codex-hold", "");
+        assert_eq!(stage.send(&mut worker, &mut status, stage.item("codex", DISPATCH_TEST_ITEM, &"b".repeat(64))).how, Some(How::New));
+        let queued = stage.send(
+            &mut worker, &mut status, stage.item("codex", DISPATCH_NEXT_ITEM, &"c".repeat(64)),
         );
-        assert_eq!(
-            dispatch_agent_choice(Some("codex"), "codex", false, || true).reason,
-            "not_found"
-        );
-        assert!(stage.calls().is_empty() && worker.waiting_items.is_empty());
+        assert_eq!(queued.how, Some(How::Queued));
+        assert!(!stage.dir.join("codex-resumed").exists());
+        let mut map = dispatch::read_route_map(&stage.map_path());
+        assert!(dispatch::expire_route(&mut map, &stage.owner(), DISPATCH_CODEX_KEY, ts()));
+        dispatch::write_route_map(&stage.map_path(), &map).unwrap();
+        reap_codex_item(&stage, &mut worker, &mut status);
+        let interrupt: serde_json::Value = serde_json::from_str(&stage.read("codex-interrupt")).unwrap();
+        assert_eq!(interrupt["params"], serde_json::json!({"threadId":DISPATCH_CODEX_THREAD,"turnId":"test-turn"}));
+        worker.reclaim_dispatch_sessions(&stage.home, &stage.log, || panic!("Codex needs no Claude lookup"));
+        assert!(dispatch::read_route_map(&stage.map_path()).is_empty());
     }
 
     #[test]
@@ -6853,7 +7438,7 @@ const DISPATCH_STUB: &str = r##"
     }
 
     #[test]
-    fn 后台重试前再核实一次_分发被关后清掉队列() {
+    fn 分发被关后撤销待投递事项并回收空闲会话() {
         let stage = DispatchStage::new("verify-retry");
         let mut worker = Worker::default();
         let mut status = WakeStatus::default();
@@ -6886,6 +7471,23 @@ const DISPATCH_STUB: &str = r##"
         assert!(worker.waiting_items.is_empty() && !stage.settings().exists());
         assert_eq!(status.island_text(), island);
         assert_eq!(fs::read(&stage.log).unwrap(), log);
+
+        // Closing duty revokes the key at the server. The thread cancellation
+        // marks the route for local reclamation without reopening the item.
+        let mut map = dispatch::read_route_map(&stage.map_path());
+        assert!(dispatch::expire_route(&mut map, &stage.owner(), DISPATCH_CLAUDE_KEY, ts()));
+        dispatch::write_route_map(&stage.map_path(), &map).unwrap();
+        fs::write(stage.settings(), "fake fixture settings").unwrap();
+        let calls = stage.calls().len();
+        worker.reclaim_dispatch_sessions(&stage.home, &stage.log, || {
+            Some(stage.dir.join("claude.exe"))
+        });
+        assert_eq!(
+            stage.calls()[calls..],
+            ["claude agents\u{1f}--json\u{1f}--all", "claude stop\u{1f}12345678"]
+        );
+        assert!(dispatch::read_route_map(&stage.map_path()).is_empty());
+        assert!(!stage.settings().exists());
     }
 
     #[test]
@@ -7275,7 +7877,7 @@ const DISPATCH_STUB: &str = r##"
     }
 
     #[test]
-    fn 列表里有但认不出按忙_等满两小时才新开() {
+    fn 列表里有但认不出按忙_等满两小时仍排队再续原会话() {
         let stage = DispatchStage::new("unknown-status");
         let mut worker = Worker::default();
         let mut status = WakeStatus::default();
@@ -7300,12 +7902,18 @@ const DISPATCH_STUB: &str = r##"
 
         worker.waiting_items[0].since -= Duration::from_secs_f64(TURN_MAX_SECS);
         stage.retry(&mut worker, &mut status);
+        assert_eq!(worker.waiting_items.len(), 1);
+        assert!(!stage.settings().exists());
+        assert!(!stage.dir.join("started-session.txt").exists());
+        assert_eq!(dispatch::read_route_map(&stage.map_path())[DISPATCH_CLAUDE_KEY].session, DISPATCH_OLD_SESSION);
+
+        stage.agents(DISPATCH_OLD_SESSION, Some("idle"));
+        let calls = stage.calls().len();
+        stage.retry(&mut worker, &mut status);
         assert!(worker.waiting_items.is_empty());
-        let calls = stage.calls();
-        assert_eq!(calls[4], stage.check_call(DISPATCH_TEST_ITEM));
-        assert!(calls[5].contains("\u{1f}-n\u{1f}"));
-        assert!(!calls.iter().any(|line| line.starts_with("claude stop")));
-        assert_eq!(dispatch::read_route_map(&stage.map_path())[DISPATCH_CLAUDE_KEY].session, stage.started_session());
+        assert!(stage.calls()[calls..].contains(&stage.check_call(DISPATCH_TEST_ITEM)));
+        assert_eq!(stage.read("resumed-session.txt"), DISPATCH_OLD_SESSION);
+        assert!(!stage.dir.join("started-session.txt").exists());
     }
 
     #[test]

@@ -1,6 +1,5 @@
 use crate::wake::{
     duty_permission_args, duty_settings, is_message_id, DutyRules,
-    SKIP_GIT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,7 +10,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const DISPATCH_CODEX_ENABLED: bool = false;
 pub const DISPATCH_ACTIVE_MAX: usize = 8;
 pub const DISPATCH_IDLE_SECS: f64 = 3600.0;
 pub const WIDE_CONFIRM_FILE: &str = "dispatch-wide-confirm.json";
@@ -20,7 +18,7 @@ pub const DELIVERED_FILE: &str = "dispatched.json";
 pub const DELIVERED_KEEP_SECS: f64 = 7.0 * 86400.0;
 
 pub fn item_message(item_id: &str) -> String {
-    format!("处理搭子值守事项 {item_id}")
+    crate::i18n::render("dispatch.request", &[("item_id", &item_id)])
 }
 
 pub fn item_id_ok(id: &str) -> bool {
@@ -78,9 +76,6 @@ impl fmt::Debug for DispatchItem {
 }
 
 pub fn check_item(item: &DispatchItem) -> Result<(), &'static str> {
-    if !DISPATCH_CODEX_ENABLED && item.agent == "codex" {
-        return Err("codex_off");
-    }
     if !matches!(item.agent.as_str(), "claude" | "codex") {
         return Err("unsupported");
     }
@@ -164,6 +159,7 @@ impl DispatchResult {
     pub fn refused(reason: &str, agent: Option<&str>) -> Self {
         let message = match reason {
             "not_found" => crate::i18n::t("dispatch.not_found").into(),
+            "not_installed" => crate::i18n::t("dispatch.notInstalled").into(),
             "unsupported" => crate::i18n::t("dispatch.unsupported").into(),
             "codex_off" => crate::i18n::t("dispatch.codex_off").into(),
             "bad_key" => crate::i18n::t("dispatch.bad_key").into(),
@@ -179,6 +175,7 @@ impl DispatchResult {
             "wide_allow" => {
                 crate::i18n::t("dispatch.wide_allow").into()
             }
+            "gate_failed" => crate::i18n::t("dispatch.gateFailed").into(),
             "old_skill" => crate::i18n::t("dispatch.old_skill").into(),
             "not_signed_in" => {
                 crate::i18n::t("dispatch.not_signed_in").into()
@@ -245,6 +242,15 @@ pub type RouteMap = BTreeMap<String, Route>;
 pub const ROUTE_MAP_FILE: &str = "route-map.json";
 pub const ROUTE_MAP_MAX: usize = 200;
 pub const ROUTE_IDLE_SECS: f64 = 3.0 * 86400.0;
+/// Open Codex items are kept apart from the age and size limits above: the server keeps such an item bound to its
+/// thread for as long as it may still be answered, so forgetting the route would refuse the user's late reply.
+/// This larger bound only guards the file against unbounded growth.
+pub const CODEX_ROUTE_MAX: usize = 2000;
+
+/// A Codex route that has not been withdrawn (withdrawal marks `last_at` as 0).
+pub fn is_open_codex_route(route: &Route) -> bool {
+    route.agent == "codex" && route.last_at != 0.0
+}
 
 #[derive(Deserialize)]
 struct SignedInUser {
@@ -256,6 +262,18 @@ pub fn signed_in_owner(home: &Path) -> Option<String> {
     let SignedInUser { user } = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     let user = serde_json::to_vec(&user?).ok()?;
     Some(format!("{:016x}", fnv1a(&user)))
+}
+
+/// One read of the 搭子 login: whose it is (as `signed_in_owner`), its token and its platform. A Codex item tool call
+/// hands the token and platform to dazi.py itself (`DAZI_TOKEN`, `DAZI_URL`), so the command runs with the very
+/// login that was checked, even if the folder is signed in to someone else a moment later.
+pub fn signed_in_credentials(home: &Path) -> Option<(String, String, Option<String>)> {
+    let text = fs::read_to_string(home.join("credentials.json")).ok()?;
+    let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let user = serde_json::to_vec(value.get("user").filter(|u| !u.is_null())?).ok()?;
+    let token = value["token"].as_str().filter(|t| !t.is_empty())?.to_owned();
+    let url = value["platformApiBaseUrl"].as_str().filter(|u| !u.is_empty()).map(str::to_owned);
+    Some((format!("{:016x}", fnv1a(&user)), token, url))
 }
 
 pub fn claude_skill_supports_dispatch(vault: &Path) -> io::Result<bool> {
@@ -313,6 +331,11 @@ fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     result
 }
 
+pub fn lock_route_updates() -> std::sync::MutexGuard<'static, ()> {
+    static ROUTE_UPDATES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ROUTE_UPDATES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub fn write_route_map(path: &Path, map: &RouteMap) -> io::Result<()> {
     write_json(path, map)
 }
@@ -325,20 +348,27 @@ pub fn remember(
 ) -> Vec<(String, Route)> {
     route.last_at = now;
     map.insert(thread_key.into(), route);
-    let mut ordered: Vec<_> = map
+    let (open_codex, others): (Vec<_>, Vec<_>) = map
         .iter()
-        .map(|(key, route)| (key.clone(), route.last_at))
-        .collect();
-    ordered.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let count = ordered
+        .map(|(key, route)| (key.clone(), route.last_at, is_open_codex_route(route)))
+        .partition(|(_, _, open)| *open);
+    let oldest_first = |mut group: Vec<(String, f64, bool)>| {
+        group.sort_by(|a, b| a.1.total_cmp(&b.1));
+        group
+    };
+    let others = oldest_first(others);
+    let count = others
         .iter()
-        .take_while(|(_, at)| now - at > ROUTE_IDLE_SECS)
+        .take_while(|(_, at, _)| now - at > ROUTE_IDLE_SECS)
         .count()
-        .max(map.len().saturating_sub(ROUTE_MAP_MAX));
-    ordered
+        .max(others.len().saturating_sub(ROUTE_MAP_MAX));
+    let open_codex = oldest_first(open_codex);
+    let codex_count = open_codex.len().saturating_sub(CODEX_ROUTE_MAX);
+    others
         .into_iter()
         .take(count)
-        .filter_map(|(key, _)| map.remove_entry(&key))
+        .chain(open_codex.into_iter().take(codex_count))
+        .filter_map(|(key, _, _)| map.remove_entry(&key))
         .collect()
 }
 
@@ -390,7 +420,8 @@ pub fn claude_liveness(agents_json: Option<&str>, session: &str) -> Liveness {
 fn claude_agent_status(agent: &Value) -> Option<&str> {
     match agent["state"].as_str() {
         Some("done" | "idle") => Some("idle"),
-        Some("stopped") => None,
+        // A run that failed is over too: the next message resumes it by ID instead of queueing behind it forever.
+        Some("stopped" | "failed") => None,
         _ => agent.get("status").map(|status| status.as_str().unwrap_or("busy"))
             .or_else(|| agent["state"].as_str().map(|_| "busy")),
     }
@@ -469,6 +500,18 @@ pub fn idle_to_reclaim(
         .collect()
 }
 
+/// Marks a withdrawn thread for reclaim. Claude waits for idle, while zero marks a Codex
+/// cancellation explicitly so a long-running turn is not confused with a withdrawn one.
+pub fn expire_route(map: &mut RouteMap, owner: &str, thread_key: &str, now: f64) -> bool {
+    let Some(route) = map.get_mut(thread_key) else { return false };
+    let stale = if route.agent == "codex" { 0.0 } else { now - DISPATCH_IDLE_SECS - 1.0 };
+    if route.owner != owner || route.last_at <= stale {
+        return false;
+    }
+    route.last_at = stale;
+    true
+}
+
 pub fn backgrounded_short_id(output: &str) -> Option<&str> {
     output.lines().find_map(|line| {
         let (label, rest) = line.trim().split_once('·')?;
@@ -511,15 +554,36 @@ pub enum ResumeOutcome {
     Unsure,
 }
 
-pub fn claude_item_session_name(from: &str, item_id: &str) -> String {
+pub fn claude_item_session_name(from: &str, preview: Option<&str>, item_id: &str) -> String {
     let from: String = from
         .chars()
         .filter(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
         .take(12)
         .collect();
     let from = if from.is_empty() { "同事" } else { &from };
+    // Keep the same title usable with the native launcher and the Windows .cmd shim.
+    let first_line = preview
+        .unwrap_or_default()
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    let clean: String = first_line
+        .chars()
+        .filter(|c| {
+            c.is_alphanumeric()
+                || matches!(c, ' ' | '\t' | '_' | '-' | '，' | '、' | '：' | '（' | '）' | '？' | '！' | '《' | '》' | '·')
+        })
+        .collect();
+    let subject: String = clean
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(24)
+        .collect();
     let short: String = item_id.chars().take(8).collect();
-    format!("搭子·{from}·{short}")
+    let subject = if subject.is_empty() { &short } else { subject.trim_end() };
+    format!("搭子·{from}·{subject}")
 }
 
 pub const ITEM_SETTINGS_PREFIX: &str = "duty-item-";
@@ -565,15 +629,6 @@ pub fn item_session_env(
         ("DAZI_MESSAGES".into(), "off".into()),
     ]);
     Some(env)
-}
-
-pub fn codex_item_env(item_id: &str, item_key: &str, home: &Path) -> Option<Vec<(String, String)>> {
-    Some(
-        item_session_env(item_id, item_key, home)?
-            .into_iter()
-            .filter(|(key, _)| key.starts_with("DAZI_"))
-            .collect(),
-    )
 }
 
 pub fn item_check_args(vault: &Path, item_id: &str) -> Vec<String> {
@@ -738,82 +793,6 @@ pub fn claude_item_resume_args(session: &str, item_id: &str) -> Vec<String> {
 /// `claude stop` takes only the short `id` from the row matched by full `sessionId`.
 pub fn claude_stop_args(short_id: &str) -> Vec<String> {
     vec!["stop".into(), short_id.into()]
-}
-
-pub fn codex_item_args(home: &Path, skip_git: bool, thread: Option<&str>) -> Option<Vec<String>> {
-    let home = home.to_str()?;
-    if home.contains('\'')
-        || home.chars().any(char::is_control)
-        || thread.is_some_and(|id| !is_message_id(id))
-    {
-        return None;
-    }
-    let mut args = vec!["exec".into()];
-    if thread.is_some() {
-        args.push("resume".into());
-    }
-    if skip_git {
-        args.push(SKIP_GIT.into());
-    }
-    args.push("--json".into());
-
-    let env = [
-        "HOME",
-        "LOGNAME",
-        "PATH",
-        "SHELL",
-        "USER",
-        "USERNAME",
-        "TMPDIR",
-        "TEMP",
-        "TMP",
-        "LANG",
-        "DAZI_*",
-        "CODEX_THREAD_ID",
-    ];
-    #[cfg(windows)]
-    let env: Vec<_> = env
-        .into_iter()
-        .chain([
-            "SYSTEMROOT",
-            "SystemDrive",
-            "COMSPEC",
-            "PATHEXT",
-            "USERPROFILE",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "PROGRAMDATA",
-            "WINDIR",
-            "HOMEDRIVE",
-            "HOMEPATH",
-        ])
-        .collect();
-    for config in [
-        r#"sandbox_mode="workspace-write""#.into(),
-        "sandbox_workspace_write.network_access=true".into(),
-        format!("sandbox_workspace_write.writable_roots=['{home}']"),
-        r#"shell_environment_policy.inherit="all""#.into(),
-        "shell_environment_policy.ignore_default_excludes=true".into(),
-        format!(
-            "shell_environment_policy.include_only={}",
-            serde_json::json!(env)
-        ),
-    ] {
-        args.extend(["-c".into(), config]);
-    }
-    args.extend(thread.map(str::to_owned));
-    args.push("-".into());
-    Some(args)
-}
-
-pub fn codex_thread_started(line: &str) -> Option<String> {
-    let event: Value = serde_json::from_str(line).ok()?;
-    let id = event["thread_id"].as_str()?;
-    (event["type"] == "thread.started" && is_message_id(id)).then(|| id.into())
-}
-
-pub fn codex_busy_error(text: &str) -> bool {
-    text.contains("already has an active writer")
 }
 
 #[derive(Serialize, Deserialize)]

@@ -74,6 +74,7 @@
     }
     .roller { position:absolute; top:6px; bottom:8px; left:0; width:24px; border-radius:12px; pointer-events:none; opacity:0;
       background:linear-gradient(90deg, transparent, var(--teal-glow) 40%, var(--teal-line) 50%, var(--teal-glow) 60%, transparent); animation:press-roll 2.6s cubic-bezier(.45,.05,.35,1) infinite; }
+    html.idle .type, html.idle .roller { animation-play-state:paused; }
     @keyframes press-roll { 0%, 4% { opacity:0; transform:translateX(-24px); } 9% { opacity:1; transform:translateX(-8px); } 28% { opacity:1; transform:translateX(108px); } 33%, 100% { opacity:0; transform:translateX(126px); } }
     /* What it says when the page is slow or did not come goes under the type, which stays where it is. */
     .splash-say { position:absolute; left:24px; right:24px; top:calc(50% + 34px); margin:0; text-align:center; color:var(--muted); }

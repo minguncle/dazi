@@ -304,15 +304,17 @@ export function createFileStore({ dir, maxBytes, chunkBytes = CHUNK_BYTES, reser
     return filePath
   }
   const abort = async (id, owner) => { if (!hexId.test(String(id)) || !ready) return { aborted: true }; return queue(id, async () => { const found = await readMeta(id).catch(() => null); if (!found || !ownerMatches(found.value, owner) || found.value.done) return { aborted: true }; const lockStat = await stat(found.paths.completing).catch(() => null); if (lockStat && now() - lockStat.mtimeMs <= completeLockMs) return { aborted: true }; if (await stat(found.paths.final).catch(() => null)) return { aborted: true }; await Promise.all([rm(found.paths.part, { force: true }), rm(found.paths.meta, { force: true }), rm(found.paths.completing, { force: true })]); return { aborted: true } }) }
-  const openStored = async filePath => {
+  const openStored = async (filePath, { distinguishErrors = false } = {}) => {
     requireReady()
     if (typeof filePath !== 'string' || !filePath) throw appError('FILE_GONE', 404)
+    let failure
     const primary = safePath(root, filePath)
-    try { const s = await stat(primary); return { path: primary, size: s.size } } catch {}
+    try { const s = await stat(primary); return { path: primary, size: s.size } } catch (error) { if (error.code !== 'ENOENT') failure = error }
     if (await mirrorUsable()) {
       const mirror = safePath(mirrorRoot, filePath)
-      try { const s = await stat(mirror); return { path: mirror, size: s.size } } catch {}
+      try { const s = await stat(mirror); return { path: mirror, size: s.size } } catch (error) { if (error.code !== 'ENOENT') failure = error }
     }
+    if (distinguishErrors && failure) throw failure
     throw appError('FILE_GONE', 404)
   }
   const remove = async filePath => {

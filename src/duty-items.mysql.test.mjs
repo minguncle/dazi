@@ -85,6 +85,44 @@ describe('值守事项 MySQL', () => {
     expect((await receiver.ledger.item(itemId, me.id)).state).toBe('skipped')
   }), 120000)
 
+  dbTest('按事值守所选 AI 跨实例可见，心跳和省略 AI 的接管保留它，新班默认 Claude', () => database(async pool => {
+    const first = services(pool), second = services(pool)
+    const { duty } = await first.duty.dispatchStart(me, { device: 'office', agent: 'antigravity' })
+    expect(await second.duty.deliveryStatus(me)).toMatchObject({ agent: 'antigravity', dispatch: true })
+    expect((await second.duty.dispatchEvents(me, { device: 'office', wait: 0 })).on).toBe(true)
+    await expect(second.duty.dispatchStart(me, { device: 'invalid', agent: 'other' })).rejects.toMatchObject({ statusCode: 400 })
+    expect((await first.duty.dispatchEvents(me, { device: 'office', wait: 0 })).on).toBe(true)
+    expect((await second.duty.dispatchStart(me, { device: 'home' })).duty.id).toBe(duty.id)
+    expect((await second.duty.dispatchEvents(me, { device: 'home', wait: 0 })).on).toBe(true)
+    expect(await first.duty.deliveryStatus(me)).toMatchObject({ agent: 'antigravity' })
+    await second.duty.dispatchStop(me)
+    expect(await first.duty.deliveryStatus(me)).toBeNull()
+    expect((await first.duty.dispatchStart(me, { device: 'home' })).duty.id).not.toBe(duty.id)
+    expect(await second.duty.deliveryStatus(me)).toMatchObject({ agent: 'claude', dispatch: true })
+  }), 120000)
+
+
+  dbTest('普通私信事项键跨服务实例持久化，引用与连发沿用原键', () => database(async pool => {
+    const first = services(pool), second = services(pool)
+    await first.duty.dispatchStart(me)
+    const dm = (instance, body, extra = {}) => instance.messages.send({ principal: peer }, { to: me.id, body, ...extra })
+    const root = await dm(first, '第一件事')
+    const burst = await Promise.all([
+      dm(first, '补第一句'),
+      dm(second, '补第二句'),
+    ])
+    const other = await dm(second, '引用另一件事', { replyToId: randomUUID() })
+    const response = await first.messages.send({ principal: me }, { to: peer.id, body: '第一件的回复', replyToId: root.id })
+    const quote = await dm(second, '明确补充第一件', { replyToId: response.id })
+    const { events } = await second.duty.dispatchEvents(me, { wait: 0 })
+    const event = message => events.find(value => value.messageId === message.id)
+    const rootKey = `dm:${event(root).itemId}`
+    expect(event(root).threadKey).toBe(rootKey)
+    expect(burst.map(message => event(message).threadKey)).toEqual([rootKey, rootKey])
+    expect(event(other).threadKey).toBe(`dm:${event(other).itemId}`)
+    expect(event(quote).threadKey).toBe(rootKey)
+  }), 120000)
+
   dbTest('分发式私聊可交给指定会话了结，心跳不进入事件', () => database(async pool => {
     const dispatcher = services(pool), worker = services(pool)
     const { duty } = await dispatcher.duty.dispatchStart(me)
@@ -92,7 +130,7 @@ describe('值守事项 MySQL', () => {
     const { events, cursor } = await dispatcher.duty.dispatchEvents(me, { wait: 0 })
     expect(events).toHaveLength(1)
     const [event] = events
-    expect(event).toMatchObject({ type: 'duty', messageId: message.id, threadKey: 'dm:' + peer.id })
+    expect(event).toMatchObject({ type: 'duty', messageId: message.id, threadKey: 'dm:' + event.itemId })
     const [[heartbeat]] = await pool.query('SELECT thread_key FROM kb_duty_routes WHERE item_id=?', [duty.id])
     expect(heartbeat).toEqual({ thread_key: 'heartbeat' })
 
@@ -260,7 +298,7 @@ describe('值守事项 MySQL', () => {
     await a.act(e.itemId, 'escalate', { ask: '几点' })
     await a.act(e.itemId, 'answer', { text: '三点' })
     for (let n = 0; n < 2; n++) {
-      expect((await b.wait(start)).holding.filter(h => h.itemId)).toEqual([{ itemId: e.itemId, source: 'dm', from: { id: peer.id, name: peer.name }, preview: '定个时间', answered: true, ownerAnswer: '三点' }])
+      expect((await b.wait(start)).holding.filter(h => h.itemId)).toEqual([{ itemId: e.itemId, messageId: e.messageId, attachments: [], source: 'dm', from: { id: peer.id, name: peer.name }, preview: '定个时间', answered: true, ownerAnswer: '三点' }])
     }
     expect(dm.id).toBeTruthy()
     // 转本人那一下没有通知出去（这里没接通知）：满一分钟后补发一次，记下，不再发

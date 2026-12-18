@@ -44,6 +44,9 @@ export function isPersonalSpaceName(value, ownerName, number) {
   const parsed = parsePersonalSpaceName(value)
   return Boolean(parsed) && sameText(parsed.name, ownerName) && (parsed.number === null || number === undefined || sameText(parsed.number, number))
 }
+export const companyProjectNames = () => (process.env.DAZI_COMPANY_PROJECTS ?? 'Company').split(',').map(name => name.trim()).filter(Boolean)
+export const topicDirsEnabled = project => project?.allowTopicDirs ?? companyProjectNames().includes(project?.name)
+
 /**
  * The name a reader is shown for a project: a personal space whose name is its owner's (`ownerName`, when given) with
  * either language's suffix comes in `locale`'s words; anything else, a renamed space included, as it is.
@@ -76,9 +79,10 @@ export function normalizeProjectInput(input = {}) {
     if (typeof value !== 'string' || [...value.normalize('NFC').trim()].length > 40) throw appError(code, 400, { max: 40 })
     return value.normalize('NFC').trim()
   }
+  if (input.allowTopicDirs !== undefined && typeof input.allowTopicDirs !== 'boolean') throw appError('PROJECT_TOPIC_SETTING_INVALID', 400)
   const client = label(input.client, 'PROJECT_CLIENT_TOO_LONG'), industry = label(input.industry, 'PROJECT_INDUSTRY_TOO_LONG')
   // Uppercase first coalesces final sigma and expanding pairs (e.g. ß/SS).
-  return { name, description: description.trim(), client, industry, nameKey: projectNameKey(name) }
+  return { name, description: description.trim(), client, industry, ...(input.allowTopicDirs === undefined ? {} : { allowTopicDirs: input.allowTopicDirs }), nameKey: projectNameKey(name) }
 }
 function projectNameKey(value) {
   const canonicalName = String(value).normalize('NFC').trim().toLowerCase().toUpperCase().toLowerCase().normalize('NFC')
@@ -188,6 +192,7 @@ function projectStore(transact) {
     snapshot: () => transact(state => state),
     listProjects: () => transact(state => state.projects.filter(p => !p.deletedAt).map(p => ({
       id: p.id, name: p.name, description: p.description, client: p.client || '', industry: p.industry || '', departmentId: p.departmentId || null, parentId: p.parentId || null, revision: p.revision,
+      ...(p.allowTopicDirs === undefined ? {} : { allowTopicDirs: p.allowTopicDirs }),
       count: state.bindings.filter(b => bindingProjectIds(b).includes(p.id)).length,
     }))),
     catalogueIdentity: () => transact(state => state.identityHash || null),
@@ -385,6 +390,11 @@ export async function migrateKnowledgeBaseProjects(pool) {
     try { await pool.query(`ALTER TABLE kb_projects ADD COLUMN ${column} VARCHAR(80) NULL`) }
     catch (error) { if (error.code !== 'ER_DUP_FIELDNAME') throw error }
   }
+  const [topicColumn] = await pool.query("SHOW COLUMNS FROM kb_projects LIKE 'allow_topic_dirs'")
+  if (!topicColumn.length) {
+    try { await pool.query('ALTER TABLE kb_projects ADD COLUMN allow_topic_dirs BOOLEAN NULL') }
+    catch (error) { if (error.code !== 'ER_DUP_FIELDNAME') throw error }
+  }
   const [departmentColumn] = await pool.query("SHOW COLUMNS FROM kb_projects LIKE 'department_id'")
   if (!departmentColumn.length) {
     try { await pool.query('ALTER TABLE kb_projects ADD COLUMN department_id CHAR(36) NULL') }
@@ -457,7 +467,7 @@ export function createKnowledgeBaseProjectStore(pool) {
     const connection = await pool.getConnection()
     try {
       await connection.beginTransaction(); await lockKnowledgeBaseProjects(connection)
-      const [projects] = await connection.query('SELECT id,name,name_key AS nameKey,storage_name AS storageName,storage_alias AS storageAlias,description,client,industry,department_id AS departmentId,parent_id AS parentId,revision,credential_epoch AS credentialEpoch,deleted_at AS deletedAt,created_at AS createdAt,updated_at AS updatedAt FROM kb_projects')
+      const [projects] = await connection.query('SELECT id,name,name_key AS nameKey,storage_name AS storageName,storage_alias AS storageAlias,allow_topic_dirs AS allowTopicDirs,description,client,industry,department_id AS departmentId,parent_id AS parentId,revision,credential_epoch AS credentialEpoch,deleted_at AS deletedAt,created_at AS createdAt,updated_at AS updatedAt FROM kb_projects')
       const [bindings] = await connection.query('SELECT space_id AS spaceId,project_id AS projectId,project_ids AS projectIds,revision,updated_at AS updatedAt FROM kb_project_bindings ORDER BY space_id')
       for (const binding of bindings) {
         if (typeof binding.projectIds === 'string') binding.projectIds = JSON.parse(binding.projectIds)
@@ -476,7 +486,7 @@ export function createKnowledgeBaseProjectStore(pool) {
       }
       const [states] = await connection.query('SELECT state_key,state_value FROM kb_project_state')
       const values = Object.fromEntries(states.map(row => [row.state_key, row.state_value]))
-      const state = { projects: projects.map(p => ({ ...p, revision: Number(p.revision), credentialEpoch: Number(p.credentialEpoch), deletedAt: date(p.deletedAt), createdAt: date(p.createdAt), updatedAt: date(p.updatedAt) })), bindings: bindings.map(b => ({ ...b, revision: Number(b.revision), updatedAt: date(b.updatedAt) })), spaces, identityHash: values['catalogue-identity'] || null, generalEpoch: Number(values['general-epoch'] || 1) }
+      const state = { projects: projects.map(({ allowTopicDirs, ...p }) => ({ ...p, ...(allowTopicDirs == null ? {} : { allowTopicDirs: Boolean(allowTopicDirs) }), revision: Number(p.revision), credentialEpoch: Number(p.credentialEpoch), deletedAt: date(p.deletedAt), createdAt: date(p.createdAt), updatedAt: date(p.updatedAt) })), bindings: bindings.map(b => ({ ...b, revision: Number(b.revision), updatedAt: date(b.updatedAt) })), spaces, identityHash: values['catalogue-identity'] || null, generalEpoch: Number(values['general-epoch'] || 1) }
       const before = structuredClone(state)
       // Requests are read only by the transactions that use them (all open ones, then the latest decided), so the
       // project snapshot every call goes through stays as cheap as it was.
@@ -493,7 +503,7 @@ export function createKnowledgeBaseProjectStore(pool) {
         await connection.query('INSERT INTO kb_project_parent_requests(id,child_id,parent_id,status,requested_by,requested_by_name,reason,decided_by,decided_by_name,note,created_at,decided_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE status=VALUES(status),decided_by=VALUES(decided_by),decided_by_name=VALUES(decided_by_name),note=VALUES(note),decided_at=VALUES(decided_at)', [r.id,r.childId,r.parentId,r.status,r.requestedBy,r.requestedByName,r.reason||'',r.decidedBy||null,r.decidedByName||null,r.note||'',sqlDate(r.createdAt),sqlDate(r.decidedAt)])
       }
       for (const p of state.projects) if (JSON.stringify(before.projects.find(old => old.id === p.id)) !== JSON.stringify(p)) {
-        await connection.query(`INSERT INTO kb_projects(id,name,name_key,storage_name,storage_alias,description,client,industry,department_id,parent_id,revision,credential_epoch,deleted_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE name=VALUES(name),name_key=VALUES(name_key),storage_name=VALUES(storage_name),storage_alias=VALUES(storage_alias),description=VALUES(description),client=VALUES(client),industry=VALUES(industry),department_id=VALUES(department_id),parent_id=VALUES(parent_id),revision=VALUES(revision),credential_epoch=VALUES(credential_epoch),deleted_at=VALUES(deleted_at),updated_at=VALUES(updated_at)`, [p.id,p.name,p.nameKey,p.storageName||null,p.storageAlias||null,p.description,p.client||'',p.industry||'',p.departmentId||null,p.parentId||null,p.revision,p.credentialEpoch,sqlDate(p.deletedAt),sqlDate(p.createdAt),sqlDate(p.updatedAt)])
+        await connection.query(`INSERT INTO kb_projects(id,name,name_key,storage_name,storage_alias,allow_topic_dirs,description,client,industry,department_id,parent_id,revision,credential_epoch,deleted_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE allow_topic_dirs=VALUES(allow_topic_dirs),name=VALUES(name),name_key=VALUES(name_key),storage_name=VALUES(storage_name),storage_alias=VALUES(storage_alias),description=VALUES(description),client=VALUES(client),industry=VALUES(industry),department_id=VALUES(department_id),parent_id=VALUES(parent_id),revision=VALUES(revision),credential_epoch=VALUES(credential_epoch),deleted_at=VALUES(deleted_at),updated_at=VALUES(updated_at)`, [p.id,p.name,p.nameKey,p.storageName||null,p.storageAlias||null,p.allowTopicDirs??null,p.description,p.client||'',p.industry||'',p.departmentId||null,p.parentId||null,p.revision,p.credentialEpoch,sqlDate(p.deletedAt),sqlDate(p.createdAt),sqlDate(p.updatedAt)])
       }
       for (const b of state.bindings) if (JSON.stringify(before.bindings.find(old => old.spaceId === b.spaceId)) !== JSON.stringify(b)) {
         await connection.query('INSERT INTO kb_project_bindings(space_id,project_id,project_ids,revision,updated_at) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE project_id=VALUES(project_id),project_ids=VALUES(project_ids),revision=VALUES(revision),updated_at=VALUES(updated_at)', [b.spaceId,b.projectId,JSON.stringify(bindingProjectIds(b)),b.revision,sqlDate(b.updatedAt)])

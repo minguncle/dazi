@@ -147,5 +147,16 @@
   "duty.notice.cappedDeclined.other": "\n另有 {count} 件有人要过敏感的东西，AI 没做。",
   "duty.notice.credentialHidden": "（涉及凭证，已隐藏）",
   "duty.notice.recordOnly": "去值守记录页看",
-  "duty.note.stoppedUnfinished": "值守关了，没办完"
+  "duty.note.stoppedUnfinished": "值守关了，没办完",
+  "duty.error.DUTY_DISPATCH_AGENT_INVALID": "按事值守只支持 Claude、Codex、Antigravity",
+  "duty.error.DUTY_REPLY_PROMISES_LATER": "不要替本人承诺以后再做。能做完就回结果，否则用 duty-escalate 转给本人决定。",
+  "duty.error.DUTY_REPLY_CREDENTIAL": "答复可能含有凭证，请交给本人直接处理。",
+  "duty.event.instant": "值守已代回 {sender}，决定如下。\n{note}\n{link}",
+  "duty.event.evening": "值守代回汇总 · 共 {count} 件\n{lines}\n{follow}\n{link}",
+  "duty.notice.follow": "还在跟 {total} 件事，涉及 {names}。在值守记录里可标记做完或放手。",
+  "duty.error.DUTY_DISPATCH_STALE": "后台值守已切换，请刷新后重新分派。",
+  "duty.switch.background": "已改成后台值守",
+  "duty.error.DUTY_DISPATCH_TAKEN_OVER": "该派发已由其他会话接管，请刷新查看当前值守模式。",
+  "duty.ask.credential": "拟回复内容疑似包含凭证，请本人处理。",
+  "duty.ask.requestedCredential": "同事索要凭证，请本人处理。"
 }

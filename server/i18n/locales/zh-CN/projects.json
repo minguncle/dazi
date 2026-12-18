@@ -180,5 +180,6 @@
   "projects.roster.account": "搭子账号：{id}",
   "projects.roster.projects": "负责的项目",
   "projects.roster.unset": "（未填）",
-  "projects.readOnlyInherited.tools": "你是通过下级项目只读这个上级项目的：可以搜索、浏览、读取，不能用它的插件，也不能写入"
+  "projects.readOnlyInherited.tools": "你是通过下级项目只读这个上级项目的：可以搜索、浏览、读取，不能用它的插件，也不能写入",
+  "projects.error.PROJECT_TOPIC_SETTING_INVALID": "allowTopicDirs 必须为布尔值。"
 }

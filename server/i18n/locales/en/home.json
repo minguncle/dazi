@@ -319,5 +319,6 @@
   "home.password.sub": "Afterwards, other computers and browsers have to sign in again; your AI assistants are not affected.",
   "home.password.doneTitle": "Password changed",
   "home.password.doneSub": "Use the new password the next time you sign in.",
-  "home.password.back": "Back to the panel"
+  "home.password.back": "Back to the panel",
+  "home.download.macUniversal": "For Apple silicon and Intel Macs. Drag Dazi to Applications and double-click to open."
 }

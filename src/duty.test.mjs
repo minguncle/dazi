@@ -1,3 +1,4 @@
+import { createMemoryDutyItems } from '../server/duty-items.mjs'
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import express from 'express'
@@ -529,6 +530,8 @@ describe('值守：续期、断了、恢复', () => {
     const started = await duty.start(me, { ...lead, requestId: 'r1' })
     const plain = (await groups.create(me, { name: '别的事', purpose: '', memberIds: [] })).group
     await goals.start(me, plain.id, { title: '普通目标', doneWhen: '', agent: 'codex', session: 'c1', requestId: 'plain' })
+    await groups.send(me, started.group.id, { kind: 'task', body: '值守目标也有待办', assignees: [{ id: me.id, agent: lead.agent }], requestId: 'duty-task' })
+    await groups.send(me, plain.id, { kind: 'task', body: '普通目标有待办', assignees: [{ id: me.id, agent: 'codex' }], requestId: 'plain-task' })
     time.advance(10 * MINUTE + 1000)
     await goals.tick()
     await goals.read(me, started.group.id)
@@ -757,7 +760,7 @@ describe('值守：设置和规则', () => {
   it('默认设置：八段规则，第四、五段锁定，其余都是默认值', async () => {
     const { duty } = fixture()
     const found = await duty.settings(me)
-    expect(Object.keys(found).sort()).toEqual(['confirmed', 'excludeGroups', 'extra', 'remindMinutes', 'rules', 'watchGroups'])
+    expect(Object.keys(found).sort()).toEqual(['confirmed', 'excludeGroups', 'extra', 'remindMinutes', 'rules', 'tellDecided', 'watchGroups'])
     expect(found.rules.map(rule => rule.key)).toEqual(['who', 'can', 'ask', 'never', 'colleague', 'unsure', 'log', 'idle'])
     expect(found.rules.filter(rule => rule.locked).map(rule => rule.key)).toEqual(['never', 'colleague'])
     expect(found.rules.every(rule => rule.changed === false && rule.title && rule.text)).toBe(true)
@@ -1023,6 +1026,71 @@ describe('值守：接口', () => {
     },
   })
   const asMe = { Authorization: 'Bearer test-me' }
+
+  it('lead/check 只认本次首脑的钥匙，只读当前状态和心跳', async t => {
+    const time = clock()
+    const f = fixture()
+    const call = await serve(t, routes(f, 'agent'))
+    const check = async (dutyId, key) => {
+      const response = await call('POST', '/x/duty/lead/check', {
+        body: { dutyId }, headers: { ...asMe, ...(key ? { 'x-dazi-duty-key': key } : {}) },
+      })
+      expect(response.status).toBe(200)
+      return response.data
+    }
+    const unknown = { known: false, state: 'off', leads: false }
+    const owned = (state, leads = false, mode = 'lead') => ({ known: true, state, mode, leads })
+    const foreign = await f.store.request(peer.id, 'claude')
+    for (const id of ['missing', foreign.id, null, '', ' ', 42, {}, undefined]) {
+      expect(await check(id)).toEqual(unknown)
+    }
+    const { duty, goal, group, leadKey } = await f.duty.start(me, { ...lead, requestId: 'open' })
+    expect(await check(duty.id, leadKey)).toEqual(owned('on', true))
+    for (const [id, key] of [[duty.id, '0'.repeat(64)], [duty.id, 'bad'], [duty.id]]) {
+      expect(await check(id, key)).toEqual(owned('on'))
+    }
+    expect(await check('other', leadKey)).toEqual(unknown)
+    const snapshot = () => f.groups.goalSnapshot(group.id, goal.id)
+    const before = structuredClone(await snapshot())
+    const rowBefore = await f.store.byId(duty.id)
+    time.advance(11 * MINUTE)
+    f.writes.length = 0
+    expect(await check(duty.id, leadKey)).toEqual(owned('broken', true))
+    expect(await snapshot()).toEqual(before)
+    expect(await f.store.byId(duty.id)).toEqual(rowBefore)
+    expect((await f.store.latest(me.id)).broken_since).toBeNull()
+    expect(f.writes).toEqual([])
+    await f.duty.get(me) // 定时检查已记下断线，随后心跳恢复；核对同样不清 broken_since。
+    const brokenSince = (await f.store.latest(me.id)).broken_since
+    await f.beat(group.id)
+    expect(await check(duty.id, leadKey)).toEqual(owned('on', true))
+    expect((await f.store.latest(me.id)).broken_since).toEqual(brokenSince)
+    await f.duty.stop(me, { dutyId: duty.id })
+    expect(await check(duty.id, leadKey)).toEqual(owned('off'))
+    const starting = await f.duty.request(me, { agent: 'claude' })
+    expect(await check(starting.duty.id)).toEqual(owned('starting'))
+    time.advance(4 * MINUTE)
+    expect(await check(starting.duty.id)).toEqual(owned('off'))
+    expect((await f.store.latest(me.id)).state).toBe('starting')
+    // 即使历史行的状态读到旧快照，后来的值守已取代它。
+    const oldRead = vi.spyOn(f.store, 'byId').mockResolvedValueOnce(rowBefore)
+    expect(await check(duty.id, leadKey)).toEqual(owned('off'))
+    oldRead.mockRestore()
+    await f.duty.get(me)
+    const dispatch = await f.store.request(me.id, 'dispatch')
+    expect(await check(dispatch.id, leadKey)).toEqual(owned('starting', false, 'dispatch'))
+    const dispatchService = createDuty({ ...f, enabled: true, itemStore: createMemoryDutyItems(f.store) })
+    await dispatchService.dispatchStart(me)
+    const beforeDispatch = await f.store.byId(dispatch.id)
+    time.advance(11 * MINUTE)
+    expect(await dispatchService.checkLead(me, dispatch.id, leadKey)).toEqual(owned('broken', false, 'dispatch'))
+    expect(await f.store.byId(dispatch.id)).toEqual(beforeDispatch)
+    const human = await serve(t, routes(f, 'human'))
+    expect((await human('POST', '/x/duty/lead/check', { headers: asMe })).status).toBe(404)
+    const closed = await serve(t, routes(fixture({ enabled: false }), 'agent'))
+    expect((await closed('POST', '/x/duty/lead/check', { headers: asMe })).data.code).toBe('DUTY_UNAVAILABLE')
+  })
+
 
   it('requires the scoped Skill version for both duty entry points', async t => {
     const f = fixture()

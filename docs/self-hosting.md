@@ -267,6 +267,9 @@ For a direct Node deployment, install the locked packages using `npm ci --regist
 | `OPENVIKING_API_KEY` | unset | no | OpenViking application user API key. |
 | `MODEL_BASE_URL` | unset | no | OpenAI-compatible API base including /v1. |
 | `MODEL_API_KEY` | unset | no | Model provider credential. |
+| `DAZI_LLM_FALLBACK_MODEL` | unset | no | Optional fallback model for memory extraction and fact checking. Leave empty to disable fallback. |
+| `DAZI_LLM_FALLBACK_BASE_URL` | unset | no | Optional second gateway for the fallback model, tried after the primary gateway. |
+| `DAZI_LLM_FALLBACK_API_KEY` | unset | no | Credential for the fallback model on both gateways. Defaults to MODEL_API_KEY. |
 | `MODEL_NAME` | unset | no | Chat model identifier used for memory, fact checking and answers. |
 | `DAZI_FACT_CHECK_MODEL` | unset | no | Optional fact-check model override. |
 | `DAZI_ALERT_WEBHOOK` | unset | no | Optional HTTPS webhook accepting a JSON text field. |

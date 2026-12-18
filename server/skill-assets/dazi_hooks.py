@@ -549,12 +549,37 @@ def notify_command(mode):
             'change': 'dazi.py hooks notify quiet|session', **({'next': t('hooks.notify.next')} if mode else {})}
 
 
-def system_toast(title, body):
-    """One notification from the operating system itself, for a message that has just arrived: seen even when the
-    person is looking at another window and has no panel open. Started and left to itself, so the hook never waits on
-    it, and silent wherever it cannot be shown. The words go in as arguments and environment, never as script text."""
+def mac_local_alert(title, body):
+    """Show an acknowledgement-only macOS alert from a background process."""
+    from ctypes import CDLL, c_char_p, c_double, c_int32, c_uint32, c_ulong, c_void_p
+
+    cf = CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
+    create_string = cf.CFStringCreateWithCString
+    create_string.argtypes = [c_void_p, c_char_p, c_uint32]
+    create_string.restype = c_void_p
+    release = cf.CFRelease
+    release.argtypes = [c_void_p]
+    release.restype = None
+    display_notice = cf.CFUserNotificationDisplayNotice
+    display_notice.argtypes = [c_double, c_ulong] + [c_void_p] * 6
+    display_notice.restype = c_int32
+
+    utf8 = 0x08000100  # kCFStringEncodingUTF8
+    note_level = 1  # kCFUserNotificationNoteAlertLevel
+    strings = [create_string(None, text.encode('utf-8'), utf8) for text in (title, body)]
+    try:
+        return all(strings) and display_notice(0, note_level, None, None, None, *strings, None) == 0
+    finally:
+        for string in strings:
+            if string:
+                release(string)
+
+
+def system_toast(title, body, *, local_alert=False):
+    """Tell the person without waiting. On macOS the desktop client handles inbox notifications, while a local
+    alert can show a watcher warning that the client cannot fetch. Text is passed as data, never as script text."""
     if os.environ.get('DAZI_TOAST') == '0' or os.environ.get('VITEST'):
-        return
+        return True
     quiet = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL, 'close_fds': True}
     try:
         if os.name == 'nt':
@@ -567,12 +592,15 @@ def system_toast(title, body):
             subprocess.Popen(['powershell.exe', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script],
                              env={**os.environ, 'DAZI_TOAST_TITLE': title, 'DAZI_TOAST_BODY': body}, creationflags=0x08000000, **quiet)
         elif sys.platform == 'darwin':
-            subprocess.Popen(['osascript', '-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv)', '-e', 'end run', title, body],
-                             start_new_session=True, **quiet)
+            if local_alert:
+                return mac_local_alert(title, body)
+            if not desktop_client_running():
+                subprocess.Popen(['open', '-g', '-j', '-b', 'dev.dazi.desktop'], start_new_session=True, **quiet)
         else:
             subprocess.Popen(['notify-send', title, body], start_new_session=True, **quiet)
     except (OSError, ValueError):
-        pass
+        return False
+    return True
 
 
 def desktop_client_running():
@@ -1184,6 +1212,17 @@ def hook_recall(agent):
     if agent == 'antigravity':
         return antigravity_recall(payload, ensure_notice)
     # A subagent's own turn (Claude Code and WorkBuddy mark it with agent_id) or a throwaway one is nobody's either.
+    if not payload.get('agent_id') and not payload.get('ephemeral') and agent in dazi.DUTY_PHRASE_AGENTS:
+        session = payload.get('session_id') or payload.get('sessionId')
+        raw = payload.get('prompt')
+        if isinstance(raw, str) and raw.strip() in WHOLE_MACHINE_TURNS and isinstance(session, str) and session.strip():
+            try:
+                user = dazi.duty_phrase_user()
+                if user:
+                    dazi._write_json_unlocked(dazi.duty_phrase_path(agent, session),
+                                              {'at': time.time(), 'agent': agent, 'session': session, 'user': user}, private=True)
+            except Exception:
+                log('Could not record the duty request')
     prompt = '' if payload.get('agent_id') or payload.get('ephemeral') else person_words(payload.get('prompt'))
     if prompt:
         # The person is back: a session whose duty has ended is an ordinary session again from this turn on. A turn
@@ -1966,10 +2005,9 @@ def doubao_watch(once=False):
     watch = DoubaoWatch(None, since=float(config.get('at') or 0))
     dazi.REQUEST_AGENT[0] = ''
     failures, warned = 0, set()
-    def warn(key, title, body):
-        if key not in warned:
+    def warn(key, title, body, *, local_alert=False):
+        if key not in warned and system_toast(title, body, local_alert=local_alert):
             warned.add(key)
-            system_toast(title, body)
     # Every request says it comes from Doubao's watcher, never from the client whose folder the Skill sits in.
     os.environ['DAZI_DOUBAO_TASK'] = 'watch'
     while True:
@@ -1984,7 +2022,7 @@ def doubao_watch(once=False):
                 raise RuntimeError('搭子暂时连不上或没登录')  # counted as a failed look: tried again, slower
             if config.get('user') and who != config['user']:
                 # Someone else signed in to Dazi here: their messages are not for the Doubao account set up before.
-                warn('identity', t('hooks.doubao.pausedTitle'), t('hooks.doubao.pausedBody'))
+                warn('identity', t('hooks.doubao.pausedTitle'), t('hooks.doubao.pausedBody'), local_alert=True)
             elif not (doubao_binary() or config.get('doubao')):
                 warn('binary', t('hooks.doubao.missingTitle'), t('hooks.doubao.missingBody'))
             elif notify_mode() != 'quiet':

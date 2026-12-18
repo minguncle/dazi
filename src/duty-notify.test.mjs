@@ -537,3 +537,82 @@ describe('通知按收件人的语言', () => {
     expect(escalated).toBe('Urgent · Waiting for you\n乙: See the duty record\nOpen Dazi › Settings › Duty to see it.')
   })
 })
+
+describe('autonomous duty replies', () => {
+  const cutoff = Date.UTC(2026, 11, 10, 10, 30)
+  const reply = { ...item, user_id: 'u', resolved_at: new Date(cutoff - minute), state: 'replied', notified_at: null, note: 'Friday' }
+  it('sends one private summary, excludes withdrawn and owner-authorized replies, retries failed delivery', async () => {
+    let time = cutoff - 1
+    const store = createMemoryDutyStore({ items: [{ ...reply }, { ...reply, id: 'gone', note: 'withdrawn' },
+      { ...reply, id: 'answered', owner_answered_at: new Date(time), note: 'owner-only' }] })
+    const notifyPersonal = vi.fn().mockRejectedValueOnce(new Error('offline'))
+    const service = createDutyNotifier({ store, notifyPersonal, now: () => time, log: vi.fn(), panelLink: () => link,
+      visible: async (_, row, state) => state === 'replied' && row.id !== 'gone' })
+    await service.tick()
+    expect(notifyPersonal).not.toHaveBeenCalled()
+    time = cutoff
+    await service.tick()
+    await service.tick()
+    await service.tick()
+    expect(notifyPersonal).toHaveBeenCalledTimes(2)
+    const [[, , retry], [who, event, key]] = notifyPersonal.mock.calls
+    expect(who.id).toBe('u')
+    expect(key).toBe(retry)
+    expect(renderEvent('en', event)).toContain('Friday')
+    expect(renderEvent('zh-CN', event)).toContain('共 1 件')
+    expect(renderEvent('en', event)).not.toMatch(/withdrawn|owner-only|请确认日期/)
+  })
+
+  it('reminds the owner once per evening even without replies, and never catches up at midnight', async () => {
+    let time = cutoff
+    const store = createMemoryDutyStore()
+    store.dutyPeople = async () => ['u']
+    const following = vi.fn(async () => ({ items: [{ to: { name: 'Lee' } }] }))
+    const notifyPersonal = vi.fn()
+    const notifier = createDutyNotifier({ store, following, notifyPersonal, now: () => time, panelLink: () => link })
+    await notifier.tick()
+    await notifier.tick()
+    expect(notifyPersonal).toHaveBeenCalledTimes(1)
+    expect(renderEvent('en', notifyPersonal.mock.calls[0][1])).toContain('Still following 1')
+    expect(renderEvent('zh-CN', notifyPersonal.mock.calls[0][1])).toContain('Lee')
+    time = cutoff + 330 * minute
+    await notifier.tick()
+    expect(notifyPersonal).toHaveBeenCalledTimes(1)
+    time = cutoff + 24 * 60 * minute
+    await notifier.tick()
+    expect(notifyPersonal).toHaveBeenCalledTimes(2)
+    expect(notifyPersonal.mock.calls[1][2]).not.toBe(notifyPersonal.mock.calls[0][2])
+  })
+
+  it('retries incomplete follow-up reads, then stops scanning after a complete pass', async () => {
+    const store = createMemoryDutyStore()
+    store.dutyPeople = vi.fn(async () => ['u'])
+    const following = vi.fn().mockResolvedValueOnce({ complete: false, items: [{ to: { name: 'Partial' } }] })
+      .mockResolvedValue({ complete: true, items: [{ to: { name: 'Lee' } }] })
+    const notifyPersonal = vi.fn()
+    const notifier = createDutyNotifier({ store, following, notifyPersonal, now: () => cutoff, panelLink: () => link })
+    await notifier.tick()
+    expect(notifyPersonal).not.toHaveBeenCalled()
+    await notifier.tick()
+    await notifier.tick()
+    expect(store.dutyPeople).toHaveBeenCalledTimes(2)
+    expect(notifyPersonal).toHaveBeenCalledTimes(1)
+    expect(renderEvent('en', notifyPersonal.mock.calls[0][1])).toContain('Lee')
+  })
+
+  it('instant is opt-in, suppresses earlier decisions and never sends credentials', async () => {
+    const time = cutoff - 1
+    const store = createMemoryDutyStore({ items: [{ ...reply }, { ...reply, id: 'later', resolved_at: new Date(time), note: 'OK' },
+      { ...reply, id: 'sensitive', resolved_at: new Date(time), note: 'password: example' }] })
+    const notifyPersonal = vi.fn()
+    const service = createDutyNotifier({ store, notifyPersonal, now: () => time, panelLink: () => link })
+    await service.tick()
+    expect(notifyPersonal).not.toHaveBeenCalled()
+    await store.saveSettings('u', { rules_json: { tellDecidedAt: new Date(time).toISOString() } })
+    await service.tick()
+    await service.tick()
+    expect(notifyPersonal).toHaveBeenCalledTimes(1)
+    expect(renderEvent('en', notifyPersonal.mock.calls[0][1])).toContain('OK')
+    expect(JSON.stringify(notifyPersonal.mock.calls)).not.toMatch(/Friday|password/)
+  })
+})

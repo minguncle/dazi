@@ -53,5 +53,6 @@
   "files.size.stored": "对象存储里的文件大小不对，请重新发送",
   "files.parse.slide": "第 {number} 页",
   "files.preview.failed": "暂时打不开，请稍后再试",
-  "files.personalSpaceRequired.files": "消息附件只存在你自己的个人空间里，你的个人空间还在准备，过一会儿再发文件；正文可以先发。用了 --project 的，去掉它再发文件"
+  "files.personalSpaceRequired.files": "消息附件只存在你自己的个人空间里，你的个人空间还在准备，过一会儿再发文件；正文可以先发。用了 --project 的，去掉它再发文件",
+  "files.personalSpaceRequired.project": "本次请求使用了项目「{name}」。消息附件只能保存在个人空间，请去掉 --project 再发。没带 --project 时请稍等个人空间准备好，正文可以先发。"
 }

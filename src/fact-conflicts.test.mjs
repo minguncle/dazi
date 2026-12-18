@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { conflictPointsOf, createFactConflictService, createMemoryFactConflictStore, factCheckInput, factCheckMode, factCheckModel, factEntryUri, isFactClaim, resolve } from '../server/fact-conflicts.mjs'
+import { conflictPointsOf, createFactConflictService, createMemoryFactConflictStore, factCheckInput, factCheckMode, factCheckModel, factEntryUri, isFactClaim, pairHash, resolve } from '../server/fact-conflicts.mjs'
 import { createProjectContext, oneHitPerEntry } from '../server/context-api.mjs'
 import { createMemoryContextImportStore } from '../server/context-imports.mjs'
 import { createMemoryLlm } from '../server/memory-capture.mjs'
@@ -79,9 +79,9 @@ describe('what is sent to the model and what is taken from its answer', () => {
   it('lets one call set its own time limit and number of retries on the shared model client', async () => {
     const fetchFn = vi.fn().mockRejectedValue(new Error('down'))
     const llm = createMemoryLlm({ baseUrl: 'https://example.test/v1', apiKey: 'key', model: 'fake', fetchFn, retries: 1, sleep: async () => {} })
-    await expect(llm.distill('s', 'u', { timeoutMs: 45_000, retries: 0 })).rejects.toThrow('down')
+    await expect(llm.distill('s', 'u', { timeoutMs: 45_000, retries: 0 })).rejects.toThrow('Cannot reach the model service.')
     expect(fetchFn).toHaveBeenCalledTimes(1)
-    await expect(llm.distill('s', 'u')).rejects.toThrow('down')
+    await expect(llm.distill('s', 'u')).rejects.toThrow('Cannot reach the model service.')
     expect(fetchFn).toHaveBeenCalledTimes(3)
   })
 })
@@ -664,6 +664,39 @@ describe('a new version, or a delete, of an entry in a conflict', () => {
     expect((await w.store.get(id)).status).toBe('withdrawn')
     expect(await w.open()).toEqual([])
     await expect(w.facts.answer(as(owner), id, { pick: 'new' })).rejects.toMatchObject({ statusCode: 409, code: 'FACT_CONFLICT_CLOSED' })
+  })
+})
+
+describe('moving an entry with conflicts', () => {
+  it.each(['on', 'off'])('keeps the same ticket, statements, authors and answers with checking %s, without scheduling a check', async mode => {
+    const w = world(), { existing, saved, id } = await w.dispute()
+    await w.store.answer(id, { userId: writer.id, userName: writer.name, pick: 'new', note: '我确认过' })
+    const before = await w.store.get(id), replies = await w.store.getAnswers(id)
+    const track = vi.fn(), distill = vi.fn(), withdraw = vi.spyOn(w.store, 'withdraw')
+    const facts = createFactConflictService({ store: w.store, mode, llm: { distill }, track })
+    const fresh = notes + '/专题/2026-11-19_工具现状', old = notes + '/专题/2026-11-10_接待口径'
+    await facts.moved(as(owner), { from: saved.uri, uri: fresh, title: '工具现状' })
+    await facts.moved(as(owner), { from: existing, uri: old, title: '接待口径' })
+    const hash = pairHash(fresh, old, before.object)
+    expect(await w.open()).toEqual([{ ...before, newUri: fresh, newTitle: '工具现状', existingUri: old, existingTitle: '接待口径', pairHash: hash, openKey: hash }])
+    expect(await w.store.getAnswers(id)).toEqual(replies)
+    expect(withdraw).not.toHaveBeenCalled()
+    expect(track).not.toHaveBeenCalled()
+    expect(distill).not.toHaveBeenCalled()
+  })
+
+  it.each(['shadow', 'open'])('coalesces a %s ticket with an open one already at the destination', async status => {
+    const store = createMemoryFactConflictStore()
+    const pair = { projectId: project.id, object: '工具', existingUri: 'other', newAuthorId: writer.id, existingAuthorId: earlier.id }
+    const moving = await store.create({ ...pair, newUri: 'from', status })
+    const target = await store.create({ ...pair, newUri: 'to' })
+    await store.answer(target.id, { userId: earlier.id, userName: earlier.name, pick: 'existing' })
+    const replies = await store.getAnswers(target.id)
+    await store.moved(project.id, 'from', 'to', '新地址标题')
+    const kept = status === 'shadow' ? target : moving
+    expect(await store.listOpen(project.id)).toEqual([{ ...kept, newUri: 'to', newTitle: '新地址标题', openKey: target.openKey, pairHash: target.pairHash }])
+    expect(await store.getAnswers(kept.id)).toEqual(replies)
+    expect(await store.aboutEntry(project.id, 'from')).toEqual([])
   })
 })
 

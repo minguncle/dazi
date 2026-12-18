@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { openPanelDom, runPanelScript } from './test/panel-dom.mjs'
 import { expect, test, vi } from 'vitest'
 import { JSDOM } from 'jsdom'
 import express from 'express'
@@ -6,6 +7,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createProjectContext } from '../server/context-api.mjs'
 import { createMemoryPanelStore, NOTICE_LINK_TTL_MS, registerPanelRoutes, SESSION_TTL_MS, TICKET_TTL_MS } from '../server/panel.mjs'
 import { HTML_PREVIEW_CSP, MAX_HTML_PREVIEW } from '../server/html-preview.mjs'
 import { parseInlineButtons } from '../server/rich-message.mjs'
@@ -44,7 +46,7 @@ async function setup(t, options = {}) {
     pz: [],
   }
   const seen = [], kept = new Map()
-  const context = {
+  const context = options.context ?? {
     myNotes: async scope => {
       if (scope.project.id === 'slow') throw new Error('ov down')
       const me = scope.principal, all = me.role === 'owner'
@@ -589,7 +591,7 @@ test('成员列表和同事搜索都显示本人保存的头像，无名片时�
   window.sessionStorage.setItem('dazi-panel-session', owner)
   // Exercise the settings renderer in isolation; the rest of the panel polls unrelated services on startup.
   const script = document.querySelector('script[nonce]').textContent
-  window.eval(script.replace('  start()\n})()', '  Object.assign(window, { renderProjectMembers, avatar })\n})()'))
+  runPanelScript(dom, script.replace('  start()\n})()', '  Object.assign(window, { renderProjectMembers, avatar })\n})()'))
   const details = document.createElement('details')
   await window.renderProjectMembers('shared', details)
   function checkRows(rows) {
@@ -628,7 +630,7 @@ test('设置里的邀请只列用途和次数，不出链接也不出「null」�
   window.fetch = (path, init) => fetch(new URL(path, url), init)
   window.sessionStorage.setItem('dazi-panel-session', owner)
   const script = document.querySelector('script[nonce]').textContent
-  window.eval(script.replace('  start()\n})()', '  Object.assign(window, { renderProjectMembers, renderOnboarding })\n})()'))
+  runPanelScript(dom, script.replace('  start()\n})()', '  Object.assign(window, { renderProjectMembers, renderOnboarding })\n})()'))
   const details = document.createElement('details')
   await window.renderProjectMembers('shared', details)
   const text = details.textContent
@@ -980,7 +982,7 @@ test('the open page waits on the server and hears at once when its messages chan
   expect(Date.now() - started).toBeGreaterThanOrEqual(700)
   // Every answer also names the page this server hands out and what is new in it; the page it serves carries that name,
   // so a tab left open learns that it is behind.
-  expect(quiet.panel).toEqual({ version: expect.stringMatching(/^[0-9a-f]{12}$/), notes: expect.any(Array) })
+  expect(quiet.panel).toEqual({ version: expect.stringMatching(/^[0-9a-f]{12}$/), notes: expect.any(Array), releases: expect.any(Array) })
   expect(quiet.panel.notes.length).toBeGreaterThan(0)
   // Each line comes in both languages, as skill-assets/panel-news.json has it, and fits the 80 characters the server
   // keeps of a line: none is cut, the English ones included.
@@ -1579,8 +1581,7 @@ test('an old 掉线 notice in a goal group reads 已恢复 once its seat has bee
 test('the seats row asks again when its fifteen seconds are up, and at once when a seat shown as gone has spoken', async t => {
   const html = (await panelTemplate({ locale: 'zh-CN' }))
     .replaceAll('__NONCE__', 'n').replaceAll('__AVATARS__', 'v').replaceAll('__PANEL_VERSION__', 'v').replaceAll('__TAB_ICONS__', '')
-  const dom = new JSDOM(html, { url: 'http://127.0.0.1/app', runScripts: 'outside-only', pretendToBeVisual: true })
-  t.onTestFinished(() => dom.window.close())
+  const dom = openPanelDom(t.onTestFinished, html, { url: 'http://127.0.0.1/app', runScripts: 'outside-only', pretendToBeVisual: true })
   const { window } = dom, asked = []
   window.fetch = async url => {
     asked.push(String(url))
@@ -1590,7 +1591,7 @@ test('the seats row asks again when its fifteen seconds are up, and at once when
   window.CSS ??= { escape: value => String(value).replace(/["\\]/g, '\\$&') }
   const script = window.document.querySelector('script[nonce]').textContent
   expect(script).toContain('  start()\n})()')
-  window.eval(script.replace('  start()\n})()', '  Object.assign(window, { state, refreshGroupGoal })\n})()'))
+  runPanelScript(dom, script.replace('  start()\n})()', '  Object.assign(window, { state, refreshGroupGoal })\n})()'))
   window.state.groupsOn = true
   await window.refreshGroupGoal('g1')
   expect(asked.filter(url => url.endsWith('/api/groups/g1/goal'))).toHaveLength(1)
@@ -1609,8 +1610,7 @@ test('the seats row asks again when its fifteen seconds are up, and at once when
 async function livePanel(t) {
   const html = (await panelTemplate({ locale: 'zh-CN' }))
     .replaceAll('__NONCE__', 'n').replaceAll('__AVATARS__', 'v').replaceAll('__PANEL_VERSION__', 'v').replaceAll('__TAB_ICONS__', '')
-  const dom = new JSDOM(html, { url: 'http://127.0.0.1/app', runScripts: 'outside-only', pretendToBeVisual: true })
-  t.onTestFinished(() => dom.window.close())
+  const dom = openPanelDom(t.onTestFinished, html, { url: 'http://127.0.0.1/app', runScripts: 'outside-only', pretendToBeVisual: true })
   const { window } = dom, sent = []
   window.fetch = async (url, init = {}) => {
     sent.push({ url: String(url), method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null })
@@ -1626,9 +1626,9 @@ async function livePanel(t) {
   // JSDOM 不排版：在文档里的节点就当作看得见（面板用 offsetParent 判断对话区是否露出来）。
   Object.defineProperty(window.HTMLElement.prototype, 'offsetParent', { configurable: true, get() { return this.isConnected ? this.parentNode : null } })
   const script = window.document.querySelector('script[nonce]').textContent
-  const exposed = 'state, renderList, messageNode, renderGoalTaskLine, renderGroupPinBar, renderGoalEventLine, syncSeatAskRow, maybeMarkGroupRead, foldGoalTasks, renderDetail, recordGroupMutation, openInstallGuide, closeInstallGuide, renderRichBodyNodes, setComposerQuote, getComposerDraft, syncComposerExtras'
+  const exposed = 'state, loadKbDir, restoreKbOpen, revealKbEntry, renderKbExplorer, renderList, messageNode, renderGoalTaskLine, renderGroupPinBar, renderGoalEventLine, syncSeatAskRow, maybeMarkGroupRead, foldGoalTasks, renderDetail, recordGroupMutation, openInstallGuide, closeInstallGuide, renderRichBodyNodes, setComposerQuote, getComposerDraft, syncComposerExtras'
   expect(script).toContain('  start()\n})()')
-  window.eval(script.replace('  start()\n})()', `  Object.assign(window, { ${exposed} })\n})()`))
+  runPanelScript(dom, script.replace('  start()\n})()', `  Object.assign(window, { ${exposed} })\n})()`))
   return { window, document: window.document, sent, setFocus }
 }
 
@@ -2269,10 +2269,9 @@ const OPEN_PEOPLE = { newbie: { id: 'u-new', name: '周新' }, veteran: { id: 'u
  */
 async function openPanelPage(t, f, session, { storage = {} } = {}) {
   const url = `${f.origin}${PANEL}/app`
-  const dom = new JSDOM(await (await fetch(url, { headers: { 'Accept-Language': 'zh-CN' } })).text(), { url, runScripts: 'outside-only', pretendToBeVisual: true })
+  const dom = openPanelDom(t.onTestFinished, await (await fetch(url, { headers: { 'Accept-Language': 'zh-CN' } })).text(), { url, runScripts: 'outside-only', pretendToBeVisual: true }, { settleMs: 450 })
   const { window } = dom
   // Nothing new is asked once the test is over; what is still on its way lands before the window goes.
-  t.onTestFinished(async () => { window.fetch = () => new Promise(() => {}); await new Promise(resolve => setTimeout(resolve, 450)); window.close() })
   const errors = [], polls = [], meCalls = []
   window.addEventListener('error', event => errors.push(String(event.error?.message || event.message)))
   window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
@@ -2284,7 +2283,7 @@ async function openPanelPage(t, f, session, { storage = {} } = {}) {
   for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value)
   window.sessionStorage.setItem('dazi-panel-session', session)
   const script = window.document.querySelector('script[nonce]').textContent
-  window.eval(script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, loadMessages, openConversation, openGroup, openKbEntry, acceptGoalInvite } })\n  start()\n})()'))
+  runPanelScript(dom, script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, loadMessages, openConversation, openGroup, openKbEntry, acceptGoalInvite } })\n  start()\n})()'))
   const doc = window.document, $ = id => doc.getElementById(id)
   await vi.waitFor(() => expect($('app').hidden).toBe(false), { timeout: 8000 })
   await vi.waitFor(() => expect($('message-list').children.length).toBeGreaterThan(0), { timeout: 8000 })
@@ -4478,4 +4477,99 @@ test('a button of an app is pressed by the person: a session opened with a perso
   const { call: call2, panel: panel2 } = await setup(t, { messages: { cardAction: async () => { throw Object.assign(new Error('应用没有回应，请稍后再试'), { statusCode: 502, code: 'APP_CALLBACK_FAILED' }) } } })
   const token2 = (await call2('POST', '/session', { body: { ticket: (await panel2.ticketLink({}, 'li')).split('#t=')[1] } })).data.token
   expect(await call2('POST', '/api/messages/m1/card-action', { token: token2, body: { element: 0, button: 0 } })).toMatchObject({ status: 503, data: { error: '应用没有回应，请稍后再试' } })
+})
+
+test('a space with topics lists everything under 沉淀 at its first level: topics and entries first, AI folders last under their own label', async t => {
+  const root = 'viking://resources/客户/示例团队/Company', notes = root + '/沉淀'
+  const topic = 'B站媒体通用相关资料'
+  const folders = ['卡点', '经验', '原文件', '.系统', '2026-12-08_旧标题', '历史空专题', topic]
+  const context = createProjectContext({ viking: async (_, action, { uri }) => {
+    if (action === 'read') return ''
+    if (uri === root) return [{ uri: notes, isDir: true }]
+    if (uri === notes) return folders.map(name => ({ uri: notes + '/' + name, isDir: true })).concat({ uri: notes + '/文件', isDir: false })
+    if (uri === notes + '/' + topic) return [{ uri: uri + '/岗位导览', isDir: true }]
+    return []
+  } })
+  const { call, signIn, projects } = await setup(t, { context })
+  Object.assign(projects.p1, { name: 'Company', client: '示例团队' })
+  const token = await signIn('zyp_li')
+  const tree = async uri => (await call('GET', '/api/tree?project=p1' + (uri ? '&uri=' + encodeURIComponent(uri) : ''), { token })).data
+  const first = await tree()
+  const uris = first.entries.map(e => e.uri)
+  // No folder named 沉淀 to open first: its topics, loose entries and AI folders are all one level down from the space.
+  expect(uris).not.toContain(notes)
+  expect(uris[0]).toBe(notes + '/' + topic)
+  for (const name of ['卡点', '经验', '原文件', '2026-12-08_旧标题']) expect(uris).toContain(notes + '/' + name)
+  expect(uris).not.toContain(notes + '/历史空专题')
+  expect(first.prefetched).toBeUndefined()
+  // Opening 沉淀 itself (a link to an entry walks through it) still lists what it holds, topics aside.
+  expect((await tree(notes)).entries.map(e => e.uri)).not.toContain(notes + '/' + topic)
+  expect((await tree(notes + '/' + topic)).entries[0].uri).toBe(notes + '/' + topic + '/岗位导览')
+
+  const { window, document } = await livePanel(t)
+  const requested = []
+  window.fetch = async url => {
+    requested.push(String(url))
+    return Response.json(first)
+  }
+  window.state.projects = [projects.p1]
+  window.state.mode = 'tree'
+  window.restoreKbOpen()
+  await window.loadKbDir('p1')
+  window.renderKbExplorer()
+  const level = [...document.querySelectorAll('#tree > li > ul > li')].map(li => li.className.includes('kb-group') ? '|AI 自动记录|' : li.textContent.trim())
+  expect(level.some(label => label.includes('沉淀'))).toBe(false)
+  const divider = level.indexOf('|AI 自动记录|')
+  expect(divider).toBeGreaterThan(0)
+  expect(level.slice(0, divider).some(label => label.includes(topic))).toBe(true)
+  expect(level.slice(0, divider).some(label => label.includes('旧标题'))).toBe(true)
+  expect(level.slice(divider + 1).map(label => label.replace(/\d+$/, ''))).toEqual(['经验', '卡点', '原文件'])
+  expect(document.querySelectorAll('#tree .kb-row.is-auto')).toHaveLength(3)
+  expect(requested).toHaveLength(1)
+})
+
+test('finding an AI folder pushed past the first page of 资料 shows enough pages to have it in view', async t => {
+  const root = 'viking://resources/客户/示例咖啡/示例咖啡试点', notes = root + '/沉淀'
+  const docs = Array.from({ length: 120 }, (_, i) => ({ uri: `${notes}/2026-10-${String(i % 28 + 1).padStart(2, '0')}_资料${i}`, isDir: true }))
+  const listings = { '': { uri: root, entries: [{ uri: notes, isDir: true }] }, [notes]: { uri: notes, entries: [...docs, { uri: notes + '/经验', isDir: true }] } }
+  const { window, document } = await livePanel(t)
+  window.fetch = async url => {
+    const uri = new URL(String(url), 'http://x').searchParams.get('uri') || ''
+    return Response.json(listings[uri] ?? { uri, entries: [] })
+  }
+  window.state.projects = [{ id: 'p1', name: '示例咖啡试点', role: 'editor' }]
+  window.state.mode = 'tree'
+  window.restoreKbOpen()
+  await window.revealKbEntry('p1', notes + '/经验')
+  const titles = [...document.querySelectorAll('#tree .kb-row-title')].map(n => n.textContent)
+  expect(titles).toContain('经验')
+  expect(document.querySelector('#tree .kb-group')).not.toBeNull()
+})
+
+test('a project without topics shows 沉淀 as 资料, with what people stored above the folders AI files into', async t => {
+  const notes = 'viking://resources/客户/示例咖啡/示例咖啡试点/沉淀'
+  const listings = {
+    '': { uri: 'viking://resources/客户/示例咖啡/示例咖啡试点', entries: [{ uri: notes, isDir: true }, { uri: 'viking://resources/客户/示例咖啡/示例咖啡试点/知识库', isDir: true }] },
+    [notes]: { uri: notes, entries: [
+      { uri: notes + '/经验', isDir: true }, { uri: notes + '/决策', isDir: true },
+      { uri: notes + '/2026-11-06_客户会纪要', isDir: true }, { uri: notes + '/原文件', isDir: true },
+    ] },
+  }
+  const { window, document } = await livePanel(t)
+  window.fetch = async url => {
+    const uri = new URL(String(url), 'http://x').searchParams.get('uri') || ''
+    return Response.json(listings[uri] ?? { uri, entries: [] })
+  }
+  window.state.projects = [{ id: 'p1', name: '示例咖啡试点', role: 'editor' }]
+  window.state.mode = 'tree'
+  window.restoreKbOpen()
+  await window.loadKbDir('p1')
+  await window.loadKbDir('p1', notes)
+  window.state.kbOpen.add('p1::' + notes)
+  window.renderKbExplorer()
+  const top = [...document.querySelectorAll('#tree > li > ul > li > button .kb-row-title')].map(n => n.textContent)
+  expect(top).toContain('资料')
+  expect(top).not.toContain('沉淀')
+  const inside = [...document.querySelectorAll('#tree > li > ul > li.kb-node.open > ul > li')].map(li => li.className.includes('kb-group') ? '|AI|' : li.querySelector('.kb-row-title')?.textContent)
+  expect(inside).toEqual(['客户会纪要', '|AI|', '经验', '决策', '原文件'])
 })

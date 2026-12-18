@@ -1,6 +1,6 @@
 import { parseVersion, needsUpdate } from './client-releases.mjs'
-import { DUTY_CAP_MS, createDutyItemService, dutyKeyHash } from './duty-items.mjs'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { DUTY_CAP_MS, createDutyItemService, dutyKeyHash, dutyKeyMatches } from './duty-items.mjs'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { DUTY_GOAL_REQUEST_PREFIX, DUTY_LEADS } from './group-goals.mjs'
 import { dutyGroupRequestId } from './groups.mjs'
 import { DEFAULT_LOCALE, LOCALES, appError, errorBody, t } from './i18n/index.mjs'
@@ -41,9 +41,17 @@ export const DUTY_DISPATCH_AGENT = 'dispatch'
 // What a computer is told once the dispatch duty was turned on from another one (dispatchEvents, state 'taken_over').
 export const dutyTakenOver = locale => t(locale, 'duty.dispatch.takenOver')
 export const isDispatch = row => row?.agent === DUTY_DISPATCH_AGENT
+export const dispatchEpochOf = row => createHash('sha256').update(row.request_id).digest('hex').slice(0, 16)
+export function dispatchDevice(value) {
+  if (value == null) return null
+  if (typeof value !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(value)) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.device' })
+  return value
+}
+// The AIs a dispatch duty can hand each item to, one session per item.
+const DUTY_DISPATCH_ITEM_AGENTS = new Set(['claude', 'codex', 'antigravity'])
 export const dutyModeConflict = () => appError('DUTY_MODE_CONFLICT', 409)
 function checkMode(row, dispatch) {
-  if (row && row.state !== 'off' && isDispatch(row) !== dispatch) throw dutyModeConflict()
+  if (row && row.state !== 'off' && isDispatch(row) !== dispatch) throw dutyModeConflict(row)
 }
 const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', workbuddy: 'WorkBuddy' }
 const agentRefused = locale => appError('DUTY_AGENT_UNSUPPORTED', 400, {
@@ -252,6 +260,12 @@ export function createMemoryDutyStore({ items = [] } = {}) {
       if (fields.request_id && !row.request_ids.includes(fields.request_id)) row.request_ids.push(fields.request_id)
       return true
     },
+    async switchToDispatch(id, requestId) {
+      const row = find(id)
+      Object.assign(row, { agent: DUTY_DISPATCH_AGENT, session: null, goal_id: null, group_id: null, lead_seq: null,
+        lead_key_hash: null, gated: 0, broken_since: null, request_id: requestId })
+      row.request_ids.push(requestId)
+    },
     // The duty reached its hourly limit of replies at `at` (duty-items.mjs DUTY_CAP_MS): held from then, unless it is
     // held already. endCap: the person is back, and it is held no longer.
     async startCap(id, at) {
@@ -277,9 +291,13 @@ export function createMemoryDutyStore({ items = [] } = {}) {
       if (row?.state === 'on' && sameMoment(row.cap_notified_at, duty.cap_notified_at)) row.cap_notified_at = new Date(at)
     },
     // -> off, once. `from` narrows it to a row still in that state (a duty nobody took is closed only while starting).
-    async close(id, fields, from = null, expectedGoalId = null) {
+    async close(id, fields, from = null, expectedGoalId = null, expectedKeyHash = null) {
       const row = find(id)
-      if (!row || row.state === 'off' || from && row.state !== from || expectedGoalId && row.goal_id !== expectedGoalId) return false
+      if (!row || row.state === 'off' || from && row.state !== from) return false
+      if (expectedKeyHash && row.lead_key_hash !== expectedKeyHash) return false
+      // Its goal can close before the initial lead start has written the goal id.
+      const startingLead = fields.end_reason === 'goal_closed' && row.state === 'starting' && !isDispatch(row) && !row.goal_id
+      if (expectedGoalId && row.goal_id !== expectedGoalId && !startingLead) return false
       Object.assign(row, { state: 'off', ended_at: new Date(fields.ended_at), end_reason: fields.end_reason, summary: fields.summary ?? '',
         stop_notice_pending: fields.stop_notice_pending ?? null })
       return true
@@ -294,9 +312,9 @@ export function createMemoryDutyStore({ items = [] } = {}) {
       if (row) row.stop_notice_pending = null
     },
     // Since when the leader has been gone, or null once it is back. Only on a duty that is on.
-    async setBroken(id, since) {
+    async setBroken(id, since, _connection, goalId = null) {
       const row = find(id)
-      if (!row || row.state !== 'on') return false
+      if (!row || row.state !== 'on' || goalId && row.goal_id !== goalId) return false
       row.broken_since = since ? new Date(since) : null
       return true
     },
@@ -323,6 +341,37 @@ export function createMemoryDutyStore({ items = [] } = {}) {
         item.state === 'declined' && item.resolved_at && +new Date(item.resolved_at) <= +before))
       return noticePage(due, 'created_at', after, limit)
     },
+    async dueEvening(cutoff, since, limit = 100, after = null) {
+      const replied = item => item.state === 'replied' && !item.owner_answered_at
+      const told = new Set(items.filter(item => replied(item) && item.notified_at && +new Date(item.notified_at) >= +cutoff).map(item => item.user_id))
+      const people = new Map()
+      for (const item of items) {
+        if (!replied(item) || item.notified_at || item.preview === null || !item.resolved_at || told.has(item.user_id)) continue
+        if (+new Date(item.resolved_at) < +since || +new Date(item.resolved_at) >= +cutoff) continue
+        if (after != null && item.user_id.localeCompare(after) <= 0) continue
+        if (!people.has(item.user_id)) people.set(item.user_id, [])
+        people.get(item.user_id).push(item)
+      }
+      return [...people].sort(([a], [b]) => a.localeCompare(b)).slice(0, limit)
+        .map(([user_id, rows]) => ({ user_id, items: noticePage(rows, 'resolved_at', null, DUTY_EVENING_ITEMS) }))
+    },
+    async markEvening(ids, at) {
+      for (const item of items) if (ids.includes(item.id) && item.state === 'replied') item.notified_at ??= new Date(at)
+    },
+    // Replies the agent made on its own with a note of what it decided, resolved from `since` to
+    // `before`, of people who asked to be told of such at once, not told of yet. A reply's reminded_at is otherwise
+    // never set: here it is when it was told of at once (or found owed nothing). The notifier looks again at the
+    // person's setting and at since when they asked for it (dutyTellNowSince).
+    async dueInstant(before, since, after = null, limit = 100) {
+      const due = items.filter(item => item.state === 'replied' && !item.owner_answered_at && !item.reminded_at && item.preview !== null &&
+        String(item.note ?? '').trim() && item.resolved_at &&
+        +new Date(item.resolved_at) >= +since && +new Date(item.resolved_at) <= +before && dutyTellNowSince(settings.get(item.user_id)))
+      return noticePage(due, 'resolved_at', after, limit)
+    },
+    async markInstant(id, at) {
+      const row = items.find(item => item.id === id)
+      if (row && row.state === 'replied' && !row.reminded_at) row.reminded_at = new Date(at)
+    },
     async markNotified(id, at) {
       const row = items.find(item => item.id === id)
       if (row && !row.notified_at) row.notified_at = new Date(at)
@@ -330,6 +379,9 @@ export function createMemoryDutyStore({ items = [] } = {}) {
     async markBrokenNotice(duty, at) {
       const row = find(duty.id)
       if (row?.state === 'on' && sameMoment(row.broken_notified_at, duty.broken_notified_at)) row.broken_notified_at = at
+    },
+    async dutyPeople() {
+      return [...new Set(sessions.map(row => row.user_id))].sort()
     },
     async settings(userId) {
       return copy(settings.get(userId) || null)
@@ -348,8 +400,8 @@ export function createMemoryDutyStore({ items = [] } = {}) {
 }
 
 export function createDutyStore(pool) {
-  const byId = async id => {
-    const [rows] = await pool.query('SELECT * FROM kb_duty_sessions WHERE id=?', [id])
+  const byId = async (id, connection = pool) => {
+    const [rows] = await connection.query('SELECT * FROM kb_duty_sessions WHERE id=?', [id])
     return rows[0] || null
   }
   // The row that has not ended is found by the unique column that holds the person only while it has not.
@@ -411,10 +463,10 @@ export function createDutyStore(pool) {
       return rows
     },
     // One statement: the conditions are read on the row as it is when the write lands (see newerLead).
-    async activate(id, fields) {
+    async activate(id, fields, connection = pool) {
       const request = fields.request_id ?? null
       const seq = fields.lead_seq ?? null
-      return applied(await pool.query(
+      return applied(await connection.query(
         `UPDATE kb_duty_sessions SET state='on', agent=?, session=?, request_id=?,
           request_ids=IF(? IS NULL OR JSON_CONTAINS(COALESCE(request_ids, JSON_ARRAY()), JSON_QUOTE(?)), request_ids,
             JSON_ARRAY_APPEND(COALESCE(request_ids, JSON_ARRAY()), '$', ?)),
@@ -422,6 +474,11 @@ export function createDutyStore(pool) {
           WHERE id=? AND ${isDispatch(fields) ? "state='starting'" : "state<>'off'"} AND (goal_id IS NULL OR goal_id<>? OR lead_seq IS NULL OR lead_seq<?)`,
         [fields.agent, fields.session, request, request, request, request, seq, fields.lead_key_hash ?? null, fields.gated ? 1 : 0,
           fields.goal_id, fields.group_id, new Date(fields.started_at), id, fields.goal_id, seq]))
+    },
+    async switchToDispatch(id, requestId, connection) {
+      await connection.query(`UPDATE kb_duty_sessions SET agent='dispatch', session=NULL, goal_id=NULL, group_id=NULL,
+        lead_seq=NULL, lead_key_hash=NULL, gated=0, broken_since=NULL, request_id=?,
+        request_ids=JSON_ARRAY_APPEND(COALESCE(request_ids, JSON_ARRAY()), '$', ?) WHERE id=?`, [requestId, requestId, id])
     },
     async capCounts(dutyId, since, inclusive = false) {
       const after = `capped_at ${inclusive ? '>=' : '>'} ?`
@@ -435,11 +492,13 @@ export function createDutyStore(pool) {
       await pool.query("UPDATE kb_duty_sessions SET cap_notified_at=? WHERE id=? AND state='on' AND cap_notified_at <=> ?",
         [at, duty.id, duty.cap_notified_at ?? null])
     },
-    async close(id, fields, from = null, expectedGoalId = null) {
+    async close(id, fields, from = null, expectedGoalId = null, expectedKeyHash = null) {
+      const matchGoal = fields.end_reason === 'goal_closed' ? "(goal_id=? OR (goal_id IS NULL AND state='starting' AND agent<>'dispatch'))" : 'goal_id=?'
       return applied(await pool.query(
         `UPDATE kb_duty_sessions SET state='off', ended_at=?, end_reason=?, summary=?, stop_notice_pending=?
-          WHERE id=? AND ${from ? 'state=?' : "state<>'off'"}${expectedGoalId ? ' AND goal_id=?' : ''}`,
-        [new Date(fields.ended_at), fields.end_reason, fields.summary ?? '', fields.stop_notice_pending ?? null, id, ...(from ? [from] : []), ...(expectedGoalId ? [expectedGoalId] : [])]))
+          WHERE id=? AND ${from ? 'state=?' : "state<>'off'"}${expectedGoalId ? ' AND ' + matchGoal : ''}${expectedKeyHash ? ' AND lead_key_hash=?' : ''}`,
+        [new Date(fields.ended_at), fields.end_reason, fields.summary ?? '', fields.stop_notice_pending ?? null, id, ...(from ? [from] : []),
+          ...(expectedGoalId ? [expectedGoalId] : []), ...(expectedKeyHash ? [expectedKeyHash] : [])]))
     },
     async dueStopNotices(before, after = null, limit = 100) {
       const [rows] = await pool.query(`SELECT * FROM kb_duty_sessions WHERE stop_notice_pending IS NOT NULL AND state='off' AND ended_at<=?
@@ -450,9 +509,10 @@ export function createDutyStore(pool) {
     async markStopNotice(id) {
       await pool.query('UPDATE kb_duty_sessions SET stop_notice_pending=NULL WHERE id=? AND stop_notice_pending IS NOT NULL', [id])
     },
-    async setBroken(id, since, connection = pool) {
+    async setBroken(id, since, connection = pool, goalId = null) {
       return applied(await connection.query(
-        "UPDATE kb_duty_sessions SET broken_since=? WHERE id=? AND state='on'", [since ? new Date(since) : null, id]))
+        `UPDATE kb_duty_sessions SET broken_since=? WHERE id=? AND state='on'${goalId ? ' AND goal_id=?' : ''}`,
+        [since ? new Date(since) : null, id, ...(goalId ? [goalId] : [])]))
     },
     async pendingSince(dutyId, since) {
       const [rows] = await pool.query("SELECT COUNT(*) AS n FROM kb_duty_items WHERE duty_id=? AND state='pending' AND created_at>=?", [dutyId, since])
@@ -476,12 +536,54 @@ export function createDutyStore(pool) {
       [before, before, ...(after ? [after.created_at, after.id] : []), limit])
       return rows
     },
+    async dueEvening(cutoff, since, limit = 100, after = null) {
+      const fresh = "i.state='replied' AND i.owner_answered_at IS NULL AND i.notified_at IS NULL AND i.preview IS NOT NULL AND i.resolved_at>=? AND i.resolved_at<?"
+      const [rows] = await pool.query(`WITH people AS (
+        SELECT DISTINCT i.user_id FROM kb_duty_items i WHERE ${fresh} ${after == null ? '' : 'AND i.user_id>?'}
+          AND NOT EXISTS (SELECT 1 FROM kb_duty_items t WHERE t.user_id=i.user_id AND t.state='replied' AND t.owner_answered_at IS NULL AND t.notified_at>=?)
+        ORDER BY i.user_id LIMIT ?
+      ), ranked AS (
+        SELECT i.id, ROW_NUMBER() OVER (PARTITION BY i.user_id ORDER BY i.resolved_at,i.id) AS pos
+        FROM people p JOIN kb_duty_items i ON i.user_id=p.user_id WHERE ${fresh}
+      )
+      SELECT i.*,e.group_name FROM ranked r JOIN kb_duty_items i ON i.id=r.id
+      LEFT JOIN kb_duty_item_delivery e ON e.item_id=i.id WHERE r.pos<=? ORDER BY i.user_id,i.resolved_at,i.id`,
+      [since, cutoff, ...(after == null ? [] : [after]), cutoff, limit, since, cutoff, DUTY_EVENING_ITEMS])
+      const people = new Map()
+      for (const item of rows) {
+        if (!people.has(item.user_id)) people.set(item.user_id, { user_id: item.user_id, items: [] })
+        people.get(item.user_id).items.push(item)
+      }
+      return [...people.values()]
+    },
+    async markEvening(ids, at) {
+      if (!ids.length) return
+      await pool.query("UPDATE kb_duty_items SET notified_at=? WHERE id IN (?) AND state='replied' AND notified_at IS NULL", [at, ids])
+    },
+    // As the memory store's. Read from the few who asked to be told at once (their settings), each by their own items.
+    async dueInstant(before, since, after = null, limit = 100) {
+      const [rows] = await pool.query(`SELECT i.*,e.group_name FROM kb_duty_settings s
+        JOIN kb_duty_items i ON i.user_id=s.user_id LEFT JOIN kb_duty_item_delivery e ON e.item_id=i.id
+        WHERE JSON_EXTRACT(s.rules_json,'$.tellDecidedAt') IS NOT NULL AND i.state='replied' AND i.owner_answered_at IS NULL
+          AND i.reminded_at IS NULL AND i.preview IS NOT NULL AND i.note IS NOT NULL AND TRIM(i.note)<>''
+          AND i.resolved_at>=? AND i.resolved_at<=? ${after ? 'AND (i.resolved_at,i.id)>(?,?)' : ''}
+        ORDER BY i.resolved_at,i.id LIMIT ?`,
+      [since, before, ...(after ? [after.resolved_at, after.id] : []), limit])
+      return rows
+    },
+    async markInstant(id, at) {
+      await pool.query("UPDATE kb_duty_items SET reminded_at=? WHERE id=? AND state='replied' AND reminded_at IS NULL", [at, id])
+    },
     async markNotified(id, at) {
       await pool.query('UPDATE kb_duty_items SET notified_at=? WHERE id=? AND notified_at IS NULL', [at, id])
     },
     async markBrokenNotice(duty, at) {
       await pool.query("UPDATE kb_duty_sessions SET broken_notified_at=? WHERE id=? AND state='on' AND broken_notified_at <=> ?",
         [at, duty.id, duty.broken_notified_at])
+    },
+    async dutyPeople() {
+      const [rows] = await pool.query('SELECT DISTINCT user_id FROM kb_duty_sessions ORDER BY user_id')
+      return rows.map(row => row.user_id)
     },
     async settings(userId) {
       const [rows] = await pool.query('SELECT * FROM kb_duty_settings WHERE user_id=?', [userId])
@@ -514,6 +616,21 @@ export function createDutyStore(pool) {
   }
 }
 
+const DUTY_EVENING_ITEMS = 500
+export function dutyFollowToldAt(row) {
+  const raw = parseJson(row?.rules_json, {})
+  const at = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw.followToldAt : null
+  const date = at ? new Date(at) : null
+  return date && Number.isFinite(+date) ? date : null
+}
+
+export function dutyTellNowSince(row) {
+  const raw = parseJson(row?.rules_json, {})
+  const at = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw.tellDecidedAt : null
+  const date = at ? new Date(at) : null
+  return date && Number.isFinite(+date) ? date : null
+}
+
 function normalizeSettings(row) {
   const rules = parseJson(row?.rules_json, {})
   const watch = parseJson(row?.watch_groups_json, [])
@@ -523,6 +640,7 @@ function normalizeSettings(row) {
     extra: row?.extra || '',
     watchGroups: Array.isArray(watch) ? watch : [],
     excludeGroups: Array.isArray(excluded) ? excluded : [],
+    tellDecided: dutyTellNowSince(row) ? 'now' : 'evening',
     remindMinutes: Number(row?.remind_minutes ?? 30),
     confirmedAt: row?.confirmed_at || null,
   }
@@ -544,8 +662,14 @@ export function createDuty({
   personOf = async id => ({ kind: 'user', id, name: id }),
 } = {}) {
   const viewDuty = row => dutyView(row, Boolean(itemStore))
+  const dispatchAgentOf = async row => (await itemStore?.dispatchAgentOf?.(row.id)) ?? 'claude'
+  const viewDispatchDuty = async row => itemStore && isDispatch(row)
+    ? { ...viewDuty(row), dispatchAgent: await dispatchAgentOf(row), ...(row.state === 'on' ? { dispatchEpoch: dispatchEpochOf(row) } : {}) }
+    : viewDuty(row)
   const items = itemStore && createDutyItemService({ ledger: itemStore, sessions: store, must, availableFor, enabled, now, log, notifier, personOf,
     rules: async me => agentRules(me, normalizeSettings(await store.settings(me.id))), original: originals, context: contextOf, ownGoal,
+    promised: (me, item) => item.source === 'dm' ? messages()?.followFromDuty?.(me, item.messageId, item.ownerAnswer)
+      : groups?.followFromDuty?.(me, item.groupId, item.messageId),
     deliver: (me, row, input, c) => (row.source === 'dm' ? messages() : groups).dutyReply(me, row, input, c, items.capture),
   })
   // The language a duty's own words are said in: its person's, from the request when there is one (`me`), otherwise
@@ -607,30 +731,32 @@ export function createDuty({
   }
 
   // A goal from a different duty cannot authorize a reply or close this row.
+  const goalDutyId = request => request?.startsWith(DUTY_GOAL_REQUEST_PREFIX) ? request.slice(DUTY_GOAL_REQUEST_PREFIX.length).split(':')[0] : null
   async function ownGoal(row, at, connection) {
     const lead = await goals.leadState(row.group_id, row.goal_id, at, connection)
-    return lead?.requestId === DUTY_GOAL_REQUEST_PREFIX + row.id ? lead : null
+    return goalDutyId(lead?.requestId) === row.id ? lead : null
   }
 
   // Brings a duty's row up to what is true now: one nobody took in time is ended, one whose goal is over is ended,
   // and since when its leader has been gone is noted or cleared. Run for the person's own reads and from the minute
   // check only; whoever else looks at a person's state reads the row as it is (onDutyFor) and writes nothing. `me`:
   // the person asking, when they are; the closing summary is said in their language.
-  async function reconcile(row, me = null) {
+  async function reconcile(row, me = null, { readOnly = false } = {}) {
     if (!row || row.state === 'off') return { row }
     const at = now()
     if (row.state === 'starting') {
       if (at - +new Date(row.requested_at) <= DUTY_START_TIMEOUT_MS) return { row }
+      if (readOnly) return { row: { ...row, state: 'off' } }
       if (items) await items.stop(row.id, 'not_started', '', null, undefined, new Date(at))
       else await store.close(row.id, { ended_at: new Date(at), end_reason: 'not_started', summary: '' }, 'starting')
       return { row: await store.byId(row.id) }
     }
     if (isDispatch(row)) {
       return itemStore.locked(row.id, async (db, current, connection) => {
-        if (current?.state !== 'on') return { row: current }
+        if (current?.state !== 'on' || !isDispatch(current)) return { row: current }
         const seen = await db.lastHeartbeat(row.id) ?? current.started_at
         const since = at - +new Date(seen) >= 10 * 60_000 ? seen : null
-        if (!sameMoment(since, current.broken_since)) await store.setBroken(row.id, since, connection)
+        if (!readOnly && !sameMoment(since, current.broken_since)) await store.setBroken(row.id, since, connection)
         return { row: { ...current, broken_since: since } }
       })
     }
@@ -646,11 +772,13 @@ export function createDuty({
     // During repair an older duty's goal may already have ended while this row still points at it.
     if (!lead) return { row: await store.byId(row.id) }
     if (!lead.running) {
+      if (readOnly) return { row: { ...row, state: 'off' } }
       await closeWithSummary(row.id, 'goal_closed', '', row.goal_id, await ownerLocale(row, me))
       return { row: await store.byId(row.id) }
     }
     if (!sameMoment(lead.offlineSince, row.broken_since)) {
-      await store.setBroken(row.id, lead.offlineSince)
+      if (readOnly) return { row: { ...row, broken_since: lead.offlineSince }, lead }
+      await store.setBroken(row.id, lead.offlineSince, undefined, row.goal_id)
       return { row: await store.byId(row.id), lead }
     }
     return { row, lead }
@@ -663,7 +791,7 @@ export function createDuty({
     return {
       ...(holding ? { holding } : {}),
       state: stateOf(row),
-      duty: viewDuty(row),
+      duty: await viewDispatchDuty(row),
       counts: items ? await items.counts(row?.id) : { replied: 0, escalated: 0, declined: 0, skipped: 0, pending: 0 },
     }
   }
@@ -678,46 +806,53 @@ export function createDuty({
     await reconcile(latest, me)
     const row = await store.request(me.id, input.agent, new Date(now()))
     checkMode(row, false)
-    return { duty: viewDuty(row) }
+    return { duty: await viewDispatchDuty(row) }
   }
 
   // device (optional): which computer turned it on, as the panel names it. Only the computer that turned it on last takes
   // items (dispatchEvents): turned on again from another one, that one takes over.
-  const deviceOf = input => {
-    onlyFields(input ?? {}, ['device'])
-    const device = input?.device
-    if (device === undefined || device === null) return null
-    if (typeof device !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(device)) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.device' })
-    return device
-  }
   async function dispatchStart(me, input = {}) {
     await must(me)
-    const device = deviceOf(input)
-    const latest = await store.latest(me.id)
-    checkMode(latest, true)
-    if (latest?.state === 'on') {
-      // A page that names no computer (an older one) neither takes over nor clears which computer holds it.
-      if (device !== null) await itemStore.locked(latest.id, db => db.setDevice(latest, device))
-      return { duty: viewDuty(latest) }
-    }
-    const row = await store.request(me.id, DUTY_DISPATCH_AGENT, new Date(now()))
-    // A simultaneous lead start may have won the unique active_user_id.
-    checkMode(row, true)
-    if (row.state === 'starting') {
-      await store.activate(row.id, { agent: DUTY_DISPATCH_AGENT, session: null, request_id: 'dispatch:' + randomUUID(),
-        goal_id: null, group_id: null, lead_seq: null, lead_key_hash: null, gated: false, started_at: new Date(now()) })
-    }
-    const started = await store.byId(row.id)
-    if (started?.state === 'on') await itemStore.locked(started.id, db => db.setDevice(started, device))
-    return { duty: viewDuty(started) }
+    onlyFields(input ?? {}, ['device', 'agent', 'takeLead'])
+    const device = dispatchDevice(input?.device)
+    // An older page names no AI: preserve the current shift's choice, or default to Claude on a new shift.
+    const agent = DUTY_DISPATCH_ITEM_AGENTS.has(input?.agent) ? input.agent : null
+    if (input?.agent !== undefined && !agent) throw appError('DUTY_DISPATCH_AGENT_INVALID')
+    let latest = await store.latest(me.id)
+    if (input.takeLead !== undefined && typeof input.takeLead !== 'boolean') throw appError('DUTY_INVALID', 400)
+    if (input.takeLead !== true) checkMode(latest, true)
+    if (latest?.state === 'on' && !isDispatch(latest)) latest = (await reconcile(latest, me)).row
+    const row = latest && latest.state !== 'off' ? latest : await store.request(me.id, DUTY_DISPATCH_AGENT, new Date(now()))
+    const { duty, oldLead } = await itemStore.locked(row.id, async (db, current, connection) => {
+      if (!current || current.state === 'off') return { duty: current }
+      const requestId = 'dispatch:' + randomUUID()
+      let oldLead = null
+      if (current.state === 'starting') {
+        checkMode(current, true)
+        await store.activate(row.id, { agent: DUTY_DISPATCH_AGENT, session: null, request_id: requestId,
+          goal_id: null, group_id: null, started_at: new Date(now()) }, connection)
+      } else if (!isDispatch(current)) {
+        if (input.takeLead !== true) throw dutyModeConflict()
+        oldLead = { ...current }
+        await store.switchToDispatch(row.id, requestId, connection)
+        await db.prepareDispatch(row.id)
+        await db.heartbeat(current, new Date(now()))
+      }
+      if (oldLead || current.state === 'starting' || device !== null || agent !== null) {
+        await db.setDevice(current, device ?? await db.deviceOf(row.id), agent)
+      }
+      return { duty: await store.byId(row.id, connection), oldLead }
+    })
+    if (oldLead) await closeGoal(me, oldLead.group_id, oldLead.goal_id, t(readerLocale(me), 'duty.switch.background'))
+    return { duty: await viewDispatchDuty(duty), ...(oldLead ? { switched: 'lead' } : {}) }
   }
 
   async function dispatchStop(me) {
     await must(me)
     const row = await store.latest(me.id)
     checkMode(row, true)
-    if (!row || row.state === 'off') return { duty: viewDuty(row) }
-    await closeWithSummary(row.id, 'owner')
+    if (!row || row.state === 'off') return { duty: await viewDispatchDuty(row) }
+    await closeWithSummary(row.id, 'owner', '', null, readerLocale(me), current => checkMode(current, true))
     return { duty: viewDuty(await store.byId(row.id)) }
   }
 
@@ -740,7 +875,7 @@ export function createDuty({
     const row = await store.latest(me.id)
     if (!isDispatch(row) || row.state !== 'on') return off
     const on = await itemStore.locked(row.id, async (db, current, connection) => {
-      if (current?.state !== 'on') return false
+      if (current?.state !== 'on' || !isDispatch(current)) return false
       // Turned on since from another computer: this one takes nothing more, and is no heartbeat either.
       const owner = await db.deviceOf(current.id)
       if (owner !== null && owner !== (device ?? null)) return 'taken_over'
@@ -794,26 +929,33 @@ export function createDuty({
   // goal, where its leader came in (`seq`), and who the goal says leads it now: when two starts race, the goal keeps
   // one of them, and that one alone may go on to write the duty's row.
   async function leadGoal(me, group, row, lead) {
-    const requestId = DUTY_GOAL_REQUEST_PREFIX + row.id
+    // Each dispatch activation has a unique request. Re-entering lead mode must create a fresh goal.
+    const base = DUTY_GOAL_REQUEST_PREFIX + row.id
+    const dispatch = isDispatch(row)
+    const generation = dispatch ? base + ':' + row.request_id.slice('dispatch:'.length) : base
     const current = (await goals.read(me, group.id)).goal
     if (current?.state === 'running') {
       const state = await goals.leadState(group.id, current.id, now())
       if (current.lead.userId !== me.id || !state?.duty) {
         throw appError('DUTY_GROUP_BUSY', 409)
       }
-      if (state.requestId === requestId) {
+      if (state.requestId === generation || (dispatch && state.requestId?.startsWith(generation + ':')) ||
+        (current.id === row.goal_id && goalDutyId(state.requestId) === row.id)) {
         const taken = await goals.lead(me, group.id, lead, { duty: true, goalId: current.id })
         return { goalId: current.id, seq: Number(taken.cursor), leader: taken.goal.lead }
       }
 
       // A delayed start of an ended duty may now be looking at its successor's goal.
-      if ((await store.byId(row.id))?.state === 'off') throw appError('DUTY_ENDED', 409)
+      const fresh = await store.byId(row.id)
+      if (fresh?.state === 'off') throw appError('DUTY_ENDED', 409)
+      if (fresh.request_id !== row.request_id) throw leadBusy()
       const closed = await closeGoal(me, group.id, current.id, closedSummary(readerLocale(me)))
       if (closed?.goal?.state !== 'stopped') throw appError('DUTY_GROUP_BUSY', 409, null, { key: 'duty.groupBusy.previousGoal' })
     }
     const made = await goals.start(me, group.id, {
       title: dutyGoalTitle(readerLocale(me)), doneWhen: '', hours: DUTY_GOAL_HOURS, agent: lead.agent, session: lead.session,
-      requestId,
+      // A goal closed before the switch committed is no longer usable on retry.
+      requestId: dispatch && current ? generation + ':' + current.id : generation,
     }, { duty: true })
     if (made.goal.state !== 'running') throw appError('DUTY_GOAL_ENDED', 409)
     return { goalId: made.goal.id, seq: Number(made.cursor), leader: made.goal.lead }
@@ -849,7 +991,7 @@ export function createDuty({
       store.settings(me.id).then(normalizeSettings),
     ])
     return {
-      duty: viewDuty(row),
+      duty: await viewDispatchDuty(row),
       goal,
       group: { id: row.group_id, name: dutyGroupName(readerLocale(me)), duty: true },
       // Where the leader's seat came in: what its goal-wait reads on from.
@@ -866,26 +1008,28 @@ export function createDuty({
   // (DUTY_GATED_AGENTS); a takeover keeps what the session that took over said.
   async function start(me, input) {
     await must(me)
-    onlyFields(input, ['agent', 'session', 'requestId', 'gated', 'dutyId'])
+    onlyFields(input, ['agent', 'session', 'requestId', 'gated', 'dutyId', 'takeDispatch'])
     if (!DUTY_LEAD_AGENTS.has(input.agent)) throw agentRefused(readerLocale(me))
     if (input.gated !== undefined && typeof input.gated !== 'boolean') throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.gated' })
+    if ('takeDispatch' in input && typeof input.takeDispatch !== 'boolean') throw appError('DUTY_INVALID', 400)
     const session = line(input.session, 255, 'duty.invalid.session')
     const requestId = line(input.requestId, 128, 'duty.invalid.requestId')
     const dutyId = input.dutyId === undefined ? null : line(input.dutyId, 64, 'duty.invalid.dutyId')
     const ended = () => appError('DUTY_ENDED', 409, null, { key: 'duty.ended.thisDuty' })
     const bound = await store.byRequest(me.id, requestId)
     const latest = await store.latest(me.id)
-    checkMode(latest, false)
-    if (isDispatch(bound)) throw dutyModeConflict()
+    const canSwitch = row => itemStore && isDispatch(row) && row.state === 'on' && input.takeDispatch === true && !dutyId
+    if (!canSwitch(latest)) checkMode(latest, false)
+    if (isDispatch(bound)) throw dutyModeConflict(bound)
     // An ordinary replay also returns a closed duty. A seat asking to continue can only use its own live duty.
     if (bound && !dutyId) return started(me, bound)
     if (dutyId && (latest?.id !== dutyId || (bound && bound.id !== dutyId))) throw ended()
-    let { row } = await reconcile(latest, me)
+    let row = canSwitch(latest) ? latest : (await reconcile(latest, me)).row
     if (!row || row.state === 'off') {
       if (dutyId) throw ended()
       row = await store.request(me.id, input.agent, new Date(now()))
-      checkMode(row, false)
     }
+    if (!canSwitch(row)) checkMode(row, false)
     const taking = bound ? started(me, row) : activateLead(me, row, { agent: input.agent, session, requestId, gated: input.gated })
     if (!dutyId) return taking
     // Closing during takeover can produce a goal-level error, or expire the goal while building the response.
@@ -903,25 +1047,39 @@ export function createDuty({
     // Another start got the goal first: it leads, this one does not.
     if (leader?.agent !== agent || leader?.session !== session) throw leadBusy()
     const key = randomBytes(32).toString('hex')
-    const applied = await store.activate(row.id, {
+    const fields = {
       agent, session, request_id: requestId, goal_id: goalId, group_id: group.id, started_at: new Date(now()),
       lead_seq: seq, lead_key_hash: dutyKeyHash(key), gated: gated === true && DUTY_GATED_AGENTS.has(agent),
-    })
-    if (!applied) {
-      // A later leader of the same goal was written first: this one lost.
-      if ((await store.byId(row.id))?.state !== 'off') throw leadBusy()
-      // Turned off while it was starting: off stays off, and nothing of this try is left running.
-      await closeGoal(me, group.id, goalId, closedSummary(readerLocale(me)))
-      throw appError('DUTY_ENDED', 409, null, { key: 'duty.ended.turnOnAgain' })
     }
-    return started(me, await store.byId(row.id), key)
+    const switching = isDispatch(row)
+    const activate = async (db, current, connection) => {
+      if (!current || current.state === 'off' || isDispatch(current) !== switching) return null
+      if (switching && (current.state !== 'on' || current.request_id !== row.request_id)) return null
+      if (!switching && row.goal_id && current.goal_id !== row.goal_id) return null
+      if (switching && !(await goals.leadState(group.id, goalId, now(), connection))?.running) {
+        throw appError('DUTY_GOAL_ENDED', 409)
+      }
+      if (!await store.activate(row.id, fields, connection)) return null
+      if (switching) await db.prepareLead(row.id)
+      return store.byId(row.id, connection)
+    }
+    const activated = itemStore ? await itemStore.locked(row.id, activate, undefined, switching ? group.id : undefined) : await activate(null, row)
+    if (!activated) {
+      const current = await store.byId(row.id)
+      // Concurrent starts can share a goal. Leave the winning leader's goal running.
+      if (current?.state === 'off' || ((switching || isDispatch(current)) && current?.goal_id !== goalId)) await closeGoal(me, group.id, goalId, closedSummary(readerLocale(me)))
+      if (current?.state !== 'off') throw leadBusy()
+      throw appError('DUTY_ENDED', 409)
+    }
+    const result = await started(me, activated, key)
+    return switching ? { ...result, switched: 'dispatch' } : result
   }
 
   // The summary is kept with the duty (and its goal) as words, in its person's language when it was turned off.
-  async function closeWithSummary(id, reason, added = '', expectedGoalId = null, locale = DEFAULT_LOCALE) {
-    if (items) return items.stop(id, reason, added, expectedGoalId, locale)
+  async function closeWithSummary(id, reason, added = '', expectedGoalId = null, locale = DEFAULT_LOCALE, check = null, expectedKeyHash = null) {
+    if (items) return items.stop(id, reason, added, expectedGoalId, locale, null, check)
     const summary = added ? t(locale, 'duty.summary.closedNote', { note: added }) : closedSummary(locale)
-    const closed = await store.close(id, { ended_at: new Date(now()), end_reason: reason, summary, stop_notice_pending: reason === 'agent' ? 0 : null }, null, expectedGoalId)
+    const closed = await store.close(id, { ended_at: new Date(now()), end_reason: reason, summary, stop_notice_pending: reason === 'agent' ? 0 : null }, null, expectedGoalId, expectedKeyHash)
     return { summary, closed }
   }
 
@@ -932,10 +1090,12 @@ export function createDuty({
   // from the moment it is off (stop_notice_pending), and told again by the minute check until it went out.
   // dutyId (optional): the duty the caller means (the panel's duty.id, the seat's duty). Only that one is turned off,
   // checked under its lock; once another duty has begun since, nothing is done, and the answer is what is there now
-  // with `stale: true`. Without it, whatever duty is there now.
-  async function stop(me, input = {}, source = 'owner', confirmDispatch = null) {
+  // with `stale: true`. A Skill naming a duty may also identify its leader by key, goal, or both.
+  // Without a duty id, whatever duty is there now.
+  async function stop(me, input = {}, source = 'owner', confirmDispatch = null, key = null) {
     await must(me)
-    onlyFields(input, ['summary', 'dutyId'])
+    onlyFields(input, source === 'agent' ? ['summary', 'dutyId', 'goalId'] : ['summary', 'dutyId'])
+    if (input.goalId !== undefined && (typeof input.goalId !== 'string' || input.goalId.length > 64)) throw appError('DUTY_INVALID', 400)
     if (input.summary !== undefined && (typeof input.summary !== 'string' || [...input.summary.trim()].length > STOP_SUMMARY_MAX)) {
       throw appError('DUTY_INVALID', 400, { max: STOP_SUMMARY_MAX }, { key: 'duty.invalid.summary' })
     }
@@ -946,19 +1106,29 @@ export function createDuty({
     // Somebody else's, or none at all, is never this person's current duty.
     if (meant !== undefined && row?.user_id !== me.id) return stale()
     if (!row || row.state === 'off') {
-      return meant !== undefined && (await store.latest(me.id))?.id !== row.id ? stale() : { duty: viewDuty(row) }
+      return meant !== undefined && (await store.latest(me.id))?.id !== row.id ? stale() : { duty: await viewDispatchDuty(row) }
     }
     const added = String(input.summary || '').trim()
     const reason = source === 'agent' ? 'agent' : 'owner'
-    if (isDispatch(row)) {
-      if (source === 'agent') throw appError('DUTY_DISPATCH_PANEL_ONLY', 409)
-      if (confirmDispatch && (await confirmDispatch())?.id !== me.id) throw notInPerson()
+    const guarded = source === 'agent' && meant !== undefined && (key !== null || input.goalId !== undefined)
+    const check = current => {
+      if (isDispatch(current) && source === 'agent') throw appError('DUTY_DISPATCH_PANEL_ONLY', 409)
+      if (guarded) return (key === null || dutyKeyMatches(current.lead_key_hash, key)) &&
+        (input.goalId === undefined || current.goal_id === input.goalId)
+      checkMode(current, isDispatch(row))
+      return true
     }
-    const { summary, closed, counts: { pending = 0 } = {} } = await closeWithSummary(row.id, reason, added, null, readerLocale(me))
+    // With items, stop checks the current leader under the duty lock. Without them, guard the store update itself.
+    if (!items && !check(row)) return stale()
+    if (source === 'owner' && isDispatch(row) && confirmDispatch && (await confirmDispatch())?.id !== me.id) throw notInPerson()
+    const { summary, closed, stale: staleLead, counts: { pending = 0 } = {} } = await closeWithSummary(row.id, reason, added,
+      guarded ? input.goalId : null, readerLocale(me), check, guarded && key !== null ? row.lead_key_hash : null)
+    if (staleLead) return stale()
     // Turned off by another way meanwhile, and another duty begun since: that one is what is there now.
     if (!closed && meant !== undefined && (await store.latest(me.id))?.id !== row.id) return stale()
-    if (row.goal_id) await closeGoal(me, row.group_id, row.goal_id, summary)
     const after = await store.byId(row.id)
+    if (!items && !closed && guarded && after && !check(after)) return stale()
+    if (after?.goal_id) await closeGoal(me, after.group_id, after.goal_id, summary)
     if (reason === 'agent' && closed && after?.end_reason === 'agent') {
       try {
         const told = await notifier?.stopped?.(after, me, { pending })
@@ -968,7 +1138,7 @@ export function createDuty({
         log('[duty] 值守被关掉的通知发送失败')
       }
     }
-    return { duty: viewDuty(after) }
+    return { duty: await viewDispatchDuty(after) }
   }
 
   // The groups this person may have watched in full: the ones they are in that are not dissolved, never the duty's own.
@@ -985,6 +1155,7 @@ export function createDuty({
       extra: saved.extra,
       watchGroups: saved.watchGroups.filter(id => mine.has(id) && !saved.excludeGroups.includes(id)),
       excludeGroups: saved.excludeGroups.filter(id => mine.has(id)),
+      tellDecided: saved.tellDecided,
       remindMinutes: saved.remindMinutes,
       confirmed: Boolean(saved.confirmedAt),
     }
@@ -995,7 +1166,7 @@ export function createDuty({
     const { row } = await reconcile(await store.latest(me.id), me)
     if (stateOf(row) !== 'on') return null
     const { excludeGroups } = normalizeSettings(await store.settings(me.id))
-    return { agent: isDispatch(row) ? 'claude' : row.agent, dispatch: isDispatch(row), excludePeople: [], excludeGroups }
+    return { agent: isDispatch(row) ? await dispatchAgentOf(row) : row.agent, dispatch: isDispatch(row), excludePeople: [], excludeGroups }
   }
 
   async function settings(me) {
@@ -1007,7 +1178,7 @@ export function createDuty({
   // the same as the default, goes back to the default.
   async function saveSettings(me, input) {
     await must(me)
-    onlyFields(input, ['rules', 'extra', 'watchGroups', 'excludeGroups', 'remindMinutes', 'confirmed'])
+    onlyFields(input, ['rules', 'extra', 'watchGroups', 'excludeGroups', 'remindMinutes', 'tellDecided', 'confirmed'])
     const saved = normalizeSettings(await store.settings(me.id))
     const patch = {}
     if (input.rules !== undefined) {
@@ -1029,6 +1200,12 @@ export function createDuty({
     if (input.extra !== undefined) {
       if (typeof input.extra !== 'string' || [...input.extra].length > EXTRA_MAX) throw appError('DUTY_INVALID', 400, { max: EXTRA_MAX }, { key: 'duty.invalid.extraTooLong' })
       patch.extra = input.extra
+    }
+    if (input.tellDecided !== undefined) {
+      if (!['now', 'evening'].includes(input.tellDecided)) throw appError('DUTY_INVALID', 400)
+      patch.rules ??= { set: {}, remove: [] }
+      if (input.tellDecided === 'evening') patch.rules.remove.push('tellDecidedAt')
+      else if (saved.tellDecided !== 'now') patch.rules.set.tellDecidedAt = new Date(now()).toISOString()
     }
     if (input.remindMinutes !== undefined) {
       if (!REMIND_MINUTES.includes(input.remindMinutes)) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.remindMinutes' })
@@ -1091,10 +1268,10 @@ export function createDuty({
       const groupId = goal.groupId ?? (await store.byGoal(goal.id))?.group_id
       if (groupId) requestId = (await goals.leadState(groupId, goal.id, now()))?.requestId
     }
-    if (!requestId?.startsWith(DUTY_GOAL_REQUEST_PREFIX)) return
-    const row = await store.byId(requestId.slice(DUTY_GOAL_REQUEST_PREFIX.length))
+    if (!goalDutyId(requestId)) return
+    const row = await store.byId(goalDutyId(requestId))
     if (!row || row.state === 'off') return
-    await closeWithSummary(row.id, 'goal_closed', '', null, await ownerLocale(row))
+    await closeWithSummary(row.id, 'goal_closed', '', goal.id, await ownerLocale(row))
   }
 
   // The minute check, on the leading instance: every duty that has not ended is brought up to date, and a duty that is
@@ -1116,7 +1293,57 @@ export function createDuty({
     return count
   }
 
-  return { items, availableFor, deliveryStatus, get, request, start, stop, ...(items ? { dispatchStart, dispatchStop, dispatchEvents } : {}), settings, saveSettings, resetSettings, onDutyFor, goalClosed, tick }
+  async function checkLead(me, dutyId, key) {
+    await must(me)
+    const asked = typeof dutyId === 'string' && dutyId.trim() ? await store.byId(dutyId) : null
+    if (!asked || asked.id !== dutyId || asked.user_id !== me.id) return { known: false, state: 'off', leads: false }
+    const latest = await store.latest(me.id)
+    const row = latest?.id === asked.id ? (await reconcile(latest, null, { readOnly: true })).row : null
+    const state = stateOf(row)
+    const mode = isDispatch(row ?? asked) ? 'dispatch' : 'lead'
+    return { known: true, state, mode, leads: state !== 'off' && mode === 'lead' && dutyKeyMatches(row.lead_key_hash, key) }
+  }
+
+  async function following(me) {
+    await must(me)
+    const read = async fn => { try { return await fn() ?? [] } catch (error) { log('[duty] incomplete follow-up list', error?.code); return null } }
+    const [inGroups, direct] = await Promise.all([read(() => groups?.followingOf?.(me)), read(() => messages()?.following?.(me))])
+    const list = [...inGroups ?? [], ...direct ?? []].sort((a, b) => +new Date(a.since) - +new Date(b.since))
+    return { items: list, complete: inGroups !== null && direct !== null }
+  }
+  // 「做完了」「放手」：和右侧、私聊里点的是同一下。群里派给他的活点「做完了」，他还开着的那份指派一起标为完成（右侧也是这样）。
+  async function settleFollowing(me, input = {}) {
+    await must(me)
+    const action = input.action
+    if (!['finish', 'release'].includes(action)) throw appError('DUTY_INVALID', 400)
+    if (input.kind === 'dm') {
+      if (typeof input.messageId !== 'string' || !input.messageId) throw appError('DUTY_INVALID', 400)
+      await messages().settleFollowing(me, input.messageId, action)
+      return { ok: true }
+    }
+    if (input.kind !== 'group' || !groups) throw appError('DUTY_INVALID', 400)
+    const { groupId, threadId, lineKey } = input
+    if (![groupId, threadId, lineKey].every(value => typeof value === 'string' && value)) throw appError('DUTY_INVALID', 400)
+    if (action === 'finish' && threadId.startsWith('task:') && lineKey.split('|')[0] === me.id) {
+      const active = (await groups.followingOf(me)).some(row => row.groupId === groupId && row.threadId === threadId && row.lineKey === lineKey)
+      if (!active) throw appError('DUTY_NOT_FOLLOWING', 409)
+      try {
+        await groups.mutate(me, groupId, threadId.slice(5), 'state', { state: 'done', requestId: randomUUID() }, 'human')
+      } catch (error) {
+        // Already ended there, or never his: only the 在跟 is left to end.
+        if (![400, 403, 404, 409].includes(error?.statusCode)) throw error
+      }
+    }
+    try {
+      await groups.lineAck(me, groupId, { threadId, lineKey, claim: action }, 'human')
+    } catch (error) {
+      if (error?.code === 'GROUP_LINE_NOT_CLAIMED') throw appError('DUTY_NOT_FOLLOWING', 409)
+      throw error
+    }
+    return { ok: true }
+  }
+
+  return { items, following, settleFollowing, availableFor, deliveryStatus, get, checkLead, request, start, stop, ...(items ? { dispatchStart, dispatchStop, dispatchEvents } : {}), settings, saveSettings, resetSettings, onDutyFor, goalClosed, tick }
 }
 
 // The header a duty's leader proves itself with: the key duty/start handed it.
@@ -1153,16 +1380,23 @@ export function registerDutyRoutes(app, { base, principal, owner = null, reader 
     return action(me, body)
   }
   route('post', '/duty/request', starting(duty.request))
-  if (via === 'agent') route('post', '/duty/start', starting(duty.start))
+  if (via === 'agent') {
+    route('post', '/duty/start', starting(duty.start))
+    route('post', '/duty/lead/check', (me, body, req) => duty.checkLead(me, body.dutyId, req.get(DUTY_KEY_HEADER)))
+  }
   route('post', '/duty/stop', (me, body, req) => {
     const source = typeof via === 'function' ? via(req) : via
     return duty.stop(me, body, source === 'agent' ? 'agent' : 'owner', async () => {
       if (!owner) throw notInPerson()
       return owner(req)
-    })
+    }, source === 'agent' ? req.get(DUTY_KEY_HEADER) ?? null : null)
   })
   if (duty.items) {
     const inPersonOnly = async () => { throw notInPerson() }
+    if (owner && duty.following) {
+      route('get', '/duty/following', me => duty.following(me), owner)
+      route('post', '/duty/following', (me, body) => duty.settleFollowing(me, body), owner)
+    }
     if (via !== 'agent') {
       route('post', '/duty/dispatch/start', (me, body) => duty.dispatchStart(me, body), owner || inPersonOnly)
       route('post', '/duty/dispatch/stop', me => duty.dispatchStop(me), owner || inPersonOnly)

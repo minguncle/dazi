@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, test } from 'vitest'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
 import express from 'express'
 import { execFile, spawn } from 'node:child_process'
 import { spawnSync } from 'node:child_process'
@@ -11,6 +11,8 @@ import { promisify } from 'node:util'
 import { COMPANY_ROOT, createProjectContext, projectContextRoot, projectOfUri, resolveStandardNames } from '../server/context-api.mjs'
 import { registerProjectSkillRoutes } from '../server/knowledge-base-project-skill-routes.mjs'
 import { createMemoryContextImportStore } from '../server/context-imports.mjs'
+import { createFactConflictService } from '../server/fact-conflicts.mjs'
+import { callOpenViking } from '../server/openviking.mjs'
 import { createMemoryContextFileStore } from '../server/context-files.mjs'
 import { isolatedDaziEnv } from './test/dazi-env.mjs'
 import { PYTHON_CHILD_TIMEOUT_MS } from './test/python-timeouts.mjs'
@@ -271,6 +273,17 @@ test('files a note under 沉淀 by kind and domain, and rejects any other folder
   for (const directory of ['知识库', '卡点/../知识库', '卡点/瞎编', '/卡点']) await expect(context.import(scope, { title: '某卡点', content: '正文', type: '案例', author: '小明', directory })).rejects.toMatchObject({ statusCode: 400 })
 })
 
+// Left to itself the store cuts a long text at its headings and names each part after the heading it starts with, so
+// the parts carry no order: read back sorted by name, a document numbered 一、二、三 came out 九…五…一. Kept whole, it
+// reads in the order it was written.
+test('a document is stored whole, so it reads back in the order it was written', async () => {
+  const added = []
+  const context = createProjectContext({ viking: async () => ({}), addMarkdown: async (_config, input) => { added.push(input); return { root_uri: 'viking://x' } } })
+  const scope = { config: {}, project: { id: 'p', name: '项目', client: '客户' }, principal: { kind: 'user', id: 'u', name: '小明', role: 'member' } }
+  await context.import(scope, { title: '某长文', content: '## 一、开头\n\n正文'.repeat(40), type: '案例', kind: '会议纪要', author: '小明' })
+  expect(added[0].parseMode).toBe('no_split')
+})
+
 test('removeNote reaches a filed entry but not the folder holding it', async () => {
   const viking = async () => ({})
   const context = createProjectContext({ viking, addMarkdown: async () => ({ root_uri: 'x' }) })
@@ -295,6 +308,25 @@ test('reading an entry by its own address returns its text, part by part, instea
   // A file is still read as it is, and so is a slice of anything.
   expect((await context.read(scope, { uri: `${root}/沉淀/2026-11-11_投放SOP/第1段.md` })).content).toBe('一')
   expect((await context.read(scope, { uri: `${root}/沉淀/2026-11-11_投放SOP`, offset: 0, limit: 10 })).content).toBe('原样')
+})
+
+// A page keeps the listing it was opened with: an entry updated, renamed or deleted elsewhere leaves it holding an
+// address the store no longer answers. Reported as a page out of date, which it can put right by itself, rather than as
+// a failure it can only show until someone reopens the whole thing.
+test('an address the store no longer answers is reported as a page out of date, not as a failure', async () => {
+  const viking = async (_config, action) => {
+    if (action === 'ls') throw Object.assign(new Error('RESOURCE_NOT_FOUND'), { code: 'OV_NOT_FOUND', httpStatus: 404 })
+    if (action === 'read') throw Object.assign(new Error('OpenViking 服务请求失败（HTTP 400）'), { code: 'OV_HTTP_ERROR', httpStatus: 400 })
+    return {}
+  }
+  const context = createProjectContext({ viking })
+  const scope = { project, config: {}, principal: { kind: 'user', id: 'u', role: 'member' } }
+  // An entry's own address: the folder behind it is gone.
+  await expect(context.read(scope, { uri: `${root}/沉淀/2026-11-11_已改名` })).rejects.toMatchObject({ statusCode: 404, code: 'NOTE_MOVED' })
+  // An address where a document was kept but now holds a folder the store will not read.
+  await expect(context.read(scope, { uri: `${root}/沉淀/2026-11-11_已改名/某文档` })).rejects.toMatchObject({ statusCode: 404, code: 'NOTE_MOVED' })
+  // The panel opens an entry through noteContent, not read: the same stale address is said the same way there.
+  await expect(context.noteContent(scope, `${root}/沉淀/2026-11-11_已改名`)).rejects.toMatchObject({ statusCode: 404, code: 'NOTE_MOVED' })
 })
 
 test('setNoteKind retags one entry, keeps its other tags and makes the list show the new kind', async () => {
@@ -444,7 +476,7 @@ test('the page shows where each entry is shared, and a department or company spa
   await expect(context.noteContent({ config: {}, project: space }, fromWeekly)).rejects.toMatchObject({ statusCode: 403 })
 
   // The company-wide space lists company shares from everywhere, a shared single file read as it is; a client project lists none.
-  const companySpace = { id: 'co', name: '公司共享知识', client: '示例组织' }
+  const companySpace = { id: 'co', name: 'Company', client: '示例组织' }
   const company = await context.noteIndex({ config: {}, project: companySpace }, { companyWide: true })
   expect(company.sharedIn.map(e => [e.title, e.from, e.date])).toEqual([['发布后核镜像', 'AI解决方案技术部门', '2026-11-08'], ['CSV编码', '示例组织周会', '2026-11-08']])
   expect((await context.noteContent({ config: {}, project: companySpace }, fromWeekly, { companyWide: true })).content).toBe('[2026-11-08_CSV编码/CSV编码.md]')
@@ -669,7 +701,7 @@ test('editable imported notes keep ownership, tags, revisions and survive same-t
   await storeDone(store)
   // The day in an entry's address is the day it was stored: taken from the entry, not written down here.
   expect(renamed.uri).toBe(`${root}/沉淀/${saved.uri.split('/').pop().slice(0, 10)}_改名`)
-  await expect(context.noteContent(scope, saved.uri)).rejects.toThrow('RESOURCE_NOT_FOUND')
+  await expect(context.noteContent(scope, saved.uri)).rejects.toMatchObject({ statusCode: 404, code: 'NOTE_MOVED' })
   expect((await context.noteContent(scope, renamed.uri)).content).toBe('# 改名\n\n新正文\n\n再补一句')
   const mine = (await context.myNotes(scope)).entries.find(entry => entry.uri === renamed.uri)
   expect(mine).toMatchObject({ title: '改名', kind: '会议纪要', author: '王小明', mine: true })
@@ -1064,4 +1096,218 @@ test('someone who reads English is answered and filed for in English, with the s
   const response = await fetch(`http://127.0.0.1:${server.address().port}/api/kb-projects/${project.id}/skill-api/context/search`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: 'x', limit: 99 }) })
   expect(response.status).toBe(400)
   expect(await response.json()).toMatchObject({ code: 'REQUEST_INVALID', error: 'limit must be a whole number from 1 to 50.' })
+})
+
+test('topic names respect project overrides, category rules, reserved folders and both segment limits', async () => {
+  const store = slowStore()
+  const context = createProjectContext({ viking: store.viking, addMarkdown: store.addMarkdown })
+  const input = { type: '原料', title: '探针', content: '正文', author: '李小明' }
+  const enabled = { project: { ...project, allowTopicDirs: true } }
+  const disabled = { project: { ...project, name: 'Company', allowTopicDirs: false } }
+  const error = { code: 'REQUEST_INVALID', message: 'directory must be a category folder under 沉淀, such as 卡点/投放.' }
+  for (const directory of ['原文件', '专题/原文件', '.隐藏', '/专题', '专题/', '专题//子', '专题/多/层', '经验/专题', '产物/专题', '偏好/专题', '专题/！', '专题/ ', '2026-12-08_标题', '专题/2026-12-08_条目', '专题/' + '长'.repeat(21), '岗位 导览', '专题/1 按岗位看']) {
+    await expect(context.import(enabled, { ...input, directory })).rejects.toMatchObject(error)
+  }
+  await expect(context.import(disabled, { ...input, directory: '专题' })).rejects.toMatchObject(error)
+  expect((await context.taxonomy(disabled)).directories).toMatchObject({ topicDirsEnabled: false, topicDirs: [] })
+  for (const directory of ['一'.repeat(20), 'B站-3C_资料/1·按岗位看', '卡点/投放']) {
+    expect((await context.import(enabled, { ...input, directory })).parent).toBe(root + '/沉淀/' + directory)
+  }
+  expect((await context.import(disabled, { ...input, directory: '卡点/投放' })).parent).toBe(projectContextRoot(disabled.project) + '/沉淀/卡点/投放')
+})
+
+describe('empty topic folders', () => {
+  const base = root + '/沉淀', leaf = '2026-12-08_手册'
+  const scope = { project: { ...project, allowTopicDirs: true }, principal: { kind: 'user', role: 'owner' },
+    config: { openvikingUrl: 'https://ov.invalid', userApiKey: 'unit-test' } }
+
+  // Exercise the HTTP adapter, including its hidden-file filter and recursive rm.
+  function setup(paths, beforeMutation = () => {}) {
+    const nodes = new Map([[base, true]])
+    for (const path of paths) {
+      let parent = base
+      for (const name of path.split('/')) {
+        parent += '/' + name
+        nodes.set(parent, !name.endsWith('.md'))
+      }
+    }
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+      const query = url.searchParams, uri = query.get('uri')
+      const missing = () => Response.json({}, { status: 404 })
+      const ok = result => Response.json({ status: 'ok', result })
+      if (url.pathname.endsWith('/stat')) return nodes.has(uri) ? ok({ isDir: nodes.get(uri) }) : missing()
+      if (url.pathname.endsWith('/mkdir')) { nodes.set(JSON.parse(options.body).uri, true); return ok({}) }
+      if (url.pathname.endsWith('/read')) return ok('')
+      if (url.pathname.endsWith('/ls')) {
+        if (!nodes.has(uri)) return missing()
+        const hidden = query.get('show_all_hidden') === 'true'
+        const rows = [...nodes].filter(([path]) => path.slice(0, path.lastIndexOf('/')) === uri &&
+          (hidden || !path.split('/').pop().startsWith('.')))
+        return ok(rows.slice(0, Number(query.get('node_limit'))).map(([uri, isDir]) => ({ uri, isDir })))
+      }
+      const move = url.pathname.endsWith('/mv')
+      const { from_uri: from, to_uri: to } = move ? JSON.parse(options.body) : { from_uri: uri }
+      if (!move && options.method !== 'DELETE') throw Error('unexpected ' + url.pathname)
+      if (!nodes.has(from)) return missing()
+      if (beforeMutation({ from, to, nodes }) === false) return Response.json({}, { status: 409 })
+      if (to && nodes.has(to)) return Response.json({}, { status: 409 })
+      for (const [path, isDir] of [...nodes]) if (path === from || path.startsWith(from + '/')) {
+        nodes.delete(path)
+        if (to) nodes.set(to + path.slice(from.length), isDir)
+      }
+      return ok({})
+    })
+    onTestFinished(() => fetch.mockRestore())
+    const api = createProjectContext({ viking: callOpenViking })
+    return { nodes, remove: path => api.removeOwnNote(scope, base + '/' + path),
+      move: (path, directory) => api.move(scope, { uri: base + '/' + path, directory }),
+      topics: async () => (await api.taxonomy(scope)).directories.topicDirs,
+      listed: async () => (await api.browse(scope, { uri: base })).entries.map(row => row.uri) }
+  }
+
+  test('deleting the last note removes both topic levels and hides a pre-existing empty topic', async () => {
+    const path = '媒体/岗位/' + leaf
+    const { nodes, topics, listed, remove } = setup([path, '历史空专题/.abstract.md'])
+    expect(await topics()).toEqual(['媒体'])
+    expect(await listed()).toEqual([base + '/媒体'])
+    expect(await remove(path)).toEqual({ deleted: true, uri: base + '/' + path })
+    expect([...nodes.keys()]).toEqual([base, base + '/历史空专题', base + '/历史空专题/.abstract.md'])
+    expect(await topics()).toEqual([])
+    expect(await listed()).toEqual([])
+  })
+
+  test.each(['2026-12-08_另一条', '原文件', '未知.md', '.隐藏.md'])('a remaining child %s keeps its topic', async child => {
+    const { nodes, topics, remove } = setup(['媒体/' + leaf, '媒体/' + child])
+    await remove('媒体/' + leaf)
+    expect(nodes.has(base + '/媒体/' + child)).toBe(true)
+    expect(await topics()).toEqual(['媒体'])
+  })
+
+  test('moving the last note prunes the source subtopic, then its parent when empty', async () => {
+    const path = '媒体/岗位/' + leaf
+    const { nodes, topics, move } = setup([path])
+    expect((await move(path, '媒体/资料')).uri).toBe(base + '/媒体/资料/' + leaf)
+    expect(nodes.has(base + '/媒体/岗位')).toBe(false)
+    expect(await topics()).toEqual(['媒体'])
+    expect((await move('媒体/资料/' + leaf, '')).uri).toBe(base + '/' + leaf)
+    expect([...nodes.keys()]).toEqual([base, base + '/' + leaf])
+    expect(await topics()).toEqual([])
+  })
+
+  test.each(['', '经验', '卡点/投放', '决策', '产物', '进展', '偏好', '边界'])('preserves the empty fixed directory "%s"', async directory => {
+    const path = [directory, leaf].filter(Boolean).join('/')
+    const { nodes, remove } = setup([path])
+    const folders = [...nodes.keys()].slice(0, -1)
+    await remove(path)
+    expect([...nodes.keys()]).toEqual(folders)
+  })
+
+  test('a child arriving during cleanup is preserved at its original address', async () => {
+    const topic = base + '/媒体'
+    const { nodes, topics, remove } = setup(['媒体/' + leaf], ({ from, nodes }) => {
+      if (from === topic) nodes.set(topic + '/新资料.md', false)
+    })
+    await remove('媒体/' + leaf)
+    expect([...nodes.keys()]).toEqual([base, topic, topic + '/新资料.md'])
+    expect(await topics()).toEqual(['媒体'])
+  })
+
+  test.each(['delete', 'move'])('a failed cleanup only logs after a successful %s', async action => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    onTestFinished(() => warn.mockRestore())
+    const path = '媒体/' + leaf
+    const { nodes, topics, remove, move } = setup([path], ({ from, to }) => to || !from.includes('/.topic-cleanup-'))
+    if (action === 'move') expect((await move(path, '')).uri).toBe(base + '/' + leaf)
+    else expect((await remove(path)).deleted).toBe(true)
+    expect(warn).toHaveBeenCalledOnce()
+    expect(nodes.has(base + '/媒体')).toBe(true)
+    expect(await topics()).toEqual([])
+  })
+})
+
+test('moving a dated note retains ownership and references, refuses collisions and rolls back failed reference writes', async () => {
+  const store = slowStore(), imports = createMemoryContextImportStore(), rewrites = [], reads = []
+  const track = vi.fn(), distill = vi.fn()
+  const factConflicts = createFactConflictService({ imports, viking: store.viking, llm: { distill }, track, mode: 'on', context: () => context })
+  let failReferences = false, busy = false, loseResponse = false
+  const context = createProjectContext({
+    imports, addMarkdown: store.addMarkdown,
+    storageReferences: { rewrite: async replacement => {
+      // Storage has already moved. A simultaneous retry of the original push must
+      // wait rather than recreating its old address.
+      if (replacement.from === uri) await expect(context.import(scope, input)).rejects.toMatchObject({ code: 'IMPORT_IN_PROGRESS' })
+      if (failReferences) throw Error('database unavailable')
+      rewrites.push(replacement)
+    } },
+    factConflicts,
+    viking: async (config, action, input) => {
+      if (action === 'read') reads.push(input.uri)
+      if (action === 'stat') {
+        if (!store.parts.has(input.uri)) throw Error('RESOURCE_NOT_FOUND')
+        return { isDir: true }
+      }
+      if (action === 'mv') {
+        if (busy) throw Object.assign(Error('RESOURCE_PROCESSING'), { code: 'OV_PROCESSING' })
+        for (const [uri, value] of [...store.parts]) if (uri === input.fromUri || uri.startsWith(input.fromUri + '/')) {
+          store.parts.delete(uri)
+          store.parts.set(input.toUri + uri.slice(input.fromUri.length), value)
+        }
+        if (loseResponse) throw Object.assign(Error('lost response'), { retryable: true, code: 'OV_CONNECTION' })
+        return
+      }
+      return store.viking(config, action, input)
+    },
+  })
+  const scope = { project: { ...project, allowTopicDirs: true }, config: {}, principal: { kind: 'user', id: 'u', name: '李小明', role: 'member' } }
+  const input = { title: '旧标题', content: '正文', type: '原料', author: '李小明', requestId: 'topic-move-01' }
+  const { uri } = await context.import(scope, input)
+  const ticket = await factConflicts.store.create({ projectId: project.id, object: '口径', newUri: uri, newTitle: input.title,
+    newAuthorId: scope.principal.id, newAuthorName: input.author, existingUri: root + '/沉淀/2026-11-10_对照', existingTitle: '对照' })
+  const directory = '业务专题/组一', target = root + '/沉淀/' + directory + '/' + uri.split('/').pop().slice(0, 11) + '新标题'
+  const organizer = { ...scope, principal: { kind: 'user', id: 'organizer', name: '整理人', role: 'owner' } }
+  const move = () => context.move(organizer, { uri, directory, title: '新标题' })
+  for (const source of [root + '/系统/2026-12-08_测试', root + '/沉淀/原文件/2026-12-08_原件', uri.replace(root, root + '其他')]) {
+    await expect(context.move(scope, { uri: source, directory })).rejects.toMatchObject({ statusCode: 403 })
+  }
+  for (const title of ['', '越/界', '过'.repeat(121)]) await expect(context.move(scope, { uri, directory, title })).rejects.toMatchObject({ statusCode: 400 })
+  await expect(context.move(scope, { uri, directory: '../../etc' })).rejects.toMatchObject({ statusCode: 400 })
+  await expect(context.move({ ...scope, project: { ...project, allowTopicDirs: false } }, { uri, directory })).rejects.toMatchObject({ code: 'REQUEST_INVALID' })
+  store.arrive(target, '独立条目')
+  await expect(move()).rejects.toMatchObject({ statusCode: 409 })
+  expect((await context.read(scope, { uri: target })).content).toBe('独立条目')
+  await store.viking({}, 'rm', { uri: target })
+  busy = true
+  await expect(move()).rejects.toMatchObject({ statusCode: 409, code: 'OV_PROCESSING' })
+  busy = false
+  const [record] = await imports.results(project.id)
+  await imports.complete(project.id, record.requestId, { ...record, processingSince: new Date().toISOString() })
+  await expect(move()).rejects.toMatchObject({ statusCode: 409, code: 'OV_PROCESSING' })
+  await imports.complete(project.id, record.requestId, record)
+  failReferences = true
+  await expect(move()).rejects.toThrow('database unavailable')
+  expect(store.parts.has(uri)).toBe(true)
+  expect(store.parts.has(target)).toBe(false)
+  expect((await imports.results(project.id))[0].uri).toBe(uri)
+  failReferences = false
+  vi.spyOn(factConflicts.store, 'moved').mockRejectedValueOnce(Error('conflict store unavailable'))
+  await expect(move()).rejects.toThrow('conflict store unavailable')
+  expect(store.parts.has(uri)).toBe(true)
+  expect(store.parts.has(target)).toBe(false)
+  expect((await imports.results(project.id))[0].uri).toBe(uri)
+  expect(rewrites.splice(0)).toEqual([{ projectId: project.id, from: uri, to: target }, { projectId: project.id, from: target, to: uri }])
+  loseResponse = true
+  reads.length = 0
+  expect(await move()).toEqual({ from: uri, uri: target })
+  expect(rewrites).toEqual([{ projectId: project.id, from: uri, to: target }])
+  expect(await factConflicts.store.listOpen(project.id)).toMatchObject([{ id: ticket.id, newUri: target, newTitle: '新标题',
+    newAuthorId: scope.principal.id, newAuthorName: input.author }])
+  expect(track).not.toHaveBeenCalled()
+  expect(distill).not.toHaveBeenCalled()
+  expect(reads).toEqual([])
+  expect(await context.import(scope, input)).toMatchObject({ uri: target, parent: root + '/沉淀/' + directory, requestId: input.requestId, replayed: true })
+  const note = await context.noteContent(scope, target)
+  expect(note).toMatchObject({ editable: true, title: '新标题', directory })
+  expect((await context.updateNote(scope, target, { rev: note.rev, content: '改后的正文' })).content).toContain('改后的正文')
+  await storeDone(store)
+  expect(await context.removeOwnNote(scope, target)).toMatchObject({ uri: target, deleted: true })
 })

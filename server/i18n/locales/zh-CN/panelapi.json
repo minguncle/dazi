@@ -5,5 +5,6 @@
   "panelapi.error.PANEL_ATTACHMENT_OUT_OF_REACH": "附带的内容不在你能访问的项目里",
   "panelapi.error.PANEL_ATTACHMENT_NOT_FOUND": "这条消息没有这个附件",
   "panelapi.readOnly.modify": "你是这个项目的只读成员，不能修改",
-  "panelapi.note.editBlocked": "只能修改沉淀目录下的条目"
+  "panelapi.note.editBlocked": "只能修改沉淀目录下的条目",
+  "panelapi.error.PANEL_NEWS_INVALID": "无效的更新记录"
 }

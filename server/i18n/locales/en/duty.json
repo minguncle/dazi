@@ -147,5 +147,16 @@
   "duty.notice.cappedDeclined.other": "\nBesides these, {count} items asked for something sensitive, which the AI didn't do.",
   "duty.notice.credentialHidden": "(hidden: it looks like a credential)",
   "duty.notice.recordOnly": "See the duty record",
-  "duty.note.stoppedUnfinished": "Duty ended before this item was finished."
+  "duty.note.stoppedUnfinished": "Duty ended before this item was finished.",
+  "duty.error.DUTY_DISPATCH_AGENT_INVALID": "Per-item duty supports Claude, Codex and Antigravity.",
+  "duty.error.DUTY_REPLY_PROMISES_LATER": "Do not promise future work. Reply with results or use duty-escalate for an owner decision.",
+  "duty.error.DUTY_REPLY_CREDENTIAL": "This reply may contain credentials. Ask the owner to handle it directly.",
+  "duty.event.instant": "Duty replied to {sender}. Decision: {note}\n{link}",
+  "duty.event.evening": "Duty summary · {count} replies\n{lines}\n{follow}\n{link}",
+  "duty.notice.follow": "Still following {total} items for {names}. Open Duty records to finish or release them.",
+  "duty.error.DUTY_DISPATCH_STALE": "This dispatch has been replaced. Refresh before routing items.",
+  "duty.switch.background": "Switched to background duty",
+  "duty.error.DUTY_DISPATCH_TAKEN_OVER": "This dispatch has been taken over. Refresh to see the current duty mode.",
+  "duty.ask.credential": "The proposed reply may contain credentials. Please handle this yourself.",
+  "duty.ask.requestedCredential": "Someone is asking for credentials. Please handle this yourself."
 }

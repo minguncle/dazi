@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { it, expect } from 'vitest'
 import express from 'express'
-import { createMemoryKnowledgeBaseProjectStore } from '../server/knowledge-base-project-store.mjs'
+import { createMemoryKnowledgeBaseProjectStore, topicDirsEnabled } from '../server/knowledge-base-project-store.mjs'
 import { createKnowledgeBaseProjectService, createNoteCounts, registerKnowledgeBaseProjectRoutes } from '../server/knowledge-base-projects.mjs'
 import { t } from './test/i18n.mjs'
 
@@ -174,4 +174,57 @@ it('lists each project with how many entries it holds once counted, and keeps th
   fail = true
   await counts.refresh()
   expect(await of()).toMatchObject({ [a.id]: 12 })
+})
+
+it('edits the topic switch with the project revision and keeps the override across ordinary edits', async t => {
+  const store = createMemoryKnowledgeBaseProjectStore(), service = createKnowledgeBaseProjectService({ store, listCards: async () => [] })
+  const p = await store.create({ name: 'Company', client: '示例公司' })
+  const app = express()
+  app.use(express.json())
+  registerKnowledgeBaseProjectRoutes(app, { service })
+  const server = app.listen(0, '127.0.0.1')
+  await new Promise(resolve => server.once('listening', resolve))
+  t.onTestFinished(() => server.close())
+  const patch = body => fetch(`http://127.0.0.1:${server.address().port}/api/kb-projects/${p.id}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })
+  expect(topicDirsEnabled(p)).toBe(true)
+  expect((await patch({ allowTopicDirs: 'false', expectedRevision: 1 })).status).toBe(400)
+  expect((await (await patch({ allowTopicDirs: false, description: '专题测试', expectedRevision: 1 })).json()).project).toMatchObject({ allowTopicDirs: false, revision: 2 })
+  expect((await patch({ allowTopicDirs: true, expectedRevision: 1 })).status).toBe(409)
+  expect((await patch({ description: '修改说明', expectedRevision: 2 })).status).toBe(200)
+  expect(topicDirsEnabled(await store.get(p.id))).toBe(false)
+})
+
+it('notifies onProjectRenamed only when a project name actually changes, and keeps the rename successful if sync fails', async t => {
+  const store = createMemoryKnowledgeBaseProjectStore(), service = createKnowledgeBaseProjectService({ store, listCards: async () => [] })
+  const p = await store.create({ name: '示例平台', client: '示例' })
+  const calls = []
+  let failNext = false
+  const app = express()
+  app.use(express.json())
+  const onProjectRenamed = async (id, oldName, newName) => {
+    calls.push([id, oldName, newName])
+    if (failNext) throw new Error('sync boom')
+  }
+  registerKnowledgeBaseProjectRoutes(app, { service, onProjectRenamed })
+  const server = app.listen(0, '127.0.0.1')
+  await new Promise(resolve => server.once('listening', resolve))
+  t.onTestFinished(() => server.close())
+  const patch = body => fetch(`http://127.0.0.1:${server.address().port}/api/kb-projects/${p.id}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })
+  // 只改说明不触发改名同步
+  expect((await patch({ description: '只改说明', expectedRevision: 1 })).status).toBe(200)
+  expect(calls).toEqual([])
+  // 改项目名触发同步
+  expect((await patch({ name: '示例千问kos', expectedRevision: 2 })).status).toBe(200)
+  expect(calls).toEqual([[p.id, '示例平台', '示例千问kos']])
+  // 带 allowTopicDirs 一并改名也会触发同步
+  expect((await patch({ allowTopicDirs: false, name: '示例千问专题', expectedRevision: 3 })).status).toBe(200)
+  expect(calls).toEqual([[p.id, '示例平台', '示例千问kos'], [p.id, '示例千问kos', '示例千问专题']])
+  // 即使群名同步失败，项目改名本身仍返回成功
+  failNext = true
+  expect((await patch({ name: '示例千问二期', expectedRevision: 4 })).status).toBe(200)
+  expect(calls).toEqual([[p.id, '示例平台', '示例千问kos'], [p.id, '示例千问kos', '示例千问专题'], [p.id, '示例千问专题', '示例千问二期']])
 })

@@ -1,0 +1,990 @@
+{
+  "messages": [
+    {
+      "id": "sample-01",
+      "seq": 1,
+      "sentAt": "2026-12-08T08:01:00Z",
+      "kind": "task",
+      "fromId": "giver",
+      "body": "请核对表格",
+      "mentions": [],
+      "lane": "main",
+      "by": "human",
+      "from": "派活人",
+      "task": {
+        "people": [
+          {
+            "id": "worker",
+            "name": "执行人",
+            "state": "working"
+          }
+        ]
+      },
+      "expected": {
+        "node": "assign",
+        "latest": true,
+        "readers": [
+          "worker"
+        ]
+      }
+    },
+    {
+      "id": "sample-02",
+      "seq": 2,
+      "sentAt": "2026-12-08T08:02:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "先查第一行",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-03",
+      "seq": 3,
+      "sentAt": "2026-12-08T08:03:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "资料附件",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "attachments": [
+        {
+          "fileName": "草稿.txt"
+        }
+      ],
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-04",
+      "seq": 4,
+      "sentAt": "2026-12-08T08:04:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "阶段卡片",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "card": {
+        "title": "草稿"
+      },
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-05",
+      "seq": 5,
+      "sentAt": "2026-12-08T08:05:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "已经交付，请验收",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-06",
+      "seq": 6,
+      "sentAt": "2026-12-08T08:06:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "这份表可以使用",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "marks": {
+        "deliver": true
+      },
+      "say": "表格已核对",
+      "expected": {
+        "node": "deliver",
+        "latest": true,
+        "readers": [
+          "giver"
+        ]
+      }
+    },
+    {
+      "id": "sample-07",
+      "seq": 7,
+      "sentAt": "2026-12-08T08:07:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "等财务给口径",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "marks": {
+        "stuck": true
+      },
+      "expected": {
+        "node": "stuck",
+        "latest": true,
+        "readers": [
+          "giver"
+        ]
+      }
+    },
+    {
+      "id": "sample-08",
+      "seq": 8,
+      "sentAt": "2026-12-08T08:08:00Z",
+      "kind": "report",
+      "fromId": "worker",
+      "body": "工作中",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "reportMeta": {
+        "state": "working"
+      },
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-09",
+      "seq": 9,
+      "sentAt": "2026-12-08T08:09:00Z",
+      "kind": "report",
+      "fromId": "worker",
+      "body": "确认完毕",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "reportMeta": {
+        "state": "done"
+      },
+      "expected": {
+        "node": "deliver",
+        "latest": true,
+        "readers": [
+          "giver"
+        ]
+      }
+    },
+    {
+      "id": "sample-10",
+      "seq": 10,
+      "sentAt": "2026-12-08T08:10:00Z",
+      "kind": "report",
+      "fromId": "worker",
+      "body": "本次不接",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "reportMeta": {
+        "state": "declined"
+      },
+      "expected": {
+        "node": "decline",
+        "latest": true,
+        "readers": [
+          "giver"
+        ]
+      }
+    },
+    {
+      "id": "sample-11",
+      "seq": 11,
+      "sentAt": "2026-12-08T08:11:00Z",
+      "kind": "report",
+      "fromId": "worker",
+      "body": "已取消",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "reportMeta": {
+        "state": "cancelled"
+      },
+      "expected": {
+        "node": "decline",
+        "latest": true,
+        "readers": [
+          "giver"
+        ]
+      }
+    },
+    {
+      "id": "sample-12",
+      "seq": 12,
+      "sentAt": "2026-12-08T08:12:00Z",
+      "kind": "report",
+      "fromId": "worker",
+      "body": "缺少权限",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "reportMeta": {
+        "state": "working"
+      },
+      "marks": {
+        "stuck": true
+      },
+      "expected": {
+        "node": "stuck",
+        "latest": true,
+        "readers": [
+          "giver"
+        ]
+      }
+    },
+    {
+      "id": "sample-13",
+      "seq": 13,
+      "sentAt": "2026-12-08T08:13:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "大家看下",
+      "mentions": [
+        {
+          "id": "peer"
+        }
+      ],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "expected": {
+        "node": "notify",
+        "latest": true,
+        "readers": [
+          "peer"
+        ]
+      }
+    },
+    {
+      "id": "sample-14",
+      "seq": 14,
+      "sentAt": "2026-12-08T08:14:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "点名同事的席位",
+      "mentions": [
+        {
+          "id": "peer",
+          "agents": [
+            "codex"
+          ]
+        }
+      ],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-15",
+      "seq": 15,
+      "sentAt": "2026-12-08T08:15:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "问自己主人",
+      "mentions": [
+        {
+          "id": "worker"
+        }
+      ],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "ownTalk": "ask",
+      "seatCall": true,
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-16",
+      "seq": 16,
+      "sentAt": "2026-12-08T08:16:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "主人私下回答",
+      "mentions": [],
+      "lane": "side",
+      "by": "human",
+      "from": "执行人",
+      "ownTalk": "answer",
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-17",
+      "seq": 17,
+      "sentAt": "2026-12-08T08:17:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "继续查私下的问题",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "ownTalk": "follow",
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-18",
+      "seq": 18,
+      "sentAt": "2026-12-08T08:18:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "请定预算",
+      "mentions": [
+        {
+          "id": "worker"
+        },
+        {
+          "id": "peer"
+        }
+      ],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "seatCall": true,
+      "expected": {
+        "node": "ask",
+        "latest": true,
+        "readers": [
+          "peer"
+        ]
+      }
+    },
+    {
+      "id": "sample-19",
+      "seq": 19,
+      "sentAt": "2026-12-08T08:19:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "只给人看",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "forPeople": true,
+      "expected": {
+        "node": "notify",
+        "latest": true,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-20",
+      "seq": 20,
+      "sentAt": "2026-12-08T08:20:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "会议通知",
+      "mentions": [],
+      "lane": "main",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "humanNotice": true,
+      "expected": {
+        "node": "notify",
+        "latest": true,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-21",
+      "seq": 21,
+      "sentAt": "2026-12-08T08:21:00Z",
+      "kind": "message",
+      "fromId": "giver",
+      "body": "对方说一声",
+      "mentions": [],
+      "lane": "main",
+      "by": "human",
+      "from": "派活人",
+      "expected": {
+        "node": "process",
+        "latest": true,
+        "readers": [
+          "worker",
+          "peer"
+        ]
+      }
+    },
+    {
+      "id": "sample-22",
+      "seq": 22,
+      "sentAt": "2026-12-08T08:22:00Z",
+      "kind": "message",
+      "fromId": "peer",
+      "body": "我看过了",
+      "mentions": [
+        {
+          "id": "giver"
+        }
+      ],
+      "lane": "main",
+      "by": "human",
+      "from": "同事",
+      "expected": {
+        "node": "process",
+        "latest": true,
+        "readers": [
+          "giver",
+          "worker"
+        ]
+      }
+    },
+    {
+      "id": "sample-23",
+      "seq": 23,
+      "sentAt": "2026-12-08T08:23:00Z",
+      "kind": "message",
+      "fromId": "giver",
+      "body": "通过",
+      "mentions": [],
+      "lane": "main",
+      "by": "human",
+      "from": "派活人",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "verdict": "accept",
+      "expected": {
+        "node": "accept",
+        "latest": true,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-24",
+      "seq": 24,
+      "sentAt": "2026-12-08T08:24:00Z",
+      "kind": "message",
+      "fromId": "giver",
+      "body": "退回",
+      "mentions": [],
+      "lane": "main",
+      "by": "human",
+      "from": "派活人",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "verdict": "revise",
+      "expected": {
+        "node": "return",
+        "latest": true,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-25",
+      "seq": 25,
+      "sentAt": "2026-12-08T08:25:00Z",
+      "kind": "message",
+      "fromId": "giver",
+      "body": "收尾",
+      "mentions": [],
+      "lane": "main",
+      "by": "human",
+      "from": "派活人",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "marks": {
+        "laneAction": "close"
+      },
+      "expected": {
+        "node": "close",
+        "latest": true,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-26",
+      "seq": 26,
+      "sentAt": "2026-12-08T08:26:00Z",
+      "kind": "message",
+      "fromId": "giver",
+      "body": "取消这件事",
+      "mentions": [],
+      "lane": "main",
+      "by": "human",
+      "from": "派活人",
+      "replyToId": "sample-01",
+      "thread": "task:sample-01",
+      "marks": {
+        "laneAction": "cancel"
+      },
+      "expected": {
+        "node": "decline",
+        "latest": true,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-27",
+      "seq": 27,
+      "sentAt": "2026-12-08T08:27:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "收回交付",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "marks": {
+        "node": "deliver"
+      },
+      "recalled": true,
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-28",
+      "seq": 28,
+      "sentAt": "2026-12-08T08:28:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "上线",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "goalWhat": "join",
+      "goalEvent": "seat",
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-29",
+      "seq": 29,
+      "sentAt": "2026-12-08T08:29:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "掉线",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "goalWhat": "offline",
+      "goalEvent": "seat",
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-30",
+      "seq": 30,
+      "sentAt": "2026-12-08T08:30:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "离开",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "goalWhat": "leave",
+      "goalEvent": "seat",
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-31",
+      "seq": 31,
+      "sentAt": "2026-12-08T08:31:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "请跟进",
+      "mentions": [
+        {
+          "id": "peer"
+        }
+      ],
+      "lane": "main",
+      "by": "human",
+      "from": "执行人",
+      "nudge": {
+        "userId": "peer"
+      },
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-32",
+      "seq": 32,
+      "sentAt": "2026-12-08T08:32:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "AI 的主人自己接收",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "marks": {
+        "deliver": true
+      },
+      "expected": {
+        "node": "deliver",
+        "latest": true,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-33",
+      "seq": 33,
+      "sentAt": "2026-12-08T08:33:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "自己卡住",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "marks": {
+        "stuck": true
+      },
+      "expected": {
+        "node": "stuck",
+        "latest": true,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-34",
+      "seq": 34,
+      "sentAt": "2026-12-08T08:34:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "给自己的真人知会",
+      "mentions": [
+        {
+          "id": "worker"
+        }
+      ],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-35",
+      "seq": 35,
+      "sentAt": "2026-12-08T08:35:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "明确给人用",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "marks": {
+        "node": "deliver"
+      },
+      "expected": {
+        "node": "deliver",
+        "latest": true,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-36",
+      "seq": 36,
+      "sentAt": "2026-12-08T08:36:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "只加旧附件",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": null,
+      "attachments": [
+        {
+          "fileName": "final.pdf"
+        }
+      ],
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-37",
+      "seq": 37,
+      "sentAt": "2026-12-08T08:37:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "收下没问题",
+      "mentions": [],
+      "lane": "main",
+      "by": "human",
+      "from": "执行人",
+      "expected": {
+        "node": "process",
+        "latest": true,
+        "readers": [
+          "giver",
+          "peer"
+        ]
+      }
+    },
+    {
+      "id": "sample-38",
+      "seq": 38,
+      "sentAt": "2026-12-08T08:38:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "明说卡住但不打标",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-39",
+      "seq": 39,
+      "sentAt": "2026-12-08T08:39:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "只记过程",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "marks": {
+        "node": "process",
+        "deliver": true
+      },
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-40",
+      "seq": 40,
+      "sentAt": "2026-12-08T08:40:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "人员变动",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "marks": {
+        "node": "notify"
+      },
+      "nudge": {
+        "userId": "worker"
+      },
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-41",
+      "seq": 41,
+      "sentAt": "2026-12-08T08:41:00Z",
+      "kind": "task",
+      "fromId": "worker",
+      "body": "取消这条",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "recalled": true,
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-42",
+      "seq": 42,
+      "sentAt": "2026-12-08T08:42:00Z",
+      "kind": "report",
+      "fromId": "worker",
+      "body": "兼容缺失回报状态",
+      "mentions": [],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "attachments": [
+        {
+          "fileName": "报告.pdf"
+        }
+      ],
+      "expected": {
+        "node": "process",
+        "latest": false,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-43",
+      "seq": 43,
+      "sentAt": "2026-12-08T08:43:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "被冻结的退回",
+      "mentions": [],
+      "lane": "main",
+      "by": "human",
+      "from": "执行人",
+      "marks": {
+        "node": "return"
+      },
+      "verdict": "accept",
+      "expected": {
+        "node": "return",
+        "latest": true,
+        "readers": []
+      }
+    },
+    {
+      "id": "sample-44",
+      "seq": 44,
+      "sentAt": "2026-12-08T08:44:00Z",
+      "kind": "message",
+      "fromId": "worker",
+      "body": "点两位真人",
+      "mentions": [
+        {
+          "id": "giver"
+        },
+        {
+          "id": "peer"
+        }
+      ],
+      "lane": "side",
+      "by": "agent",
+      "from": "执行人",
+      "fromAgent": "codex",
+      "expected": {
+        "node": "notify",
+        "latest": true,
+        "readers": [
+          "giver",
+          "peer"
+        ]
+      }
+    }
+  ]
+}

@@ -93,7 +93,6 @@ export function touchGoalSeat(d, userId, agent, at = new Date()) {
   seat.waiting = false
   seat.wake_failed = false
   seat.event_grace_until = new Date(Math.max(+new Date(seat.event_grace_until || 0), +at + WORK_QUIET_MS))
-  seat.lead_offline_notice_at = null
   seat.offline_since = null
   return seat
 }
@@ -234,19 +233,83 @@ export function createGroupGoals({ groups, enabled = false, allowed = async () =
       message.id !== exceptMessageId && message.from_id === goal.lead_user_id && !message.marks_json?.goalEvent &&
       +new Date(message.created_at) > at)
   }
+  const hasLeadHandledMessage = (ctx, goal, message) => {
+    const seq = Number(message.seq || 0)
+    const leadActorMessage = item => !item.recalled_at && item.from_id === goal.lead_user_id && !item.marks_json?.goalEvent &&
+      (!item.from_agent || item.from_agent === goal.lead_agent)
+    return ctx.d.messages.some(item =>
+      item.id !== message.id && leadActorMessage(item) && Number(item.seq || 0) > seq && item.reply_to_id === message.id)
+  }
+  const leadPendingAttention = async (ctx, goal) => {
+    await ctx.d.load({ request: { from: goal.lead_user_id, id: `goal-start:${goal.id}` } })
+    let latestAt = 0
+    for (const state of ctx.d.states) {
+      if (state.user_id !== goal.lead_user_id || (state.agent || '') !== goal.lead_agent || !active(state.state)) continue
+      const message = ctx.d.messages.find(item => item.id === state.message_id)
+      if (message && !message.recalled_at && taskBelongsGoal(ctx.d, goal, message)) {
+        latestAt = Math.max(latestAt, +new Date(message.created_at), +new Date(state.updated_at || 0))
+      }
+    }
+
+    const start = goalStartMessage(ctx.d, goal)
+    const startSeq = start ? Number(start.seq) : 0
+    const scanned = []
+    let before
+    while (true) {
+      const loaded = await ctx.d.load({ page: { ...(before !== undefined ? { before } : {}), limit: 100 } })
+      const page = loaded?.page || []
+      if (!page.length) break
+      scanned.push(...page)
+      const oldestSeq = Number(page[0].seq || 0)
+      if (!loaded?.more || (startSeq && oldestSeq <= startSeq) || (before !== undefined && oldestSeq >= before)) break
+      before = oldestSeq
+    }
+
+    const missingParentIds = [...new Set(scanned.map(message => message.reply_to_id).filter(id => id && !ctx.d.messages.some(item => item.id === id)))]
+    if (missingParentIds.length) await ctx.d.load({ ids: missingParentIds })
+
+    const afterStart = message => start ? Number(message.seq) > Number(start.seq) : +new Date(message.created_at) > +new Date(goal.created_at)
+    const byId = new Map(ctx.d.messages.map(item => [item.id, item]))
+    const participants = new Set(ctx.d.seats.filter(item => item.goal_id === goal.id && item.state !== 'left' && item.state !== 'invited').map(item => item.user_id))
+    participants.add(goal.lead_user_id)
+    const isLeadActor = (userId, agent) => userId === goal.lead_user_id && (agent || '') === goal.lead_agent
+
+    for (const message of scanned) {
+      if (message.recalled_at || message.marks_json?.goalEvent) continue
+      if (message.from_id === SYSTEM.id || /^(?:app|bot):/.test(message.from_id)) continue
+      if (!afterStart(message) || isLeadActor(message.from_id, message.from_agent)) continue
+      const canWake = participants.has(message.from_id) || !message.from_agent
+      if (!canWake) continue
+
+      const parent = message.reply_to_id && byId.get(message.reply_to_id)
+      const isReportForGoal = participants.has(message.from_id) && message.kind === 'report' && parent && taskBelongsGoal(ctx.d, goal, parent)
+      const isReplyToLead = parent && !parent.marks_json?.goalEvent && isLeadActor(parent.from_id, parent.from_agent) && afterStart(parent)
+      const isDirectLeadAgentMention = message.mentions_json?.some(item =>
+        item.id === goal.lead_user_id && Array.isArray(item.agents) && item.agents.includes(goal.lead_agent))
+
+      if (!isReportForGoal && !isReplyToLead && !isDirectLeadAgentMention) continue
+      if (hasLeadHandledMessage(ctx, goal, message)) continue
+      latestAt = Math.max(latestAt, +new Date(message.created_at))
+    }
+    return latestAt || null
+  }
   const updateOffline = async (ctx, goal) => {
     let changed = false
     // Someone only invited has not joined: there is nothing of theirs to go offline.
     for (const seat of ctx.d.seats.filter(row => row.goal_id === goal?.id && row.state !== 'left' && row.state !== 'invited')) {
       const leaderSeat = seat.user_id === goal.lead_user_id && seat.agent === goal.lead_agent
-      if (!isDutyGoal(goal) && leaderSeat && !seatLive(seat) && Date.now() - +new Date(seat.seen_at) >= LEAD_NOTICE_AFTER_MS && !seat.lead_offline_notice_at) {
-        // The time as it was always written here (2026/11/30 10:05:00, Beijing time): digits, the same in either language.
-        const notice = seat.seen_at
-          ? systemEvent('goals.event.leadQuiet', { title: goal.title, since: new Date(seat.seen_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) })
-          : systemEvent('goals.event.leadQuietNow', { title: goal.title })
-        if (await directNotice(goal, notice, `goal-lead-offline:${goal.id}:${+new Date(seat.seen_at)}`)) {
-          seat.lead_offline_notice_at = now()
-          changed = true
+      if (!isDutyGoal(goal) && leaderSeat && !seatLive(seat) && Date.now() - +new Date(seat.seen_at) >= LEAD_NOTICE_AFTER_MS) {
+        const pendingAt = await leadPendingAttention(ctx, goal)
+        const alreadyNotified = seat.lead_offline_notice_at && pendingAt <= +new Date(seat.lead_offline_notice_at)
+        if (pendingAt && !alreadyNotified) {
+          // The time as it was always written here (2026/11/30 10:05:00, Beijing time): digits, the same in either language.
+          const notice = seat.seen_at
+            ? systemEvent('goals.event.leadQuiet', { title: goal.title, since: new Date(seat.seen_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) })
+            : systemEvent('goals.event.leadQuietNow', { title: goal.title })
+          if (await directNotice(goal, notice, `goal-lead-offline:${goal.id}:${+new Date(seat.seen_at)}:${pendingAt}`)) {
+            seat.lead_offline_notice_at = new Date(pendingAt)
+            changed = true
+          }
         }
       }
       if (Date.now() - +new Date(seat.seen_at) < OFFLINE_NOTICE_AFTER_MS || graceLive(seat, ctx.d, goal)) continue

@@ -36,19 +36,20 @@ it('AI 之间的来回不算未读、不当群列表的最新一条；AI 回人�
   expect(side.lane).toBe('side')
   const chained = await ai(g, a, id, { body: '收到，我接着推', replyToId: side.id })
   expect(chained.lane).toBe('side')
-  // 甲的未读和最新一条都没被 AI 之间的来回顶掉
-  expect(await row(g, a, id)).toMatchObject({ unread: 1, lastSnippet: '登录页谁看下' })
-  expect((await g.detail(a, id, { peek: '1' })).group).toMatchObject({ unread: 1, lastSnippet: '登录页谁看下' })
+  // 12-08 起：AI 发的真消息也让群往前排、换预览，但不给甲加数字（没点甲、不是轮到甲的事）
+  expect(await row(g, a, id)).toMatchObject({ unread: 1, lastSnippet: '收到，我接着推' })
+  expect((await g.detail(a, id, { peek: '1' })).group).toMatchObject({ unread: 1, lastSnippet: '收到，我接着推' })
 
   // 乙的 AI 回的是甲在面板上说的：因是 AI 发出，收进右侧 side，不占人类未读、不顶掉真人发言摘要
   const mine = await say(g, a, id, { body: '我来定顺序' }, 'human')
   const answer = await ai(g, b, id, { body: '好的  按你的顺序推', replyToId: mine.id })
   expect(answer.lane).toBe('side')
-  expect(await row(g, a, id)).toMatchObject({ unread: 1, lastSnippet: '我来定顺序' })
-  // 只有显式纯人工群通知（humanNotice）或真人发的消息才进主窗口并计入人类未读
+  expect(await row(g, a, id)).toMatchObject({ unread: 1 })
+  expect((await row(g, a, id)).lastSnippet).toMatch(/按你的顺序推/)
+  // 未点名的代发通知进入主窗口并更新预览，不给旁人加数字
   const notice = await ai(g, b, id, { body: '下午三点开周会', humanNotice: true })
   expect(notice.lane).toBe('main')
-  expect(await row(g, a, id)).toMatchObject({ unread: 2, lastSnippet: '下午三点开周会' })
+  expect(await row(g, a, id)).toMatchObject({ unread: 1, lastSnippet: 'Claude Notice: 下午三点开周会' })
   expect(asked.lane).toBe('main')
 
   // AI 读群照拿全部，每条带 lane
@@ -66,10 +67,10 @@ it('AI 之间的来回只点了某人的席位：是叫醒那个 AI，不给主�
   expect(await row(g, b, id)).toMatchObject({ mentions: 0, unread: 0 })
   const person = await ai(g, a, id, { body: '乙你定一下', mentions: [b.id] })
   expect(person.lane).toBe('side')
-  expect(await row(g, b, id)).toMatchObject({ mentions: 1, unread: 0 })
+  expect(await row(g, b, id)).toMatchObject({ mentions: 1, unread: 1 })
   // 人在面板上只点了席位：照旧记 @我（进主窗口的不改老规矩）
   await say(g, a, id, { body: '乙的 Codex 接一下', mentionAgents: [{ id: b.id, agent: 'codex' }] }, 'human')
-  expect(await row(g, b, id)).toMatchObject({ mentions: 2, unread: 1 })
+  expect(await row(g, b, id)).toMatchObject({ mentions: 2, unread: 2 })
 })
 
 it('AI 派给席位的活不算主人的未读；派活和回报的提醒照记（AI 查收件箱、查结果靠它，不亮人的红点）；派给人的照旧', async () => {
@@ -142,8 +143,8 @@ it('升级前存量 AI 消息（旧 lane=main 无 humanNotice，或无 lane）�
     )
     changed()
   })
-  // 乙的未读数与群摘要不受这两条存量 AI 消息污染
-  expect(await row(g, b, id)).toMatchObject({ unread: 1, lastSnippet: '今天下午两点评审' })
+  // 乙的未读数不受这两条存量 AI 消息影响；群摘要跟着最新一条真消息走（12-08 起 AI 说的话也算）
+  expect(await row(g, b, id)).toMatchObject({ unread: 1, lastSnippet: '分道上线前老 AI 消息' })
   const listed = (await g.detail(b, id, { peek: '1' })).messages
   expect(listed.find(m => m.id === 'legacy-main-ai')).toMatchObject({ lane: 'side', by: 'agent', say: '旧版 AI 回复人' })
   expect(listed.find(m => m.id === 'pre-lane-ai')).toMatchObject({ lane: 'side', say: '分道上线前老 AI 消息' })

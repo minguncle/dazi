@@ -38,7 +38,8 @@ it('keeps a person pressing 已阅 apart from their agent having read the messag
   const seen = (await g.detail(a, id, { peek: '1' })).messages.at(-1).receipt
   expect(seen.acked).toBe(0)
   expect(seen.people.find(p => p.id === b.id).by).toBe('agent')
-  expect((await g.inbox(b, { unread: true })).length).toBe(0)
+  // 值守 AI 看过不算本人已读（口径第 36 条）：本人的提醒还留着，等他自己看、回或点已阅。
+  expect((await g.inbox(b, { unread: true })).length).toBe(1)
 
   // The panel refreshing in the background is nobody reading.
   await g.detail(c, id, { peek: '1' }, 'human')
@@ -455,4 +456,172 @@ it('一条线上的「知道了」：只有线主本人能点，记到看到的�
   const reopened = await g.lineAck(a, id, { ...closeLine, closed: false }, 'human')
   expect(reopened.lineAcks[twoThread][closeLine.lineKey]).toMatchObject({ closed: null, seen: { [a.id]: { seq: byCodex.seq } } })
   expect((await g.nudge(b, id, { userId: a.id, body: '我回了，等你看一下', threadId: twoThread, lineKey: `${b.id}|claude`, stopMessageId: byClaude.id, requestId: randomUUID() }, 'human')).message.mentions.map(p => p.id)).toEqual([a.id])
+})
+
+// ---- 口径第 36 条（12-09）：值守 AI 看过不算本人已读；AI 点了人，被点的人能「我来跟／放手／做完了」，发起人能催他 ----
+it('AI 从命令行读群只记「AI 看过」：本人的 @我、群未读、派给他的活的未读都不动；本人在面板里看了才清', async () => {
+  const g = fixture(), id = await room(g)
+  const ping = (await g.send(a, id, say({ body: '@乙 值守替人回了话、本人不知道', mentions: [b.id], fromAgent: 'codex' }), 'agent')).message
+  const job = (await g.send(a, id, say({ kind: 'task', body: '把值守改一下', assignees: [b.id] }), 'human')).message
+  const mine = async () => (await g.list(b)).groups[0]
+  const before = await mine()
+  expect(before.mentions).toBeGreaterThan(0)
+  // 他的 AI 读群（命令行，不带 peek）：回执记 AI 看过，本人那边什么都不清
+  await g.detail(b, id, {}, 'agent')
+  await g.update(b, id, 'read', { seq: job.seq }, 'agent')
+  const after = await mine()
+  expect([after.unread, after.mentions]).toEqual([before.unread, before.mentions])
+  const view = (await g.detail(a, id, { peek: '1' })).messages
+  expect(view.find(m => m.id === ping.id).receipt.people.find(p => p.id === b.id).by).toBe('agent')
+  expect(view.find(m => m.id === job.id).task.people.find(p => p.id === b.id).state).toBe('unread')
+  expect((await g.inbox(b, { unread: true })).length).toBe(2)
+  // 本人在面板里看到最新一页：清
+  await g.detail(b, id, {}, 'human')
+  expect((await mine()).mentions).toBe(0)
+})
+
+it('我来跟：只有被 AI 直接点名的本人在面板里点得了；记成本人看过、写一行在跟，放手、做完了各顶掉上一行，不往群里发话', async () => {
+  const g = fixture(), id = await room(g)
+  const ping = (await g.send(a, id, say({ body: '@乙 帮看下日志', mentions: [b.id], fromAgent: 'codex' }), 'agent')).message
+  const threadId = `root:${ping.id}`, lineKey = `${a.id}|codex`
+  const count = async () => (await g.detail(a, id, { peek: '1' })).messages.length
+  const n0 = await count()
+  // AI、拿令牌开的面板、没被点名的人、点名之外的人都不行
+  expect(await code(g.lineAck(b, id, { threadId, lineKey, claim: 'take' }, 'agent'))).toBe('GROUP_FORBIDDEN')
+  expect(await code(g.lineAck({ ...b, inPerson: false }, id, { threadId, lineKey, claim: 'take' }, 'human'))).toBe('PANEL_SIGN_IN_NEEDED')
+  expect(await code(g.lineAck(c, id, { threadId, lineKey, claim: 'take' }, 'human'))).toBe('GROUP_FORBIDDEN')
+  expect(await code(g.lineAck(b, id, { threadId, lineKey, claim: 'grab' }, 'human'))).toBe('GROUP_INVALID')
+  expect(await code(g.lineAck(b, id, { threadId, lineKey, claim: 'take', throughSeq: -1 }, 'human'))).toBe('GROUP_INVALID')
+  expect(await code(g.lineAck(b, id, { threadId, lineKey, claim: 'take', itemId: 'x' }, 'human'))).toBe('GROUP_INVALID')
+  // 没在跟就放不了手
+  expect(await code(g.lineAck(b, id, { threadId, lineKey, claim: 'release' }, 'human'))).toBe('GROUP_LINE_NOT_CLAIMED')
+  const took = await g.lineAck(b, id, { threadId, lineKey, claim: 'take' }, 'human')
+  expect(took).toMatchObject({ ok: true, claim: 'take' })
+  expect(took.lineAcks[threadId][lineKey].claims[b.id]).toMatchObject({ at: expect.any(Number) })
+  // 接了就算本人看过：回执写本人，不再算等他回
+  const seen = (await g.detail(a, id, { peek: '1' })).messages.find(m => m.id === ping.id).receipt.people.find(p => p.id === b.id)
+  expect(seen.by).toBe('human')
+  expect(await count()).toBe(n0)
+  // 放手：在跟那行换成放手那行
+  const rel = (await g.lineAck(b, id, { threadId, lineKey, claim: 'release' }, 'human')).lineAcks[threadId][lineKey]
+  expect(rel.claims).toBeUndefined()
+  expect(rel.released[b.id]).toMatchObject({ at: expect.any(Number) })
+  // 再接再做完：只剩做完那行
+  await g.lineAck(b, id, { threadId, lineKey, claim: 'take' }, 'human')
+  const fin = (await g.lineAck(b, id, { threadId, lineKey, claim: 'finish' }, 'human')).lineAcks[threadId][lineKey]
+  expect([fin.claims, fin.released]).toEqual([undefined, undefined])
+  expect(fin.finished[b.id]).toMatchObject({ at: expect.any(Number) })
+  expect(await count()).toBe(n0)
+  // 别人读群也带这一笔
+  expect((await g.detail(c, id, { peek: '1' })).lineAcks[threadId][lineKey].finished[b.id]).toBeTruthy()
+  // 派给他的活：只有被派的本人能接，派活人不能替他接
+  const job = (await g.send(a, id, say({ kind: 'task', body: '出一版方案', assignees: [b.id] }), 'human')).message
+  const jobThread = `task:${job.id}`
+  expect(await code(g.lineAck(a, id, { threadId: jobThread, lineKey: `${b.id}|`, claim: 'take' }, 'human'))).toBe('GROUP_FORBIDDEN')
+  expect(await code(g.lineAck(b, id, { threadId: jobThread, lineKey: `${a.id}|`, claim: 'take' }, 'human'))).toBe('GROUP_FORBIDDEN')
+  await g.lineAck(b, id, { threadId: jobThread, lineKey: `${b.id}|`, claim: 'take' }, 'human')
+  expect((await g.detail(a, id, { peek: '1' })).messages.find(m => m.id === job.id).task.people.find(p => p.id === b.id).state).toBe('read')
+})
+
+it('发起人能催被他的 AI 点名、还没开口的人；旁人不能替他催', async () => {
+  const g = fixture(), id = await room(g)
+  const ping = (await g.send(a, id, say({ body: '@乙 帮看下日志', mentions: [b.id], fromAgent: 'codex' }), 'agent')).message
+  const input = { userId: b.id, body: '乙，这条等你回一下。', threadId: `root:${ping.id}`, lineKey: `${a.id}|codex`, stopMessageId: ping.id, since: Date.now() - 40 * 60_000 }
+  const { message } = await g.nudge(a, id, { ...input, requestId: randomUUID() }, 'human')
+  expect(message.nudge).toMatchObject({ target: { id: b.id }, thread: `root:${ping.id}`, stopId: ping.id })
+  expect(await code(g.nudge(c, id, { ...input, requestId: randomUUID() }, 'human'))).toBe('GROUP_FORBIDDEN')
+})
+
+it('命令行按编号读一条群消息（vault message）也只记「AI 看过」：@我和指派未读照旧留着；本人打开才清', async () => {
+  const g = fixture(), id = await room(g)
+  const ping = (await g.send(a, id, say({ body: '@乙 看下日志', mentions: [b.id], fromAgent: 'codex' }), 'agent')).message
+  const job = (await g.send(a, id, say({ kind: 'task', body: '改一下', assignees: [b.id] }), 'human')).message
+  await g.open(b, id, ping.id)
+  await g.open(b, id, job.id)
+  expect((await g.inbox(b, { unread: true })).length).toBe(2)
+  const view = (await g.detail(a, id, { peek: '1' })).messages
+  expect(view.find(m => m.id === ping.id).receipt.people.find(p => p.id === b.id).by).toBe('agent')
+  expect(view.find(m => m.id === job.id).task.people.find(p => p.id === b.id).state).toBe('unread')
+  await g.open(b, id, ping.id, false, true, 'human')
+  await g.open(b, id, job.id, false, true, 'human')
+  expect((await g.inbox(b, { unread: true })).length).toBe(0)
+  expect((await g.detail(a, id, { peek: '1' })).messages.find(m => m.id === job.id).task.people.find(p => p.id === b.id).state).toBe('read')
+})
+
+it('我来跟只清到面板看到的那一条：之后新来的点名照旧提醒；刚转给自己 AI 的那句，等 AI 去领的提醒不清', async () => {
+  const g = fixture(), id = await room(g)
+  const ping = (await g.send(a, id, say({ body: '@乙 看下日志', mentions: [b.id], fromAgent: 'codex' }), 'agent')).message
+  const later = (await g.send(a, id, say({ body: '@乙 另外配置也看下', mentions: [b.id], fromAgent: 'codex', replyToId: ping.id }), 'agent')).message
+  const threadId = `root:${ping.id}`, lineKey = `${a.id}|codex`
+  // 面板是在 later 之前打开的：只认到 ping
+  await g.lineAck(b, id, { threadId, lineKey, claim: 'take', throughSeq: ping.seq }, 'human')
+  const view = (await g.detail(a, id, { peek: '1' })).messages
+  const by = mid => view.find(m => m.id === mid).receipt.people.find(p => p.id === b.id).by
+  expect([by(ping.id), by(later.id)]).toEqual(['human', null])
+  expect((await g.inbox(b, { unread: true })).map(m => m.id)).toEqual([later.id])
+  // 转给自己的 AI 再接：本人那边算看过，AI 待领的那条提醒留着
+  const third = (await g.send(a, id, say({ body: '@乙 顺手把截图补上', mentions: [b.id], fromAgent: 'codex', replyToId: ping.id }), 'agent')).message
+  await g.handoff(b, id, third.id, { agent: 'claude' })
+  await g.lineAck(b, id, { threadId, lineKey, claim: 'take', throughSeq: third.seq }, 'human')
+  expect((await g.detail(a, id, { peek: '1' })).messages.find(m => m.id === third.id).receipt.people.find(p => p.id === b.id).by).toBe('human')
+  expect((await g.inbox(b, { unread: true })).map(m => m.id)).toContain(third.id)
+})
+
+it('催被点名的人：只认我（或我的 AI）点的名，旁人说过话也不能借这个催；他已经接了、做完了或点过「知道了」就不催，我又点他一句才能再催', async () => {
+  const g = fixture(), id = await room(g)
+  const ping = (await g.send(a, id, say({ body: '@乙 帮看下日志', mentions: [b.id], fromAgent: 'codex' }), 'agent')).message
+  await g.send(c, id, say({ body: '我也关注下', replyToId: ping.id }), 'human')
+  const threadId = `root:${ping.id}`, lineKey = `${a.id}|codex`
+  const input = { userId: b.id, body: '乙，这条等你回一下。', threadId, lineKey, stopMessageId: ping.id }
+  // 丙在这件事里说过话，但乙是甲的 AI 点的：丙不能催乙
+  expect(await code(g.nudge(c, id, { ...input, requestId: randomUUID() }, 'human'))).toBe('GROUP_FORBIDDEN')
+  // 乙接了：甲旧页面上的催一下被拦
+  await g.lineAck(b, id, { threadId, lineKey, claim: 'take', throughSeq: ping.seq }, 'human')
+  expect(await code(g.nudge(a, id, { ...input, requestId: randomUUID() }, 'human'))).toBe('GROUP_CONFLICT')
+  // 甲的 AI 又点了乙一句：又能催。按序号比，和接手记在同一刻也认得出是接手之后的新点名
+  const again = (await g.send(a, id, say({ body: '@乙 日志第二段也看下', mentions: [b.id], fromAgent: 'codex', replyToId: ping.id }), 'agent')).message
+  await g.nudge(a, id, { ...input, stopMessageId: again.id, requestId: randomUUID() }, 'human')
+  // 另一件：乙点了「知道了」（本人看过点名的那句）就不催
+  const ping2 = (await g.send(a, id, say({ body: '@乙 周报看一眼', mentions: [b.id], fromAgent: 'codex' }), 'agent')).message
+  await g.ack(b, id, ping2.id, 'human')
+  expect(await code(g.nudge(a, id, { userId: b.id, body: '乙，周报那条', threadId: `root:${ping2.id}`, lineKey, requestId: randomUUID() }, 'human'))).toBe('GROUP_CONFLICT')
+})
+
+it('同一件事里两个 AI 点了我：两条线各记各的在跟，接后一条不顶掉前一条，放手只放点的那条', async () => {
+  const g = fixture(), id = await room(g)
+  const ping = (await g.send(a, id, say({ body: '@乙 帮看下日志', mentions: [b.id], fromAgent: 'codex' }), 'agent')).message
+  await g.send(a, id, say({ body: '@乙 顺便看下门禁', mentions: [b.id], fromAgent: 'claude', replyToId: ping.id }), 'agent')
+  const threadId = `root:${ping.id}`, codexKey = `${a.id}|codex`, claudeKey = `${a.id}|claude`
+  await g.lineAck(b, id, { threadId, lineKey: codexKey, claim: 'take' }, 'human')
+  const both = (await g.lineAck(b, id, { threadId, lineKey: claudeKey, claim: 'take' }, 'human')).lineAcks[threadId]
+  expect(both[codexKey].claims[b.id]).toBeTruthy()
+  expect(both[claudeKey].claims[b.id]).toBeTruthy()
+  const after = (await g.lineAck(b, id, { threadId, lineKey: codexKey, claim: 'release' }, 'human')).lineAcks[threadId]
+  expect(after[codexKey].claims).toBeUndefined()
+  expect(after[codexKey].released[b.id]).toBeTruthy()
+  expect(after[claudeKey].claims[b.id]).toBeTruthy()
+})
+
+it('催一下按序号看接手盖没盖到；没派活的事里他回过话、我又点他、他点过「知道了」也不催；派了活的事看过照样能催', async () => {
+  const g = fixture(), id = await room(g)
+  const ping = (await g.send(a, id, say({ body: '@乙 帮看下日志', mentions: [b.id], fromAgent: 'codex' }), 'agent')).message
+  const threadId = `root:${ping.id}`, lineKey = `${a.id}|codex`
+  // 乙先回过一句，甲的 AI 又点他一句，他点了「知道了」：旧页面的催一下被拦
+  await g.send(b, id, say({ body: '在看', replyToId: ping.id }), 'human')
+  const again = (await g.send(a, id, say({ body: '@乙 第二段也看下', mentions: [b.id], fromAgent: 'codex', replyToId: ping.id }), 'agent')).message
+  await g.ack(b, id, again.id, 'human')
+  const input = { userId: b.id, body: '乙，这条等你回一下。', threadId, lineKey, stopMessageId: again.id }
+  expect(await code(g.nudge(a, id, { ...input, requestId: randomUUID() }, 'human'))).toBe('GROUP_CONFLICT')
+  // 另一件：乙在面板上点「我来跟」时只看到第一句（throughSeq），之后的那句照常能催
+  const ping2 = (await g.send(a, id, say({ body: '@乙 周报看一眼', mentions: [b.id], fromAgent: 'codex' }), 'agent')).message
+  const more = (await g.send(a, id, say({ body: '@乙 周报还有附件', mentions: [b.id], fromAgent: 'codex', replyToId: ping2.id }), 'agent')).message
+  const thread2 = `root:${ping2.id}`
+  await g.lineAck(b, id, { threadId: thread2, lineKey, claim: 'take', throughSeq: ping2.seq }, 'human')
+  await g.nudge(a, id, { userId: b.id, body: '乙，周报那条', threadId: thread2, lineKey, stopMessageId: more.id, requestId: randomUUID() }, 'human')
+  // 派了活的事：乙点过已阅，还是轮到他，照样能催
+  const job = (await g.send(a, id, say({ kind: 'task', body: '@乙 出一版方案', mentions: [b.id], assignees: [b.id] }), 'human')).message
+  await g.send(b, id, say({ body: '好', replyToId: job.id }), 'human')
+  const ask = (await g.send(a, id, say({ body: '@乙 方案到哪了', mentions: [b.id], replyToId: job.id }), 'human')).message
+  await g.ack(b, id, ask.id, 'human')
+  await g.nudge(a, id, { userId: b.id, body: '乙，方案那条', threadId: `task:${job.id}`, lineKey: `${b.id}|`, requestId: randomUUID() }, 'human')
 })

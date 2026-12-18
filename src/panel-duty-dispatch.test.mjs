@@ -210,13 +210,15 @@ test('新客户端里点值守：直接开分发式，不弹老的打开卡；�
   const sent = await dm('chen', 'lin', '周报模板在哪')
   await vi.waitFor(() => expect(shell.seen.dispatch).toHaveLength(1), { timeout: 10000 })
   expect(timeline).toEqual(['pick', 'route', 'dispatch'])
-  expect(shell.seen.pick).toEqual(['dm:' + PEOPLE.chen.id])
   const [route] = page.routes()
   // 记账带 pick 给的那家，会话号不带。
-  expect(route.body).toEqual({ agent: 'claude' })
+  const { dispatchEpoch } = (await f.duty.get(principal(PEOPLE.lin))).duty
+  expect(dispatchEpoch).toMatch(/^[a-f0-9]{16}$/)
+  expect(route.body).toEqual({ agent: 'claude', dispatchEpoch, device: page.sent('POST', 'duty/dispatch/start')[0].body.device })
   const item = shell.seen.dispatch[0]
   const itemId = route.path.split('/')[2]
-  expect(item).toMatchObject({ itemId, threadKey: 'dm:' + PEOPLE.chen.id, agent: 'claude', messageId: sent.id ?? sent.message?.id, preview: '周报模板在哪' })
+  expect(shell.seen.pick).toEqual(['dm:' + itemId])
+  expect(item).toMatchObject({ itemId, threadKey: 'dm:' + itemId, agent: 'claude', messageId: sent.id ?? sent.message?.id, preview: '周报模板在哪' })
   expect(typeof item.from === 'string' ? item.from : item.from?.name).toBe(PEOPLE.chen.name)
   expect(rec.keys.get(itemId)).toHaveLength(1)
   expect(item.itemKey).toBe(rec.keys.get(itemId)[0])

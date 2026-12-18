@@ -590,7 +590,7 @@
   "panel.c.compose.recipientsNeeded": "Choose recipients or a department",
   "panel.c.compose.bodyNeeded": "Write something or attach a file",
   "panel.c.compose.uploading": "Files are still uploading. Send once they're done.",
-  "panel.c.compose.uploadFailed": "A file didn't upload. Remove it first.",
+  "panel.c.compose.uploadFailed": "A file didn't upload. Retry or remove it.",
   "panel.c.compose.tooManyShared": "More than 49 recipients (a group holds 50). Choose “Separately” instead.",
   "panel.c.compose.groupTaskSent": "Group created and task sent: “{name}”",
   "panel.c.compose.sent": "Sent",
@@ -718,5 +718,18 @@
   "panel.c.session.signedOut": "You've signed out.",
   "panel.c.prefs.primaryAgent": "Default AI for messages and tasks",
   "panel.c.prefs.dutyAgent": "Preferred duty AI",
-  "panel.c.prefs.agentAuto": "Automatic"
+  "panel.c.prefs.agentAuto": "Automatic",
+  "panel.c.kb.reader.gone": "This entry is no longer here. It may have been deleted. The list has been refreshed.",
+  "panel.c.kb.reader.retry": "Read again",
+  "panel.c.kb.material": "Materials",
+  "panel.c.kb.auto": "Recorded by AI",
+  "panel.c.kb.autoHint": "Notes from work conversations and original files kept on import. No manual sorting needed.",
+  "panel.c.news.update": "Update",
+  "panel.c.news.fixes": "Fixes in this update: {n}",
+  "panel.c.duty.rules.tell": "Notify me about decisions immediately",
+  "panel.c.duty.rules.tellHint": "Get a direct message when your AI includes a decision note. A summary of autonomous replies arrives at 18:30 (UTC+8).",
+  "panel.c.duty.following": "Following up",
+  "panel.c.duty.finish": "Done",
+  "panel.c.duty.release": "Release",
+  "panel.c.duty.toBackground": "Switch to background duty"
 }

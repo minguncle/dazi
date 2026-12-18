@@ -590,7 +590,7 @@
   "panel.c.compose.recipientsNeeded": "请选择收件人或部门",
   "panel.c.compose.bodyNeeded": "请输入内容或附加文件",
   "panel.c.compose.uploading": "文件还在上传，传完再发",
-  "panel.c.compose.uploadFailed": "有文件没传上去，先把它移除",
+  "panel.c.compose.uploadFailed": "有文件没传上去，可点重试或移除",
   "panel.c.compose.tooManyShared": "超过 49 位收件人（群上限 50 人），请改选「各发各的」",
   "panel.c.compose.groupTaskSent": "已建群并派出任务「{name}」",
   "panel.c.compose.sent": "已发出",
@@ -718,5 +718,18 @@
   "panel.c.session.signedOut": "已退出登录。",
   "panel.c.prefs.primaryAgent": "默认处理消息和任务的 AI",
   "panel.c.prefs.dutyAgent": "默认值守 AI",
-  "panel.c.prefs.agentAuto": "自动选择"
+  "panel.c.prefs.agentAuto": "自动选择",
+  "panel.c.kb.reader.gone": "这条已经不在了，可能已被删除。列表已重新载入。",
+  "panel.c.kb.reader.retry": "重新读取",
+  "panel.c.kb.material": "资料",
+  "panel.c.kb.auto": "AI 自动记录",
+  "panel.c.kb.autoHint": "AI 从工作对话里自动记录的经验、卡点、决策等，以及导入时保留的原文件，无需手动整理。",
+  "panel.c.news.update": "更新",
+  "panel.c.news.fixes": "本次修复了 {n} 处问题",
+  "panel.c.duty.rules.tell": "代我决定时立即通知",
+  "panel.c.duty.rules.tellHint": "AI 在代回时附有决定摘要，就立即发私信。每天 18:30（UTC+8）汇总代回记录。",
+  "panel.c.duty.following": "在跟",
+  "panel.c.duty.finish": "做完了",
+  "panel.c.duty.release": "放手",
+  "panel.c.duty.toBackground": "改成后台值守"
 }

@@ -53,5 +53,6 @@
   "files.size.stored": "The file in object storage isn't the right size. Please send it again.",
   "files.parse.slide": "Slide {number}",
   "files.preview.failed": "This can't be opened right now. Please try again later.",
-  "files.personalSpaceRequired.files": "A file for a message is kept in your own personal space only, and yours is still being set up: send the file again in a moment (the words can go now). If you used --project, leave it out and send the file again."
+  "files.personalSpaceRequired.files": "A file for a message is kept in your own personal space only, and yours is still being set up: send the file again in a moment (the words can go now). If you used --project, leave it out and send the file again.",
+  "files.personalSpaceRequired.project": "This request used project “{name}”. Message attachments belong in your personal space. Try again without --project. If you already omitted it, wait a moment for your space to be ready. You can send the text now."
 }

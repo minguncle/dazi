@@ -12,7 +12,7 @@ import { validateContext } from './context-cache.mjs'
 import { buildProjectSkillArchive, GENERIC_VERSION, skillLocale } from './knowledge-base-project-skill.mjs'
 import { UPGRADE_TEXT, fileLimits, sendStoredFile, startLargeUpload } from './file-store.mjs'
 import { conflictAgent } from './fact-conflicts.mjs'
-import { registerDutyRoutes } from './duty.mjs'
+import { registerDutyRoutes, DUTY_KEY_HEADER, DUTY_ITEM_KEY_HEADER } from './duty.mjs'
 import { appError, errorMessage, localeOf, t } from './i18n/index.mjs'
 
 function bodyFields(body, fields) {
@@ -35,7 +35,7 @@ export function registerProjectSkillDownloadRoutes(app,{access,store,platformApi
   }))
   app.post('/api/kb-projects/:projectId/skill/rotate',route(async(req,res)=>{bodyFields(req.body||{},[]);const project=await store.rotate(req.params.projectId);res.json({rotated:true,credentialEpoch:project.credentialEpoch})}))
 }
-export function registerProjectSkillRoutes(app,{agentPrefs=null,replyRoutes=null,access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,scheduledMessages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,taskThreads=null,factConflicts,diagnostics,events,identity,parents}) {
+export function registerProjectSkillRoutes(app,{messageForward=null,agentPrefs=null,replyRoutes=null,access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,scheduledMessages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,taskThreads=null,factConflicts,diagnostics,events,identity,parents}) {
   const base='/api/kb-projects/:projectId/skill-api'
   // Words in the request's language (docs/i18n.md): an appError a module threw is said in it, an older error keeps its words.
   const fail=(res,error)=>{
@@ -43,7 +43,7 @@ export function registerProjectSkillRoutes(app,{agentPrefs=null,replyRoutes=null
     if (!error.statusCode && error.openvikingError === true && error.retryable === true) {
       return res.status(503).json({ error: t(locale,'skill.request.storageBusy'), code: error.code, retryable: true })
     }
-    return res.status(error.statusCode||400).json({error:error.statusCode?errorMessage(error,locale):t(locale,'skill.request.failed'),...(error.code?{code:error.code}:{}),...(error.ids?{ids:error.ids}:{}),...(error.candidates?{candidates:error.candidates}:{}),...(error.conflicts?{conflicts:error.conflicts}:{}),...(error.code==='IMPORT_UNCONFIRMED'&&error.uri?{uri:error.uri}:{}),...(error.warnings?{warnings:error.warnings}:{}),...(Array.isArray(error.missing)?{missing:error.missing}:{})})
+    return res.status(error.statusCode||400).json({error:error.statusCode?errorMessage(error,locale):t(locale,'skill.request.failed'),...(error.code?{code:error.code}:{}),...(error.ids?{ids:error.ids}:{}),...(error.code==='FORWARD_ATTACHMENTS_UNAVAILABLE'?{details:error.details}:{}),...(error.candidates?{candidates:error.candidates}:{}),...(error.conflicts?{conflicts:error.conflicts}:{}),...(error.code==='IMPORT_UNCONFIRMED'&&error.uri?{uri:error.uri}:{}),...(error.warnings?{warnings:error.warnings}:{}),...(Array.isArray(error.missing)?{missing:error.missing}:{})})
   }
   app.use(base,async(req,res,next)=>{
     res.set({'Cache-Control':'no-store',Vary:'Authorization'})
@@ -75,6 +75,25 @@ export function registerProjectSkillRoutes(app,{agentPrefs=null,replyRoutes=null
     app.put(base+'/context/agent-prefs', read((req, s) => agentPrefs.put(s.principal, req.body)))
   }
   if (duty) registerDutyRoutes(app, { base: base+'/context', principal: async req => (await scopeFor(req)).principal, duty, requireSkillVersion: true, via: 'agent' })
+  if (duty?.items) {
+    const byMessage = base + '/context/duty/items/by-message/:messageId'
+    const seat = req => ({ key: req.get(DUTY_KEY_HEADER), itemKey: req.get(DUTY_ITEM_KEY_HEADER), agent: req.query.agent, session: req.query.session })
+    app.get(byMessage, read((req, scope) => duty.items.messageAttachments(scope.principal, req.params.messageId, seat(req))))
+    app.get(byMessage + '/files/:fileId', async (req, res) => {
+      try {
+        const scope = await scopeFor(req)
+        const file = await duty.items.messageAttachments(scope.principal, req.params.messageId, seat(req), req.params.fileId,
+          async (me, id, fileId) => {
+            const original = await messages.file(me, id, fileId)
+            await access.assertCurrent(scope)
+            return original
+          })
+        await sendStoredFile(req, res, file, { 'Content-Type': file.mime, 'Content-Length': String(file.size),
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}` })
+      } catch (error) { fail(res, error) }
+    })
+  }
+
   registerDecisionRoutes(app,base+'/context',decisions,async req=>(await scopeFor(req)).principal,'agent',async req=>{const scope=await scopeFor(req);if(scope.principal?.kind==='user'&&scope.project?.client===PERSONAL_SPACE_CLIENT)return scope;throw appError('PERSONAL_SPACE_REQUIRED',409,null,{key:'files.personalSpaceRequired.files'})})
   registerTaskThreadRoutes(app, base+'/context', taskThreads, async req => (await scopeFor(req)).principal, 'agent')
   const scheduled = () => {
@@ -101,7 +120,11 @@ export function registerProjectSkillRoutes(app,{agentPrefs=null,replyRoutes=null
       if(req.params.pluginId==='vault-docs'&&!builtinReads.includes(req.params.toolName))access.requireWrite?.(s,{allowSystem:true})
       return context.callTool(s,req.params.pluginId,req.params.toolName,req.body)
     }))
-    app.get(`${base}/context/taxonomy`,route(async()=>context.taxonomy()))
+    app.get(`${base}/context/taxonomy`,route(req=>context.taxonomy(req.projectSkill)))
+    app.post(`${base}/context/move`, read((req, s) => {
+      access.requireWrite?.(s)
+      return context.move(s, bodyFields(req.body || {}, ['uri', 'directory', 'title']))
+    }))
     app.post(`${base}/context/resolve`,read((req,s)=>context.resolve(s,bodyFields(req.body||{},['text']))))
     // parent: false keeps to this project; by default a project filed under a parent project searches the parent too.
     app.post(`${base}/context/search`,read((req,s)=>context.search(s,{...bodyFields(req.body||{},['query','tags','limit','company','parent']),...(documentsOnly(s)?{tools:false}:{})})))
@@ -160,7 +183,7 @@ export function registerProjectSkillRoutes(app,{agentPrefs=null,replyRoutes=null
     // Checked on every way a file comes in, so an older Skill is stopped too. The message's words can go now.
     const ownSpaceOnly=s=>{
       if(s.principal?.kind==='user'&&s.project?.client===PERSONAL_SPACE_CLIENT)return
-      throw appError('PERSONAL_SPACE_REQUIRED',409)
+      throw appError('PERSONAL_SPACE_REQUIRED',409, { name: s.project?.name }, s.project?.name ? { key: 'files.personalSpaceRequired.project' } : undefined)
     }
     // Large files go from the Skill straight to object storage: Dazi checks who may and signs each part, the bytes never
     // pass through here. A file for a message is started with messages/files/uploads (which answers how it goes up) or
@@ -300,9 +323,19 @@ export function registerProjectSkillRoutes(app,{agentPrefs=null,replyRoutes=null
       app.post(`${base}/context/messages/:id/close`,read((req,s)=>messages.close(s.principal,req.params.id)))
       // From here it is the agent acting: its face on a message, its pat. The service keeps both rare.
       app.post(`${base}/context/messages/pat`,read((req,s)=>messages.pat(s.principal,{to:req.body?.to,fromAgent:req.body?.fromAgent},'agent')))
+      if (messageForward) {
+        app.post(`${base}/context/messages/forward/preview`, read((req, s) => {
+          const input = bodyFields(req.body || {}, ['sourceType', 'messageId', 'groupId', 'targetType', 'to', 'recipientId', 'targetGroupId'])
+          return messageForward.preview(s.principal, input)
+        }))
+        app.post(`${base}/context/messages/forward`, read((req, s) => {
+          const input = bodyFields(req.body || {}, ['sourceType', 'messageId', 'groupId', 'targetType', 'to', 'recipientId', 'targetGroupId', 'note', 'skipUnavailable', 'skipKeys', 'requestId', 'fromAgent', 'fromSession', 'fromCwd'])
+          return messageForward.forward(s.principal, { ...input, fromAgent: input.fromAgent || req.get('X-Dazi-Agent') || undefined }, { via: 'agent' })
+        }))
+      }
       app.post(`${base}/context/messages/:id/react`,read((req,s)=>messages.react(s.principal,req.params.id,{emoji:req.body?.emoji,on:req.body?.on,fromAgent:req.body?.fromAgent},'agent')))
       app.post(`${base}/context/messages/:id/dismiss`,read((req,s)=>messages.dismiss(s.principal,req.params.id)))
-      app.post(`${base}/context/messages/:id/working`,read((req,s)=>messages.working(s.principal,req.params.id,req.body?.note,'agent',{waiting:req.body?.waiting,waitRef:req.body?.waitRef},req.get('X-Dazi-Agent'))))
+      app.post(`${base}/context/messages/:id/working`,read((req,s)=>messages.working(s.principal,req.params.id,req.body?.note,'agent',{waiting:req.body?.waiting,waitRef:req.body?.waitRef},req.get('X-Dazi-Agent'),{clear:req.body?.clear===true})))
       app.post(`${base}/context/messages/:id/outcome`,read(async(req,s)=>{
         const input=bodyFields(req.body||{},['outcome','note','attach','files'])
         return messages.report(s.principal,req.params.id,input,{scope:s,scopeOf:await homes(req,s,input.attach),fromAgent:req.get('X-Dazi-Agent')})
@@ -344,7 +377,13 @@ export function registerProjectSkillRoutes(app,{agentPrefs=null,replyRoutes=null
     app.get(`${base}/context/mine`,read((_req,s)=>context.myNotes(s)))
     app.post(`${base}/context/delete`,read((req,s)=>{access.requireWrite?.(s);return context.removeOwnNote(s,bodyFields(req.body||{},['uri']).uri)}))
     app.get(`${base}/context/browse`,read((req,s)=>context.browse(s,{uri:req.query.uri})))
-    app.get(`${base}/context/read`,read((req,s)=>context.read(s,{uri:req.query.uri,offset:req.query.offset,limit:req.query.limit})))
+    app.get(`${base}/context/read`,read(async(req,s)=>{
+      try { return await context.read(s,{uri:req.query.uri,offset:req.query.offset,limit:req.query.limit}) }
+      catch (error) {
+        if (error.message === 'RESOURCE_NOT_FOUND') throw appError('OV_NOT_FOUND', 404)
+        throw error
+      }
+    }))
     // Originals of pushed files (documents, audio, video, images), only within the caller's project.
     if(context.file)app.get(`${base}/context/files/:id`,async(req,res)=>{
       try{

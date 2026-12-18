@@ -155,5 +155,12 @@
   "context.alert.deletedConflicts": "The deleted entry's conflicts weren't withdrawn",
   "context.scope.deletedProject": "Deleted project",
   "context.scope.label": "{name} (project context)",
-  "context.scope.labelDeleted": "{name} (deleted project)"
+  "context.scope.labelDeleted": "{name} (deleted project)",
+  "context.error.NOTE_MOVED": "This entry was updated or renamed. Reload the list and open it again.",
+  "context.error.NOTE_MOVE_UNAVAILABLE": "Original file addresses cannot be updated right now.",
+  "context.error.NOTE_ORIGINAL_MISSING": "Cannot move the entry because its original file is missing.",
+  "context.error.NOTE_ORIGINAL_MISMATCH": "The original file and entry belong to different folders.",
+  "context.error.NOTE_MOVE_SCOPE": "Only dated entries in this project can be moved.",
+  "context.error.NOTE_MOVE_CONFLICT": "This folder already has an entry with the same title and date.",
+  "context.error.NOTE_MOVE_DIRECTORY": "Only dated entry folders can be moved."
 }

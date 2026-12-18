@@ -1,6 +1,8 @@
+import { ownerPromisesLater, replyPromisesLater } from '../server/duty-promise.mjs'
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import express from 'express'
+import { registerProjectSkillRoutes } from '../server/knowledge-base-project-skill-routes.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { buildDutyRules, createDuty, createMemoryDutyStore, dutyRules, registerDutyRoutes } from '../server/duty.mjs'
 import { DUTY_FOLLOW_ASK, DUTY_HELD_ASK, DUTY_RELEASED_ASK, createMemoryDutyItems, dutyEventRule } from '../server/duty-items.mjs'
@@ -76,6 +78,91 @@ describe('closing duty items', () => {
 })
 
 describe('值守事项', () => {
+  it('事件、手头事项和详情只显示原消息附件的名称、大小和类型', async () => {
+    const f = await fixture()
+    const message = await f.dmStore.add({ id: randomUUID(), fromId: peer.id, fromName: peer.name, toId: me.id, toName: me.name,
+      body: '看附件', attachments: [{ fileId: 'example', fileName: '截图.png', fileSize: 42, downloadUrl: 'https://invalid/?signature=secret' },
+        { uri: 'viking://entry', title: '需求' }] })
+    const { message: groupMessage } = await f.say('请看附件', { mentions: [me.id] })
+    await f.groupStore.transaction(f.group.id, null, d => {
+      d.messages.find(m => m.id === groupMessage.id).attachments_json = [
+        { fileId: 'group-file', fileName: '截图.png', fileSize: 42, url: 'https://invalid/?signature=secret' },
+        { uri: 'viking://entry', title: '需求' },
+      ]
+    })
+    await f.dm('没有附件')
+    const { events, holding } = await f.wait()
+    const event = events.find(e => e.messageId === message.id)
+    const expected = [{ kind: 'file', fileName: '截图.png', fileSize: 42 }, { kind: 'entry', fileName: '需求', fileSize: null }]
+    expect(event.attachments).toEqual(expected)
+    expect(holding.find(i => i.itemId === event.itemId).attachments).toEqual(expected)
+    expect((await f.duty.items.detail(me, event.itemId)).item.attachments).toEqual(expected)
+    expect(events.find(e => e.text === '没有附件').attachments).toEqual([])
+    expect(JSON.stringify(event)).not.toContain('signature')
+    const groupEvent = events.find(e => e.messageId === groupMessage.id)
+    expect(groupEvent.attachments).toEqual(expected)
+    expect((await f.duty.items.detail(me, groupEvent.itemId)).item.attachments).toEqual(expected)
+    expect(holding.find(i => i.itemId === groupEvent.itemId).attachments).toEqual(expected)
+    const lookup = (id, fileId, openFile) => f.duty.items.messageAttachments(me, id, { key: f.key }, fileId, openFile)
+    const detail = await lookup(groupMessage.id)
+    expect(detail.item).toMatchObject({ id: groupEvent.itemId, attachments: expected, fileIds: ['group-file'] })
+    expect(JSON.stringify(detail)).not.toContain('signature')
+    await f.groups.mutate(peer, f.group.id, groupMessage.id, 'recall', {}, 'human')
+    const before = await f.ledger.item(groupEvent.itemId, me.id)
+    await expect(lookup(groupEvent.itemId)).rejects.toMatchObject({ statusCode: 404 })
+    await expect(lookup(groupMessage.id)).rejects.toMatchObject({ statusCode: 404 })
+    expect(await f.ledger.item(groupEvent.itemId, me.id)).toEqual(before)
+    expect((await f.dmStore.get(message.id)).readAt).toBeNull()
+    const open = vi.fn(async () => '文件')
+    await expect(lookup(message.id, 'group-file', open)).rejects.toMatchObject({ statusCode: 404 })
+    expect(open).not.toHaveBeenCalled()
+    expect(await lookup(message.id, 'example', open)).toBe('文件')
+    await f.act(event.itemId, 'skip')
+    await expect(lookup(message.id, 'example', open)).rejects.toMatchObject({ statusCode: 409 })
+    await f.duty.stop(me)
+    await expect(lookup(message.id, 'example', open)).rejects.toMatchObject({ statusCode: 409 })
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
+  it('清单和文件各自校验当前席位，取文件期间关闭值守也不发文件', async t => {
+    const f = await fixture()
+    const m = await f.dmStore.add({ id: randomUUID(), fromId: peer.id, fromName: peer.name, toId: me.id, toName: me.name,
+      body: '看原件', attachments: [{ fileId: 'f1', fileName: 'note.txt', fileSize: 4 }] })
+    await f.wait()
+    const app = express(), scope = async () => ({ principal: me })
+    const file = { buffer: Buffer.from('text'), mime: 'text/plain', name: 'note.txt', size: 4 }
+    const open = vi.spyOn(f.messages, 'file').mockResolvedValue(file)
+    registerProjectSkillRoutes(app, { duty: f.duty, messages: f.messages, context: {},
+      access: { authenticate: scope, resolve: scope, assertCurrent: async () => {} } })
+    const call = await listen(t, app)
+    const path = '/api/kb-projects/p1/skill-api/context/duty/items/by-message/' + m.id
+    const headers = { 'x-dazi-duty-key': f.key }
+    expect((await call('GET', path, { headers })).data.item.fileIds).toEqual(['f1'])
+    expect((await call('GET', path + '/files/f1')).status).toBe(409)
+    expect((await call('GET', path + '/files/f2', { headers })).status).toBe(404)
+    expect(open).not.toHaveBeenCalled()
+    expect((await call('GET', path + '/files/f1', { headers })).raw).toBe('text')
+    open.mockImplementationOnce(async () => { await f.duty.stop(me); return file })
+    expect((await call('GET', path + '/files/f1', { headers })).status).toBe(409)
+    expect((await call('GET', path + '/files/f1', { headers })).status).toBe(409)
+    expect(open).toHaveBeenCalledTimes(2)
+  })
+
+  it('下载只认已分配的会话，查错编号和未绑定的事项都不绑定会话', async () => {
+    const f = await fixture()
+    await f.duty.stop(me)
+    await f.duty.dispatchStart(me)
+    const m = await f.dm('分派给值守')
+    const item = (await f.list()).find(row => row.messageId === m.id)
+    const { itemKey } = await f.duty.items.route(me, item.id, { agent: lead.agent })
+    const lookup = id => f.duty.items.messageAttachments(me, id, { ...lead, itemKey })
+    await expect(lookup(item.id)).rejects.toMatchObject({ statusCode: 404 })
+    await expect(lookup(m.id)).rejects.toMatchObject({ statusCode: 409 })
+    expect((await f.ledger.routeFor(item.id)).session).toBeNull()
+    await f.duty.items.detail(me, item.id, { lead: true, ...lead, itemKey })
+    expect((await lookup(m.id)).item).toMatchObject({ id: item.id, fileIds: [] })
+  })
+
   it('只有本人登录面板显式点名自己的值守才产生个人事项', async () => {
     const f = await fixture()
     const target = { mentionAgents: [{ id: me.id, agent: 'duty' }] }
@@ -133,7 +220,7 @@ describe('值守事项', () => {
     expect(item).toMatchObject({ state: 'pending', preview: '🙂'.repeat(200) })
     const taken = await f.wait()
     expect(taken.events).toContainEqual(peek)
-    expect(taken.holding).toContainEqual({ itemId: item.id, source: 'dm', from: peek.from, preview: item.preview })
+    expect(taken.holding).toContainEqual({ itemId: item.id, messageId: item.messageId, attachments: [], source: 'dm', from: peek.from, preview: item.preview })
     expect((await f.wait()).events.filter(e => e.type === 'duty')).toEqual([])
     expect((await f.list())[0].state).toBe('claimed')
   })
@@ -602,7 +689,7 @@ describe('评审第一轮回归', () => {
     await f.act(event.itemId, 'escalate', { ask: '哪天' })
     expect(heldItems(await f.wait())).toEqual([])
     await f.act(event.itemId, 'answer', { text: '周三' })
-    const held = { itemId: event.itemId, source: 'dm', from: { id: peer.id, name: peer.name }, preview: '等你定', answered: true, ownerAnswer: '周三' }
+    const held = { itemId: event.itemId, messageId: event.messageId, attachments: [], source: 'dm', from: { id: peer.id, name: peer.name }, preview: '等你定', answered: true, ownerAnswer: '周三' }
     // 第一次取到的响应丢了：下一次虽然不再有 duty-answer，holding 里还带着本人的答复
     const lost = await f.wait()
     expect(lost.events.filter(e => e.type === 'duty-answer').map(e => e.itemId)).toEqual([event.itemId])
@@ -1865,4 +1952,78 @@ describe('值守事项：英文', () => {
     // Turned off by the person reading English: the summary kept with the duty is in English.
     expect((await f.duty.stop(en, {})).duty.summary).toBe("Duty is off: 1 waiting for you, 1 you decided on that wasn't passed on yet (reply to it yourself)")
   })
+})
+
+describe('代回像在答应以后做的事', () => {
+  it.each(['我来改', '我来跟', '回头弄', '回头我看下', '晚点给你', '稍后发你', '改好跟你说', '改完告诉你', '明天给你', '下周前给你',
+    '接下来我会把文档补齐', '我会尽快', '周五下班前给你', '明天下午三点前发你', '今天下班前给你', '有消息了告诉你', '我 来 改', '晚点回你',
+    '这个我去跟一下', '我马上改', '等会儿发给你', '可以，我来改，改好跟你说',
+    // 第 1 轮审查补的：时间和「给你」之间隔着宾语；「给你」后面的「的」不是紧跟着。
+    '收到，我明天把改好的版本发给你', '我晚点给你发新的排期',
+    // 第 2 轮：「给你」后面的「的」修饰的是东西不是动作；引号外面的话照看。
+    '我明天给你新的排期', '这件事就我来改吧'])('拦：%s', text => {
+    expect(replyPromisesLater(text)).toBe(true)
+  })
+  it.each(['改好了', '已经发你了', '明天开会的资料在这', '下周三的排期见附件', '他晚点回来', '下午给你发了，你查下邮箱', '明天给你的那份在群公告里',
+    '我来改一下：首页按钮改成蓝色', '在，小明这会儿不在，啥事你说', '收到，排期表在群里置顶的那条，周五那版也在里面。', '周五给你看的那版在附件',
+    '今天给你看的是第二版', '我会议室订好了', '这个我会，在设置里点导出就行', '回头看这件事，当时是因为预算', '改好发你了', '我去问过了，他说下周上线',
+    '好的，排期表我已经同步给你了', '明天要交的那份我已经发给你了', '明天的会我把资料发你了',
+    // 第 1 轮审查补的：引别人的话；说的是已经办过的那件。
+    '小王说「我来改」，我已经把他的修订版放在群公告里', '昨晚我来处理的就是这件事，已经办完了',
+    // 第 2 轮：时间说的是资料不是动作；说的是别人要做的；引号里整段是别人的原话。
+    '明天的会议资料给你参考，链接在这。', '他明天会把结果发给你', '他说明天给你', '小王说「这版我来改」，他已经改好了', '', null])('不拦：%s', text => {
+    expect(replyPromisesLater(text)).toBe(false)
+  })
+})
+
+describe('本人答复「等你定」时答应以后做，记成他在跟，跟到做完了或放手', () => {
+  it.each(['跟他说我明天给他改', '明天给他', '我明天改', '告诉他我周五前发给他', '明天我来弄', '我晚点看一下再回他', '我来跟', '改好发他'])('算答应了：%s', text => {
+    expect(ownerPromisesLater(text)).toBe(true)
+  })
+  it.each(['可以，直接处理', '同意', '不用回', '按建议', '告诉他明天开会', '他说明天给我', '跟他说明天的会取消', '改好了，发他吧', '已经发他了', '下午给他的那版没问题', '让他自己弄', '「我明天改」是他说的', '', null])('不算：%s', text => {
+    expect(ownerPromisesLater(text)).toBe(false)
+  })
+  it('承诺词表两处共用：AI 代回照旧拦「明天给你」', () => {
+    expect(replyPromisesLater('明天给你改好')).toBe(true)
+    expect(ownerPromisesLater('明天给你改好')).toBe(true)
+  })
+
+})
+
+it('rejects promises and hands suspected credentials to the owner without copying them', async () => {
+  const f = await fixture()
+  await f.dm('Can you send this?')
+  const { itemId } = (await f.wait()).events.find(e => e.type === 'duty')
+  for (const text of ['明天给你改好', "I'll send it tomorrow"]) {
+    await expect(f.act(itemId, 'reply', { text })).rejects.toMatchObject({ statusCode: 400, code: 'DUTY_REPLY_PROMISES_LATER' })
+  }
+  const held = await f.act(itemId, 'reply', { text: 'password: example' })
+  expect(held.item.state).toBe('escalated')
+  expect(JSON.stringify(held)).not.toContain('password: example')
+  await f.act(itemId, 'answer', { text: 'Confirm readiness only' })
+  await expect(f.act(itemId, 'reply', { text: 'password: example' })).rejects.toMatchObject({ code: 'DUTY_REPLY_CREDENTIAL' })
+  await f.act(itemId, 'reply', { text: 'It is ready.' })
+})
+
+it.each(['dm', 'group'])('owner commitments stay on the %s follow-up list until released', async kind => {
+  const f = await fixture()
+  if (kind === 'dm') await f.dm('请改一下标题')
+  else await f.say('请改一下标题', { mentions: [me.id] })
+  const { itemId } = (await f.wait()).events.find(e => e.type === 'duty')
+  await f.act(itemId, 'escalate', { ask: '要改吗？' })
+  expect(await f.act(itemId, 'answer', { text: '我明天给他改好' })).toMatchObject({ following: true })
+  const list = (await f.duty.following(me)).items
+  expect(list).toHaveLength(1)
+  expect(list[0].kind).toBe(kind)
+  await f.duty.settleFollowing(me, { ...list[0], action: 'release' })
+  expect((await f.duty.following(me)).items).toEqual([])
+})
+
+it('an explicit credential request sends only an urgent handoff to the owner', async () => {
+  const f = await fixture()
+  await f.dm('Can you help?')
+  const { itemId } = (await f.wait()).events.find(e => e.type === 'duty')
+  const result = await f.act(itemId, 'escalate', { credential: true, ask: 'private question', suggest: 'private suggestion' })
+  expect(result.item).toMatchObject({ state: 'escalated', urgent: true })
+  expect(JSON.stringify(result)).not.toMatch(/private question|private suggestion/)
 })

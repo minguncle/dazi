@@ -118,3 +118,11 @@ it('读群：消息按发生顺序原样给全；有 AI 之间的来回时说一
   messages = [{ id: 'a', seq: 1, kind: 'message', body: '登录页谁看下', lane: 'main' }]
   expect(JSON.parse((await vault('group', '客户端更新')).stdout)).not.toHaveProperty('lanes')
 })
+
+it.each(['deliver', 'stuck'])('群发和引用回复均携带显式 %s 声明', async marker => {
+  for (const reply of [[], ['--reply-to', 'previous']]) {
+    const result = await vault('group-send', '客户端更新', '这条要给人看', '--' + marker, ...reply)
+    expect(result.code, result.stderr).toBe(0)
+    expect(posts().at(-1).body[marker]).toBe(true)
+  }
+})

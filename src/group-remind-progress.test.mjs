@@ -71,7 +71,7 @@ describe('群提醒摘要 remind（任务树分支最新他人进展）', () => 
       requestId: 'f1',
     }, 'agent')).message
 
-    // 模拟值守 AI 读过群（mentions 归零，仅剩 openForMe=1）
+    // 模拟值守 AI 读过群：只算 AI 看过，本人的未读和 @我 都还在（口径第 36 条）
     await groups.detail(b, group.id, {}, 'agent')
     await sleep(5)
     // 本人 AI 再回复一条 zip 重发（mine=true），也不应把 remind 改成自己发的话
@@ -85,11 +85,11 @@ describe('群提醒摘要 remind（任务树分支最新他人进展）', () => 
     }, 'agent')
 
     const listed = (await groups.list(b)).groups.find(g => g.id === group.id)
-    expect(listed.unread).toBe(0)
-    expect(listed.mentions).toBe(0)
+    expect(listed.unread).toBe(1)
+    expect(listed.mentions).toBe(1)
     expect(listed.openForMe).toBe(1)
-    // 主窗口 lastSnippet 保持不变，不被 side 消息污染
-    expect(listed.lastSnippet).toContain('@Casey 核对下周活动')
+    // 左栏预览跟全群最新知会走；个人提醒仍定位该本人看的反馈。
+    expect(listed.lastSnippet).toBe('Antigravity 知会：@李小明 压成zip重发了')
     // remind 精确指向李小明最新反馈进展，且剥离 AI 背景与开头 @Casey
     expect(listed.remind).toMatchObject({
       key: `m${feedback1.seq}`,

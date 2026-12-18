@@ -1,10 +1,12 @@
+import { ownerPromisesLater, replyPromisesLater } from './duty-promise.mjs'
+import { credentialLike } from './duty-notify.mjs'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { GOAL_SPEECH_WINDOW_MS } from './groups.mjs'
 import { PERSONAL_SPACE_CLIENT } from './knowledge-base-project-store.mjs'
 import { SYSTEM } from './system-identity.mjs'
 import { DEFAULT_LOCALE, appError, t } from './i18n/index.mjs'
 import { readerLocale } from './system-events.mjs'
-import { DUTY_LEAD_AGENTS, dutyModeConflict, isDispatch } from './duty.mjs'
+import { dispatchDevice, dispatchEpochOf, DUTY_LEAD_AGENTS, dutyModeConflict, isDispatch } from './duty.mjs'
 
 // The states an item can be in, each with what is said when someone acts on an item in that state (DUTY_ALREADY_HANDLED).
 const HANDLED = {
@@ -14,6 +16,33 @@ const HANDLED = {
 // What the leader is told to do with an item, by why it came in: instructions for an agent, one template per language
 // (duty.json duty.how.*), in the language of the person whose agent it is. Commands stay the same in both.
 const DIRECTIONS = { dm: 'duty.how.dm', task: 'duty.how.task', mention: 'duty.how.mention', reply: 'duty.how.reply', watch: 'duty.how.watch' }
+
+const DM_FOLLOW_MS = 3 * 60_000
+const dmTaskNumbers = body => [...new Set([
+  ...(body.match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi) ?? []),
+  ...[...body.matchAll(/(?:任务(?:编号)?|task(?: id)?)[\s#：:]*([0-9a-f]{8})\b(?!-)/gi)].map(match => match[1]),
+].map(number => number.toLowerCase()))]
+
+async function dmThreadKey(db, item, msg) {
+  const parent = msg.dutyReplyToId ?? msg.replyToId ?? msg.parent
+  if (parent) {
+    const quoted = await db.dmThreadKeys(item, { messageId: parent })
+    if (quoted.length) return quoted[0]
+  }
+  const tasks = dmTaskNumbers(msg.body ?? '')
+  if (tasks.length) {
+    const matches = await db.dmThreadKeys(item, { tasks })
+    if (matches.length === 1) return matches[0]
+  }
+  if (!parent && !tasks.length && !msg.quoted && !/^> [^\n]+?：[^\n]+\r?\n\r?\n/u.test(msg.body ?? '')) {
+    // Capture is serialized by the duty lock, but concurrent sends can acquire it out of timestamp order.
+    const [recent] = await db.dmThreadKeys(item, { since: new Date(+msg.at - DM_FOLLOW_MS), until: new Date(+msg.at + DM_FOLLOW_MS) })
+    // A legacy sender bucket can still be quoted explicitly, but cannot absorb a fresh burst.
+    if (recent && recent !== `dm:${msg.from}`) return recent
+  }
+  return `dm:${item.id}`
+}
+
 const unfinished = ['pending', 'claimed', 'escalated']
 // Why an item's original can no longer be told of, as the item's note keeps it. These notes, and the asks below, are
 // what the system writes into an item: they are kept as these markers (code and the SQL compare some of them, and rows
@@ -159,6 +188,20 @@ export function createSqlDutyItems(pool, dedicated) {
           JOIN (SELECT DISTINCT i.duty_id FROM kb_duty_items i WHERE i.user_id=? AND ${undelivered} AND ${target.where}) a
           ON a.duty_id=s.id WHERE s.state='off' AND s.user_id=?`, [ids, own.from, own.at, ...target.args, own.from])
       },
+      async dmThreadKeys(item, { messageId, tasks, since, until }) {
+        const from = `FROM kb_duty_items i ${routeJoin}
+          WHERE i.duty_id=? AND i.user_id=? AND i.source='dm' AND i.from_id=?`
+        const args = [item.duty_id, item.user_id, item.from_id]
+        // The duty row is already locked. Read current routes even if the message transaction pinned an older snapshot.
+        const matches = messageId
+          ? await rows(`SELECT r.thread_key ${from} AND i.source_id=? FOR UPDATE`, [...args, messageId])
+          : tasks
+            ? await rows(`SELECT r.thread_key ${from} AND i.why='task'
+                AND (${tasks.map(() => 'r.thread_key LIKE ?').join(' OR ')}) FOR UPDATE`, [...args, ...tasks.map(task => `task:${task}%`)])
+            : await rows(`SELECT r.thread_key ${from} AND i.created_at BETWEEN ? AND ? AND i.preview IS NOT NULL
+                ORDER BY i.created_at DESC,i.id DESC LIMIT 1 FOR UPDATE`, [...args, since, until])
+        return [...new Set(matches.map(row => row.thread_key))]
+      },
       // meta.delivery_event: what the leader is to be handed ('new', the default), or null for nothing.
       async insert(row, meta, onInsert) {
         await c.query('INSERT INTO kb_duty_items SET ? ON DUPLICATE KEY UPDATE id=kb_duty_items.id', [row])
@@ -223,15 +266,40 @@ export function createSqlDutyItems(pool, dedicated) {
           [at, id, new Date(+at - DUTY_CAP_MS)])
       },
       async uncap(id) { await c.query('UPDATE kb_duty_sessions SET cap_at=NULL WHERE id=? AND cap_at IS NOT NULL', [id]) },
+      async prepareLead(id) {
+        await c.query(`UPDATE ${joined} SET e.delivery_event=CASE
+          WHEN i.state IN ('pending','claimed') THEN 'new'
+          WHEN i.state='escalated' AND i.owner_answered_at IS NOT NULL THEN 'answer'
+          ELSE NULL END WHERE i.duty_id=? AND (i.state IN ('pending','claimed')
+            OR (i.state='escalated' AND i.owner_answered_at IS NOT NULL) OR e.delivery_event='cancel')`, [id])
+        await c.query("UPDATE kb_duty_items SET state='pending' WHERE duty_id=? AND state='claimed'", [id])
+        await c.query('DELETE FROM kb_duty_routes WHERE duty_id=?', [id])
+      },
+      async prepareDispatch(id) {
+        await c.query("UPDATE kb_duty_items SET state='pending' WHERE duty_id=? AND state='claimed'", [id])
+        // A lead may have read the answer without replying yet. The new item session still needs it.
+        await c.query(`UPDATE ${joined} SET e.delivery_event='answer'
+          WHERE i.duty_id=? AND i.state='escalated' AND i.owner_answered_at IS NOT NULL`, [id])
+        await c.query(`INSERT INTO kb_duty_routes (item_id,duty_id,user_id,thread_key)
+          SELECT i.id,i.duty_id,i.user_id,CASE WHEN i.why='task' THEN CONCAT('task:',COALESCE(m.task_id,i.source_id))
+            WHEN i.source='dm' THEN CONCAT('dm:',i.id) ELSE CONCAT('group:',i.group_id,':',e.thread_id) END
+          FROM ${joined} LEFT JOIN kb_messages m ON i.source='dm' AND i.why='task' AND m.id=i.source_id
+          WHERE i.duty_id=? AND i.state IN ('pending','escalated')`, [id])
+      },
       async heartbeat(duty, at) {
         await c.query(`INSERT INTO kb_duty_routes (item_id,duty_id,user_id,thread_key,routed_at)
           VALUES (?,?,?,'heartbeat',?) ON DUPLICATE KEY UPDATE routed_at=GREATEST(COALESCE(routed_at,?),?)`,
         [duty.id, duty.id, duty.user_id, at, at, at])
       },
       // Which computer the dispatch duty was last turned on from (the heartbeat row's session): only that one takes items.
-      async setDevice(duty, device) {
-        await c.query(`INSERT INTO kb_duty_routes (item_id,duty_id,user_id,thread_key,session) VALUES (?,?,?,'heartbeat',?)
-          ON DUPLICATE KEY UPDATE session=VALUES(session)`, [duty.id, duty.id, duty.user_id, device])
+      // `agent`: the AI picked for this duty's items (claude, codex, antigravity), kept on the same row; none leaves it.
+      async setDevice(duty, device, agent = null) {
+        await c.query(`INSERT INTO kb_duty_routes (item_id,duty_id,user_id,thread_key,session,agent) VALUES (?,?,?,'heartbeat',?,?)
+          ON DUPLICATE KEY UPDATE session=VALUES(session),agent=COALESCE(VALUES(agent),agent)`, [duty.id, duty.id, duty.user_id, device, agent])
+      },
+      async dispatchAgentOf(id) {
+        const [row] = await rows("SELECT agent FROM kb_duty_routes WHERE item_id=? AND item_id=duty_id AND thread_key='heartbeat'", [id])
+        return row?.agent ?? null
       },
       async deviceOf(id) {
         const [row] = await rows("SELECT session FROM kb_duty_routes WHERE item_id=? AND item_id=duty_id AND thread_key='heartbeat'", [id])
@@ -274,6 +342,7 @@ export function createSqlDutyItems(pool, dedicated) {
         const args = [duty, uid, unfinished]
         return sourceId === undefined ? rows(query, args) : rows(query + ' AND i.source_id=?', [...args, sourceId])
       },
+      async itemForMessage(id, uid, duty) { return (await rows(select + ' WHERE i.source_id=? AND i.user_id=? AND i.duty_id=?', [id, uid, duty]))[0] },
       async waiting(duty) { return rows(select + ' WHERE e.duty_id=? AND e.delivery_event IS NOT NULL ORDER BY i.created_at,i.id LIMIT 50', [duty]) },
       // What the leader holds: taken and not settled, or settled by the person and still to be said by the leader.
       async holding(duty) {
@@ -414,6 +483,15 @@ export function createMemoryDutyItems(sessions) {
       }
       return candidates
     },
+    async dmThreadKeys(item, { messageId, tasks, since, until }) {
+      const matches = byDuty(item.duty_id).filter(row => row.user_id === item.user_id && row.source === 'dm' &&
+        row.from_id === item.from_id && routes.has(row.id))
+      const key = row => routes.get(row.id).thread_key
+      if (messageId) return matches.filter(row => row.source_id === messageId).map(key)
+      if (tasks) return [...new Set(matches.filter(row => row.why === 'task' && tasks.some(task => key(row).startsWith(`task:${task}`))).map(key))]
+      return matches.filter(row => +row.created_at >= +since && +row.created_at <= +until && !cleared(row))
+        .sort((a, b) => +b.created_at - +a.created_at || b.id.localeCompare(a.id)).slice(0, 1).map(key)
+    },
     async insert(row, meta, onInsert) {
       const { delivery_event = 'new', thread_key, ...kept } = meta
       if (byDuty(row.duty_id).some(r => r.source === row.source && r.source_id === row.source_id)) return false
@@ -451,16 +529,38 @@ export function createMemoryDutyItems(sessions) {
     },
     cap: (id, at) => sessions.startCap(id, at),
     uncap: id => sessions.endCap(id),
+    async prepareLead(id) {
+      for (const r of byDuty(id)) {
+        if (r.state === 'pending' || r.state === 'claimed') Object.assign(r, { state: 'pending', delivery_event: 'new' })
+        else if (r.state === 'escalated' && r.owner_answered_at) r.delivery_event = 'answer'
+        else if (r.delivery_event === 'cancel') r.delivery_event = null
+      }
+      for (const [key, route] of routes) if (route.duty_id === id) routes.delete(key)
+    },
+    async prepareDispatch(id) {
+      for (const r of byDuty(id)) {
+        if (!unfinished.includes(r.state)) continue
+        if (r.state === 'claimed') r.state = 'pending'
+        if (r.state === 'escalated' && r.owner_answered_at) r.delivery_event = 'answer'
+        const thread_key = r.why === 'task' ? 'task:' + (r.task_id ?? r.source_id)
+          : r.source === 'dm' ? 'dm:' + r.id : `group:${r.group_id}:${r.thread_id}`
+        routes.set(r.id, { item_id: r.id, duty_id: id, user_id: r.user_id, thread_key, agent: null, session: null, routed_at: null })
+      }
+    },
     async heartbeat(duty, at) {
       const prior = routes.get(duty.id)
       if (prior && +prior.routed_at > +at) return
       routes.set(duty.id, { item_id: duty.id, duty_id: duty.id, user_id: duty.user_id,
-        thread_key: 'heartbeat', agent: null, session: prior?.session ?? null, routed_at: new Date(at) })
+        thread_key: 'heartbeat', agent: prior?.agent ?? null, session: prior?.session ?? null, routed_at: new Date(at) })
     },
-    async setDevice(duty, device) {
+    async setDevice(duty, device, agent = null) {
       const prior = routes.get(duty.id)
-      routes.set(duty.id, { item_id: duty.id, duty_id: duty.id, user_id: duty.user_id, thread_key: 'heartbeat', agent: null,
-        routed_at: prior?.routed_at ?? null, session: device })
+      routes.set(duty.id, { item_id: duty.id, duty_id: duty.id, user_id: duty.user_id, thread_key: 'heartbeat',
+        agent: agent ?? prior?.agent ?? null, routed_at: prior?.routed_at ?? null, session: device })
+    },
+    async dispatchAgentOf(id) {
+      const route = routes.get(id)
+      return route?.duty_id === id && route.thread_key === 'heartbeat' ? route.agent ?? null : null
     },
     async deviceOf(id) {
       const route = routes.get(id)
@@ -505,6 +605,7 @@ export function createMemoryDutyItems(sessions) {
       return byDuty(duty).filter(r => r.user_id === uid && r.source === 'dm' && unfinished.includes(r.state) &&
         (sourceId === undefined || r.source_id === sourceId)).map(r => ({ ...r }))
     },
+    async itemForMessage(id, uid, duty) { return byDuty(duty).find(r => r.user_id === uid && r.source_id === id) },
     async waiting(id) { return byDuty(id).filter(r => r.delivery_event).slice(0, 50).map(r => ({ ...r })) },
     async holding(id) { return byDuty(id).filter(r => r.state === 'claimed' || (r.state === 'escalated' && r.owner_answered_at)).map(r => ({ ...r })) },
     async ready(id) { return byDuty(id).some(r => r.delivery_event) },
@@ -565,7 +666,7 @@ export function createMemoryDutyItems(sessions) {
  * [{ from: { id, name }, text, at, duty }] }, oldest first.
  * `personOf(id)` is the person an item belongs to, for the minute check, which has no one at hand.
  */
-export function createDutyItemService({ ledger, sessions, must, availableFor, enabled, original, context, ownGoal, rules, deliver, notifier, now, log, personOf }) {
+export function createDutyItemService({ ledger, sessions, must, availableFor, enabled, original, context, ownGoal, rules, deliver, promised, notifier, now, log, personOf }) {
   // The item something is to be put with, under the duty's lock. head() may read what the transaction saw before the
   // duty was locked (an incoming message's own transaction, under REPEATABLE READ, reads the candidates first): the one
   // it names is read again as it is now (a current read), and only one that still waits unanswered is gone with.
@@ -589,7 +690,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
       if (msg.from === owner && !selfDuty) {
         if (ownReply) {
           await ledger.locked(duty.id, async (db, row) => {
-            if (!row) return
+            if (!row || msg.groupId === row.group_id) return
             // The person answered something there themself: from now on what comes in goes on as usual again, even
             // within the hour the limit holds the duty.
             if (await db.cancel(row, msg) && row.state === 'on') await db.uncap(row.id)
@@ -631,7 +732,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
         const dispatch = isDispatch(row)
         if (dispatch) {
           meta.thread_key = why === 'task' ? `task:${msg.source === 'dm' ? msg.taskId ?? msg.id : msg.id}`
-            : msg.source === 'dm' ? `dm:${msg.from}` : `group:${msg.groupId}:${thread}`
+            : msg.source === 'dm' ? await dmThreadKey(db, item, msg) : `group:${msg.groupId}:${thread}`
         }
         if (held && why === 'task') {
           // The task's line is said for the person, in their language (nobody asked: as the person is kept).
@@ -787,7 +888,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
           const direction = t(locale, r.urgent ? 'duty.how.urgent' : DIRECTIONS[r.why])
           events.push({ type: 'duty', itemId: r.id, source: r.source, why: r.why, urgent: Boolean(r.urgent), messageId: r.source_id,
             ...(r.group_id ? { groupId: r.group_id, groupName: r.group_name, seq: Number(r.seq) } : {}),
-            from: { id: r.from_id, name: r.from_name }, text: body,
+            from: { id: r.from_id, name: r.from_name }, text: body, attachments: seen.get(r.id).attachments ?? [],
             how: t(locale, 'duty.how.event', { direction, rule: dutyEventRule(locale) }) })
           if (!peek) await db.change(r, { state: 'claimed' }, null)
         } else {
@@ -802,7 +903,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
         // The whole of it is read with GET duty/items/:id (detail).
         const body = seen.get(r.id)?.body
         if (cleared(r) || typeof body !== 'string') continue
-        holding.push({ itemId: r.id, source: r.source, from: { id: r.from_id, name: r.from_name },
+        holding.push({ itemId: r.id, messageId: r.source_id, attachments: seen.get(r.id).attachments ?? [], source: r.source, from: { id: r.from_id, name: r.from_name },
           ...(r.group_id ? { groupName: r.group_name } : {}), preview: clip(body, HELD_PREVIEW_MAX),
           ...(r.state === 'escalated' ? { answered: true, ownerAnswer: r.owner_answer } : {}) })
       }
@@ -845,7 +946,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
         } else if (r.state === 'pending' && !r.routed_at) {
           events.push({ type: 'duty', itemId: r.id, source: r.source, why: r.why, urgent: Boolean(r.urgent),
             from: { id: r.from_id, name: r.from_name }, ...(r.group_id ? { groupId: r.group_id, groupName: r.group_name } : {}),
-            messageId: r.source_id, threadKey: r.thread_key, preview: clip(body, 40), createdAt: r.created_at })
+            messageId: r.source_id, attachments: seen.get(r.id).attachments ?? [], threadKey: r.thread_key, preview: clip(body, 40), createdAt: r.created_at })
         }
       }
       return events
@@ -854,9 +955,13 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
 
   async function route(me, id, input) {
     await must(me)
-    fields(input, ['agent', 'session'])
+    fields(input, ['agent', 'session', 'device', 'dispatchEpoch'])
     // session may be left out: the item then waits for the first session that comes with its key (assignedTo).
-    const { agent } = input
+    const { agent, dispatchEpoch } = input
+    const device = dispatchDevice(input.device)
+    if (dispatchEpoch !== undefined && (typeof dispatchEpoch !== 'string' || !/^[0-9a-f]{16}$/i.test(dispatchEpoch))) {
+      throw appError('DUTY_INVALID', 400)
+    }
     const session = input.session ?? null
     if (!DUTY_LEAD_AGENTS.has(agent) || (session !== null && (typeof session !== 'string' || !session.trim() || [...session].length > 255))) {
       throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.assignment' })
@@ -869,6 +974,13 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     assertDispatch(latest)
     return ledger.locked(latest.id, async (db, duty) => {
       assertDispatch(duty)
+      if (dispatchEpoch !== undefined && dispatchEpoch.toLowerCase() !== dispatchEpochOf(duty)) {
+        throw appError('DUTY_DISPATCH_STALE', 409)
+      }
+      if (device !== null) {
+        const owner = await db.deviceOf(duty.id)
+        if (owner !== null && owner !== device) throw appError('DUTY_DISPATCH_TAKEN_OVER', 409)
+      }
       const r = await findItem(db, me, id, duty)
       if (!r || r.duty_id !== duty.id) throw appError('DUTY_ALREADY_HANDLED', 409)
       const assignment = await db.routeFor(r.id)
@@ -880,7 +992,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
       // The item's own key: handed out here once, kept only as its hash; routing again replaces it, so the old one is void.
       const itemKey = randomBytes(32).toString('hex')
       await db.setRoute(r.id, agent, session, new Date(now()), dutyKeyHash(itemKey))
-      return { item: view({ ...r, ...patch }), itemKey }
+      return { item: view({ ...r, ...patch }), itemKey, threadKey: assignment.thread_key }
     })
   }
 
@@ -945,10 +1057,10 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
 
   // For the notices: whether this item may still be told of to its person. One whose original has gone is closed as
   // such here, the way the list and the wait close it.
-  async function stillVisible(ownerId, itemId) {
+  async function stillVisible(ownerId, itemId, state) {
     const row = await ledger.item(itemId, ownerId)
     if (!row || cleared(row)) return false
-    if (row.state !== 'escalated' && row.state !== 'declined') return false
+    if (state === 'replied' ? row.state !== 'replied' : row.state !== 'escalated' && row.state !== 'declined') return false
     const me = personOf ? await personOf(ownerId) : { kind: 'user', id: ownerId, name: ownerId }
     if (!me) return false
     const seen = await look(me, [row])
@@ -972,10 +1084,12 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     const owner = action === 'answer'
     // Whoever acts is the person or their agent: what is said for them, and the item it answers, are in their language.
     const locale = readerLocale(me)
-    const keys = { reply: ['text'], escalate: ['ask', 'suggest', 'urgent'], decline: ['reason'], skip: ['why'], answer: ['text'] }
+    const keys = { reply: ['text', 'note'], escalate: ['ask', 'suggest', 'urgent', 'credential'], decline: ['reason'], skip: ['why'], answer: ['text'] }
     // Words only: nothing else (files, attachments) goes out from an agent nobody is watching.
     fields(input, [...keys[action], ...(owner ? [] : ['agent', 'session'])])
     if ('urgent' in input && typeof input.urgent !== 'boolean') throw appError('DUTY_INVALID', 400)
+    if ('credential' in input && typeof input.credential !== 'boolean') throw appError('DUTY_INVALID', 400)
+    if (action === 'escalate' && input.credential) input = { ...input, ask: t(locale, 'duty.ask.requestedCredential'), suggest: null, urgent: true }
     const latest = await sessions.latest(me.id)
     let itemKeyRemoved = false
     if (!owner && isDispatch(latest) && typeof itemKey === 'string' && /^[0-9a-f]{64}$/.test(itemKey)) {
@@ -1031,8 +1145,15 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
         }
         const stats = await db.speech(r, new Date(+at - GOAL_SPEECH_WINDOW_MS))
         const holding = capped(duty, at)
+        if (action === 'reply' && credentialLike(words(input.text))) {
+          if (decided) throw appError('DUTY_REPLY_CREDENTIAL', 400)
+          // Never persist the proposed secret, even as a suggestion for the owner.
+          action = 'escalate'
+          input = { ask: t(locale, 'duty.ask.credential'), urgent: true }
+        }
         if (action === 'reply') {
           body = words(input.text)
+          if (!decided && replyPromisesLater(body)) throw appError('DUTY_REPLY_PROMISES_LATER', 400)
           // Held for the hour from when the limit was reached (cap_at), however many of the replies before it have
           // left the last hour since: the same hour that holds what comes in, so a reply never goes out earlier.
           const hourly = !decided && (holding || stats.hourly >= DUTY_REPLY_HOURLY_LIMIT)
@@ -1059,7 +1180,10 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
         } else if (action === 'decline') {
           Object.assign(patch, { state: 'declined', note: words(input.reason), resolved_at: at, ...(held ? { capped_at: at } : {}) })
           body = held ? null : refusal(locale)
-        } else Object.assign(patch, { state: 'replied', resolved_at: at })
+        } else {
+          const note = words(input.note, true)
+          Object.assign(patch, { state: 'replied', resolved_at: at, note: note && !credentialLike(note) ? note : null })
+        }
         // The fixed sentences once in a while in one conversation (what one would say again was said just now), and
         // so many an hour in the whole duty: past that the state changes and nothing is said.
         if (body && patch.state !== 'replied' && (Number(stats.acks) >= DUTY_FIXED_PER_HOUR ||
@@ -1106,8 +1230,46 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     if (result.reached) {
       try { await notifier?.capped?.({ id: latest.id }, me) } catch { log('[duty] 值守到上限的通知发送失败') }
     }
+    if (action === 'reply' && result.item?.state === 'replied' && result.item.note && !result.item.ownerAnsweredAt) {
+      try { await notifier?.instant?.(result.kept, me) } catch { log('[duty] decision notice failed') }
+    }
     if (result.limited) throw appError('DUTY_SPEECH_LIMIT', 429)
-    return { item: result.item, ...(itemKeyRemoved ? { itemKeyRemoved: true } : {}) }
+    let following = false
+    if (owner && result.item && ownerPromisesLater(input.text)) {
+      try { following = Boolean(await promised?.(me, result.item)) } catch { log('[duty] unable to track owner decision') }
+    }
+    return { item: result.item, ...(following ? { following } : {}), ...(itemKeyRemoved ? { itemKeyRemoved: true } : {}) }
+  }
+  // Only resolve a source message, never an item ID or prefix. Source visibility is
+  // read outside the duty lock (group writes acquire the group lock first).
+  async function messageAttachments(me, messageId, { key, itemKey, agent, session }, fileId, openFile) {
+    await must(me)
+    const duty = await sessions.latest(me.id)
+    if (duty?.state !== 'on') throw notLead()
+    const authorize = () => ledger.locked(duty.id, async (db, current) => {
+      if (current?.state !== 'on' || current.user_id !== me.id) throw notLead()
+      if (!isDispatch(current) && (!dutyKeyMatches(current.lead_key_hash, key) ||
+        agent !== undefined && agent !== current.agent || session !== undefined && session !== current.session)) throw notLead()
+      const row = await db.itemForMessage(messageId, me.id, duty.id)
+      if (!row || row.source_id !== messageId || cleared(row)) throw appError('DUTY_NOT_FOUND', 404)
+      if (row.state !== 'claimed' && row.state !== 'escalated') throw handled(row)
+      if (isDispatch(current)) {
+        const assignment = await assignedTo(db, row, agent, session, itemKey, { defer: true })
+        if (assignment.bind) throw notLead() // Opening an attachment cannot claim an unbound seat.
+      }
+      return row
+    })
+    const row = await authorize()
+    const source = (await look(me, [row])).get(row.id)
+    if (typeof source?.body !== 'string' || source.settledElsewhere) throw appError('DUTY_NOT_FOUND', 404)
+    if (fileId !== undefined) {
+      if (!source.fileIds?.includes(fileId)) throw appError('DUTY_NOT_FOUND', 404)
+      const file = await openFile(me, messageId, fileId)
+      await authorize() // The seat or item could have ended while retrieving the file.
+      return file
+    }
+    const fresh = await authorize()
+    return { item: { id: row.id, messageId, state: fresh.state, attachments: source.attachments ?? [], fileIds: source.fileIds ?? [] } }
   }
   /**
    * One item read in full: its view with the original's whole text as it is now for its person (`text`, empty and
@@ -1149,7 +1311,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     const references = lead && there && row.state === 'claimed'
       ? [...new Set(Array.from(body.matchAll(/\/contexts\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\b/gi), m => m[1]))].slice(0, 5) : []
     const materials = references.length && ledger.materials ? await ledger.materials(row, references) : []
-    const result = { item: { ...view(row, readerLocale(me)), text: there ? body : '', gone: !there,
+    const result = { item: { ...view(row, readerLocale(me)), text: there ? body : '', gone: !there, attachments: found?.original?.attachments ?? [],
       ...(materials.length ? { materials } : {}),
       context: there ? (found.before ?? []).slice(-CONTEXT_MAX).map(m => ({ from: { id: m.from?.id ?? null, name: m.from?.name ?? '' },
         text: clip(m.text, CONTEXT_TEXT_MAX), at: m.at, duty: Boolean(m.duty) })) : [] } }
@@ -1169,14 +1331,19 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     try { await ledger.skipOnClose(id, at) }
     catch (error) { log('[duty] unfinished item cleanup failed: ' + (error?.code || 'ERROR')) }
   }
-  async function stop(id, reason, added, expectedGoalId = null, locale = DEFAULT_LOCALE, at = null) {
-    const { endedAt, ...result } = await ledger.locked(id, (db, row) => closeLocked(db, row, reason, added, expectedGoalId, locale, at))
+
+  async function stop(id, reason, added, expectedGoalId = null, locale = DEFAULT_LOCALE, at = null, check = null) {
+    const { endedAt, ...result } = await ledger.locked(id, (db, row) => {
+      if (row && row.state !== 'off' && check?.(row) === false) return { closed: false, stale: true }
+      return closeLocked(db, row, reason, added, expectedGoalId, locale, at)
+    })
     await skipOnClose(id, endedAt)
     return result
   }
 
   async function closeLocked(db, row, reason, added, expectedGoalId = null, locale = DEFAULT_LOCALE, at = null) {
-    if (!row || row.state === 'off' || expectedGoalId && row.goal_id !== expectedGoalId) return { summary: row?.summary, closed: false }
+    const startingLead = reason === 'goal_closed' && row?.state === 'starting' && !isDispatch(row) && !row.goal_id
+    if (!row || row.state === 'off' || expectedGoalId && row.goal_id !== expectedGoalId && !startingLead) return { summary: row?.summary, closed: false }
     const id = row.id
     if (reason === 'not_started') {
       if (row.state !== 'starting') return { summary: row.summary, closed: false }
@@ -1196,5 +1363,5 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     await db.close(id, { end_reason: reason, ended_at: endedAt, summary, stop_notice_pending: reason === 'agent' ? n.pending : null })
     return { summary, closed: true, counts: n, endedAt }
   }
-  return { capture, settledElsewhere, statusHolding, leadFor, proves, wait, dispatchEvents, route, check, list, detail, act, stop, stillVisible, ready: id => ledger.ready(id), counts: id => ledger.counts(id) }
+  return { capture, settledElsewhere, statusHolding, leadFor, proves, wait, dispatchEvents, route, check, list, detail, messageAttachments, act, stop, stillVisible, ready: id => ledger.ready(id), counts: id => ledger.counts(id) }
 }

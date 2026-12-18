@@ -169,3 +169,19 @@ it('老服务端不认：说清楚是哪一项、这条没发', async () => {
   // 老服务端不认时也没打开消息（group-reply 那条不留下已读）
   expect(posts()).toEqual([])
 })
+
+it.each([['--done','--deliver','deliver'],['--working','--stuck','stuck']])('group-reply %s 搭配 %s 原样写入报告', async (state, flag, key) => {
+  const result = await vault('group-reply', TASK, state, '核对预算', flag)
+  expect(result.code, result.stderr).toBe(0)
+  expect(writes().at(-1).body).toMatchObject({ [key]: true, state: state.slice(2) })
+})
+
+it('message --working-off 只发送撤掉进度请求，不能和其他处理动作一起用', async () => {
+  const result = await vault('message', TASK, '--working-off')
+  expect(result.code, result.stderr).toBe(0)
+  expect(posts()).toEqual([{ method: 'POST', path: `/messages/${TASK}/working`, query: {}, body: { clear: true } }])
+  seen = []
+  const mixed = await vault('message', TASK, '--working-off', '--working')
+  expect(mixed.code).toBe(2)
+  expect(posts()).toEqual([])
+})

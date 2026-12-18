@@ -1,3 +1,4 @@
+import { dutyFollowToldAt, dutyTellNowSince } from './duty.mjs'
 import { createHash } from 'node:crypto'
 import { redactDiagnostics } from './diagnostics.mjs'
 import { dutySaidKey } from './duty-items.mjs'
@@ -38,7 +39,7 @@ const titled = (title, duty) => !ungated(duty) ? title : words('duty.notice.unga
 // One field as a notice may carry it: on one line, a field that looks like a credential omitted whole (including what
 // was on several lines, said in the reader's words), and any run of six digits or more (a code, a number) never said
 // as it is. What is left of it is what someone wrote, kept as written.
-function credentialLike(value) {
+export function credentialLike(value) {
   const text = checkable(value)
   if (!text) return false
   namedCode.lastIndex = 0
@@ -114,7 +115,18 @@ export function dutyPanelLink({ panelUrl = null, publicUrl = '' } = {}) {
  * event (system-events.mjs `duty.event.*`), which the conversation puts into words for whoever reads it; what is filled
  * in when it is sent (the time, a masked field) is in the person's language then.
  */
-export function createDutyNotifier({ store, notifyPersonal, panelLink, visible = async () => true, identity = null, now = Date.now, log = console.warn }) {
+const DAY_MS = 24 * 60 * 60_000
+// Older replies were made before duty summaries were announced.
+const DUTY_EVENING_FROM = Date.UTC(2026, 11, 8, 10, 30)
+// Business day in UTC+8; never send a late summary after midnight.
+export function dutyEveningCutoff(at) {
+  const offset = 8 * 60 * 60_000
+  const local = +new Date(at) + offset
+  const today = Math.floor(local / DAY_MS) * DAY_MS + (18 * 60 + 30) * 60_000
+  return local >= today ? new Date(today - offset) : null
+}
+
+export function createDutyNotifier({ store, following, notifyPersonal, panelLink, visible = async () => true, identity = null, now = Date.now, log = console.warn }) {
   const none = () => ({ via: 'none', ok: false })
   async function languageOf(owner) {
     if (identity?.getUser && owner?.id) {
@@ -231,6 +243,59 @@ export function createDutyNotifier({ store, notifyPersonal, panelLink, visible =
     }
   }
 
+  async function instant(item, owner) {
+    const note = String(item.note || '').trim()
+    const resolved = item.resolved_at ?? item.resolvedAt
+    const since = dutyTellNowSince(await store.settings?.(owner.id))
+    if (!since || !resolved || +new Date(resolved) < +since || !note || item.owner_answered_at || item.ownerAnsweredAt) return { ok: true, skipped: true }
+    if (!await visible(owner, item, 'replied') || credentialLike(note)) {
+      await store.markInstant(item.id, new Date(now()))
+      return { ok: true, gone: true }
+    }
+    const locale = await languageOf(owner)
+    const told = await deliver('instant', item, owner, systemEvent('duty.event.instant', {
+      sender: sender(item, locale), note: fit(note, 200), link: await linkLine(owner),
+    }))
+    if (told.ok) await store.markInstant(item.id, new Date(now()))
+    return told
+  }
+  let followPass = null
+  async function evening({ user_id, items = [] }, cutoff) {
+    const owner = { id: user_id }
+    const replies = []
+    for (const item of items) {
+      if (await visible(owner, item, 'replied')) replies.push(item)
+    }
+    let pending = [], followMissed = false
+    try {
+      if (following && +dutyFollowToldAt(await store.settings(user_id)) < +cutoff) {
+        const list = await following(owner)
+        if (list?.complete === false) followMissed = true
+        else pending = list?.items ?? []
+      }
+    } catch { followMissed = true }
+    if (!items.length && !pending.length) return { ok: true, skipped: true, followMissed }
+    const locale = await languageOf(owner)
+    const lines = replies.slice(0, 8).map(item => {
+      const note = item.note && !credentialLike(item.note) ? fit(item.note, 80) : ''
+      const name = sender(item, locale)
+      return '• ' + (typeof name === 'string' ? name : t(locale, name.key)) + (note ? ' — ' + note : '')
+    })
+    const link = await linkLine(owner)
+    if (+dutyEveningCutoff(now()) !== +cutoff) return { ok: true, skipped: true }
+    const follow = pending.length ? words('duty.notice.follow', {
+      total: pending.length, names: pending.slice(0, 8).map(row => fit(masked(row.to?.name || '', locale), NAME_MAX)).join(', '),
+    }) : ''
+    const result = replies.length || pending.length ? await deliver(replies.length ? 'evening' : 'follow', owner, owner, systemEvent('duty.event.evening', {
+      count: replies.length, follow, lines: lines.join('\n'), link,
+    }), cutoff.toISOString()) : { ok: true, gone: true }
+    if (result.ok) {
+      if (items.length) await store.markEvening(items.map(item => item.id), new Date(now()))
+      if (pending.length) await store.saveSettings(user_id, { rules: { set: { followToldAt: cutoff.toISOString() }, remove: [] } })
+    }
+    return { ...result, followMissed }
+  }
+
   async function check() {
     const at = new Date(now())
     let result = { via: 'none', ok: true }
@@ -311,6 +376,37 @@ export function createDutyNotifier({ store, notifyPersonal, panelLink, visible =
       failed = true
       log('[值守通知] 读取值守列表失败')
     }
+    try {
+      const cutoff = dutyEveningCutoff(at)
+      if (cutoff && store.dueEvening) {
+        const read = (before, after, limit) => store.dueEvening(before, new Date(Math.max(+before - 7 * DAY_MS, DUTY_EVENING_FROM)), limit, after?.user_id)
+        const seen = new Set()
+        let complete = true
+        const summarize = async batch => {
+          seen.add(batch.user_id)
+          try {
+            const told = await evening(batch, cutoff)
+            if (!told.skipped) counted(told)
+            if (!told.ok || told.followMissed) complete = false
+          } catch { failed = true; complete = false }
+        }
+        for await (const batch of dueNotices(read, cutoff)) await summarize(batch)
+        if (following && store.dutyPeople && followPass !== +cutoff) {
+          for (const user_id of await store.dutyPeople()) {
+            if (+dutyEveningCutoff(now()) !== +cutoff) { complete = false; break }
+            if (!seen.has(user_id)) await summarize({ user_id })
+          }
+          if (complete) followPass = +cutoff
+        }
+      }
+      if (store.dueInstant) {
+        const read = (before, after, limit) => store.dueInstant(before, new Date(+before - DAY_MS), after, limit)
+        for await (const item of dueNotices(read, at)) counted(await instant(item, { id: item.user_id }))
+      }
+    } catch {
+      failed = true
+      log('[duty] reply notices unavailable')
+    }
     return failed ? none() : result
   }
   let running
@@ -318,5 +414,5 @@ export function createDutyNotifier({ store, notifyPersonal, panelLink, visible =
     running ??= check().finally(() => { running = null })
     return running
   }
-  return { escalated, declined, broken, recovered, remind, stopped, capped, tick }
+  return { escalated, declined, broken, recovered, remind, stopped, capped, instant, tick }
 }

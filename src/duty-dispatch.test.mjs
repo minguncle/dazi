@@ -59,6 +59,48 @@ async function listen(t, app) {
 }
 
 describe('分发式值守（服务端）', () => {
+
+  it('普通私信按事发，连发与明确续信沿用原键，交接、重新分派、撤回沿用原键', async () => {
+    const f = await fixture()
+    await f.duty.dispatchStart(me, { device: 'first' })
+    const first = await f.dm('查周报模板')
+    later(180_000)
+    const burst = await f.dm('周报只要销售组的')
+    later(180_001)
+    const second = await f.dm('改会议室')
+    const task = await f.dm('把会议材料发我', peer, { kind: 'task' })
+    const ownerReply = await f.messages.send({ principal: me }, { to: peer.id, body: '确认是这份？', replyToId: first.id })
+    const quote = await f.dm('对，就是这份', peer, { replyToId: ownerReply.id })
+    const ownQuote = await f.dm('还是补充周报', peer, { replyToId: first.id })
+    const byTask = await f.dm(`任务编号 ${task.task.slice(0, 8)} 补一份附件`)
+    const foreignQuote = await f.dm('另一件事', peer, { replyToId: randomUUID() })
+    const events = await f.events({ device: 'first' })
+    const by = message => events.events.find(event => event.messageId === message.id)
+    const root = by(first), newRoot = by(second), taskRoot = by(task)
+    expect(root.threadKey).toBe(`dm:${root.itemId}`)
+    expect(newRoot.threadKey).toBe(`dm:${newRoot.itemId}`)
+    expect(newRoot.threadKey).not.toBe(root.threadKey)
+    expect(by(burst).threadKey).toBe(root.threadKey)
+    expect(by(quote).threadKey).toBe(root.threadKey)
+    expect(by(ownQuote).threadKey).toBe(root.threadKey)
+    expect(by(byTask).threadKey).toBe(taskRoot.threadKey)
+    expect(by(foreignQuote).threadKey).toBe(`dm:${by(foreignQuote).itemId}`)
+
+    const routed = await f.duty.items.route(me, by(quote).itemId, { agent: 'codex' })
+    expect(routed.threadKey).toBe(root.threadKey)
+    await f.duty.dispatchStart(me, { device: 'second' })
+    expect((await f.events({ device: 'first' })).state).toBe('taken_over')
+    const handed = (await f.events({ device: 'second' })).events.find(event => event.itemId === by(quote).itemId)
+    expect(handed).toMatchObject({ type: 'duty-unclaimed', threadKey: root.threadKey })
+    const rerouted = await f.duty.items.route(me, handed.itemId, { agent: 'antigravity' })
+    expect(await f.duty.items.check(me, handed.itemId, routed.itemKey)).toEqual({ ok: false, reason: 'bad_key' })
+    expect(await f.duty.items.check(me, handed.itemId, rerouted.itemKey)).toMatchObject({ ok: true, threadKey: root.threadKey })
+    await f.messages.remove(peer, quote.id, { mode: 'recall' })
+    expect((await f.events({ device: 'second' })).events).toContainEqual(
+      expect.objectContaining({ itemId: handed.itemId, type: 'duty-cancel', threadKey: root.threadKey }),
+    )
+  })
+
   it('分发式开着时：私聊、群里点名、任务各带自己的归并键，前 40 字', async () => {
     const f = await fixture()
     const started = await f.duty.dispatchStart(me)
@@ -74,7 +116,7 @@ describe('分发式值守（服务端）', () => {
     await f.dm('长'.repeat(120))
     const got = await f.fresh()
     const by = text => got.find(e => e.preview === text)
-    expect(by('周报模板在哪')).toMatchObject({ type: 'duty', source: 'dm', why: 'dm', from: { id: peer.id, name: peer.name }, threadKey: 'dm:' + peer.id })
+    expect(by('周报模板在哪')).toMatchObject({ type: 'duty', source: 'dm', why: 'dm', from: { id: peer.id, name: peer.name }, threadKey: 'dm:' + by('周报模板在哪').itemId })
     expect(by('小林看下这个')).toMatchObject({ source: 'group', why: 'mention', groupId: f.group.id, messageId: said.id, threadKey: `group:${f.group.id}:${said.id}` })
     // 回复链上的话归到链头那条。
     expect(by('补一句')).toMatchObject({ messageId: follow.id, threadKey: `group:${f.group.id}:${said.id}` })
@@ -165,7 +207,7 @@ describe('分发式值守（服务端）', () => {
     const polled = await call('GET', '/signed/duty/dispatch/events?wait=0')
     expect(polled.status).toBe(200)
     const [e] = polled.data.events
-    expect(e).toMatchObject({ type: 'duty', threadKey: 'dm:' + peer.id, preview: '走接口' })
+    expect(e).toMatchObject({ type: 'duty', threadKey: 'dm:' + e.itemId, preview: '走接口' })
     expect((await call('POST', `/panel/duty/items/${e.itemId}/route`, one)).status).toBe(403)
     expect((await call('POST', `/agent/duty/items/${e.itemId}/route`, one)).status).toBe(404)
     const routedOver = await call('POST', `/signed/duty/items/${e.itemId}/route`, one)
@@ -388,7 +430,7 @@ describe('分发式值守（服务端）', () => {
     const doneKey = (await f.duty.items.route(me, done.itemId, one)).itemKey
     // 通过时回服务端自己记的四样：归并键、来源消息、派给的那家、认领的会话（还没人认领是 null）；发件人、正文、预览都不给。
     const granted = { ok: true, threadKey: e.threadKey, messageId: e.messageId, agent: 'claude', session: null }
-    expect(e.threadKey).toBe('dm:' + peer.id)
+    expect(e.threadKey).toBe('dm:' + e.itemId)
     for (let n = 0; n < 3; n++) expect(await check(e.itemId, key)).toEqual(granted)
     expect(await check(e.itemId, '0'.repeat(64))).toEqual({ ok: false, reason: 'bad_key' })
     expect(await check(e.itemId, null)).toEqual({ ok: false, reason: 'bad_key' })
@@ -492,6 +534,27 @@ describe('分发式值守（服务端）', () => {
     expect((await f.events({ device: 'mac-office' })).on).toBe(true)
   })
 
+
+  it('按事值守记录本班选的 AI，心跳和未指定 AI 的接管都保留它', async () => {
+    const f = await fixture()
+    const { duty } = await f.duty.dispatchStart(me, { device: 'office', agent: 'codex' })
+    const active = () => f.duty.deliveryStatus(me)
+    expect(await active()).toMatchObject({ agent: 'codex', dispatch: true })
+    expect((await f.events({ device: 'office' })).on).toBe(true)
+    expect(await active()).toMatchObject({ agent: 'codex' })
+    for (const agent of ['other', null]) {
+      await expect(f.duty.dispatchStart(me, { device: 'invalid', agent })).rejects.toMatchObject({ statusCode: 400 })
+    }
+    expect((await f.events({ device: 'office' })).on).toBe(true)
+    expect((await f.duty.dispatchStart(me, { device: 'home' })).duty.id).toBe(duty.id)
+    expect((await f.events({ device: 'home' })).on).toBe(true)
+    expect(await active()).toMatchObject({ agent: 'codex' })
+    expect((await f.duty.stop(me, { dutyId: duty.id })).duty).toMatchObject({ state: 'off', dispatchAgent: 'codex' })
+    expect(await active()).toBeNull()
+    expect((await f.duty.dispatchStart(me, { device: 'home' })).duty.id).not.toBe(duty.id)
+    expect(await active()).toMatchObject({ agent: 'claude', dispatch: true })
+  })
+
   it('建表：只建 kb_duty_routes 一张新表，不改不删旧表', async () => {
     const statements = []
     await migrateDutyRoutes({ query: async sql => { statements.push(String(sql)); return [[], []] } })
@@ -500,4 +563,27 @@ describe('分发式值守（服务端）', () => {
     expect(statements.some(sql => /ALTER\s+TABLE|DROP\s+/i.test(sql))).toBe(false)
     expect(statements.join('\n')).not.toMatch(/kb_duty_sessions|kb_duty_items|kb_duty_item_delivery|kb_duty_settings/)
   })
+})
+
+it('requires an explicit switch and rejects stale credentials across duty modes', async () => {
+  const f = await fixture()
+  const first = await f.duty.dispatchStart(me, { device: 'work', agent: 'codex' })
+  expect(first.duty.dispatchEpoch).toMatch(/^[0-9a-f]{16}$/)
+  const request = { ...one, requestId: 'lead-take', takeDispatch: true }
+  for (const takeDispatch of [null, 1, 'true']) {
+    await expect(f.duty.start(me, { ...request, takeDispatch })).rejects.toMatchObject({ statusCode: 400 })
+  }
+  await expect(f.duty.start(me, { ...request, dutyId: first.duty.id })).rejects.toMatchObject({ code: 'DUTY_MODE_CONFLICT' })
+  const lead = await f.duty.start(me, request)
+  expect(lead).toMatchObject({ switched: 'dispatch', duty: { id: first.duty.id, mode: 'lead', startedAt: first.duty.startedAt } })
+  expect(lead.leadKey).toMatch(/^[0-9a-f]{64}$/)
+  expect((await f.duty.start(me, request)).leadKey).toBeNull()
+  const again = await f.duty.dispatchStart(me, { takeLead: true, device: 'work' })
+  expect(again).toMatchObject({ switched: 'lead', duty: { id: first.duty.id, mode: 'dispatch', state: 'on' } })
+  expect(again.duty.dispatchEpoch).not.toBe(first.duty.dispatchEpoch)
+  await expect(f.duty.stop(me, { dutyId: lead.duty.id }, 'agent', null, lead.leadKey)).rejects.toMatchObject({ code: 'DUTY_DISPATCH_PANEL_ONLY' })
+  await f.dm('new item')
+  const item = (await f.events({ device: 'work' })).events.find(row => row.itemId)
+  await expect(f.duty.items.route(me, item.itemId, { agent: 'codex', device: 'work', dispatchEpoch: first.duty.dispatchEpoch }))
+    .rejects.toMatchObject({ code: 'DUTY_DISPATCH_STALE' })
 })

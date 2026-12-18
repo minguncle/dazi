@@ -20,7 +20,8 @@ import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { placementFields } from './access-policy.mjs'
-import { personalSpaceLabel } from './knowledge-base-project-store.mjs'
+import { projectContextRoot, topicEntries } from './context-api.mjs'
+import { personalSpaceLabel, topicDirsEnabled } from './knowledge-base-project-store.mjs'
 import { UPGRADE_TEXT, fileLimits, sendStoredFile, startLargeUpload } from './file-store.mjs'
 import { HTML_PREVIEW_CSP, MAX_HTML_PREVIEW, PREVIEW_REFUSALS, PreviewRefused, htmlPreviewIsolated, isHtmlName } from './html-preview.mjs'
 import { confirmIssued } from './identity-store.mjs'
@@ -137,11 +138,34 @@ const panelPages = createPageLocalizer(pageHtml, ['common', 'panel'])
 // with each release, each in both languages ({ "zh-CN": "…", "en": "…" }, at most 80 characters each; the page shows
 // the one it is in). A line in one language only stands in for the other; a plain string, as files before had them, is
 // handed on as it is. A file that is missing or malformed only means no lines.
-let panelRelease
-const panelNews = async () => panelRelease ??= (async () => {
+// The raw file participates in the fingerprint, even when its contents cannot be displayed.
+const newsText = (value, max) => typeof value === 'string' ? [...value.trim()].slice(0, max).join('') : ''
+function newsWords(value, max) {
+  if (!value || typeof value !== 'object') return newsText(value, max)
+  const en = newsText(value.en, max), zh = newsText(value['zh-CN'], max)
+  return en || zh ? { en: en || zh, 'zh-CN': zh || en } : ''
+}
+export function panelReleases(data) {
+  const rows = Array.isArray(data?.releases) ? data.releases : Array.isArray(data?.notes)
+    ? [{ id: 'before-2026-12-09', date: '2026-12-02', level: 'silent', items: data.notes.map(text => ({ text })) }] : []
+  return rows.filter(row => row?.id && ['feature', 'fix', 'silent'].includes(row.level)).map(row => ({
+    id: newsText(row.id, 96), level: row.level,
+    ...(row.at ? { at: newsText(row.at, 16) } : { date: newsText(row.date, 10) }),
+    items: (Array.isArray(row.items) ? row.items : []).map(item => ({
+      text: newsWords(item?.text, 80), where: newsWords(item?.where, 40), open: newsText(item?.open, 80),
+      ...(Array.isArray(item?.platforms) ? { platforms: ['web', 'mac', 'win'].filter(p => item.platforms.includes(p)) } : {}),
+    })).filter(item => item.text),
+  }))
+}
+let panelRelease, releaseHistory = []
+export const panelNews = async () => panelRelease ??= (async () => {
   const news = await readFile(join(dirname(fileURLToPath(import.meta.url)), 'skill-assets', 'panel-news.json'), 'utf8').catch(() => '')
   let notes = []
-  try { notes = JSON.parse(news).notes } catch { /* no lines */ }
+  try {
+    const data = JSON.parse(news)
+    releaseHistory = panelReleases(data)
+    notes = data.notes ?? releaseHistory[0]?.items.map(item => item.text)
+  } catch { /* no lines */ }
   const line = text => typeof text === 'string' ? text.trim().slice(0, 80) : ''
   notes = (Array.isArray(notes) ? notes : []).map(note => {
     if (typeof note === 'string') return line(note)
@@ -150,7 +174,7 @@ const panelNews = async () => panelRelease ??= (async () => {
     return zh || en ? { 'zh-CN': zh || en, en: en || zh } : ''
   }).filter(Boolean).slice(0, 5)
   // The strings are part of the page: a change to them alone is a new page too.
-  return { version: createHash('sha256').update(await pageHtml()).update(news).update(panelPages.fingerprint()).digest('hex').slice(0, 12), notes }
+  return { version: createHash('sha256').update(await pageHtml()).update(news).update(panelPages.fingerprint()).digest('hex').slice(0, 12), notes, releases: releaseHistory.slice(0, 30) }
 })()
 // Avatars are cached for a week under a fixed name; the page asks for them with this version, so redrawn ones show at once.
 let avatarVersion
@@ -167,7 +191,7 @@ const reactionsVersion = async () => reactionVersion ??= createHash('sha256').up
  * `identity` finds tokens and users; `policy.accessible(user)` lists what a person can open; `scopeFor(project, principal)`
  * builds the scope the context layer works in; `context` and `messages` are the same services the Skill uses.
  */
-export function registerPanelRoutes(app, { agentPrefs = null, store, identity, identityRoutes = null, parents = null, policy, scopeFor, context, messages, groups, goals, duty = null, decisions = null, taskThreads = null, agents, publicBase, locate, diagnostics, events, conflicts, login = null, webSessions = null, accountOf = null, panelAppUrl = null, fileStore = null, objectStore = null, fileMeta = null, uploadDir = join(tmpdir(), 'dazi-panel-uploads'), log = console.error, changesWaitMs = 25000, changesStepMs = 2000, apps = null, appCallbacks = null }) {
+export function registerPanelRoutes(app, { messageForward = null, newsSeen = null, agentPrefs = null, store, identity, identityRoutes = null, parents = null, policy, scopeFor, context, messages, groups, goals, duty = null, decisions = null, taskThreads = null, agents, publicBase, locate, diagnostics, events, conflicts, login = null, webSessions = null, accountOf = null, panelAppUrl = null, fileStore = null, objectStore = null, fileMeta = null, uploadDir = join(tmpdir(), 'dazi-panel-uploads'), log = console.error, changesWaitMs = 25000, changesStepMs = 2000, apps = null, appCallbacks = null }) {
   // The gateway lets a module's own Skill namespace through untouched and leaves its guarding to the module; the panel
   // lives there under a project id no project has, so adding it needs no change to the gateway. These routes must be
   // registered before the project Skill routes, whose guard would otherwise ask every request here for a credential.
@@ -184,7 +208,7 @@ export function registerPanelRoutes(app, { agentPrefs = null, store, identity, i
     // (docs/i18n.md): those words come in the language of the request.
     const locale = localeOf(res.req)
     const code = isAppError(error) ? publicCode(error) : ['MESSAGE_LIGHT_LIMIT', 'NOTE_CHANGED', 'NOTE_LOCKED', 'FACT_CONFLICT_CLOSED', 'CLIENT_UPGRADE_REQUIRED', 'UPLOAD_INCOMPLETE', 'PANEL_SIGN_IN_NEEDED'].includes(error?.code) ? error.code : null
-    res.status(status).json({ error: error?.statusCode ? errorMessage(error, locale) : t(locale, 'api.error.SERVER_ERROR'), ...(error?.offset !== undefined ? { offset: error.offset } : {}), ...(Array.isArray(error?.missing) ? { missing: error.missing } : {}), ...(code ? { code } : {}) })
+    res.status(status).json({ error: error?.statusCode ? errorMessage(error, locale) : t(locale, 'api.error.SERVER_ERROR'), ...(error?.offset !== undefined ? { offset: error.offset } : {}), ...(Array.isArray(error?.missing) ? { missing: error.missing } : {}), ...(code ? { code } : {}), ...(code === 'FORWARD_ATTACHMENTS_UNAVAILABLE' ? { details: error.details } : {}) })
   }
   const gzipAsync = promisify(gzip)
   async function sendJson(req, res, value) {
@@ -231,7 +255,8 @@ export function registerPanelRoutes(app, { agentPrefs = null, store, identity, i
         // frame-src: a web page kept as an entry's original is shown in a frame, from this server only (see /preview).
         'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'${objectStore ? ` ${objectStore.origin}` : ''}; img-src 'self' data: blob:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       })
-      res.send((await panelPages.render(locale, setting)).replaceAll('__NONCE__', nonce).replaceAll('__AVATARS__', await avatarsVersion()).replaceAll('__REACTIONS__', await reactionsVersion()).replaceAll('__PANEL_VERSION__', (await panelNews()).version).replaceAll('__TAB_ICONS__', tabIcons))
+      const news = await panelNews()
+      res.send((await panelPages.render(locale, setting)).replaceAll('__NONCE__', nonce).replaceAll('__AVATARS__', await avatarsVersion()).replaceAll('__REACTIONS__', await reactionsVersion()).replaceAll('__PANEL_VERSION__', news.version).replace('__PANEL_RELEASES__', () => JSON.stringify(news.releases).replaceAll('<', '\\u003c')).replaceAll('__TAB_ICONS__', tabIcons))
     } catch (error) { fail(res, error) }
   }
   // The own domain: the home page (install, sign in) at /, the panel at /app. The long addresses keep working.
@@ -312,6 +337,23 @@ export function registerPanelRoutes(app, { agentPrefs = null, store, identity, i
     }
     next()
   })
+  if (newsSeen) {
+    app.get(`${base}/api/settings/news-seen`, route(async req => ({ seen: await newsSeen.get((await viewer(req)).id) })))
+    app.put(`${base}/api/settings/news-seen`, route(async req => {
+      const user = await viewer(req)
+      const seen = req.body?.seen
+      await panelNews()
+      const index = releaseHistory.findIndex(row => row.id === seen)
+      if (index < 0 || [...seen].length > 80) throw appError('PANEL_NEWS_INVALID', 400)
+      const olderIds = releaseHistory.slice(index + 1).map(row => row.id)
+      return { seen: await newsSeen.advance(user.id, seen, olderIds) }
+    }))
+  }
+  app.get(base+'/api/news-history', route(async req => {
+    await viewer(req)
+    await panelNews()
+    return { releases: releaseHistory }
+  }))
   registerGroupRoutes(app, base+'/api', groups, async req => {
     const user = await viewer(req)
     return { ...principalOf(user), inPerson: via(req) === 'human' }
@@ -611,7 +653,7 @@ export function registerPanelRoutes(app, { agentPrefs = null, store, identity, i
       fromAgent: req.body?.fromAgent || req.get('X-Dazi-Agent'),
       to: req.body?.to, body: req.body?.body, card: req.body?.card, agent: req.body?.agent, kind: req.body?.kind, departments: req.body?.departments, shared:req.body?.shared, requestId:req.body?.requestId, replyToId:req.body?.replyToId,
       ...(attach.length ? { attach } : {}), ...(files.length ? { files } : {}),
-    }, { scopeOf: from, via: via(req) })
+    }, { scopeOf: from, via: via(req), fromAgent: req.get('X-Dazi-Agent') })
   }))
   // A local file for a message, dropped on or picked in the panel: kept as it is in the sender's own space and named
   // in the message by the id this answers. The person is known before a byte of it is taken in.
@@ -695,6 +737,37 @@ export function registerPanelRoutes(app, { agentPrefs = null, store, identity, i
     }
   }))
   // Hands a message to one of this person's own agents: it brings the message up, as theirs to act on, next time.
+  app.post(`${base}/api/messages/forward/preview`, route(async req => {
+    if (!messageForward) throw appError('FORWARD_UNAVAILABLE', 503)
+    const user = await viewer(req), b = req.body || {}
+    return messageForward.preview(principalOf(user), {
+      sourceType: b.sourceType,
+      messageId: b.messageId,
+      groupId: b.groupId,
+      targetType: b.targetType,
+      to: b.to,
+      recipientId: b.recipientId,
+      targetGroupId: b.targetGroupId,
+    })
+  }))
+  app.post(`${base}/api/messages/forward`, route(async req => {
+    if (!messageForward) throw appError('FORWARD_UNAVAILABLE', 503)
+    const user = await viewer(req), b = req.body || {}
+    return messageForward.forward(principalOf(user), {
+      sourceType: b.sourceType,
+      messageId: b.messageId,
+      groupId: b.groupId,
+      targetType: b.targetType,
+      to: b.to,
+      recipientId: b.recipientId,
+      targetGroupId: b.targetGroupId,
+      note: b.note,
+      skipUnavailable: b.skipUnavailable === true,
+      ...(Array.isArray(b.skipKeys) ? { skipKeys: b.skipKeys } : {}),
+      requestId: b.requestId,
+      fromAgent: req.get('X-Dazi-Agent'),
+    }, { via: via(req) })
+  }))
   app.post(`${base}/api/messages/:id/handoff`, route(async req => {
     const user = await viewer(req)
     return messages.handoff(principalOf(user), req.params.id, req.body?.agent, { prompt: req.body?.prompt, ready: () => refuseWithoutAssistant(user) })
@@ -733,7 +806,7 @@ export function registerPanelRoutes(app, { agentPrefs = null, store, identity, i
   app.post(`${base}/api/messages/:id/outcome`, route(async req => {
     const user = await viewer(req), { attach, files, scopeOf: from } = await carried(user, req.body)
     return messages.report(principalOf(user), req.params.id, { outcome: req.body?.outcome, note: req.body?.note, ...(attach.length ? { attach } : {}), ...(files.length ? { files } : {}) },
-      { ...(files.length ? { scope: await ownSpace(user) } : {}), scopeOf: from, via: via(req) })
+      { ...(files.length ? { scope: await ownSpace(user) } : {}), scopeOf: from, via: via(req), fromAgent: req.get('X-Dazi-Agent') })
   }))
   app.post(`${base}/api/messages/:id/delete`, route(async req => messages.remove(principalOf(await viewer(req)), req.params.id, { mode: ['recall', 'delete'].includes(req.body?.mode) ? req.body.mode : undefined })))
   // The text of an entry attached to a message, for the two people the message is between.
@@ -773,7 +846,7 @@ export function registerPanelRoutes(app, { agentPrefs = null, store, identity, i
       const inline = INLINE_TYPES[extname(file.name).toLowerCase()]
       res.set({
         'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
-        'Content-Security-Policy': 'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads',
+        'Content-Security-Policy': inline === 'application/pdf' ? "default-src 'none'; frame-ancestors 'self'" : 'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads',
         'Content-Type': inline ?? file.mime, 'Content-Length': String(file.size),
         'Content-Disposition': `${req.query.dl === '1' || !inline ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(file.name)}`,
       })
@@ -805,8 +878,28 @@ export function registerPanelRoutes(app, { agentPrefs = null, store, identity, i
   // Everything this person may open, as the folders it is kept in: one level at a time, each project from its own root.
   app.get(`${base}/api/tree`, route(async req => {
     const scope = await scopeOf(await viewer(req), req.query.project)
-    const listed = await context.browse(scope, { uri: req.query.uri ? String(req.query.uri) : undefined })
-    return { uri: listed.uri, abstract: String(listed.abstract ?? ''), entries: listed.entries, ...(listed.empty ? { empty: true } : {}) }
+    const uri = req.query.uri ? String(req.query.uri) : undefined
+    const root = topicDirsEnabled(scope.project) ? projectContextRoot(scope.project) : null
+    const notes = root && root + '/沉淀'
+    // In a space with topic folders, nothing under 沉淀 waits behind a folder of that name (people read it as "lessons
+    // learned", not "everything this project keeps"): its topics, loose entries and the folders AI files into are
+    // listed at the space's first level, in the same response. The client puts the AI folders last, under their own label.
+    const [listed, prefetched] = await Promise.all([
+      context.browse(scope, { uri }),
+      root && (!uri || uri === root) ? context.browse(scope, { uri: notes }).catch(error => {
+        if (error.message === 'RESOURCE_NOT_FOUND') return null
+        throw error
+      }) : null,
+    ])
+    const separate = listing => {
+      const topics = new Set(topicEntries(listing.entries, notes))
+      return { topics: [...topics], other: listing.entries.filter(e => !topics.has(e)) }
+    }
+    if (prefetched) {
+      const { topics, other } = separate(prefetched)
+      return { ...listed, entries: [...listed.entries.filter(e => e.uri !== notes), ...topics, ...other] }
+    }
+    return { uri: listed.uri, abstract: String(listed.abstract ?? ''), entries: listed.uri === notes ? separate(listed).other : listed.entries, ...(listed.empty ? { empty: true } : {}) }
   }))
   // What is typed into the knowledge base's search box, looked for across one whole space and what is shared into it:
   // the folders a person has opened on the page are a small part of what is kept. Posted, so the words stay out of

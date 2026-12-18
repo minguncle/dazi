@@ -223,8 +223,8 @@ it('says the routes\' own refusals with a code, in the language the command line
       { status: 400, code: 'REQUEST_FIELDS_UNSUPPORTED', error: t('en', 'api.error.REQUEST_FIELDS_UNSUPPORTED') },
     ])
     expect(await both('POST', '/context/messages/files', { body: '{}' })).toEqual([
-      { status: 409, code: 'PERSONAL_SPACE_REQUIRED', error: t('zh-CN', 'files.error.PERSONAL_SPACE_REQUIRED') },
-      { status: 409, code: 'PERSONAL_SPACE_REQUIRED', error: t('en', 'files.error.PERSONAL_SPACE_REQUIRED') },
+      { status: 409, code: 'PERSONAL_SPACE_REQUIRED', error: t('zh-CN', 'files.personalSpaceRequired.project', { name: project.name }) },
+      { status: 409, code: 'PERSONAL_SPACE_REQUIRED', error: t('en', 'files.personalSpaceRequired.project', { name: project.name }) },
     ])
     // In the person's own space, the same route wants the file as multipart.
     project = { id: 'p', name: '王小明的个人空间', client: '个人空间' }
@@ -252,4 +252,20 @@ it('says the routes\' own refusals with a code, in the language the command line
     const body = { title: '复盘', purpose: '记录', tags: [], summary: '周会结论', content: '正文', labelsConfirmed: true }
     expect(await both('PUT', '/contexts/missing', { body })).toEqual([{ status: 409, code: 'CACHE_REVISION_MISSING', error: '缓存不存在或缺少版本' }, { status: 409, code: 'CACHE_REVISION_MISSING', error: t('en', 'admin.cache.revisionOrMissing') }])
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }
+})
+
+it('move requires project write access before the storage operation', async t => {
+  const app = express(), scope = { project: { id: 'p' }, principal: { kind: 'user', role: 'viewer' } }
+  const move = vi.fn()
+  const access = { authenticate: () => scope, resolve: () => scope, assertCurrent: () => {},
+    requireWrite: s => { if (s.principal.role === 'viewer') throw Object.assign(Error('只读'), { statusCode: 403 }) } }
+  registerProjectSkillRoutes(app, { access, context: { move } })
+  const server = app.listen(0, '127.0.0.1')
+  await new Promise(resolve => server.once('listening', resolve))
+  t.onTestFinished(() => server.close())
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/kb-projects/p/skill-api/context/move`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ uri: 'x', directory: '' }),
+  })
+  expect(response.status).toBe(403)
+  expect(move).not.toHaveBeenCalled()
 })

@@ -50,6 +50,7 @@ import signal
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -99,11 +100,12 @@ class DaziHTTPError(RuntimeError):
     request failed (HTTP n): …, 搭子请求失败（HTTP n）：…), with the status
     kept, so a caller can tell an answer from no answer at all, and one answer from another. When the answer was JSON,
     its own code and error text are kept too (code, reason): a caller goes by those, not by reading the message."""
-    def __init__(self, message, status, code=None, reason=None):
+    def __init__(self, message, status, code=None, reason=None, payload=None):
         super().__init__(message)
         self.status = status
         self.code = code
         self.reason = reason
+        self.payload = payload if isinstance(payload, dict) else None
 
 
 PROJECT_ID = re.compile(r'(?:general|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})')
@@ -308,6 +310,19 @@ def http_json(opener, url, method='GET', body=None, token=None, timeout=60, secr
         raise RuntimeError(t('cli.core.unreachable', reason=getattr(error, 'reason', error))) from None
 
 
+def personal_project_id(projects, wanted):
+    if wanted:
+        match = [p for p in projects if p.get('id') == wanted] or [p for p in projects if p.get('name') == wanted]
+        if not match:
+            raise ValueError(t('cli.core.noProjectAccess', project=wanted))
+        return match[0]['id']
+    if len(projects) == 1:
+        return projects[0]['id']
+    if not projects:
+        raise ValueError(t('cli.core.noProjects'))
+    raise ValueError(t('cli.core.manyProjects'))
+
+
 def resolve_access(config_path=None, project=None, opener=None, search_scope=None):
     """Returns (platform, credential, projectId, mode) from the env, the personal login or the package."""
     opener = opener or build_opener(NoRedirect())
@@ -330,16 +345,7 @@ def resolve_access(config_path=None, project=None, opener=None, search_scope=Non
         projects = me.get('projects') or []
         if projects and (search_scope in ('all', 'duty') or (search_scope == 'auto' and not wanted and len(projects) > 1)):
             return platform, token, projects, 'personal'
-        if wanted:
-            match = [p for p in projects if p.get('id') == wanted] or [p for p in projects if p.get('name') == wanted]
-            if not match:
-                raise ValueError(t('cli.core.noProjectAccess', project=wanted))
-            return platform, token, match[0]['id'], 'personal'
-        if len(projects) == 1:
-            return platform, token, projects[0]['id'], 'personal'
-        if not projects:
-            raise ValueError(t('cli.core.noProjects'))
-        raise ValueError(t('cli.core.manyProjects'))
+        return platform, token, personal_project_id(projects, wanted), 'personal'
     if not package.get('credential'):
         raise ValueError(t('cli.core.notLoggedIn'))
     pid = package.get('projectId')
@@ -535,21 +541,27 @@ def update_goal_state(path, updates, create=True):
         return state
 
 
-def remove_goal_state(path, expected=None):
+def remove_goal_state(path, expected=None, *, wait=5):
     """The lock file stays: taking it away while someone waits on it would hand out two locks for one seat.
     It is empty and there is one per seat ever taken on this machine."""
     path = Path(path)
-    with _goal_state_lock(path, strict=bool(expected)):
+    if isinstance(expected, tuple):
+        group, goal = expected
+        expected = {'group': group, 'goal': goal}
+    with _goal_state_lock(path, strict=bool(expected), wait=wait):
         if expected:
             seat = _read_json_unlocked(path) or {}
-            if (seat.get('group'), seat.get('goal')) != expected:
-                return
+            if not isinstance(seat, dict) or any(seat.get(k) != v for k, v in expected.items()):
+                return False
         for attempt in range(10):
             try:
-                path.unlink(missing_ok=True)
-                return
+                path.unlink()
+                return True
+            except FileNotFoundError:
+                return False
             except PermissionError:
                 time.sleep(0.05)
+        return False
 
 
 
@@ -1142,6 +1154,99 @@ def duty_gate_word(word):
                unicodedata.category(char)[0] in DUTY_GATE_WORD_KINDS for char in word)
 
 
+def duty_download_root():
+    suffix = f'-{os.getuid()}' if hasattr(os, 'getuid') else ''
+    return Path(tempfile.gettempdir()).resolve() / ('dazi-duty-attachments' + suffix)
+
+
+def duty_download_args(parts):
+    if len(parts) != 3 or parts[1] != '--save' or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,127}', parts[0]):
+        return False
+    path = Path(parts[2])
+    root = duty_download_root()
+    try:
+        return path.is_absolute() and path == root and path.resolve() == root
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+# 值守读附件：客户端起的值守会话只有命令行和技能两种工具，没有读文件，也不放行
+# message --save（桌面端 duty_permission_args），附件下下来也打不开。所以文字类附件由这条命令自己从值守的下载口
+# 取回，全文直接印进事项；别的类型照旧列名字，说清怎么办。
+DUTY_TEXT_SUFFIXES = frozenset(('.md', '.markdown', '.txt', '.text', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml',
+                                '.xml', '.html', '.htm', '.log', '.ini', '.toml', '.conf', '.sql', '.py', '.js', '.mjs',
+                                '.ts', '.css', '.sh', '.srt', '.vtt'))
+# 一份文字附件最多读这么大；超过的当读不了，照旧列名字。
+DUTY_TEXT_FILE_MAX = 2 * 1024 * 1024
+# 一次输出里印多少字的附件：Claude Code 命令行输出过长会只给开头、把全文存成文件，值守会话又读不了那个文件。
+DUTY_TEXT_PAGE = 12000
+
+
+def duty_text_attachment(name, size=None):
+    """Whether an attachment is a text file a duty session is given whole (by its name, and small enough)."""
+    if not isinstance(name, str) or (isinstance(size, int) and size > DUTY_TEXT_FILE_MAX):
+        return False
+    return Path(name).suffix.lower() in DUTY_TEXT_SUFFIXES
+
+
+def duty_decode_text(raw):
+    """The words of a text file (UTF-8, else GB18030, as Windows saves Chinese text), None when it is not text."""
+    if b'\x00' in raw:
+        return None
+    for encoding in ('utf-8-sig', 'gb18030'):
+        try:
+            return raw.decode(encoding).replace('\r\n', '\n')
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
+def duty_attachment_texts(client, message_id, options):
+    """The file attachments of a duty item's original, in order, as [(name, text)], text None for one not given whole
+    (not a text file, too large, or not fetched). Fetched through the duty's own download route with this seat's key
+    (options as for message --save), each into a folder of its own under duty_download_root, removed right after.
+    None when the list itself could not be had: then the item says what it said before."""
+    if not message_id or not (options.get('extra_headers') if isinstance(options, dict) else None):
+        return None
+    try:
+        found = client.call('duty/items/by-message/' + quote(str(message_id), safe=''), **options)
+        found = found.get('item') if isinstance(found, dict) and isinstance(found.get('item'), dict) else found
+        files = [a for a in (found or {}).get('attachments') or [] if isinstance(a, dict) and a.get('kind') == 'file']
+        ids = [i for i in (found or {}).get('fileIds') or [] if isinstance(i, str)]
+        root = duty_download_root()
+        root.mkdir(mode=0o700, exist_ok=True)
+        if root.resolve() != root or (hasattr(os, 'getuid') and (root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077)):
+            return None
+    except Exception:
+        return None
+    texts = []
+    for attachment, file_id in zip(files, ids):
+        name, text = str(attachment.get('fileName') or file_id), None
+        if duty_text_attachment(name, attachment.get('fileSize')):
+            folder = tempfile.mkdtemp(dir=root)
+            try:
+                saved = client.download(file_id, folder, message_id=str(message_id), duty=options)
+                with open(saved['path'], 'rb') as handle:
+                    raw = handle.read(DUTY_TEXT_FILE_MAX + 1)
+                text = duty_decode_text(raw) if len(raw) <= DUTY_TEXT_FILE_MAX else None
+            except Exception:
+                text = None
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+        texts.append((name, text))
+    return texts
+
+
+def duty_attachment_page(texts, start=0, size=DUTY_TEXT_PAGE):
+    """The readable attachments joined into one text, and the part of it from start, at most size characters:
+    (part, end, total). end is where the next part begins (== total once all of it is out)."""
+    whole = '\n\n'.join(t('cli.duty.files.full', p1=name, p2=len(text), p3=text.strip(), p4=name)
+                        for name, text in texts if isinstance(text, str))
+    start = max(0, min(int(start or 0), len(whole)))
+    end = min(len(whole), start + max(0, size))
+    return whole[start:end], end, len(whole)
+
+
 def duty_gate_command(tool, command):
     """The subcommand, when a shell command (tool: Bash or PowerShell) is one plain call of this file a duty session may
     run; None for anything else. The whole command is python "<this file>" <subcommand> [arguments], matched in full,
@@ -1158,7 +1263,7 @@ def duty_gate_command(tool, command):
     if head is None:
         return None
     match = DUTY_GATE_REST.fullmatch(command, len(head))
-    if not match or match.group(1) not in DUTY_ALLOWED_COMMANDS:
+    if not match or match.group(1) not in (*DUTY_ALLOWED_COMMANDS, 'message'):
         return None
     for part in DUTY_GATE_PART.finditer(match.group(2)):
         word = part.group(1)
@@ -1172,6 +1277,10 @@ def duty_gate_command(tool, command):
         if tool == 'Bash' and re.search(r"['\r\n]", text):
             return None
         if tool == 'PowerShell' and re.search(r'[\u2018-\u201b]', text):
+            return None
+    if match.group(1) == 'message':
+        parts = [p.group(1)[1:-1] if p.group(1).startswith("'") else p.group(1) for p in DUTY_GATE_PART.finditer(match.group(2))]
+        if not duty_download_args(parts):
             return None
     return match.group(1)
 
@@ -1200,11 +1309,20 @@ def duty_gate():
         if tool in DUTY_GATE_SHELLS:
             command = duty_gate_command(tool, given.get('command'))
             if command:
+                if command == 'message' and not (read_json(goal_state_path('claude', session), {}) or {}).get('duty'):
+                    raise ValueError(t('cli.duty.files.noSeat'))
                 if command == 'duty-start':
                     # Only Claude is started with the gate (the Dazi client starts no other so): the seat duty-start
                     # writes is claude-<session>. The mark is this start's alone: a random value with the time, put in
                     # place whole, and taken by one duty-start only (duty_gate_taken).
                     _write_json_unlocked(duty_gate_path('claude', session), {'at': time.time(), 'nonce': secrets.token_hex(16)}, private=True)
+                return 0
+        elif tool == 'Read' and isinstance(given.get('file_path'), str):
+            # Only files this live seat actually downloaded; no other local file or shell command.
+            seat = read_json(goal_state_path('claude', session), {}) or {}
+            path = Path(given['file_path'])
+            if (seat.get('duty') and str(path) in seat.get('dutyFiles', []) and duty_download_root() in path.parents
+                    and path.resolve() == path and path.is_file() and path.stat().st_nlink == 1):
                 return 0
         elif tool == 'Skill':
             if given.get('skill') == DUTY_GATE_SKILL and isinstance(given.get('args', ''), str):
@@ -1266,7 +1384,7 @@ def duty_ended_path(agent, session):
     return home() / 'goals' / (re.sub(r'[^A-Za-z0-9_.-]', '_', f'{agent}-{session}') + DUTY_ENDED_SUFFIX)
 
 
-def duty_ended_mark(agent, session, duty_id=None, unless_back=False, gated=False):
+def duty_ended_mark(agent, session, duty_id=None, unless_back=False, gated=False, python=None):
     """Left when this session's duty seat is taken away because the duty is over: written as the seat itself is,
     readable by its owner alone. Never stops what removed the seat from finishing.
     unless_back: for a wait that only found the seat gone. Whoever took it (duty-stop) left its mark then; once the
@@ -1280,6 +1398,7 @@ def duty_ended_mark(agent, session, duty_id=None, unless_back=False, gated=False
     try:
         # Put in place whole (no lock file is left for it): a reader sees the old mark or the new one.
         _write_json_unlocked(duty_ended_path(agent, session), {'agent': agent, 'session': session, 'duty': duty_id, 'at': time.time(),
+                                                               **({'python': python} if python in ('python', 'python3') else {}),
                                                                **({'gated': True} if gated else {})}, private=True)
     except Exception as error:
         goal_log('值守结束的标记没写上：' + str(error))
@@ -1297,6 +1416,11 @@ def duty_generation(seat):
     return (seat.get('duty'), seat.get('goal'))
 
 
+def duty_seat_identity(path, seat):
+    agent, _, session = Path(path).stem.partition('-')
+    return seat.get('agent') or agent, seat.get('session') or session
+
+
 def _duty_end_locked(path, seat):
     """Under the seat's lock (the caller holds it): the mark that this seat's duty has ended goes down first. Whether
     it did: a seat whose mark could not be written is left in place, or the session would be held by neither."""
@@ -1304,7 +1428,11 @@ def _duty_end_locked(path, seat):
     return duty_ended_mark(seat.get('agent') or agent, seat.get('session') or session, seat.get('duty'), gated=seat.get('gated') is True)
 
 
-def duty_seat_end(path, agent, session, generation, gated=False, wait_pid=None):
+_ANY_DUTY_KEY = object()  # None is the expected key of a legacy seat without one.
+
+
+def duty_seat_end(path, agent, session, generation, gated=False, wait_pid=None, python=None,
+                  expect_key=_ANY_DUTY_KEY, expect_identity=None):
     """This duty is over in this session, as one step under the seat's lock: the mark that it has ended is written
     first, then the seat goes, so that at no moment is there neither (in_duty_session goes by either). Only this duty's
     own seat (generation, as duty_generation reads it): a seat a later duty of the same session has written is left as
@@ -1320,22 +1448,26 @@ def duty_seat_end(path, agent, session, generation, gated=False, wait_pid=None):
     if not generation:
         return False
     try:
-        with _goal_state_lock(path, strict=True):
+        with _goal_state_lock(path, strict=True, wait=5 if expect_key is _ANY_DUTY_KEY else 0):
             if wait_pid is not None and (_read_json_unlocked(path) or {}).get('waitPid') not in (None, wait_pid):
                 return False
-            return _duty_seat_end_locked(path, agent, session, generation, gated)
+            return _duty_seat_end_locked(path, agent, session, generation, gated, python, expect_key, expect_identity)
     except TimeoutError:
         goal_log('值守席位的锁没拿到，这次没有收席位：' + str(path))
         return False
 
 
-def _duty_seat_end_locked(path, agent, session, generation, gated):
+def _duty_seat_end_locked(path, agent, session, generation, gated, python=None, expect_key=_ANY_DUTY_KEY, expect_identity=None):
     """duty_seat_end's one step, with the seat's lock held by the caller."""
     seat = _read_json_unlocked(path)
+    if expect_key is not _ANY_DUTY_KEY and (not seat or seat.get('dutyKey') != expect_key):
+        return False
+    if expect_identity is not None and duty_seat_owner(seat) != expect_identity:
+        return False
     if seat:
         if duty_generation(seat) != tuple(generation):
             return False
-        if not duty_ended_mark(agent, session, generation[0], gated=seat.get('gated') is True):
+        if not duty_ended_mark(agent, session, generation[0], gated=seat.get('gated') is True, python=seat.get('python')):
             return False
         for attempt in range(10):
             try:
@@ -1349,6 +1481,237 @@ def _duty_seat_end_locked(path, agent, session, generation, gated):
         duty_ended_mark(agent, session, generation[0], unless_back=True,
                         gated=gated or isinstance(marked, dict) and marked.get('gated') is True)
     return False
+
+
+def local_seats(name=None):
+    folder = home() / 'goals'
+    seats = []
+    try:
+        paths = [folder / name] if name is not None else sorted(folder.glob('*.json'))
+        for path in paths:
+            if path.is_symlink() or not path.is_file():
+                continue
+            seat = read_json(path)
+            if not isinstance(seat, dict):
+                continue
+            if seat.get('duty'):
+                if not isinstance(seat['duty'], str):
+                    continue
+            elif not all(isinstance(seat.get(k), str) and seat[k].strip() for k in ('group', 'goal')):
+                continue
+            seats.append((path, seat))
+    except Exception:
+        goal_log(t('cli.seats.scan'))
+    return seats
+
+
+DUTY_CHECK_BUDGET = 12
+DUTY_CHECK_REQUEST_TIMEOUT = 5
+
+
+def duty_check_request(deadline, call, *args, **kwargs):
+    # urllib's timeout is per socket operation. Bound the whole read as well (DNS or a trickling body).
+    from concurrent.futures import Future
+    until = min(deadline, time.monotonic() + DUTY_CHECK_REQUEST_TIMEOUT)
+    if time.monotonic() >= until:
+        raise TimeoutError()
+    result = Future()
+
+    def request():
+        try:
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError()
+            result.set_result(call(*args, timeout=remaining, **kwargs))
+        except Exception as error:
+            result.set_exception(error)
+
+    threading.Thread(target=request, daemon=True).start()
+    return result.result(timeout=max(0, until - time.monotonic()))
+
+
+def duty_platform_address(platform):
+    url = urlsplit(platform_url(platform))
+    if not url.hostname:
+        raise ValueError(t('cli.seats.host'))
+    host = url.hostname.lower()
+    if ':' in host:  # IPv6 literals keep their brackets in a URL.
+        host = '[' + host + ']'
+    port = url.port
+    if port is not None and port != {'http': 80, 'https': 443}[url.scheme]:
+        host += f':{port}'
+    return f'{url.scheme}://{host}{url.path.rstrip("/")}'
+
+
+def duty_check_client(args, deadline):
+    _, platform, token, me, saved = personal_session(config_path=args.config, deadline=deadline)
+    projects = me.get('projects') or []
+    wanted = args.project or next((p['id'] for p in projects if p.get('personalSpace')), None)
+    wanted = wanted or os.environ.get('DAZI_PROJECT') or saved.get('defaultProject') or load_package_config(args.config).get('projectId')
+    project = personal_project_id(projects, wanted)
+    client = ContextClient(access=(platform, token, project, 'personal'))
+    user = (me.get('user') or {}).get('id')
+    return client, (duty_platform_address(client.platform), user if isinstance(user, str) and user else None)
+
+
+def duty_seat_owner(seat):
+    return seat.get('dutyHost'), seat.get('dutyUser')
+
+
+def end_scanned_duty_seat(path, seat):
+    try:
+        agent, session = duty_seat_identity(path, seat)
+        with _goal_state_lock(Path(str(path) + '.start'), strict=True, wait=0):
+            return duty_seat_end(path, agent, session, duty_generation(seat), gated=seat.get('gated') is True,
+                                 python=seat.get('python'), expect_key=seat.get('dutyKey'), expect_identity=duty_seat_owner(seat))
+    except Exception:
+        goal_log(t('cli.seats.duty') + path.name)
+        return False
+
+
+def duty_lead_check(client, seat, key, deadline):
+    try:
+        check = duty_check_request(deadline, client.call, 'duty/lead/check', 'POST', {'dutyId': seat['duty']}, extra_headers=key)
+    except DaziHTTPError as error:
+        return 'unknown', 'unsupported' if error.status == 404 else 'unreachable'
+    except Exception:
+        return 'unknown', 'unreachable'
+    if not isinstance(check, dict):
+        return 'unknown', 'unreachable'
+    state, mode, leads = check.get('state'), check.get('mode'), check.get('leads')
+    if 'known' not in check and state in ('off', 'starting', 'on', 'broken') and isinstance(leads, bool):
+        return 'unknown', 'unsupported'  # The previous endpoint only reported the latest duty.
+    if check.get('known') is False and state == 'off' and leads is False:
+        return 'unknown', 'other_identity'
+    if (check.get('known') is not True or state not in ('off', 'starting', 'on', 'broken')
+            or mode not in ('lead', 'dispatch') or not isinstance(leads, bool)
+            or (leads and (state == 'off' or mode == 'dispatch'))):
+        return 'unknown', 'unreachable'
+    if state == 'off':
+        return 'over', 'off'
+    if mode == 'dispatch':
+        return 'over', 'dispatch'
+    if leads:
+        return 'live', 'live'
+    return ('over', 'not_lead') if key else ('live', 'unverified')
+
+
+def duty_seat_verdict(client, identity, seat, deadline):
+    address, user = identity
+    stored, seat_user = duty_seat_owner(seat)
+    if not address or time.monotonic() >= deadline:
+        return 'unknown', 'unreachable'
+    if seat_user and user and seat_user != user:
+        return 'unknown', 'other_identity'
+    if seat_user and not user:
+        return 'unknown', 'unreachable'
+    recorded = isinstance(stored, str) and '://' in stored
+    if recorded:
+        try:
+            seat_address = duty_platform_address(stored)
+        except ValueError:
+            return 'unknown', 'unreachable'
+        if seat_address != address:
+            if urlsplit(seat_address).hostname == urlsplit(address).hostname:
+                # A sibling instance can check the ID without a key. Its reply cannot override the recorded address.
+                verdict, reason = duty_lead_check(client, seat, {}, deadline)
+                if verdict == 'unknown':
+                    return verdict, reason
+            return 'unknown', 'other_identity'
+    key = duty_key_headers(seat)
+    if not recorded and key:
+        verdict, reason = duty_lead_check(client, seat, {}, deadline)
+        if verdict != 'live':
+            return verdict, reason
+    return duty_lead_check(client, seat, key, deadline)
+
+
+def duty_seat_remember_owner(path, seat, identity):
+    fields = {k: value for k, value in zip(('dutyHost', 'dutyUser'), identity) if value and seat.get(k) != value}
+    if not fields:
+        return
+    try:
+        with _goal_state_lock(path, strict=True, wait=0):
+            current = _read_json_unlocked(path)
+            if (current and duty_generation(current) == duty_generation(seat)
+                    and current.get('dutyKey') == seat.get('dutyKey') and duty_seat_owner(current) == duty_seat_owner(seat)):
+                current.update(fields)
+                _write_json_unlocked(path, current)
+    except (OSError, ValueError):
+        goal_log(t('cli.seats.remember') + path.name)
+
+
+# server/groups.mjs: missing() also hides non-membership; access() reports dissolved groups to former members.
+GROUP_GONE_ERRORS = ((404, 'GROUP_NOT_FOUND'), (404, 'GROUP_DISSOLVED'), (410, 'GROUP_DISSOLVED'))
+
+
+def checked_group_goal(client, group, deadline):
+    try:
+        reply = duty_check_request(deadline, client.goal, quote(group, safe='') + '/goal')
+    except DaziHTTPError as error:
+        gone = (error.status, error.code) in GROUP_GONE_ERRORS
+        return None, 'group_gone' if gone else 'unreachable'
+    except Exception:
+        return None, 'unreachable'
+    if not isinstance(reply, dict) or 'goal' not in reply:
+        return None, 'unreachable'
+    goal = reply['goal']
+    if goal is not None and not (isinstance(goal, dict) and isinstance(goal.get('id'), str) and goal['id'].strip()):
+        return None, 'unreachable'
+    return goal, None
+
+
+def goal_seat_verdict(client, seat, groups, deadline):
+    group = seat['group']
+    if group not in groups:
+        if client is None or time.monotonic() >= deadline:
+            return 'unknown', 'unreachable'
+        groups[group] = checked_group_goal(client, group, deadline)
+    goal, error = groups[group]
+    if error:
+        return ('over' if error == 'group_gone' else 'unknown'), error
+    if goal is None or goal['id'] != seat['goal']:
+        return 'over', 'replaced'
+    if goal.get('state') in ('done', 'stopped', 'expired', 'closed'):
+        return 'over', 'goal_ended'
+    if not isinstance(goal.get('state'), str) or not goal['state'].strip():
+        return 'unknown', 'unreachable'
+    return 'live', 'live'
+
+
+def seat_check(args):
+    seats = local_seats(args.seat)
+    deadline = time.monotonic() + DUTY_CHECK_BUDGET
+    client, identity = None, (None, None)
+    if seats:
+        try:
+            client, identity = duty_check_client(args, deadline)
+        except Exception:
+            pass
+    results = []
+    groups = {}
+    for path, seat in seats:
+        agent, _ = duty_seat_identity(path, seat)
+        row = {'seat': path.name, 'agent': agent, 'duty': seat.get('duty') or None}
+        removed = False
+        if seat.get('duty'):
+            verdict, reason = duty_seat_verdict(client, identity, seat, deadline)
+            if verdict == 'live':
+                duty_seat_remember_owner(path, seat, identity)
+            elif verdict == 'over':
+                removed = end_scanned_duty_seat(path, seat)
+        else:
+            row['goal'] = seat['goal']
+            verdict, reason = goal_seat_verdict(client, seat, groups, deadline)
+            if reason in ('goal_ended', 'replaced'):
+                expected = {k: seat.get(k) for k in ('group', 'goal', 'session', 'duty')}
+                try:
+                    removed = remove_goal_state(path, expected=expected, wait=0)
+                except OSError:
+                    goal_log(t('cli.seats.goal') + path.name)
+        results.append({**row, 'verdict': verdict, 'reason': reason, 'removed': removed})
+    print(json.dumps({'ok': True, 'seats': results}, ensure_ascii=False, separators=(',', ':')))
+    return 0
 
 
 def duty_seat_write(path, state, asked_at=None):
@@ -1690,6 +2053,66 @@ def _duty_answered_line(item):
     return t('cli.duty.agent.answeredLine', id=str(item.get('itemId') or item.get('id') or '')[:8], where=_duty_where(item), sender=_duty_sender(item), answer=answer)
 
 
+def duty_attachment_lines(item):
+    """The attachments of a duty item, one line each, then how to read them. When duty_attach_texts put the words of
+    its text files in (_texts), they are printed here, a part at a time (_from, _page); a session the 搭子 client
+    started (_gated) cannot download or read files itself, and is told what to do with the others."""
+    lines = []
+    for attachment in item.get('attachments') or []:
+        kind = t('cli.duty.files.entry') if attachment.get('kind') == 'entry' else t('cli.duty.files.file')
+        size = attachment.get('fileSize')
+        lines.append(t('cli.duty.files.attachment', p1=kind, p2=attachment['fileName']) + (t('cli.duty.files.bytes', p1=size) if size is not None else ''))
+    attachments = item.get('attachments') or []
+    if any(a.get('kind') == 'entry' for a in attachments):
+        lines.append(t('cli.duty.files.search'))
+    files = [a for a in attachments if a.get('kind') == 'file']
+    if not files or not item.get('messageId'):
+        return lines
+    number = str(item.get('itemId') or item.get('id') or '')[:8] or t('cli.duty.files.item')
+    gated = item.get('_gated') is True
+    texts = item.get('_texts')
+    if isinstance(texts, list):
+        part, end, total = duty_attachment_page(texts, item.get('_from') or 0, item.get('_page', DUTY_TEXT_PAGE))
+        if total:
+            if part:
+                lines += [t('cli.duty.files.readOnly'), part]
+            if end < total:
+                lines.append(t('cli.duty.files.more', p1=total, p2=end, p3=number, p4=end))
+            else:
+                lines.append(t('cli.duty.files.complete'))
+        others = [name for name, text in texts if not isinstance(text, str)]
+        if others or len(texts) < len(files):
+            names = '、'.join(others) or t('cli.duty.files.others')
+            lines.append(t('cli.duty.files.escalate', p1=names) if gated else
+                         t('cli.duty.files.downloadNamed', p1=names, p2=item['messageId'], p3=duty_download_root().as_posix()))
+        return lines
+    if gated:
+        lines.append(t('cli.duty.files.textOnly', p1=number))
+    else:
+        lines.append(t('cli.duty.files.download', p1=item['messageId'], p2=duty_download_root().as_posix()))
+    return lines
+
+
+def duty_attach_texts(client, item, options, gated, start=0, page=DUTY_TEXT_PAGE):
+    """Puts into a duty item (or event) the words of its text attachments (_texts), where to start printing them
+    (_from), how much (_page) and whether its session is one the 搭子 client started (_gated): read by
+    duty_attachment_lines, dropped from the JSON (duty_private_keys). Returns how much of page was printed."""
+    item['_gated'] = bool(gated)
+    if item.get('gone') or not item.get('messageId') or not any(isinstance(a, dict) and a.get('kind') == 'file' for a in item.get('attachments') or []):
+        return 0
+    texts = duty_attachment_texts(client, item['messageId'], options)
+    if texts is None:
+        return 0
+    item.update(_texts=texts, _from=start, _page=page)
+    part, _, _ = duty_attachment_page(texts, start, page)
+    return len(part)
+
+
+def duty_private_keys(item):
+    """The item without what was put in for printing only (keys beginning with _)."""
+    return {key: value for key, value in item.items() if not str(key).startswith('_')} if isinstance(item, dict) else item
+
+
 def duty_event_lines(event):
     """One duty event as the agent reads it: what it is on the first line, what to do about it right under it."""
     item, kind = str(event.get('itemId') or '')[:8], event.get('type')
@@ -1700,7 +2123,7 @@ def duty_event_lines(event):
         head = t('cli.duty.agent.eventAnswer', mark=t('cli.duty.mark'), item=item, text=event.get('text') or '')
     else:
         head = t('cli.duty.agent.eventOwnerHandled', mark=t('cli.duty.mark'), item=item)
-    return [head] + ([str(event['how'])] if event.get('how') else [])
+    return [head] + duty_attachment_lines(event) + ([str(event['how'])] if event.get('how') else [])
 
 
 def duty_wait_output(result, agent, target, over, settled, ungated=False, gated=False, seat_path=None):
@@ -1729,10 +2152,13 @@ def duty_wait_output(result, agent, target, over, settled, ungated=False, gated=
     for event in told:
         lines += ([''] if lines else []) + duty_event_lines(event)
     if answered:
-        lines += ([''] if lines else []) + [_duty_answered_line(item) for item in answered]
+        lines += [''] if lines else []
+        for item in answered:
+            lines += [_duty_answered_line(item)] + duty_attachment_lines(item)
     if earlier:
         lines += ([''] if lines else []) + [t('cli.duty.agent.earlierHead')]
-        lines += [t('cli.duty.itemLine', id=str(item.get('itemId'))[:8], where=_duty_where(item), sender=_duty_sender(item), text=' '.join(str(item.get('text') or item.get('preview') or '').split())[:60] or t('cli.duty.noText')) for item in earlier]
+        for item in earlier:
+            lines += [t('cli.duty.itemLine', id=str(item.get('itemId'))[:8], where=_duty_where(item), sender=_duty_sender(item), text=' '.join(str(item.get('text') or item.get('preview') or '').split())[:60] or t('cli.duty.noText'))] + duty_attachment_lines(item)
         # Only the beginning of each is here (one taken over, or one whose answer went astray): the whole is a command away.
         lines.append(DUTY_FULL_HINT)
     if ungated and lines:
@@ -1740,7 +2166,7 @@ def duty_wait_output(result, agent, target, over, settled, ungated=False, gated=
     ended = over and not result.get('replaced') and not result.get('error')
     if ended:
         lines += ([''] if lines else []) + [DUTY_GATED_OVER if gated else t('cli.duty.agent.endedShort')]
-    slim = lambda item: {key: value for key, value in item.items() if key not in ('text', 'preview', 'how', 'ownerAnswer')}
+    slim = lambda item: {key: value for key, value in item.items() if not str(key).startswith('_') and key not in ('text', 'preview', 'how', 'ownerAnswer')}
     if result.get('events'):
         result['events'] = [slim(event) if isinstance(event, dict) and event.get('type') in DUTY_EVENT_TYPES else event for event in result['events']]
     if result.get('holding'):
@@ -1797,6 +2223,7 @@ def duty_item_lines(item):
         lines += [t('cli.duty.item.words'), t('cli.duty.item.gone', why=gone if isinstance(gone, str) else t('cli.duty.item.goneDefault'))]
     else:
         lines += [t('cli.duty.item.words'), str(item.get('text') or item.get('preview') or t('cli.duty.noText'))]
+        lines += duty_attachment_lines(item)
     context = [entry for entry in item.get('context') or [] if isinstance(entry, dict)]
     if context:
         lines.append(t('cli.duty.item.context'))
@@ -1943,6 +2370,54 @@ def duty_unguarded_stop(config, agent, session, path, seat):
 DUTY_START_BUSY =t('cli.duty.agent.startBusy')
 
 
+DUTY_PHRASE_AGENTS = ('claude', 'codex', 'workbuddy', 'dsh')
+
+
+def duty_phrase_path(agent, session):
+    name = hashlib.sha256(f'{agent}\0{session}'.encode()).hexdigest()[:32]
+    return home() / 'duty-phrase' / (name + '.json')
+
+
+def duty_phrase_user(client=None):
+    deadline = time.monotonic() + DUTY_CHECK_REQUEST_TIMEOUT
+    try:
+        if client is None:
+            me = personal_session(deadline=deadline)[3]
+        else:
+            if client.mode != 'personal':
+                return None
+            status, me = auth_me(client.opener, client.platform, client.credential, deadline)
+            if status != 200:
+                return None
+        user = (me.get('user') or {}).get('id')
+        return user if isinstance(user, str) and user.strip() else None
+    except Exception:
+        return None
+
+
+def duty_phrase_mark_user(agent, session, path=None):
+    mark = _read_json_unlocked(path or duty_phrase_path(agent, session))
+    at = mark.get('at') if isinstance(mark, dict) else None
+    if (isinstance(at, (int, float)) and 0 <= time.time() - at <= 600
+            and mark.get('agent') == agent and mark.get('session') == session and isinstance(mark.get('user'), str)):
+        return mark['user']
+    return None
+
+
+def duty_phrase_take(agent, session, client=None):
+    path = duty_phrase_path(agent, session)
+    taken = path.with_suffix(f'.{secrets.token_hex(8)}.taken')
+    try:
+        path.replace(taken)
+        try:
+            user = duty_phrase_mark_user(agent, session, taken)
+            return bool(user) and user == duty_phrase_user(client)
+        finally:
+            taken.unlink()
+    except OSError:
+        return False
+
+
 def duty_start_locked(client, agent, session, path, entry=None):
     """duty-start, with this session's start lock held (duty_command): the seat is read as it is now, and a session
     whose duty has ended meanwhile (one the client started for that duty alone) starts none."""
@@ -1983,6 +2458,8 @@ def duty_start_locked(client, agent, session, path, entry=None):
         # The client started this session for the duty the panel asked for: that one, by its number. Turned off before
         # this start came (the person changed their mind), it is refused, and nothing new is started either.
         body['dutyId'] = duty_asked_for()
+    elif agent in DUTY_PHRASE_AGENTS and duty_phrase_take(agent, session, client):
+        body['takeDispatch'] = True
     # A stop of that duty from here on leaves a mark later than this: the seat is then not written back (duty_seat_write).
     asked_at = time.time()
     try:
@@ -2045,6 +2522,8 @@ def duty_start_locked(client, agent, session, path, entry=None):
     # goal-start's: Claude and WorkBuddy with goal-wait in the background; Codex is woken by its watcher, started
     # here as goal-start starts it; Antigravity waits in its Stop hook, which finds this seat by itself.
     state = {'group': group_id, 'goal': goal.get('id') or duty.get('goalId'), 'agent': agent, 'session': session, 'role': 'lead', 'level': 'act', 'cursor': cursor, 'notified': cursor, 'waitPid': None, 'pid': None, 'codex': None, 'cwd': os.getcwd(), 'duty': duty_id, 'dutyKey': key, 'dutyItems': [], 'gated': gated,
+         'dutyHost': duty_platform_address(client.platform),
+         **({'dutyUser': duty['userId']} if duty.get('userId') else {}),
          # The command line as this session runs it (agent_vault): what the Stop hook names in its hint too.
          'vault': str(agent_vault())}
     # Whole, over an earlier duty's seat of this session as well: its key and its duty are of no more use.
@@ -2152,8 +2631,9 @@ def duty_command(client, args):
                 result['next'] = sentences(later or t('cli.duty.agent.stopped'),
                                             t('cli.duty.agent.stillLimited') if path and seat.get('duty') else '')
         return result
-    item_number = getattr(args, 'item', None) or session_item
-    if command == 'duty' and item_number:
+    downloading = command == 'message'
+    item_number = args.message_id if downloading else (getattr(args, 'item', None) or session_item)
+    if (command == 'duty' or downloading) and item_number:
         # The designated item session identifies itself by agent and session. A duty leader uses its seat key.
         if session_item:
             item_key = duty_item_key_headers()
@@ -2162,13 +2642,43 @@ def duty_command(client, args):
             options = {'query': {'agent': agent, 'session': session}, 'extra_headers': item_key}
         else:
             key = duty_key_headers(seat)
+            if downloading and not key:
+                raise ValueError(t('cli.duty.files.seatRequired'))
             options = {'extra_headers': key} if key else {}
-        result = client.call('duty/items/' + quote(duty_item_id(item_number, seat, session_item), safe=''), **options)
+        lookup = 'duty/items/by-message/' + quote(args.message_id, safe='') if downloading else 'duty/items/' + quote(duty_item_id(item_number, seat, session_item), safe='')
+        result = client.call(lookup, **options)
         result = result if isinstance(result, dict) else {}
         item = result.get('item') if isinstance(result.get('item'), dict) else result
+        if downloading:
+            if (item.get('messageId') != args.message_id or session_item and item.get('id') != session_item
+                    or item.get('gone') or item.get('state') not in ('claimed', 'escalated')):
+                raise ValueError(t('cli.duty.files.outside'))
+            if not item.get('fileIds'):
+                raise ValueError(t('cli.duty.files.noFiles'))
+            root = duty_download_root()
+            root.mkdir(mode=0o700, exist_ok=True)
+            if root.resolve() != root or (hasattr(os, 'getuid') and (root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077)):
+                raise ValueError(t('cli.duty.files.unsafe'))
+            saved = []
+            for file_id in dict.fromkeys(item.get('fileIds') or []):
+                folder = tempfile.mkdtemp(dir=root)
+                saved.append(client.download(file_id, folder, message_id=args.message_id, duty=options))
+            if saved and seat.get('gated'):
+                with _goal_state_lock(path):
+                    current = _read_json_unlocked(path, {}) or {}
+                    if duty_generation(current) != duty_generation(seat):
+                        raise ValueError(t('cli.duty.files.ended'))
+                    current['dutyFiles'] = current.get('dutyFiles', []) + [f['path'] for f in saved]
+                    _write_json_unlocked(path, current)
+            return {'messageId': args.message_id, 'attachments': item.get('attachments') or [], 'saved': saved}
         result.pop('leadKey', None)
         item.pop('leadKey', None)
+        # 文字类附件的全文印在原话下面，太长的分几次读（--from）。
+        duty_attach_texts(client, item, options, seat.get('gated') is True or bool(session_item) and agent == 'claude',
+                          getattr(args, 'attach_from', None) or 0)
         said = duty_item_lines(item)
+        for key in [key for key in item if str(key).startswith('_')]:
+            item.pop(key)
         if session_item:
             how = result.pop('how', None)
             rules = result.pop('rules', None)
@@ -2230,8 +2740,15 @@ def duty_command(client, args):
         if not args.text or not args.text.strip():
             raise ValueError(t('cli.duty.replyNeedsText'))
         body = {'text': args.text, **body}
+        if args.note:
+            body['note'] = args.note
     elif command == 'duty-escalate':
-        body = {'ask': args.ask, **({'suggest': args.suggest} if args.suggest else {}), **body}
+        if args.credential:
+            body.update(credential=True, urgent=True)
+        else:
+            body = {'ask': args.ask, **({'suggest': args.suggest} if args.suggest else {}), **body}
+            if args.urgent:
+                body['urgent'] = True
     elif command == 'duty-decline':
         body = {'reason': args.reason, **body}
     elif args.why:
@@ -3205,6 +3722,17 @@ def goal_command(client, args):
             # A duty seat: what came in for the owner is printed as text ahead of the JSON (see main), and the item
             # numbers are kept for the duty commands. A seat that has just been removed is not written again.
             plain = not over and not result.get('retryMissing') and not result.get('scanLimit')
+            # 文字类附件的全文跟着这件事一起印出来，一次输出最多 DUTY_TEXT_PAGE 字，其余的
+            # 说清用 duty <事项> --from 接着读。
+            budget = DUTY_TEXT_PAGE
+            attach_key = duty_key_headers(state)
+            for event in result.get('events') or []:
+                if isinstance(event, dict) and event.get('type') == 'duty':
+                    budget -= duty_attach_texts(client, event, {'extra_headers': attach_key} if attach_key else {},
+                                                state.get('gated') is True, 0, budget)
+            for item in result.get('holding') or []:
+                if isinstance(item, dict) and item.get('itemId'):
+                    item['_gated'] = state.get('gated') is True
             result['_dutyOutput'], seen = duty_wait_output(result, agent, target, over, plain, ungated=state.get('gated') is False,
                                                            gated=state.get('gated') is True, seat_path=path)
             if not over:
@@ -3329,7 +3857,7 @@ class ContextClient:
             answered = answered if isinstance(answered, dict) else {}
             # The words keep "HTTP <status>" in either language: callers look for it there (`'HTTP 404' in str(error)`).
             raise DaziHTTPError(t('cli.client.requestFailed', status=error.code, detail=detail), error.code,
-                                   answered.get('code'), answered.get('error')) from None
+                                   answered.get('code'), answered.get('error'), answered) from None
         except (URLError, TimeoutError, OSError) as error:
             raise RuntimeError(t('cli.client.unreachable', reason=getattr(error, 'reason', error))) from None
         finally:
@@ -3691,6 +4219,44 @@ class ContextClient:
             payload['card'] = card
         return record_sent_origin(self.call('messages', 'POST', payload), payload)
 
+    def forward_preview(self, message_id, source_type=None, group_id=None, target_type=None, to=None, target_group_id=None):
+        payload = {'messageId': str(message_id)}
+        if source_type:
+            payload['sourceType'] = source_type
+        if group_id:
+            payload['groupId'] = group_id
+        if target_type:
+            payload['targetType'] = target_type
+        if to:
+            payload['to'] = to
+        if target_group_id:
+            payload['targetGroupId'] = target_group_id
+        return self.call('messages/forward/preview', 'POST', payload)
+
+    def forward_message(self, message_id, target_type, to=None, target_group_id=None, source_type=None, group_id=None,
+                        note=None, skip_unavailable=False, skip_keys=None, request_id=None, from_agent=None, from_session=None):
+        payload = {'messageId': str(message_id), 'targetType': target_type}
+        if source_type:
+            payload['sourceType'] = source_type
+        if group_id:
+            payload['groupId'] = group_id
+        if to:
+            payload['to'] = to
+        if target_group_id:
+            payload['targetGroupId'] = target_group_id
+        if note is not None and str(note).strip():
+            payload['note'] = str(note).strip()
+        if skip_unavailable:
+            payload['skipUnavailable'] = True
+        if skip_keys is not None:
+            payload['skipKeys'] = [str(k) for k in skip_keys if str(k).strip()]
+        if request_id:
+            payload['requestId'] = request_id
+        if from_agent:
+            payload['fromAgent'] = from_agent
+        payload.update(outgoing_origin(from_agent, from_session))
+        return self.call('messages/forward', 'POST', payload)
+
     def keep_message_file(self, path):
         """A local file for a message: kept as it is, at once; the message names it by the returned fileId."""
         return self.call('messages/files', 'POST', {}, timeout=900, upload=path)
@@ -3701,8 +4267,8 @@ class ContextClient:
     def open_message(self, message_id):
         return self.call('messages/' + quote(str(message_id), safe='') + '/read', 'POST', {})
 
-    def working_message(self, message_id, note=None, waiting=None, wait_ref=None):
-        body = {'note': note or ''}
+    def working_message(self, message_id, note=None, waiting=None, wait_ref=None, *, clear=False):
+        body = {'clear': True} if clear else {'note': note or ''}
         if waiting is not None:
             body['waiting'] = waiting
         if wait_ref is not None:
@@ -3779,9 +4345,13 @@ class ContextClient:
     def delete_message(self, message_id):
         return self.call('messages/' + quote(str(message_id), safe='') + '/delete', 'POST', {})
 
-    def download(self, file_id, out_dir='.', message_id=None):
+    def download(self, file_id, out_dir='.', message_id=None, duty=None):
         """Saves the original of a pushed file (its ID is in the entry's text, or on a message) and returns where it went."""
         url = self.base + (f'/messages/{quote(str(message_id), safe="")}/files/' if message_id else '/files/') + quote(str(file_id), safe='')
+        if duty:
+            url = self.base + '/duty/items/by-message/' + quote(message_id, safe='') + '/files/' + quote(file_id, safe='')
+            if duty.get('query'):
+                url += '?' + urlencode(duty['query'])
         target = None
         part = None
         total = None
@@ -3790,6 +4360,13 @@ class ContextClient:
         # fetched with nothing of ours along. When that address runs out, Dazi is asked again; what came already stays.
         link = None
         bucket = build_opener()
+        def destination(name):
+            name = Path(name).name or str(file_id)
+            reserved = getattr(os.path, 'isreserved', None)
+            if duty and (name.endswith(('.', ' ')) or ':' in name or
+                         os.name == 'nt' and (reserved(name) if reserved else PureWindowsPath(name).is_reserved())):
+                raise ValueError(t('cli.duty.files.filename'))
+            return Path(out_dir) / name
         # Only what this run wrote is taken up again. A .part found on the disk is from an earlier run: maybe of another
         # file of this name, or an older one, and the rest of this file after it would make one of the right size with
         # the wrong start. So the first bytes of a run are written from the beginning.
@@ -3797,6 +4374,8 @@ class ContextClient:
         while True:
             existing = part.stat().st_size if written and part.exists() else 0
             headers = {} if link else agent_headers({'Authorization': 'Bearer ' + self.credential, 'X-Dazi-Link': '1'})
+            if duty and not link:
+                headers.update(duty['extra_headers'])
             if existing:
                 headers['Range'] = f'bytes={existing}-'
             request = Request(link['url'] if link else url, headers=headers)
@@ -3805,15 +4384,13 @@ class ContextClient:
                     if not link and response.headers.get('X-Dazi-File-Link') == '1':
                         link = json.load(response)
                         if target is None:
-                            name = Path(str(link.get('name') or file_id)).name or str(file_id)
-                            target = Path(out_dir) / name
+                            target = destination(str(link.get('name') or file_id))
                             part = Path(str(target) + '.part')
                         continue
                     if target is None:
                         disposition = response.headers.get('Content-Disposition', '')
                         match = re.search(r"filename\*=UTF-8''([^;]+)", disposition)
-                        name = Path(unquote(match.group(1)) if match else str(file_id)).name or str(file_id)
-                        target = Path(out_dir) / name
+                        target = destination(unquote(match.group(1)) if match else str(file_id))
                         part = Path(str(target) + '.part')
                     if response.status == 200 and existing:
                         existing = 0
@@ -3838,6 +4415,9 @@ class ContextClient:
                 break
             except HTTPError as error:
                 detail = error.read().decode('utf-8', errors='replace').replace(self.credential, '[REDACTED]')
+                if duty:
+                    for secret in duty['extra_headers'].values():
+                        detail = detail.replace(secret, '[REDACTED]')
                 if link and error.code == 403:
                     # The signed address ran out (or the clock is off): ask Dazi for a fresh one, a few times at most.
                     link = None
@@ -3857,6 +4437,12 @@ class ContextClient:
 
     def taxonomy(self):
         return self.call('taxonomy')
+
+    def move(self, uri, directory, title=None):
+        body = {'uri': uri, 'directory': directory}
+        if title is not None:
+            body['title'] = title
+        return self.call('move', 'POST', body, timeout=360)
 
     def capabilities(self):
         return self.call('capabilities', timeout=15)
@@ -4021,15 +4607,22 @@ def login(url=None, label=None, open_browser=True, config_path=None, out=sys.std
     raise RuntimeError(t('cli.login.timedOut'))
 
 
-def personal_session():
+def auth_me(opener, platform, token, deadline=None):
+    url = platform + '/auth/me'
+    if deadline is not None:
+        return duty_check_request(deadline, http_json, opener, url, token=token)
+    return http_json(opener, url, token=token, timeout=30)
+
+
+def personal_session(config_path=None, deadline=None):
     saved = load_credentials()
     env_token = os.environ.get('DAZI_TOKEN')
     token = env_token or saved.get('token')
     if not token:
         raise ValueError(t('cli.login.notSignedIn'))
-    platform = platform_url((os.environ.get('DAZI_URL') if env_token else None) or (None if env_token else saved.get('platformApiBaseUrl')) or load_package_config().get('platformApiBaseUrl'), t('cli.login.againHint'))
+    platform = platform_url((os.environ.get('DAZI_URL') if env_token else None) or (None if env_token else saved.get('platformApiBaseUrl')) or load_package_config(config_path).get('platformApiBaseUrl'), t('cli.login.againHint'))
     opener = build_opener(NoRedirect())
-    status, me = http_json(opener, platform + '/auth/me', token=token, timeout=30)
+    status, me = auth_me(opener, platform, token, deadline)
     if status != 200:
         raise RuntimeError(me.get('error') or t('cli.login.tokenInvalid', status=status))
     remember_user(saved, me.get('user'))
@@ -4685,6 +5278,11 @@ def group_command(client, args):
             body['memberIds'] = people(args.members)
         return client.call('groups', 'POST', body)
     waiting, wait_ref, options = getattr(args, 'waiting', None), getattr(args, 'wait_ref', None), getattr(args, 'options', None) or []
+    if cmd == 'group-reply' and ((getattr(args, 'stuck', False) and args.working is None) or
+                                 (getattr(args, 'deliver', False) and args.done is None)):
+        raise ValueError(t('cli.lanes.needState'))
+    if cmd == 'group-send' and args.task and (getattr(args, 'deliver', False) or getattr(args, 'stuck', False)):
+        raise ValueError(t('cli.lanes.notTask'))
     if cmd == 'group-reply' and args.working is None and (waiting is not None or wait_ref is not None):
         raise ValueError(t('cli.lanes.workingFlags'))
     if options:
@@ -4845,7 +5443,16 @@ def group_command(client, args):
         print(t('cli.group.attachVisible'), file=sys.stderr)
     if len(args.file) + len(args.attach) > 10:
         raise ValueError(t('cli.group.attachLimit'))
-    files, _ = keep_for_message(client, args.file, None)
+    with tempfile.TemporaryDirectory(prefix='dazi-long-') as folder:
+        if cmd == 'group-send' and not getattr(args, 'card', None):
+            args.body, whole = long_body_attachment(args.body, folder)
+            if whole:
+                if len(args.file) + len(args.attach) >= 10:
+                    raise ValueError(t('cli.duty.files.slots', p1=MESSAGE_BODY_MAX))
+                args.file = list(args.file) + [whole]
+                print(t('cli.duty.files.sentGroup', p1=MESSAGE_BODY_MAX, p2=Path(whole).name), file=sys.stderr)
+        warn_unreadable_on_duty(args.file)
+        files, _ = keep_for_message(client, args.file, None)
     body = {'requestId': args.request_id or os.urandom(16).hex(),
             'attachments': [{'uri': u} for u in args.attach] + [{'fileId': f} for f in files]}
     card = read_card(args.card) if getattr(args, 'card', None) else None
@@ -4860,6 +5467,9 @@ def group_command(client, args):
         body['waiting'] = waiting
     if wait_ref is not None:
         body['waitRef'] = wait_ref
+    for marker in ('deliver', 'stuck'):
+        if getattr(args, marker, False):
+            body[marker] = True
     if cmd == 'group-reply':
         state = next(s for s in ('working', 'done', 'declined') if getattr(args, s) is not None)
         return client.call(base + '/messages/' + quote(args.target, safe='') + '/state', 'POST',
@@ -5109,6 +5719,48 @@ def panel_shortcut(desktop=None):
         target.write_text(f'#!/bin/sh\n"{sys.executable}" "{script}" panel || read -r _\n', encoding='utf-8')
         target.chmod(0o755)
     return target
+
+
+# 正文超过单条上限：不让人手拆几段，全文存成一个 .md 附件随同一条发出，正文留开头一段。
+# 私信按 UTF-16 数（messages.mjs BODY_MAX），群消息按字数（groups.mjs string）：取严的那个。
+MESSAGE_BODY_MAX = 4000
+LONG_BODY_HEAD = 500
+
+
+def body_length(text):
+    return len(text.strip().encode('utf-16-le')) // 2
+
+
+def long_body_attachment(body, folder):
+    """For a body longer than MESSAGE_BODY_MAX: (the short body to send, the path of the .md holding the whole), the
+    file written in folder; (body, None) for one that fits. The short body is its first paragraphs (about
+    LONG_BODY_HEAD characters) and a line saying where the rest is."""
+    if not isinstance(body, str) or body_length(body) <= MESSAGE_BODY_MAX:
+        return body, None
+    whole = body.strip()
+    first = next((line.strip() for line in whole.splitlines() if line.strip()), '')
+    title = re.sub(r'[\\/:*?"<>|#`\s]+', ' ', first).strip()[:24].strip() or t('cli.duty.files.title')
+    name = t('cli.duty.files.markdown', p1=title)
+    path = Path(folder) / name
+    path.write_text(whole + '\n', encoding='utf-8')
+    head = whole[:LONG_BODY_HEAD]
+    cut = head.rfind('\n')
+    if len(whole) > LONG_BODY_HEAD and cut >= LONG_BODY_HEAD // 2:
+        head = head[:cut]
+    short = head.rstrip() + t('cli.duty.files.preview', p1=len(whole), p2=MESSAGE_BODY_MAX, p3=name)
+    return short, str(path)
+
+
+def unreadable_on_duty(paths):
+    """The names of files among paths an agent on duty for its person cannot read (not text files: duty_text_attachment)."""
+    return [Path(p).name for p in paths or [] if not duty_text_attachment(Path(p).name)]
+
+
+def warn_unreadable_on_duty(paths):
+    """Said to the sender as the message goes: who gets it may have an AI on duty that cannot open these."""
+    names = unreadable_on_duty(paths)
+    if names:
+        print(t('cli.duty.files.note', p1='、'.join(('《' + n + '》' for n in names))), file=sys.stderr)
 
 
 def keep_for_message(client, paths, note):
@@ -5562,6 +6214,18 @@ def main(argv=None):
     se.add_argument('scheduled_id', help=t('cli.scheduled.id'))
     se.add_argument('--at', help=t('cli.scheduled.time'))
     se.add_argument('--body', help=t('cli.scheduled.body'))
+    fw = sub.add_parser('forward', help=t('cli.forward.help'))
+    fw.add_argument('message_id', help=t('cli.forward.id'))
+    fw_target = fw.add_mutually_exclusive_group()
+    fw_target.add_argument('--to', help=t('cli.forward.to'))
+    fw_target.add_argument('--group', help=t('cli.forward.group'))
+    fw.add_argument('--from-group', help=t('cli.forward.source'))
+    fw.add_argument('--note', default='', help=t('cli.forward.note'))
+    fw.add_argument('--preview', action='store_true', help=t('cli.forward.preview'))
+    fw.add_argument('--skip-unavailable', action='store_true', help=t('cli.forward.skip'))
+    fw.add_argument('--skip-key', action='append', default=[], help=t('cli.forward.key'))
+    fw.add_argument('--request-id', help=t('cli.forward.request'))
+    fw.add_argument('--from-session', help=t('cli.forward.session'))
     sk = se.add_mutually_exclusive_group()
     sk.add_argument('--task', action='store_const', const='task', dest='kind', help=t('cli.scheduled.task'))
     sk.add_argument('--notice', action='store_const', const='message', dest='kind', help=t('cli.scheduled.notice'))
@@ -5595,20 +6259,26 @@ def main(argv=None):
             gp.add_argument('target', nargs='?'); ending=gp.add_mutually_exclusive_group(required=False); ending.add_argument('--file'); ending.add_argument('--text'); gp.add_argument('--hours', type=goal_hours, help=t('cli.help.goalPlanHours'))
         else:
             gp.add_argument('target')
+    sc = sub.add_parser('seat-check', help=t('cli.seats.check'))
+    sc.add_argument('--seat', help=t('cli.seats.name'))
     dic = sub.add_parser('duty-item-check', help=t('cli.duty.dispatch.verify'))
     dic.add_argument('item')
     sub.add_parser('duty-start', help=t('cli.help.dutyStart'))
     ds = sub.add_parser('duty-stop', help=t('cli.help.dutyStop')); ds.add_argument('--summary', default='', help=t('cli.help.dutySummary'))
     dv = sub.add_parser('duty', help=t('cli.help.duty'))
+    dv.add_argument('--from', dest='attach_from', type=int, default=0, metavar='N', help=t('cli.duty.attachFrom'))
     dv.add_argument('item', nargs='?', help=t('cli.help.dutyItem'))
     for command, help_text in (('duty-reply', t('cli.help.dutyReply')), ('duty-escalate', t('cli.help.dutyEscalate')),
                                ('duty-decline', t('cli.help.dutyDecline')), ('duty-skip', t('cli.help.dutySkip'))):
         dp = sub.add_parser(command, help=help_text)
         dp.add_argument('item', help=t('cli.help.dutyItemId'))
         if command == 'duty-reply':
+            dp.add_argument('--note', help=t('cli.help.dutyReplyNote'))
             dp.add_argument('text', nargs='?', help=t('cli.help.dutyReplyText'))
         elif command == 'duty-escalate':
             dp.add_argument('--ask', required=True, help=t('cli.help.dutyAsk')); dp.add_argument('--suggest', help=t('cli.help.dutySuggest'))
+            dp.add_argument('--urgent', action='store_true', help=t('cli.help.urgent'))
+            dp.add_argument('--credential', action='store_true', help=t('cli.help.dutyCredential'))
         elif command == 'duty-decline':
             dp.add_argument('--reason', required=True, help=t('cli.help.dutyReason'))
         else:
@@ -5691,6 +6361,9 @@ def main(argv=None):
             for state in ('working', 'done', 'declined'):
                 ending.add_argument('--' + state)
         if cmd in ('group-send', 'group-reply'):
+            marker = gp.add_mutually_exclusive_group()
+            marker.add_argument('--deliver', action='store_true', help=t('cli.lanes.deliver'))
+            marker.add_argument('--stuck', action='store_true', help=t('cli.lanes.stuck'))
             gp.add_argument('--waiting', help=t('cli.lanes.waitHelp'))
             gp.add_argument('--wait-ref', help=t('cli.lanes.refHelp'))
             gp.add_argument('--file', action='append', default=[])
@@ -5703,6 +6376,8 @@ def main(argv=None):
     mg = sub.add_parser('message', help=t('cli.help.message')); mg.add_argument('message_id'); mg.add_argument('--save', metavar=t('cli.help.metavar.dir'), help=t('cli.help.messageSave'))
     mg.add_argument('--waiting', help=t('cli.lanes.waitHelp'))
     mg.add_argument('--wait-ref', help=t('cli.lanes.refHelp'))
+    mg.add_argument('--working-off', action='store_true', help=t('cli.help.workingOff'))
+    mg.add_argument('--reopen', action='store_true', help=t('cli.help.reopen'))
     mg.add_argument('--working', metavar=t('cli.help.metavar.progress'), nargs='?', const='', help=t('cli.help.messageWorking'))
     mg.add_argument('--done', metavar=t('cli.help.metavar.note'), nargs='?', const='', help=t('cli.help.messageDone'))
     mg.add_argument('--declined', metavar=t('cli.help.metavar.reason'), nargs='?', const='', help=t('cli.help.messageDeclined'))
@@ -5773,6 +6448,10 @@ def main(argv=None):
     sub.add_parser('mine', help=t('cli.help.mine'))
     de = sub.add_parser('delete', help=t('cli.help.delete')); de.add_argument('uri'); de.add_argument('--yes', action='store_true', help=t('cli.help.deleteYes'))
     d = sub.add_parser('download', help=t('cli.help.download')); d.add_argument('file_id'); d.add_argument('--out', default='.', help=t('cli.help.out'))
+    move = sub.add_parser('move', help=t('cli.help.move'))
+    move.add_argument('uri')
+    move.add_argument('--directory', required=True, help=t('cli.help.moveDirectory'))
+    move.add_argument('--title', help=t('cli.help.moveTitle'))
     sub.add_parser('taxonomy', help=t('cli.help.taxonomy'))
     tools = sub.add_parser('tools', help=t('cli.help.tools')); tools.add_argument('plugin', nargs='?')
     call = sub.add_parser('call', help=t('cli.help.call'))
@@ -5781,6 +6460,7 @@ def main(argv=None):
     i = sub.add_parser('import', help=t('cli.help.import'))
     i.add_argument('file', help=t('cli.help.importFile'))
     i.add_argument('--title', required=True); i.add_argument('--type', required=True); i.add_argument('--author', required=True)
+    i.add_argument('--directory', help=t('cli.help.importDir'))
     i.add_argument('--kind'); i.add_argument('--tag', action='append', default=[])
     i.add_argument('--confirm-conflicts', action='store_true', help=t('cli.help.confirmConflicts'))
     i.add_argument('--request-id', help=t('cli.help.importRequestId'))
@@ -5794,28 +6474,41 @@ def main(argv=None):
     session_item = duty_session_item()
     args._duty_session_item = session_item
     args._duty_entry = None
+    # Only duty sessions use the seat-authorized download; personal --save keeps its normal behavior.
+    duty_session = args.command not in DUTY_ALLOWED_COMMANDS and args.command not in DUTY_MACHINE_COMMANDS and in_duty_session()
+    duty_download = argv[:1] == ['message'] and duty_download_args(argv[1:]) and (duty_session or duty_asked_for())
     if session_item and args.command in ('duty-start', 'duty-stop'):
         LAST_CLI_ERROR = DUTY_ITEM_SWITCH_REFUSAL
         print(DUTY_ITEM_SWITCH_REFUSAL)
         return 1
     if not session_item:
-        # Preserve the stop/ended notice for lookups from older duty guides, without running the lookup.
-        ended = duty_ended_here(args.command)
+        # A session whose duty has just ended runs its duty's commands no more: it is told so, and nothing is asked of
+        # the service (duty_ended_here).
+        duty_action = 'duty' if duty_download else args.command
+        ended = duty_ended_here(duty_action)
         if ended:
             print(ended)
             return 0
-        unguarded = duty_unguarded(args.command)
+        unguarded = duty_unguarded(duty_action)
         if unguarded:
+            if duty_download:
+                LAST_CLI_ERROR = t('cli.duty.files.mismatch')
+                print(LAST_CLI_ERROR)
+                return 1
             print(duty_unguarded_stop(None if args.command in DUTY_FORMER_LOOKUPS else getattr(args, 'config', None), *unguarded))
             return 0
-        args._duty_entry = duty_entry(args.command)
-    if args.command not in DUTY_ALLOWED_COMMANDS and args.command not in DUTY_MACHINE_COMMANDS and in_duty_session():
+        args._duty_entry = duty_entry(duty_action)
+    if args.command not in DUTY_ALLOWED_COMMANDS and args.command not in DUTY_MACHINE_COMMANDS and in_duty_session() and not duty_download:
         LAST_CLI_ERROR = DUTY_REFUSAL
         print(DUTY_REFUSAL)
         return 1
+    if args.command == 'seat-check':
+        if args.seat is not None and (not re.fullmatch(r'[A-Za-z0-9_.-]+\.json', args.seat) or (home() / 'goals' / args.seat).is_symlink()):
+            parser.error(t('cli.seats.path'))
+        return seat_check(args)
     if args.command == 'message' and args.working is None and (args.waiting is not None or args.wait_ref is not None):
         parser.error(t('cli.lanes.workingOnly'))
-    if args.command == 'message' and sum([bool(args.delete), bool(args.close), bool(args.dismiss), args.done is not None, args.declined is not None, args.working is not None]) > 1:
+    if args.command == 'message' and sum([args.reopen, args.working_off, bool(args.delete), bool(args.close), bool(args.dismiss), args.done is not None, args.declined is not None, args.working is not None]) > 1:
         parser.error(t('cli.main.messageOneAction'))
     try:
         if args.command in ('promotions', 'approve', 'reject', 'revoke'):
@@ -5941,7 +6634,7 @@ def main(argv=None):
             return conflicts_command(client, args)
         elif args.command == 'conflict':
             return conflict_command(client, args)
-        elif args.command.startswith('duty'):
+        elif args.command.startswith('duty') or duty_download:
             result = duty_command(client, args)
         elif args.command.startswith('goal'):
             result = goal_command(client, args)
@@ -6015,6 +6708,9 @@ def main(argv=None):
             result = client.delete(args.uri)
         elif args.command == 'download':
             result = client.download(args.file_id, args.out)
+        elif args.command == 'move':
+            print(client.move(args.uri, args.directory, args.title)['uri'])
+            return 0
         elif args.command == 'taxonomy':
             result = client.taxonomy()
         elif args.command in ('tools', 'call'):
@@ -6043,11 +6739,11 @@ def main(argv=None):
         elif args.command == 'import':
             if args.file == '-' or Path(args.file).suffix.lower() == '.md':
                 content = sys.stdin.buffer.read().decode('utf-8') if args.file == '-' else Path(args.file).read_text(encoding='utf-8')
-                result = client.import_content(args.title, content, args.type, args.author, args.kind, args.tag, args.confirm_conflicts, request_id=args.request_id)
+                result = client.import_content(args.title, content, args.type, args.author, args.kind, args.tag, args.confirm_conflicts, request_id=args.request_id, directory=args.directory)
             else:
                 # PDF, Word, Excel, PPT, CSV…: sent as a file, converted to text by Dazi; the original is kept.
                 result = client.import_content(args.title, args.note, args.type, args.author, args.kind, args.tag, args.confirm_conflicts,
-                                               request_id=args.request_id, upload=args.file)
+                                               request_id=args.request_id, upload=args.file, directory=args.directory)
         elif args.command == 'share':
             target = 'company' if args.to in ('公司', 'company') else 'user' if args.to in ('个人', 'user') else 'department'
             if target == 'user' and not args.user:
@@ -6093,7 +6789,16 @@ def main(argv=None):
             card = read_card(args.card) if args.card else None
             if card is not None and args.body:
                 raise ValueError(t('cli.main.cardWithBody'))
-            kept, stored = keep_for_message(client, args.file, args.body)
+            with tempfile.TemporaryDirectory(prefix='dazi-long-') as folder:
+                if card is None:
+                    args.body, whole = long_body_attachment(args.body, folder)
+                    if whole:
+                        if len(args.file) + len(args.attach) >= 10:
+                            raise ValueError(t('cli.duty.files.slots', p1=MESSAGE_BODY_MAX))
+                        args.file = list(args.file) + [whole]
+                        print(t('cli.duty.files.sent', p1=MESSAGE_BODY_MAX, p2=Path(whole).name), file=sys.stderr)
+                warn_unreadable_on_duty(args.file)
+                kept, stored = keep_for_message(client, args.file, args.body)
             attach = list(args.attach) + stored
             sender = sending_agent()
             shared = (not args.separate and args.kind != 'message' and not args.department and
@@ -6128,6 +6833,10 @@ def main(argv=None):
             result = client.report_message(args.message_id, 'done' if args.done is not None else 'declined', note, list(args.attach), kept)
             if result.get('decision'):
                 print(t('cli.main.agent.decisionReply', id=str(result['decision'].get('id', ''))[:8]), file=sys.stderr)
+        elif args.command == 'message' and args.reopen:
+            result = client.report_message(args.message_id, 'reopen')
+        elif args.command == 'message' and args.working_off:
+            result = client.working_message(args.message_id, clear=True)
         elif args.command == 'message' and args.working is not None:
             check_wait_options(client, args.waiting, args.wait_ref)
             result = client.working_message(args.message_id, args.working, args.waiting, args.wait_ref)
@@ -6143,6 +6852,41 @@ def main(argv=None):
                 result['saved'] = [client.download(a['fileId'], args.save, message_id=args.message_id) for a in [*(result.get('attachments') or []), *(result.get('outcomeAttachments') or [])] if a.get('fileId')]
         elif args.command == 'shares':
             result = client.shares()
+        elif args.command == 'forward':
+            if not args.preview and not args.to and not args.group:
+                raise ValueError(t('cli.forward.target'))
+            src_gid = resolve_group_target(client, args.from_group)['id'] if args.from_group else None
+            src_type = 'group' if src_gid else None
+            tgt_type = 'group' if args.group else ('user' if args.to else None)
+            tgt_gid = resolve_group_target(client, args.group)['id'] if args.group else None
+            if args.preview:
+                result = client.forward_preview(
+                    args.message_id,
+                    source_type=src_type,
+                    group_id=src_gid,
+                    target_type=tgt_type,
+                    to=args.to,
+                    target_group_id=tgt_gid,
+                )
+            else:
+                sender = sending_agent()
+                skip_keys = [k for k in (args.skip_key or []) if str(k).strip()] or None
+                if args.skip_unavailable and not skip_keys:
+                    raise ValueError(t('cli.forward.skipKeys'))
+                result = client.forward_message(
+                    args.message_id,
+                    tgt_type,
+                    to=args.to,
+                    target_group_id=tgt_gid,
+                    source_type=src_type,
+                    group_id=src_gid,
+                    note=args.note,
+                    skip_unavailable=args.skip_unavailable,
+                    skip_keys=skip_keys,
+                    request_id=args.request_id,
+                    from_agent=sender,
+                    from_session=args.from_session,
+                )
         else:
             result = client.resolve(args.text)
     except ContextConflictError as error:
@@ -6159,6 +6903,14 @@ def main(argv=None):
         # A goal's speech limits: servers have sent these codes since the limits came (docs/i18n.md, Error codes).
         if getattr(error, 'code', None) in ('GOAL_SPEECH_ROUNDS', 'GOAL_SPEECH_LIMIT'):
             print(t('cli.main.agent.speechLimit'), file=sys.stderr)
+        elif isinstance(error, DaziHTTPError) and error.code == 'FORWARD_ATTACHMENTS_UNAVAILABLE':
+            items = ((error.payload or {}).get('details') or {}).get('unavailable') or []
+            if items:
+                print(t('cli.forward.unavailable'), file=sys.stderr)
+                for item in items:
+                    key_hint = f" [{item.get('key')}]" if item.get('key') else ''
+                    print(f"  - {item.get('title') or item.get('fileName') or t('cli.forward.attachment')}{key_hint}: {item.get('reason') or item.get('status')}", file=sys.stderr)
+            print(t('cli.forward.confirm'), file=sys.stderr)
         return 1
     if args.command == 'send' and result.get('openTasks'):
         tasks = result['openTasks']
@@ -6171,7 +6923,7 @@ def main(argv=None):
         warning = goal_last_error()
         if warning:
             result.setdefault('watchWarning', warning)
-    opened = args.command == 'message' and not args.delete and not args.close and not args.dismiss and args.done is None and args.declined is None and args.working is None
+    opened = args.command == 'message' and not duty_download and not args.working_off and not args.reopen and not args.delete and not args.close and not args.dismiss and args.done is None and args.declined is None and args.working is None
     if opened or args.command == 'group' or (args.command == 'inbox' and not args.sent):
         result = colleague_note(result)
     if args.command in ('decision', 'decisions', 'decide', 'decision-close', 'decision-nudge'):

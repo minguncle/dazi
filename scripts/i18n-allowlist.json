@@ -21,7 +21,7 @@
     { "text": "/沉淀/", "kind": "stored", "why": "Entries are kept in a folder named 沉淀 in storage (docs/i18n.md, Never translated), and their addresses are checked for it." },
     { "text": "沉淀", "kind": "stored", "why": "The same folder by its stored name, as the tree and the breadcrumbs show every folder." },
     { "text": "知识库", "kind": "stored", "why": "The other top folder a space may keep entries in, opened first in the tree by its stored name." },
-    { "match": "规范|决策|案例|实体|状态|原料|偏好|卡点", "kind": "stored", "why": "The kinds an entry is filed as (KB_QUICK_KINDS, KB_KIND_KEYS), stored values the server and the Skill compare; each is shown through panel.c.kb.kind.*." },
+    { "match": "规范|决策|案例|实体|状态|原料|偏好|卡点|经验|产物|进展|边界|原文件", "kind": "stored", "why": "The kinds an entry is filed as (KB_QUICK_KINDS, KB_KIND_KEYS and automatic folder names), stored values the server and the Skill compare; each is shown through panel.c.kb.kind.*." },
     { "text": "来源人", "call": "tagLookup", "kind": "stored", "why": "The tag key an entry's author is kept under (server/context-tags.mjs)." },
     { "text": "日期", "call": "tagLookup", "kind": "stored", "why": "The tag key an entry's date is kept under." },
     { "text": "不处理", "kind": "compat", "why": "A report declined before system events was stored with 不处理 as its text, and is shown as a plain decline like groups.event.reportDeclined." },

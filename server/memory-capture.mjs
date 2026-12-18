@@ -115,38 +115,132 @@ export async function migrateMemories(pool) {
   }
 }
 
-export function createMemoryLlm({ baseUrl, apiKey, model, fetchFn = fetch, timeoutMs = 90_000, retries = 1, maxConcurrent = 3, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+export function llmFallbacks({ baseUrl, apiKey, env = process.env } = {}) {
+  if (!baseUrl || !apiKey || String(env.DAZI_LLM_FALLBACK || '').trim().toLowerCase() === 'off') return []
+  const model = String(env.DAZI_LLM_FALLBACK_MODEL || '').trim()
+  if (!model) return []
+  const other = String(env.DAZI_LLM_FALLBACK_BASE_URL || '').trim()
+  const key = String(env.DAZI_LLM_FALLBACK_API_KEY || '').trim() || apiKey
+  const same = (a, b) => String(a).replace(/\/+$/, '') === String(b).replace(/\/+$/, '')
+  return [{ baseUrl, apiKey: key, model }, ...(!other || same(other, baseUrl) ? [] : [{ baseUrl: other, apiKey: key, model }])]
+}
+
+// What a failure says about the route. retry: try this route again; next: give the next route a go; neither: the request
+// itself is wrong, every route would say the same. Messages are fixed text: never the gateway's or the model's words.
+class LlmError extends Error {
+  constructor(error, kind, { retry = false, next = false, fault = false } = {}) { super(error.message); Object.assign(this, statusless(error)); this.kind = kind; this.retry = retry; this.next = next; this.fault = fault }
+}
+async function failureOf(response) {
+  const code = response.status
+  // The route cannot serve this model or key: another route may. A 400 is the request itself, whatever its text says.
+  if ([401, 403, 404].includes(code)) return new LlmError(appError('MEMORY_MODEL_FAILED', 400, { status: code }), `http-${code}`, { next: true, fault: true })
+  if (code === 408 || code === 429 || code >= 500) {
+    // Only here does the body matter: a gateway with no channel for the model says so, and retrying it is pointless.
+    let body = ''
+    try { body = await response.text() } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return new LlmError(appError('MEMORY_MODEL_TIMEOUT'), 'timeout', { retry: true, next: true, fault: true })
+    }
+    const missing = /model_not_found|no available channel/i.test(body)
+    return new LlmError(appError('MEMORY_MODEL_FAILED', 400, { status: code }), `http-${code}`, { retry: !missing, next: true, fault: true })
+  }
+  return new LlmError(appError('MEMORY_MODEL_FAILED', 400, { status: code }), `http-${code}`)
+}
+
+export function createMemoryLlm({ baseUrl, apiKey, model, fallbacks = [], fetchFn = fetch, timeoutMs = 90_000, retries = 1, maxConcurrent = 3,
+  stickyMs = 10 * 60_000, now = Date.now, log = message => console.warn(message), sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   if (!baseUrl || !apiKey || !model) return null
-  const url = `${String(baseUrl).replace(/\/+$/, '')}/chat/completions`
+  const routes = [{ baseUrl, apiKey, model }, ...fallbacks.filter(r => r?.baseUrl && r?.apiKey && r?.model)]
+    .map(r => ({ ...r, url: `${String(r.baseUrl).replace(/\/+$/, '')}/chat/completions`, host: (() => { try { return new URL(r.baseUrl).host } catch { return '?' } })() }))
   let active = 0
   const waiting = []
-  const slot = async () => { if (active >= maxConcurrent) await new Promise(resolve => waiting.push(resolve)); active += 1 }
-  const release = () => { active -= 1; waiting.shift()?.() }
-  async function once(system, user, requestOptions = {}) {
-    const response = await fetchFn(url, {
-      method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
-      signal: AbortSignal.timeout(requestOptions.timeoutMs ?? timeoutMs),
-    })
-    if (!response.ok) throw statusless(appError('MEMORY_MODEL_FAILED', 400, { status: response.status }))
-    const data = await response.json()
-    const content = String(data?.choices?.[0]?.message?.content ?? '')
+  // Waits for a free place, but not past the caller's deadline.
+  const slot = async deadline => {
+    if (active >= maxConcurrent) {
+      await new Promise((resolve, reject) => {
+        const entry = () => { clearTimeout(timer); resolve(true) }
+        const timer = Number.isFinite(deadline) ? setTimeout(() => {
+          const at = waiting.indexOf(entry)
+          if (at >= 0) waiting.splice(at, 1)
+          reject(new LlmError(appError('MEMORY_MODEL_TIMEOUT'), 'timeout'))
+        }, Math.max(0, deadline - now() - 1000)) : null
+        waiting.push(entry)
+      })
+      return   // handed over by release: active already counts this call
+    }
+    active += 1
+  }
+  // The place goes straight to the first in line, so nobody arriving meanwhile can take it.
+  const release = () => { const next = waiting.shift(); if (next) next(); else active -= 1 }
+  // When the first model fails and a later route answers, calls start at that route until a fixed time (not renewed by
+  // later successes), then the first model is tried again. gen guards against an older call undoing a newer choice.
+  const state = { start: 0, until: 0, gen: 0 }
+  async function once(route, system, user, ms) {
+    let response
+    try {
+      response = await fetchFn(route.url, {
+        method: 'POST', headers: { Authorization: `Bearer ${route.apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: route.model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
+        signal: AbortSignal.timeout(ms),
+      })
+    } catch (error) {
+      const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+      throw new LlmError(timeout ? appError('MEMORY_MODEL_TIMEOUT') : appError('MEMORY_MODEL_NETWORK'), timeout ? 'timeout' : 'network', { retry: true, next: true, fault: true })
+    }
+    if (!response.ok) throw await failureOf(response)
+    let text
+    try { text = await response.text() } catch (error) {
+      const timeout = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+      throw new LlmError(timeout ? appError('MEMORY_MODEL_TIMEOUT') : appError('MEMORY_MODEL_NETWORK'), timeout ? 'timeout' : 'network', { retry: true, next: true, fault: true })
+    }
+    let content = ''
+    try { content = String(JSON.parse(text)?.choices?.[0]?.message?.content ?? '') } catch { throw new LlmError(appError('MEMORY_MODEL_RESPONSE'), 'bad-response', { retry: true, next: true }) }
     const json = content.match(/\{[\s\S]*\}/)?.[0]
-    if (!json) throw statusless(appError('MEMORY_MODEL_NOT_JSON'))
-    return JSON.parse(json)
+    if (!json) throw new LlmError(appError('MEMORY_MODEL_NOT_JSON'), 'no-json', { retry: true, next: true })
+    try { return JSON.parse(json) } catch { throw new LlmError(appError('MEMORY_MODEL_BAD_JSON'), 'bad-json', { retry: true, next: true }) }
   }
   return {
     model,
+    /**
+     * timeoutMs, when given, is the whole budget from the moment of the call: queueing, every route and every retry.
+     * Each request then gets what is left, or attemptMs if that is smaller. Without it each request gets timeoutMs.
+     */
     async distill(system, user, requestOptions = {}) {
-      await slot()
+      const deadline = requestOptions.timeoutMs ? now() + requestOptions.timeoutMs : Infinity
+      await slot(deadline)
       try {
         const maxRetries = requestOptions.retries ?? retries
-        for (let attempt = 0; ; attempt += 1) {
-          try { return await once(system, user, requestOptions) } catch (error) {
-            if (attempt >= maxRetries) throw error
-            await sleep(1000 * (attempt + 1))
-          }
+        const gen = state.gen
+        const first = now() < state.until ? state.start : 0
+        let lastError, faulted = false
+        const giveUp = error => {
+          // Only a call that saw the routes themselves fail resets the choice, and only if nobody chose since it began.
+          if (faulted && state.gen === gen && state.until) { state.until = 0; state.gen += 1 }
+          return error
         }
+        for (let i = first; i < routes.length; i += 1) {
+          const route = routes[i]
+          for (let attempt = 0; ; attempt += 1) {
+            const left = deadline - now()
+            if (left < 1000) throw giveUp(lastError ?? new LlmError(appError('MEMORY_MODEL_TIMEOUT'), 'timeout'))
+            const ms = Math.min(requestOptions.attemptMs ?? (requestOptions.timeoutMs ? left : timeoutMs), left)
+            try {
+              const result = await once(route, system, user, ms)
+              // Only a call that began on the current choice may make a new one: an older call must not overwrite it.
+              if (i > 0 && faulted && state.gen === gen && !(now() < state.until && state.start === i)) { state.start = i; state.until = now() + stickyMs; state.gen += 1 }
+              return result
+            } catch (error) {
+              lastError = error
+              faulted ||= Boolean(error.fault)
+              if (!error.next) throw giveUp(error)
+              if (!error.retry || attempt >= maxRetries) break
+              const pause = Math.min(1000 * (attempt + 1), deadline - now() - 1000)
+              if (pause < 0) break
+              await sleep(pause)
+            }
+          }
+          if (i + 1 < routes.length) log(`[llm] ${route.model}@${route.host} 失败（${lastError.kind}），换 ${routes[i + 1].model}@${routes[i + 1].host}`)
+        }
+        throw giveUp(lastError)
       } finally { release() }
     },
   }
@@ -332,7 +426,7 @@ export function createMemoryService({ pool, llm, context, alerts, spaces = async
       const known = rules.map(r => `- ${t(locale, 'memory.input.rule', { title: r.title, body: clip(String(r.body ?? '').replace(/\s+/g, ' '), KNOWN_BODY) })}`).join('\n')
       const input = distillInput(locale, { projects: names.filter(name => !teams.includes(name)), teams, titles: existing.map(r => r.title), known, conversation })
       let result
-      try { result = await llm.distill(distillPrompt(locale, mode), input) } catch (error) {
+      try { result = await llm.distill(distillPrompt(locale, mode), input, { timeoutMs: 140_000, attemptMs: 60_000 }) } catch (error) {
         await alerts?.report('memory-llm', 'memory.alert.distill', error.message)
         throw appError('MEMORY_DISTILL_FAILED', 503)
       }

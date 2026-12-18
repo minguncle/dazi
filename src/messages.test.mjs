@@ -25,6 +25,60 @@ function setup() {
   return { messages, store, shared, as, scope }
 }
 
+test('私信回报来源随本次回报保存，人工改报和重开都会清除 AI 来源', async () => {
+  const { messages, store, scope } = setup()
+  const sender = scope('li', '李四'), recipient = scope('zhao', '赵六').principal
+  const dm = await messages.send(sender, { to: recipient.id, body: '请确认', fromAgent: 'codex' })
+  const report = (outcome, source) => messages.report(recipient, dm.id, { outcome }, source)
+  const fromSender = async () => (await messages.sent(sender.principal)).find(m => m.id === dm.id)
+
+  expect(await report('done', { fromAgent: 'Claude' })).toMatchObject({ outcomeAgent: 'claude' })
+  expect(await store.get(dm.id)).toMatchObject({ outcomeAgent: 'claude' })
+  expect(await fromSender()).toMatchObject({ outcomeAgent: 'claude', fromAgent: 'codex' })
+  expect((await messages.inbox(recipient)).find(m => m.id === dm.id).outcomeAgent).toBe('claude')
+
+  expect(await report('declined', { via: 'human', fromAgent: 'claude' })).toMatchObject({ outcomeAgent: null })
+  expect((await store.get(dm.id)).outcomeAgent).toBeNull()
+  expect((await fromSender()).outcomeAgent).toBeNull()
+  for (const source of [{ via: 'agent' }, { fromAgent: 'unrecognized' }]) {
+    expect(await report('done', source)).toMatchObject({ outcomeAgent: 'agent' })
+  }
+  expect(await report('reopen', { via: 'human' })).not.toHaveProperty('outcomeAgent')
+  expect((await store.get(dm.id)).outcomeAgent).toBeNull()
+  expect(await fromSender()).not.toHaveProperty('outcomeAgent')
+})
+
+test('只有收件人能重开结项，发件人可见任务重新处理中，随后能转交和再次结项', async () => {
+  const { messages, scope } = setup()
+  const sender = scope('li', '李四'), recipient = scope('zhao', '赵六')
+  const job = await messages.send(sender, { to: '赵六', body: '请确认', kind: 'task' })
+  await messages.report(recipient.principal, job.id, { outcome: 'done', note: '已确认', attach: ['viking://p1/日报'] }, { scope: recipient })
+  const reopen = who => messages.report(who, job.id, { outcome: 'reopen' })
+  await expect(reopen(sender.principal)).rejects.toMatchObject({ statusCode: 403 })
+  const open = await reopen(recipient.principal)
+  for (const key of ['outcome', 'outcomeNote', 'outcomeAt', 'outcomeAttachments']) expect(open).not.toHaveProperty(key)
+  expect(await messages.task(sender.principal, job.task)).toMatchObject({ done: 0, working: 1 })
+  expect(await messages.handoff(recipient.principal, job.id, 'codex')).toMatchObject({ handed: true })
+  expect(await messages.report(recipient.principal, job.id, { outcome: 'done' })).toMatchObject({ outcome: 'done' })
+})
+
+test('普通私聊重开回到待处理，保留真实已读时间，再次结项后移出', async () => {
+  const { messages, store, scope } = setup()
+  const sender = scope('li', '李四'), recipient = scope('zhao', '赵六').principal
+  const dm = await messages.send(sender, { to: recipient.id, body: '请确认' })
+  const pending = async () => (await messages.inbox(recipient, { open: true })).map(m => m.id)
+  await messages.report(recipient, dm.id, { outcome: 'done' })
+  const { readAt } = await store.get(dm.id)
+  expect(readAt).toBeTruthy()
+  expect(await pending()).not.toContain(dm.id)
+  await messages.report(recipient, dm.id, { outcome: 'reopen' })
+  expect(await store.get(dm.id)).toMatchObject({ readAt, reopenedAt: expect.any(Date) })
+  expect(await pending()).toContain(dm.id)
+  await messages.report(recipient, dm.id, { outcome: 'declined' })
+  expect((await store.get(dm.id)).reopenedAt).toBeNull()
+  expect(await pending()).not.toContain(dm.id)
+})
+
 test('system information messages are announced once and never held', async () => {
   const { messages, as } = setup()
   const store = createMemoryMessageStore()
@@ -548,7 +602,7 @@ test('a task read and then answered straight away with a plain message counts as
   expect((await messages.tasks(li))[0]).toMatchObject({ done: 1, replied: 0, people: [{ state: 'done', note: '已配好' }] })
 })
 
-test('an answer given on a reminder that names the task counts too; work in progress and one\'s own agent are left alone', async () => {
+test('an answer on a named reminder or after a progress mark counts; one\'s own agent still reports', async () => {
   const { messages, as, scope } = timed()
   const li = as('li', '李四'), zhao = as('zhao', '赵六'), wang = as('wang', '王五')
   const job = await messages.send(scope('li', '李四'), { to: '赵六', body: '按 SOP 接好插件，地址告诉我', kind: 'task' })
@@ -562,12 +616,15 @@ test('an answer given on a reminder that names the task counts too; work in prog
   expect((await messages.tasks(li))[0].people[0]).toMatchObject({ state: 'replied', note: '请配 http://java:8090', reply: nudge.id })
   expect(await messages.tasks(li, { open: true })).toEqual([])
 
-  // Said to be worked on: it stays so until it is reported, whatever is said meanwhile.
+  // Acknowledgements leave the progress mark in place; a subsequent answer settles it.
   const long = await messages.send(scope('li', '李四'), { to: '赵六', body: '补齐三个接口的测试', kind: 'task' })
   await messages.working(zhao, long.id, '写到第二个')
-  await messages.send(scope('zhao', '赵六'), { to: '李四', body: '第三个接口的文档在哪' })
+  await messages.send(scope('zhao', '赵六'), { to: '李四', body: '好的' })
   expect((await messages.tasks(li, { open: true })).map(t => [t.id, t.working])).toEqual([[long.task, 1]])
-  expect((await messages.inbox(zhao, { open: true })).filter(m => m.kind === 'task').map(m => m.id)).toEqual([long.id])
+  const reply = await messages.send(scope('zhao', '赵六'), { to: '李四', body: '三个接口都补齐测试了' })
+  expect(await messages.task(li, long.task)).toMatchObject({ working: 0, replied: 1,
+    people: [{ state: 'replied', note: '三个接口都补齐测试了', reply: reply.id }] })
+  expect((await messages.inbox(zhao, { open: true })).some(m => m.id === long.id)).toBe(false)
 
   // A job for one's own agent ends with its report only.
   const own = await messages.send(scope('li', '李四'), { to: '自己', agent: 'codex', body: '跑一遍回归', kind: 'task' })
@@ -894,4 +951,85 @@ test('2026-12-06 撤回原子条件删除：显式 delete 仅藏单侧；并发�
   await messages.send(scope('zhao', '赵六'), { to: '李四', body: `收到任务 ${mTask.id.slice(0, 8)}，已处理完毕` })
   await expect(messages.remove(li, mTask.id, { mode: 'recall' })).rejects.toMatchObject({ statusCode: 409 })
   expect((await messages.inbox(zhao)).map(x => x.id)).toContain(mTask.id)
+})
+
+test('direct progress persists who marked it, preserves a note on an empty retry and can be cleared silently', async () => {
+  const { messages, store, scope } = setup()
+  const sender = scope('li', '李四'), recipient = scope('zhao', '赵六').principal
+  const dm = await messages.send(sender, { to: '赵六', body: '请核对地址' })
+  const mark = async (note, via) => messages.working(recipient, dm.id, note, via)
+  const clear = who => messages.working(who, dm.id, undefined, 'agent', {}, '', { clear: true })
+  const readBySender = () => messages.open(sender.principal, dm.id)
+  const agent = await mark('已核对一半')
+  expect(agent).toMatchObject({ workingBy: 'agent', working: true, readBy: 'agent', workingNote: '已核对一半' })
+  expect(agent).not.toHaveProperty('seenAt')
+  expect(await mark('  ')).toMatchObject({ workingAt: agent.workingAt, workingBy: 'agent', workingNote: '已核对一半' })
+  expect(await readBySender()).toMatchObject({ workingBy: 'agent', working: true })
+  await messages.open(recipient, dm.id, 'human')
+  expect(await readBySender()).toMatchObject({ workingBy: 'agent', seenAt: expect.any(Date) })
+  expect(await mark('已核对完旧地址', 'human')).toMatchObject({ workingBy: 'human', workingNote: '已核对完旧地址' })
+  await expect(clear(sender.principal)).rejects.toMatchObject({ statusCode: 403 })
+  expect(await clear(recipient)).toMatchObject({ state: 'read', seenAt: expect.any(Date) })
+  expect(await clear(recipient)).not.toHaveProperty('working')
+  expect(await store.get(dm.id)).toMatchObject({ workingAt: null, workingNote: '', workingBy: null, outcome: null })
+  expect((await messages.sent(sender.principal)).map(m => [m.id, m.state])).toEqual([[dm.id, 'read']])
+  await mark('')
+  await messages.report(recipient, dm.id, { outcome: 'done', note: '已核对' })
+  const ending = await store.get(dm.id)
+  expect(await clear(recipient)).toMatchObject({ outcome: 'done', outcomeNote: '已核对' })
+  expect(await store.get(dm.id)).toEqual(ending)
+})
+
+test('legacy progress counts as human and only replies after the mark supersede it in a plain DM', async () => {
+  const { messages, as, scope } = timed()
+  const sender = scope('li', '李四'), recipient = scope('zhao', '赵六')
+  const dm = await messages.send(sender, { to: '赵六', body: '请给地址' })
+  await messages.open(recipient.principal, dm.id)
+  await messages.send(recipient, { to: '李四', body: '先找了一版旧地址' })
+  await messages.handoff(recipient.principal, dm.id, 'codex')
+  const open = () => messages.open(as('li', '李四'), dm.id)
+  expect(await open()).toMatchObject({ state: 'working', workingBy: 'human' })
+  const answer = await messages.send(recipient, { to: '李四', body: '新地址是三楼会议室' })
+  const result = await open()
+  expect(result).toMatchObject({ state: 'replied', reply: { id: answer.id, text: '新地址是三楼会议室' } })
+  expect(result).not.toHaveProperty('working')
+})
+
+test('在跟（本人标记）：本人答应以后做的私聊记成他亲手标的处理中，列得出；放手、做完了就不列；AI 照他的话回不算做完', async () => {
+  const { messages, store, scope } = setup()
+  const sender = scope('li', '李四'), me = scope('zhao', '赵六').principal
+  const dm = await messages.send(sender, { to: me.id, body: '报价能改吗' })
+  expect(await messages.following(me)).toEqual([])
+  expect(await messages.followFromDuty(me, dm.id, '我明天改好发他')).toEqual({ kind: 'dm', messageId: dm.id })
+  expect(await messages.following(me)).toEqual([{ kind: 'dm', messageId: dm.id, to: { id: 'li', name: '李四' }, what: '我明天改好发他', since: expect.anything(), task: Boolean((await store.get(dm.id)).taskId) }])
+  // 发件人那边不算他在跟；AI 标的处理中不算本人在跟。
+  expect(await messages.following(sender.principal)).toEqual([])
+  await store.working(me.id, dm.id, '机器标的', 'agent')
+  expect(await messages.following(me)).toEqual([])
+  await store.working(me.id, dm.id, '我明天改好发他', 'human')
+  await messages.settleFollowing(me, dm.id, 'release')
+  expect(await messages.following(me)).toEqual([])
+  await expect(messages.settleFollowing(me, dm.id, 'release')).rejects.toMatchObject({ statusCode: 409, code: 'DUTY_NOT_FOLLOWING' })
+  await messages.followFromDuty(me, dm.id, '晚点给他')
+  await messages.settleFollowing(me, dm.id, 'finish')
+  expect(await store.get(dm.id)).toMatchObject({ outcome: 'done' })
+  expect(await messages.following(me)).toEqual([])
+  // 了结了的不再记。
+  expect(await messages.followFromDuty(me, dm.id, '再改一版')).toBeNull()
+
+  // 派来的活：本人答复「我明天改」后 AI 照着回，活还开着、记成他在跟；没答应以后做的照旧了结。
+  const job = await messages.send(sender, { to: me.id, body: '改一下排期', kind: 'task' })
+  const jobId = job.id ?? job.messages?.[0]?.id
+  const row = await store.get(jobId)
+  if (row?.taskId) {
+    const mark = { id: 'd', item: 'i', agent: 'codex' }
+    const item = { source_id: jobId, state: 'escalated', owner_answered_at: new Date(), owner_answer: '我明天改好发他' }
+    await messages.dutyReply(me, item, { body: '他明天改好发你', mark, state: 'replied' })
+    expect(await store.get(jobId)).toMatchObject({ outcome: null, workingBy: 'human', workingNote: '我明天改好发他' })
+    expect((await messages.following(me)).map(x => x.messageId)).toEqual([jobId])
+    const other = await messages.send(sender, { to: me.id, body: '再看一眼', kind: 'task' })
+    const otherId = other.id ?? other.messages?.[0]?.id
+    await messages.dutyReply(me, { ...item, source_id: otherId, owner_answer: '可以' }, { body: '可以', mark, state: 'replied' })
+    expect(await store.get(otherId)).toMatchObject({ outcome: 'done' })
+  } else throw new Error('派活私聊没建出任务')
 })

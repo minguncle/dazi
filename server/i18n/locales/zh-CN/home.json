@@ -319,5 +319,6 @@
   "home.password.sub": "改好后，其他电脑和浏览器上的登录都要重新登录；AI 助手不受影响。",
   "home.password.doneTitle": "密码改好了",
   "home.password.doneSub": "下次登录用新密码。",
-  "home.password.back": "回面板"
+  "home.password.back": "回面板",
+  "home.download.macUniversal": "Mac 版支持 Apple 芯片和 Intel 芯片，拖进「应用程序」后双击打开"
 }

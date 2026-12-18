@@ -1,3 +1,4 @@
+import { callOpenViking, createOpenVikingError, normalizeOpenVikingUrl } from './openviking.mjs'
 import { NOTE_DIRECTORY } from './memory-capture.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import { createWriteStream, openAsBlob, readFileSync } from 'node:fs'
@@ -7,6 +8,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DEFAULT_LOCALE, appError, errorMessage, seenLocale, t, userLocale } from './i18n/index.mjs'
 import { readerLocale } from './system-events.mjs'
+import { topicDirsEnabled } from './knowledge-base-project-store.mjs'
 import { canonicalProjectUri, isProjectUriWithin } from './knowledge-base-project-access.mjs'
 import { CONTEXT_TYPES, normalizeTagValue, parseTagFilter } from './context-tags.mjs'
 import { createVaultPluginRegistry } from './vault-plugins.mjs'
@@ -28,6 +30,11 @@ const EXCLUDED_STATES = ['状态=已过期', '状态=已迁移']
 const IMPORT_STATES = ['有效', '待确认', '已过期', '有冲突']
 // OpenViking took the entry but the answer never came back, so it may or may not be stored.
 const UNCONFIRMED = ['OV_IMPORT_UNCONFIRMED', 'OV_IMPORT_TIMEOUT']
+// A long document is left as one file. Left to itself the store cuts it at its headings and names each part after the
+// heading it starts with, so the parts carry no order of their own: read back sorted by name, a document whose
+// sections are numbered 一、二、三 came out 九、十、十一、十二、五、六、七、八、一、二、三、四. Keeping it whole is the
+// only way the text reads in the order it was written.
+const KEEP_WHOLE = 'no_split'
 const taxonomy = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'context-taxonomy.json'), 'utf8'))
 
 /**
@@ -253,6 +260,45 @@ function validateFile(file) {
   return { name, buffer, size: buffer.length }
 }
 
+function importTitle(title) {
+  if (typeof title !== 'string' || !title.trim() || [...title.trim()].length > 120 || /[/\\\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(title)) throw invalid('context.invalid.title')
+  return title.trim()
+}
+
+const addressClaim = uri => `address:${createHash('sha256').update(uri).digest('hex').slice(0, 48)}`
+const datedEntry = /^\d{4}-\d{2}-\d{2}_/
+function topicSegment(name) {
+  return name.trim().length > 0 && name !== '原文件' && !datedEntry.test(name)
+    // No spaces: OpenViking turns spaces (and full-width punctuation) in a path into _ when an entry is stored again,
+    // so an entry edited in the panel would land in a new sibling folder. · is kept as written.
+    && /^[\p{Script=Han}A-Za-z0-9·_-]{1,20}$/u.test(name)
+}
+
+function topicDirectory(directory) {
+  if (typeof directory !== 'string') return false
+  const parts = directory.split('/')
+  return parts.length <= 2 && !NOTE_DIRECTORY.test(parts[0]) && parts.every(topicSegment)
+}
+
+function noteDirectory(directory, project) {
+  return typeof directory === 'string' && (NOTE_DIRECTORY.test(directory) || (topicDirsEnabled(project) && topicDirectory(directory)))
+}
+
+function validateNoteDirectory(directory, project) {
+  if (!noteDirectory(directory, project)) throw invalid('context.invalid.directory')
+}
+
+// Only direct child folders count. A stored entry or a folder of originals never becomes a topic.
+export function topicEntries(entries, base) {
+  return entries.filter(entry => {
+    if (!entry.isDir) return false
+    let uri
+    try { uri = canonicalProjectUri(entry.uri) } catch { return false }
+    const cut = uri.lastIndexOf('/')
+    return uri.slice(0, cut) === base && topicDirectory(uri.slice(cut + 1))
+  })
+}
+
 // upload: a file the route already received as multipart, { name, path, size, sha256 }.
 // A system files what it pushes itself: any folder path inside the project (群聊/<群名>, 会议/2026 …). Only 受限 is
 // out of reach (its readers are a chosen few), and a path cannot climb out of the project or hide behind a dot.
@@ -263,11 +309,11 @@ export function systemDirectory(value) {
   return parts.join('/')
 }
 
-function validateImport({ title, content, summary, file, type, kind, author, tags = [], confirmConflicts, requestId, directory } = {}, upload, { system = false } = {}) {
+function validateImport({ title, content, summary, file, type, kind, author, tags = [], confirmConflicts, requestId, directory } = {}, upload, { system = false, project } = {}) {
   if (upload && file !== undefined) throw invalid('context.invalid.multipartFile')
   if (upload) file = upload
   if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(requestId))) throw invalid('context.invalid.requestId')
-  if (typeof title !== 'string' || !title.trim() || [...title.trim()].length > 120 || /[/\\\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(title)) throw invalid('context.invalid.title')
+  title = importTitle(title)
   if (content === undefined && file === undefined) throw invalid('context.invalid.contentOrFile')
   if (content !== undefined && (typeof content !== 'string' || !content.trim() || Buffer.byteLength(content, 'utf8') > MAX_MARKDOWN)) throw invalid('context.invalid.content')
   if (summary !== undefined && (typeof summary !== 'string' || !summary.trim() || [...summary].length > 2000)) throw invalid('context.invalid.summary')
@@ -276,7 +322,7 @@ function validateImport({ title, content, summary, file, type, kind, author, tag
   if (kind !== undefined && (typeof kind !== 'string' || !kind.trim())) throw invalid('context.invalid.kind')
   if (confirmConflicts !== undefined && typeof confirmConflicts !== 'boolean') throw invalid('context.invalid.confirmConflicts')
   if (directory !== undefined && system) directory = systemDirectory(directory)
-  else if (directory !== undefined && (typeof directory !== 'string' || !NOTE_DIRECTORY.test(directory))) throw invalid('context.invalid.directory')
+  else if (directory !== undefined) validateNoteDirectory(directory, project)
   if (!Array.isArray(tags) || tags.length > 10) throw invalid('context.invalid.tags')
   const values = new Map()
   for (const entry of tags) {
@@ -295,7 +341,7 @@ function validateImport({ title, content, summary, file, type, kind, author, tag
   const normalizedKind = kind === undefined ? values.get('kind') : normalizeTagValue(kind)
   if (kind !== undefined && values.has('kind') && values.get('kind') !== normalizedKind) throw invalid('context.invalid.kindMismatch')
   values.delete('kind')
-  return { title: title.trim(), content, summary, file: file === undefined ? undefined : upload ? { ...upload, name: checkFileName(String(upload.name ?? '').trim()) } : validateFile(file), type, kind: normalizedKind, author: author.trim(), values, confirmConflicts, requestId, directory }
+  return { title, content, summary, file: file === undefined ? undefined : upload ? { ...upload, name: checkFileName(String(upload.name ?? '').trim()) } : validateFile(file), type, kind: normalizedKind, author: author.trim(), values, confirmConflicts, requestId, directory }
 }
 
 // What makes two pushes "the same request": everything that shapes the stored entry. confirmConflicts is left out
@@ -358,11 +404,11 @@ async function fileMarkdown(parseFile, { name, buffer }, locale = DEFAULT_LOCALE
 }
 
 /** A dated entry (<date>_<title>) directly under 沉淀/ or under one of its category folders; anything else is null. */
-function noteEntry(base, uri) {
+function noteEntry(base, uri, project) {
   if (!uri.startsWith(`${base}/`)) return null
   const name = uri.split('/').pop(), place = uri.slice(base.length + 1, uri.length - name.length - 1)
   const match = name.match(/^(\d{4}-\d{2}-\d{2})_(.+)$/)
-  if (!match || (place && !NOTE_DIRECTORY.test(place))) return null
+  if (!match || (place && !noteDirectory(place, project))) return null
   return { uri, date: match[1], title: match[2], directory: place }
 }
 
@@ -416,7 +462,7 @@ const PROCESSING_MS = 30 * 60_000
 // costs that thread, never the server. Other documents are read here as before.
 const parseKeptFile = (buffer, name, options) => isHtmlName(name) ? parseIsolated(name, buffer, { timeoutMs: 60_000, heapMb: 512, locale: options?.locale }) : parseFile(buffer, name, options)
 
-export function createProjectContext({ viking, addMarkdown, addRawFile, downloadRaw, files, fileStore = null, objectStore = null, parseMaxBytes = 50 * 1024 * 1024, imports = null, plugins = createVaultPluginRegistry(), parseFile = parseKeptFile, fetchFile = downloadPublicFile, promotions = null, factConflicts = null, parentOf = null, now = () => Date.now() }) {
+export function createProjectContext({ viking, addMarkdown, addRawFile, downloadRaw, files, fileStore = null, objectStore = null, parseMaxBytes = 50 * 1024 * 1024, imports = null, plugins = createVaultPluginRegistry(), parseFile = parseKeptFile, fetchFile = downloadPublicFile, promotions = null, factConflicts = null, storageReferences = null, parentOf = null, now = () => Date.now() }) {
   // Who an upload to object storage belongs to: the same person, in the same project, may finish it.
   const uploadOwner = scope => {
     if (!scope.principal?.id) throw appError('CONTEXT_USER_NEEDED', 403)
@@ -429,6 +475,72 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
     if (original?.storage === 'fs' && fileStore) await fileStore.remove(original.filePath).catch(() => {})
     if (original?.storage === 's3' && objectStore) await objectStore.remove(original.filePath).catch(error => console.error(`Object storage original not removed (${original.id}): ${error?.message ?? error}`))
     if (original?.ovUri) await viking(scope.config, 'rm', { uri: original.ovUri, wait: false }).catch(() => {})
+  }
+  // Ordinary OV listings hide dotfiles. A user file, even a hidden one, keeps
+  // the directory alive. Only OV's own two generated summary files are ignored.
+  async function hasTopicContents(config, uri) {
+    const query = { uri, recursive: false, nodeLimit: 4 }
+    let rows
+    if (viking === callOpenViking) {
+      const url = new URL('/api/v1/fs/ls', normalizeOpenVikingUrl(config.openvikingUrl))
+      url.search = new URLSearchParams({ uri, recursive: 'false', node_limit: '4', show_all_hidden: 'true', output: 'original' })
+      const response = await fetch(url, { headers: { 'X-API-Key': config.userApiKey }, signal: AbortSignal.timeout(5000) })
+      if (!response.ok) throw createOpenVikingError(undefined, response.status)
+      const body = await response.json()
+      if (body?.status === 'error') throw createOpenVikingError(body.error?.message)
+      rows = body?.result ?? body
+    } else {
+      rows = await viking(config, 'ls', { ...query, showAllHidden: true })
+    }
+    if (!Array.isArray(rows)) throw new Error('OpenViking 未返回目录列表')
+    return rows.some(row => row?.uri !== uri && !(row?.isDir === false &&
+      [uri + '/.abstract.md', uri + '/.overview.md'].includes(row.uri)))
+  }
+
+  async function withoutEmptyTopics(config, entries, base) {
+    const topics = topicEntries(entries, base), empty = new Set()
+    for (let i = 0; i < topics.length; i += 8) {
+      await Promise.all(topics.slice(i, i + 8).map(async entry => {
+        try {
+          if (!await hasTopicContents(config, canonicalProjectUri(entry.uri))) empty.add(entry)
+        } catch (error) {
+          if (error?.message === 'RESOURCE_NOT_FOUND') empty.add(entry)
+          // An unavailable folder has not been shown to be empty.
+        }
+      }))
+    }
+    return entries.filter(entry => !empty.has(entry))
+  }
+
+  async function pruneEmptyTopics(scope, base, directory) {
+    if (!topicDirectory(directory)) return
+    let uri = base + '/' + directory, detached
+    const move = (fromUri, toUri) => viking(scope.config, 'mv', { fromUri, toUri }, { timeoutMs: 5000 })
+    try {
+      while (uri !== base) {
+        if (await hasTopicContents(scope.config, uri)) return
+        const parent = uri.slice(0, uri.lastIndexOf('/'))
+        // OV rm is recursive. Detach the candidate and check again so an
+        // import arriving at its public address cannot be erased by that rm.
+        detached = parent + '/.topic-cleanup-' + randomBytes(16).toString('hex')
+        await move(uri, detached)
+        let removed = false
+        try {
+          if (await hasTopicContents(scope.config, detached)) return
+          await viking(scope.config, 'rm', { uri: detached, wait: false }, { timeoutMs: 5000 })
+          removed = true
+        } finally {
+          if (!removed) {
+            if (!await gone(scope, uri, { strict: true })) throw new Error('原目录已重新建好，无法原位恢复')
+            await move(detached, uri)
+          }
+        }
+        uri = parent
+        detached = undefined
+      }
+    } catch (error) {
+      console.warn(`空专题目录清理失败（${uri}${detached ? '，临时目录 ' + detached : ''}）：${error?.message ?? error}`)
+    }
   }
   // A large original sent to object storage before the import: finished there now, and named by its address only.
   async function uploadedFile(scope, { upload }) {
@@ -446,6 +558,16 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
   /** A record as it stands now: still being processed (with the note people are told, in `locale`), or without the mark. */
   const stillProcessing = ({ processing: _processing, processingSince, processingTasks: _tasks, importId: _importId, note: _note, ...result }, locale) =>
     processingSince && now() - new Date(processingSince).getTime() < PROCESSING_MS ? { ...result, processing: true, note: processingNote(locale) } : result
+  // An address the store will not answer: the entry was updated, renamed or removed elsewhere while a page still
+  // showed the old one, or the address is a folder where a document was expected. Either way the listing that page
+  // holds is out of date, and being told so is more use than a generic failure it cannot act on.
+  const staleAddress = error => error?.message === 'RESOURCE_NOT_FOUND' || error?.code === 'OV_NOT_FOUND'
+    || (error?.code === 'OV_HTTP_ERROR' && [400, 404].includes(error?.httpStatus))
+  const moved = () => appError('NOTE_MOVED', 404)
+  // Reading an entry the way the panel opens it: an address gone stale is said as one, like read() says it.
+  const readCurrent = async (config, uri) => {
+    try { return await readEntry(config, uri) } catch (error) { throw staleAddress(error) ? moved() : error }
+  }
   const shared = async scope => promotions ? promotions.visibleFor(scope) : { tags: [], entries: [] }
   // With a requestId the same push is written once: a resend returns the first response.
   // A different payload is a new version of the same report and replaces the earlier document, unless that one is shared beyond the project.
@@ -725,7 +847,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
       // only the one that gets the claim answers early, the other waits for the name the store gives it in the end.
       const fresh = async uri => {
         if (!early || !imports || !await gone(scope, uri, { strict: true }).catch(() => false)) return false
-        const id = `address:${createHash('sha256').update(uri).digest('hex').slice(0, 48)}`
+        const id = addressClaim(uri)
         if ((await imports.claim(scope.project.id, id, '0'.repeat(64))).state !== 'claimed') return false
         claims.push(id)
         return true
@@ -798,7 +920,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
       const readBack = await fresh(`${parent}/${fileName.replace(/\.md$/, '')}`) && want.length >= 20 && want.length <= 250_000
         ? async submitted => { const got = squash((await readEntry(scope.config, submitted.root_uri)).content); return got.length >= want.length * 0.9 && got.includes(want.slice(-40)) }
         : undefined
-      try { result = await addMarkdown(scope.config, { content: body, fileName, parent, tags }, ...(readBack ? [{ stored: readBack }] : [])) } catch (error) {
+      try { result = await addMarkdown(scope.config, { content: body, fileName, parent, tags, parseMode: KEEP_WHOLE }, ...(readBack ? [{ stored: readBack }] : [])) } catch (error) {
         if (!UNCONFIRMED.includes(error?.code)) throw error
         // The entry may well be there: say so instead of a plain failure, and keep what the answer would have been.
         const uri = error.rootUri
@@ -842,19 +964,95 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
         if (file?.dir) await rm(file.dir, { recursive: true, force: true })
       }
   }
+  // OV media lives beside the entry, one folder per original. Database, disk and OSS
+  // originals keep their stable file id and need no filesystem move.
+  async function originalMove(scope, record, from, parent) {
+    if (record?.file?.storage !== 'ov') return null
+    const oldParent = from.slice(0, from.lastIndexOf('/'))
+    if (oldParent === parent) return null
+    if (!storageReferences) throw appError('NOTE_MOVE_UNAVAILABLE', 503)
+    const original = await files.meta(record.file.id)
+    if (!original?.ovUri || original.projectId !== scope.project.id) throw appError('NOTE_ORIGINAL_MISSING', 409)
+    const uri = canonicalProjectUri(original.ovUri)
+    const prefix = oldParent + '/原文件/'
+    const parts = uri.slice(prefix.length).split('/')
+    if (!uri.startsWith(prefix) || parts.length !== 2) throw appError('NOTE_ORIGINAL_MISMATCH', 409)
+    return { from: prefix + parts[0], to: parent + '/原文件/' + parts[0] }
+  }
+
+  // Each successful step has an inverse. A failure while filing references leaves
+  // the entry and its original at their previous addresses and with the same import id.
+  async function relocateNote(scope, record, { from, to, parent, title }, original) {
+    const projectId = scope.project.id
+    const paths = [{ from, to }, ...(original ? [original] : [])]
+    const undo = []
+    const relocate = async (fromUri, toUri) => {
+      try { await viking(scope.config, 'mv', { fromUri, toUri }, { timeoutMs: 300_000 }) }
+      catch (error) {
+        if (!error.retryable) throw error
+        // A lost response can follow a successful move. Inspect both addresses before
+        // deciding whether to file the new references or restore the old ones.
+        const [sourceMissing, targetMissing] = await Promise.all([gone(scope, fromUri, { strict: true }), gone(scope, toUri, { strict: true })])
+        if (!sourceMissing || targetMissing) throw error
+      }
+    }
+    const rewrite = (from, to) => storageReferences.rewrite({ projectId, from, to })
+    let previous
+    try {
+      // A retry with the same request id must see an in-progress import until its new
+      // address is filed. Otherwise it could recreate the entry just removed by mv.
+      if (record) {
+        const key = record.requestId
+        const claim = await imports.claim(projectId, key, '0'.repeat(64))
+        if (claim.state === 'claimed') await imports.release(projectId, key)
+        if (claim.state !== 'done' || claim.result?.uri !== record.uri ||
+          !await imports.takeover(projectId, key, claim, claim.fingerprint)) throw appError('NOTE_CHANGED', 409)
+        previous = claim.result
+        undo.push(() => imports.complete(projectId, key, previous))
+        if (stillProcessing(previous).processing) throw appError('OV_PROCESSING', 409)
+      }
+      for (const path of paths) {
+        await relocate(path.from, path.to)
+        undo.push(() => relocate(path.to, path.from))
+      }
+      if (storageReferences) for (const path of paths) {
+        await rewrite(path.from, path.to)
+        undo.push(() => rewrite(path.to, path.from))
+      }
+      if (record) await imports.complete(projectId, record.requestId, { ...previous, uri: to, title, parent })
+      await factConflicts?.moved(scope, { from, uri: to, title })
+    } catch (error) {
+      for (const restore of undo.reverse()) await restore()
+      throw error
+    }
+  }
+
   // Which entries are part of an open conflict, for the lists that show them. Only while the check decides writes; if the
   // conflicts cannot be read, the list goes out without the marks rather than not at all.
   const disputeOf = async scope => (factConflicts?.modeFor(scope.project) === 'on' && await factConflicts.disputes(scope.project.id).catch(() => null)) || (() => undefined)
   const context = {
     capabilities: async scope => ({ ...await plugins.capabilities(scope, { root: projectContextRoot(scope.project), company: COMPANY_ROOT, types: taxonomy.types, tagKeys: taxonomy.tags }), ...(factConflicts ? { factCheck: { mode: factConflicts.modeFor(scope.project) } } : {}) }),
     callTool: (scope, pluginId, toolName, input) => plugins.call(scope, pluginId, toolName, input, context),
-    taxonomy: () => ({ types: taxonomy.types, kinds: taxonomy.kinds, tagKeys: taxonomy.tags, standardNames: taxonomy.standard_names, directories: taxonomy.directories }),
+    async taxonomy(scope) {
+      const enabled = topicDirsEnabled(scope?.project)
+      let topicDirs = []
+      if (enabled) {
+        const base = projectContextRoot(scope.project) + '/沉淀'
+        try {
+          const entries = await viking(scope.config, 'ls', { uri: base, recursive: false, nodeLimit: 500 })
+          const visible = await withoutEmptyTopics(scope.config, entries, base)
+          topicDirs = topicEntries(visible, base).map(e => canonicalProjectUri(e.uri).split('/').pop()).sort((a, b) => a.localeCompare(b, 'zh-CN'))
+        } catch (error) { if (error?.message !== 'RESOURCE_NOT_FOUND') throw error }
+      }
+      return { types: taxonomy.types, kinds: taxonomy.kinds, tagKeys: taxonomy.tags, standardNames: taxonomy.standard_names,
+        directories: { ...taxonomy.directories, topicDirsEnabled: enabled, topicDirs } }
+    },
     resolve: (_scope, { text } = {}) => resolveStandardNames(text),
     async import(scope, input = {}, upload, options = {}) {
       if (!addMarkdown) throw appError('CONTEXT_IMPORT_UNAVAILABLE', 503)
       // Whatever route it came by: a parent project read through a child project is never written to.
       if (scope.principal?.inherited) throw appError('PROJECT_READ_ONLY_INHERITED', 403)
-      const validated = validateImport(input, upload, { system: scope.principal?.kind === 'system' })
+      const validated = validateImport(input, upload, { system: scope.principal?.kind === 'system', project: scope.project })
       // A file sent to object storage first goes by the name it was sent under, as one sent with the import itself does:
       // the same file pushed again the other way (the Skill falls back to sending it along) is the same push, answered
       // from its record, not a second entry. A ticket that is not the caller's keeps no name; import refuses it anyway.
@@ -967,10 +1165,15 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
         }
         visible = visible.filter((_, i) => checks[i])
       }
+      const [abstract, listed] = await Promise.all([
+        viking(scope.config, 'read', { uri: `${target.uri}/.abstract.md` }).catch(() => ''),
+        topicDirsEnabled(scope.project) && target.uri === target.root + '/沉淀'
+          ? withoutEmptyTopics(scope.config, visible, target.uri) : visible,
+      ])
       return {
         uri: target.uri,
-        abstract: await viking(scope.config, 'read', { uri: `${target.uri}/.abstract.md` }).catch(() => ''),
-        entries: visible.map(e => ({ uri: e.uri, isDir: Boolean(e.isDir), abstract: String(e.abstract ?? '') })),
+        abstract,
+        entries: listed.map(e => ({ uri: e.uri, isDir: Boolean(e.isDir), abstract: String(e.abstract ?? '') })),
       }
     },
     async read(scope, { uri, offset, limit } = {}) {
@@ -981,11 +1184,18 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
       if (!target.shared) await assertCompanyVisible(viking, scope, target)
       // An entry's own address is a folder holding its text (in parts when long): reading it gives the text, as a shared address is what people are handed.
       const last = decodeURIComponent(target.uri.split('/').pop())
-      if (start === 0 && size === -1 && /^\d{4}-\d{2}-\d{2}_/.test(last) && !/\.md$/i.test(last)) {
-        const entry = await readEntry(scope.config, target.uri)
-        return { uri: target.uri, content: entry.content, ...(entry.truncated ? { truncated: true } : {}) }
+      try {
+        if (start === 0 && size === -1 && /^\d{4}-\d{2}-\d{2}_/.test(last) && !/\.md$/i.test(last)) {
+          const entry = await readEntry(scope.config, target.uri)
+          return { uri: target.uri, content: entry.content, ...(entry.truncated ? { truncated: true } : {}) }
+        }
+        return { uri: target.uri, content: await viking(scope.config, 'read', { uri: target.uri, offset: start, limit: size }) }
+      } catch (error) {
+        // Said as what it is, so the page reloads its listing and opens the entry at the address it has now; without
+        // this the page kept the old address for as long as it stayed open and every try failed the same way.
+        if (staleAddress(error)) throw moved()
+        throw error
       }
-      return { uri: target.uri, content: await viking(scope.config, 'read', { uri: target.uri, offset: start, limit: size }) }
     },
     /** Entries anywhere under this space's 沉淀/, however they are filed. */
     async listNotes(scope) {
@@ -1004,7 +1214,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
       }
       const list = Array.isArray(entries) ? entries : []
       const rows = list.filter(entry => entry.isDir).flatMap(entry => {
-        const note = noteEntry(base, String(entry.uri))
+        const note = noteEntry(base, String(entry.uri), scope.project)
         return note ? [{ ...note, updatedAt: entry.modTime ?? null }] : []
       })
       rows.sort((a, b) => String(b.updatedAt ?? b.date).localeCompare(String(a.updatedAt ?? a.date)))
@@ -1025,7 +1235,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
       const base = `${projectContextRoot(scope.project)}/沉淀`
       try {
         const entries = await viking(scope.config, 'ls', { uri: base, recursive: true, nodeLimit: 2000 })
-        return (Array.isArray(entries) ? entries : []).filter(entry => entry.isDir && noteEntry(base, String(entry.uri))).length
+        return (Array.isArray(entries) ? entries : []).filter(entry => entry.isDir && noteEntry(base, String(entry.uri), scope.project)).length
       } catch (error) {
         if (error?.message === 'RESOURCE_NOT_FOUND') return 0
         throw error
@@ -1035,9 +1245,9 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
     async noteContent(scope, uri, { companyWide = false } = {}) {
       const base = `${projectContextRoot(scope.project)}/沉淀`
       const value = currentProjectUri(scope.project, canonicalProjectUri(String(uri ?? '')))
-      const note = noteEntry(base, value)
+      const note = noteEntry(base, value, scope.project)
       if (note) {
-        const entry = await readEntry(scope.config, note.uri), owner = (await context.noteOwners(scope)).get(note.uri), record = await importRecord(scope, note.uri)
+        const entry = await readCurrent(scope.config, note.uri), owner = (await context.noteOwners(scope)).get(note.uri), record = await importRecord(scope, note.uri)
         const shared = await sharedBeyondProject(scope, note.uri)
         const processing = record && stillProcessing(record).processing, me = scope.principal ?? {}, owned = me.role === 'owner' || isMine(owner, me)
         // The text turned out of an original is the person's to correct too: the original stays as it was
@@ -1057,8 +1267,64 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
       }
       const share = value && (await sharedInto(scope, companyWide)).find(p => value === p.uri || isProjectUriWithin(value, p.uri))
       if (!share) throw appError('CONTEXT_NOT_AN_ENTRY', 403, null, { key: 'context.notAnEntry.view' })
-      const entry = await readEntry(scope.config, share.uri)
+      const entry = await readCurrent(scope.config, share.uri)
       return { uri: share.uri, title: share.title, date: dateOf(share.uri), directory: '', from: share.projectName, ...entry, editable: false, rev: createHash('sha256').update(entry.content).digest('hex').slice(0, 16), editBlocked: t(scopeLocale(scope), 'context.blocked.otherSpace') }
+    },
+    async move(scope, { uri, directory, title } = {}) {
+      const project = scope.project, base = projectContextRoot(project) + '/沉淀'
+      const from = currentProjectUri(project, canonicalProjectUri(uri))
+      const note = noteEntry(base, from, project)
+      if (!note) throw appError('NOTE_MOVE_SCOPE', 403)
+      if (directory !== '') validateNoteDirectory(directory, project)
+      const parent = directory ? `${base}/${directory}` : base
+      const name = title === undefined ? note.title : importTitle(title).normalize('NFC').replace(/[:*?"<>|#%]/g, '-')
+      const to = `${parent}/${note.date}_${name}`
+      const conflict = () => appError('NOTE_MOVE_CONFLICT', 409)
+      const processing = () => appError('OV_PROCESSING', 409)
+      const locks = []
+      const requireVacant = async uri => {
+        try { await viking(scope.config, 'stat', { uri }) } catch (error) {
+          if (error.message === 'RESOURCE_NOT_FOUND') return
+          throw error
+        }
+        throw conflict()
+      }
+      try {
+        for (const at of new Set([from, to])) {
+          if (!imports) break
+          const key = addressClaim(at)
+          if ((await imports.claim(project.id, key, '0'.repeat(64))).state !== 'claimed') throw processing()
+          locks.push(key)
+        }
+        const record = await importRecord(scope, from)
+        if (record) {
+          const { busy, released } = await processingNow(scope, record.requestId, record)
+          if (busy) throw processing()
+          if (released) throw appError('NOTE_CHANGED', 409)
+        }
+        const source = await viking(scope.config, 'stat', { uri: from })
+        if (!(source?.isDir ?? source?.is_dir)) throw appError('NOTE_MOVE_DIRECTORY', 403)
+        if (to === from) return { uri: to, from }
+        const original = await originalMove(scope, record, from, parent)
+        await requireVacant(to)
+        if (original) await requireVacant(original.to)
+        let folder = base
+        for (const part of directory ? directory.split('/') : []) {
+          folder += '/' + part
+          await viking(scope.config, 'mkdir', { uri: folder })
+        }
+        if (original) await viking(scope.config, 'mkdir', { uri: parent + '/原文件' })
+        await relocateNote(scope, record, { from, to, parent, title: name }, original)
+        if (note.directory !== directory) await pruneEmptyTopics(scope, base, note.directory)
+        return { uri: to, from }
+      } catch (error) {
+        if (error.code === 'OV_PROCESSING') throw processing()
+        if (error.httpStatus === 409) throw conflict()
+        if (error.message === 'RESOURCE_NOT_FOUND') throw appError('OV_NOT_FOUND', 404)
+        throw error
+      } finally {
+        await Promise.all(locks.map(key => imports.release(project.id, key)))
+      }
     },
     /**
      * Rewrites one text entry under 沉淀/ for the person who pushed it (or whoever owns the space): same date, folder,
@@ -1066,7 +1332,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
      * is chosen for what is left when a step fails: never neither text.
      */
     async updateNote(scope, uri, { title, content, rev } = {}) {
-      const base = `${projectContextRoot(scope.project)}/沉淀`, target = currentProjectUri(scope.project, canonicalProjectUri(String(uri ?? ''))), note = noteEntry(base, target)
+      const base = `${projectContextRoot(scope.project)}/沉淀`, target = currentProjectUri(scope.project, canonicalProjectUri(String(uri ?? ''))), note = noteEntry(base, target, scope.project)
       if (!note) throw appError('CONTEXT_NOT_AN_ENTRY', 403)
       const me = scope.principal ?? {}, owner = (await context.noteOwners(scope)).get(note.uri), record = await importRecord(scope, note.uri)
       if (me.kind !== 'user') throw appError('CONTEXT_USER_NEEDED', 403, null, { key: 'context.userNeeded.edit' })
@@ -1099,7 +1365,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
       const kind = tags.find(isKind)?.slice(5)
       // An edit is a new statement: what was asked about the old text is settled anew, after the save and without holding it.
       const saved = (stored, written) => { factConflicts?.revised(scope, { from: note.uri, uri: stored, title: nextTitle, body, tags, root: projectContextRoot(scope.project), settled: written?.settled }); return context.noteContent(scope, stored) }
-      const input = { content: body, fileName: `${date}_${nextTitle}.md`, parent: directory, tags }
+      const input = { content: body, fileName: `${date}_${nextTitle}.md`, parent: directory, tags, parseMode: KEEP_WHOLE }
       const { requestId, processing: _processing, processingTasks: _tasks, processingSince: _since, importId: _earlier, ...kept } = record
       // Who pushed it stays with the record, which now names where the entry is: they may edit and delete it again.
       // A save answers once the new text can be read, as a push does; the store then spends a minute or two on it
@@ -1166,7 +1432,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
     },
     /** Gives one dated entry under 沉淀/ a kind (会议纪要, 逐字稿…): the tag search filters on, and what the list shows. */
     async setNoteKind(scope, uri, kind) {
-      const note = noteEntry(`${projectContextRoot(scope.project)}/沉淀`, currentProjectUri(scope.project, canonicalProjectUri(String(uri ?? ''))))
+      const note = noteEntry(`${projectContextRoot(scope.project)}/沉淀`, currentProjectUri(scope.project, canonicalProjectUri(String(uri ?? ''))), scope.project)
       if (!note) throw appError('CONTEXT_NOT_AN_ENTRY', 403, null, { key: 'context.notAnEntry.classify' })
       const value = typeof kind === 'string' ? kind.trim() : ''
       if (!value || value.length > 20 || /[=,，\s\u0000-\u001f]/u.test(value)) throw invalid('context.invalid.noteKind')
@@ -1199,7 +1465,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
       const parent = `${projectContextRoot(scope.project)}/沉淀`
       const target = currentProjectUri(scope.project, canonicalProjectUri(String(uri)))
       const inPlace = target.slice(0, target.lastIndexOf('/')).slice(parent.length).replace(/^\//, '')
-      if (!target.startsWith(`${parent}/`) || !/^\d{4}-\d{2}-\d{2}_/.test(target.split('/').pop()) || (inPlace && !NOTE_DIRECTORY.test(inPlace))) throw appError('CONTEXT_NOT_AN_ENTRY', 403, null, { key: 'context.notAnEntry.delete' })
+      if (!target.startsWith(`${parent}/`) || !/^\d{4}-\d{2}-\d{2}_/.test(target.split('/').pop()) || (inPlace && !noteDirectory(inPlace, scope.project))) throw appError('CONTEXT_NOT_AN_ENTRY', 403, null, { key: 'context.notAnEntry.delete' })
       // An entry that is deleted takes its open conflicts with it; not being able to must not keep it from being deleted.
       await factConflicts?.withdraw(scope, target).catch(error => factConflicts.reportFailure(error, 'context.alert.deletedConflicts'))
       // Shares go first: if the delete then fails, the entry is merely back to its own project. (The note kept with
@@ -1207,6 +1473,7 @@ export function createProjectContext({ viking, addMarkdown, addRawFile, download
       await promotions?.withdraw(scope, target, t(scopeLocale(scope), 'context.share.removed'))
       // The entry is gone as soon as this returns; regenerating the folder summary took 40s+ in production and nobody waits on it.
       await viking(scope.config, 'rm', { uri: target, wait: false })
+      await pruneEmptyTopics(scope, parent, inPlace)
     },
     /**
      * Whose an entry is. The person who pushed it is on its import record; entries from before that was kept go by

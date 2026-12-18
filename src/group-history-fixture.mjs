@@ -16,7 +16,8 @@ export async function checkGroupHistory(writer, reader, [owner, mentioned, assig
   const sidebar = (await reader.list(mentioned)).groups.find(g => g.id === id)
   expect(sidebar).toMatchObject({ unread: 361, mentions: 1, openTotal: 1 })
   expect((await reader.inbox(mentioned, { unread: true })).map(m => m.id)).toContain(task.id)
-  const page = await measure(() => reader.detail(mentioned, id))
+  // 本人在面板里翻到最新一页才算读了（AI 从命令行读不算，口径第 36 条）。
+  const page = await measure(() => reader.detail(mentioned, id, {}, 'human'))
   expect(page.messages).toHaveLength(50)
   expect(page.hasMore).toBe(true)
   expect(page.messages[0].seq).toBe(312)

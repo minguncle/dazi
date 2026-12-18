@@ -90,6 +90,7 @@ databaseTest('MySQL 首脑本人通知带请求号、可在收件箱看到且重
   const { group } = await groups.create(person, { name: '本人通知', memberIds: [] })
   await goals.start(person, group.id, { title: '首脑无响应', doneWhen: '', agent: 'claude', session: 'leader', requestId: 'mysql-leader-notice' })
   await goals.join(person, group.id, { agent: 'codex', session: 'other-seat' })
+  const task = await groups.send(person, group.id, { kind: 'task', body: '首脑待处理事项', assignees: [{ id: person.id, agent: 'claude' }], requestId: 'mysql-leader-task' })
   await groups.goalTransaction(person, group.id, async ctx => {
     ctx.d.seats.find(seat => seat.agent === 'claude').seen_at = new Date(Date.now() - 10 * 60_000 - 1)
     ctx.changed()
@@ -102,12 +103,15 @@ databaseTest('MySQL 首脑本人通知带请求号、可在收件箱看到且重
   await goals.tick()
   expect(await messages.list(person.id, { unread: true })).toHaveLength(1)
   const leadEvents = (await goals.wait(person, group.id, { agent: 'claude', session: 'leader', hold: 0 })).events
-  expect(leadEvents).toHaveLength(2)
-  expect(leadEvents.every(event => event.type === 'seat')).toBe(true)
-  expect(leadEvents.some(event => event.text.includes('已掉线'))).toBe(true)
+  const seatEvents = leadEvents.filter(event => event.type === 'seat')
+  expect(seatEvents).toHaveLength(2)
+  expect(seatEvents.some(event => event.text.includes('已掉线'))).toBe(true)
+  expect(leadEvents.some(event => event.type === 'task' && event.messageId === task.message.id)).toBe(true)
   expect(leadEvents.some(event => event.text.includes('首脑从'))).toBe(false)
   expect((await goals.wait(person, group.id, { agent: 'codex', session: 'other-seat', hold: 0 })).events).toHaveLength(0)
   await goals.wait(person, group.id, { agent: 'claude', session: 'leader', hold: 0 })
+  await groups.mutate(person, group.id, task.message.id, 'state', { state: 'done', note: '处理完了', fromAgent: 'claude', requestId: 'mysql-leader-task-done' })
+  await groups.send(person, group.id, { kind: 'task', body: '第二件待首脑处理事项', assignees: [{ id: person.id, agent: 'claude' }], requestId: 'mysql-leader-task-2' })
   await groups.goalTransaction(person, group.id, async ctx => {
     ctx.d.seats.find(seat => seat.agent === 'claude').seen_at = new Date(Date.now() - 10 * 60_000 - 1)
     ctx.changed()
@@ -117,6 +121,44 @@ databaseTest('MySQL 首脑本人通知带请求号、可在收件箱看到且重
   expect(inbox).toHaveLength(2)
   expect(inbox.every(row => row.fromId === SYSTEM.id && row.toId === person.id)).toBe(true)
   expect((await groups.detail(person, group.id)).messages.some(message => message.body.includes('首脑从'))).toBe(false)
+}), 120000)
+
+databaseTest('MySQL 无待首脑处理事项时不发首脑无动静通知，普通发言也不重置已提醒标记', () => database(async pool => {
+  await migrateMessages(pool)
+  const person = { kind: 'user', id: 'u1', name: '首脑' }
+  const groups = createGroups({ speechRoundLimit: 3,
+    store: createGroupStore(pool), identity: { getUser: async id => id === person.id ? person : null },
+    accessible: async () => [{ project: { id: 'p', name: '项目' }, role: 'owner' }],
+    projectMembers: async () => [{ ...person, role: 'owner' }], goalsEnabled: true,
+  })
+  const messages = createMessageStore(pool)
+  const goals = createGroupGoals({ groups, enabled: true, allowLegacyOrdinary: true, notifyPersonal: (to, body, requestId) => messages.add({
+    id: randomBytes(16).toString('hex'), fromId: SYSTEM.id, fromName: SYSTEM.name, toId: to.id, toName: to.name,
+    body: said(body), attachments: [], taskId: null, requestId,
+  }) })
+  const { group } = await groups.create(person, { name: '等回报安静', memberIds: [] })
+  await goals.start(person, group.id, { title: '等回报不误报', doneWhen: '', agent: 'claude', session: 'leader', requestId: 'mysql-wait-quiet' })
+  await goals.join(person, group.id, { agent: 'codex', session: 'other-seat' })
+  const task = await groups.send(person, group.id, { kind: 'task', body: '交给席位做', fromAgent: 'claude', assignees: [{ id: person.id, agent: 'codex' }], requestId: 'mysql-wait-task' })
+  await groups.goalTransaction(person, group.id, async ctx => {
+    ctx.d.seats.find(seat => seat.agent === 'claude').seen_at = new Date(Date.now() - 10 * 60_000 - 1)
+    ctx.changed()
+  })
+  await goals.tick()
+  expect((await messages.list(person.id, { unread: true })).filter(row => row.body.includes('首脑从'))).toHaveLength(0)
+  // 席位回报后应补发一条，再发普通消息不清空已提醒标记
+  await groups.mutate(person, group.id, task.message.id, 'state', { state: 'done', note: '完成', fromAgent: 'codex', requestId: 'mysql-wait-report' })
+  await goals.tick()
+  expect((await messages.list(person.id, { unread: true })).filter(row => row.body.includes('首脑从'))).toHaveLength(1)
+  await groups.send(person, group.id, { kind: 'message', body: '普通群发言', fromAgent: 'claude', requestId: 'mysql-chatter' })
+  await groups.goalTransaction(person, group.id, async ctx => {
+    const seat = ctx.d.seats.find(item => item.agent === 'claude')
+    expect(seat.lead_offline_notice_at).not.toBeNull()
+    seat.seen_at = new Date(Date.now() - 10 * 60_000 - 1)
+    ctx.changed()
+  })
+  await goals.tick()
+  expect((await messages.list(person.id, { unread: true })).filter(row => row.body.includes('首脑从'))).toHaveLength(1)
 }), 120000)
 
 databaseTest('第二期席位邀请字段在老库升级后存在且状态枚举包含 invited', () => database(async pool => {

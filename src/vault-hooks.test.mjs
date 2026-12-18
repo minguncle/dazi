@@ -1082,6 +1082,35 @@ describe('应用消息和富文本摘要', () => {
 })
 
 describe('doubao watcher', () => {
+  it.skipIf(process.platform === 'win32')('retries the Mac account-switch warning until it is posted once', () => {
+    const out = JSON.parse(run(`
+from unittest.mock import Mock, patch
+
+config = {'user': 'previous-account', 'doubao': '/opt/doubao'}
+h.write_json(h.doubao_config(), config)
+h.dazi_identity = lambda: 'current-account'
+h.desktop_client_running = lambda: True
+h.doubao_poll = Mock()
+h.mac_local_alert = Mock(side_effect=[False, True])
+rounds = iter([False, False, True])
+def tick(_):
+    if next(rounds):
+        h.doubao_config().unlink()
+
+with patch.object(h.sys, 'platform', 'darwin'), patch.object(h.time, 'sleep', tick), \\
+     patch.object(h.subprocess, 'Popen') as launch:
+    h.doubao_watch()
+    h.doubao_poll.assert_not_called()
+    launch.assert_not_called()
+    print(json.dumps([call.args for call in h.mac_local_alert.call_args_list], ensure_ascii=False))
+`, { VITEST: '', DAZI_TOAST: '1', DAZI_LANG: 'zh-CN' }))
+    const notice = [
+      '搭子 · 豆包自动处理已暂停',
+      '这台电脑登录的搭子换了账号。要继续，用新账号重新运行 dazi.py hooks install --client doubao。',
+    ]
+    expect(out).toEqual([notice, notice])
+  })
+
   it('requires confirmation for skill installs in Doubao task instructions and colleague decisions', () => {
     const texts = JSON.parse(run(`
 folder = h.doubao_workdir('review')

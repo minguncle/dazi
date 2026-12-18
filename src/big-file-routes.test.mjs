@@ -213,7 +213,7 @@ it('skill chunk uploads require write access and complete once', async () => {
 // person set no name): a file for a message must not land there, where everyone in the project could read it.
 it('a message file from the Skill is kept in the sender\'s own space only: from a work project it is refused, the words still go', async () => {
   const work = await skillFixture({ project: { id: 'p1', name: '北山酒店', client: '北山' } }); servers.push(work.close)
-  const refusal = '消息附件只存在你自己的个人空间里，你的个人空间还在准备，过一会儿再发文件；正文可以先发。用了 --project 的，去掉它再发'
+  const refusal = '本次请求使用了项目「北山酒店」。消息附件只能保存在个人空间，请去掉 --project 再发。没带 --project 时请稍等个人空间准备好，正文可以先发。'
   let result = await work.upload('排期.txt', '私聊附件')
   expect(result.response.status).toBe(409)
   expect(result.data).toMatchObject({ error: refusal, code: 'PERSONAL_SPACE_REQUIRED' })

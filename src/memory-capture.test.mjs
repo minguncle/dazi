@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createMemoryLlm, createMemoryService, nearTitle, normalizeItems } from '../server/memory-capture.mjs'
+import { createMemoryLlm, llmFallbacks, createMemoryService, nearTitle, normalizeItems } from '../server/memory-capture.mjs'
 import { renderEvent } from '../server/system-events.mjs'
 import { errorMessage } from '../server/i18n/index.mjs'
 import { t } from './test/i18n.mjs'
@@ -538,6 +538,192 @@ describe('llm', () => {
     expect(await llm.distill('s', 'u')).toEqual({ items: [] })
     expect(fetchFn).toHaveBeenCalledTimes(2)
     expect(fetchFn.mock.calls[0][0]).toBe('https://x.test/v1/chat/completions')
+  })
+
+  const ok = body => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(body) } }] }))
+  const status = (code, body = '{"error":{}}') => new Response(body, { status: code })
+  const sent = call => ({ url: call[0], model: JSON.parse(call[1].body).model, key: call[1].headers.Authorization })
+  const GPT = 'https://gw.test/v1/chat/completions', LOCAL = 'https://fallback.example/v1/chat/completions'
+  function setup(fetchFn, extra = {}) {
+    const clock = { t: 0 }, logged = []
+    const fallbacks = llmFallbacks({ baseUrl: 'https://gw.test/v1', apiKey: 'k1', env: { DAZI_LLM_FALLBACK_MODEL: 'deepseek-v4.1-flash', DAZI_LLM_FALLBACK_BASE_URL: 'https://fallback.example/v1' } })
+    const llm = createMemoryLlm({ baseUrl: 'https://gw.test/v1', apiKey: 'k1', model: 'gpt-6.2-sol', fallbacks, fetchFn, sleep: async () => {}, now: () => clock.t, log: m => logged.push(m), ...extra })
+    return { llm, clock, logged }
+  }
+
+  it('goes gpt, deepseek on the same gateway, deepseek on a second gateway, all with the same key; logs no key or content', async () => {
+    expect(llmFallbacks({ baseUrl: 'https://gw.test/v1', apiKey: 'k1', env: {} })).toEqual([])
+    expect(llmFallbacks({ baseUrl: 'https://gw.test/v1', apiKey: 'k1', env: { DAZI_LLM_FALLBACK_MODEL: 'deepseek-v4.1-flash', DAZI_LLM_FALLBACK_BASE_URL: 'https://fallback.example/v1' } })).toEqual([
+      { baseUrl: 'https://gw.test/v1', apiKey: 'k1', model: 'deepseek-v4.1-flash' },
+      { baseUrl: 'https://fallback.example/v1', apiKey: 'k1', model: 'deepseek-v4.1-flash' },
+    ])
+    expect(llmFallbacks({ baseUrl: 'https://gw.test/v1', apiKey: 'k1', env: { DAZI_LLM_FALLBACK_MODEL: 'deepseek-v4.1-flash', DAZI_LLM_FALLBACK_BASE_URL: 'https://fallback.example/v1',  DAZI_LLM_FALLBACK: 'off' } })).toEqual([])
+    expect(llmFallbacks({ baseUrl: 'https://fallback.example/v1/', apiKey: 'k1', env: { DAZI_LLM_FALLBACK_MODEL: 'deepseek-v4.1-flash', DAZI_LLM_FALLBACK_BASE_URL: 'https://fallback.example/v1' } })).toHaveLength(1)
+    // deepseek has a key of its own when one is set: the gpt key has no deepseek channel.
+    expect(llmFallbacks({ baseUrl: 'https://gw.test/v1', apiKey: 'k1', env: { DAZI_LLM_FALLBACK_MODEL: 'deepseek-v4.1-flash', DAZI_LLM_FALLBACK_BASE_URL: 'https://fallback.example/v1',  DAZI_LLM_FALLBACK_API_KEY: ' k2 ' } }).map(r => r.apiKey)).toEqual(['k2', 'k2'])
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(status(429)).mockResolvedValueOnce(status(500, '{"error":{"code":"server_is_overloaded","message":"秘密内容"}}'))
+      .mockResolvedValueOnce(status(503, '{"error":{"code":"model_not_found","message":"No available channel"}}'))
+      .mockResolvedValueOnce(ok({ items: [1] }))
+    const { llm, logged } = setup(fetchFn)
+    expect(await llm.distill('s', 'u')).toEqual({ items: [1] })
+    // gpt and its one retry; deepseek on the same gateway has no channel, so no retry there.
+    expect(fetchFn.mock.calls.map(sent)).toEqual([
+      { url: GPT, model: 'gpt-6.2-sol', key: 'Bearer k1' }, { url: GPT, model: 'gpt-6.2-sol', key: 'Bearer k1' },
+      { url: GPT, model: 'deepseek-v4.1-flash', key: 'Bearer k1' }, { url: LOCAL, model: 'deepseek-v4.1-flash', key: 'Bearer k1' },
+    ])
+    expect(logged).toEqual(['[llm] gpt-6.2-sol@gw.test 失败（http-500），换 deepseek-v4.1-flash@gw.test', '[llm] deepseek-v4.1-flash@gw.test 失败（http-503），换 deepseek-v4.1-flash@fallback.example'])
+  })
+
+  it('stays on the route that answered for ten minutes from the switch, not renewed by later answers, then tries gpt again', async () => {
+    const fetchFn = vi.fn(async (url, init) => JSON.parse(init.body).model === 'gpt-6.2-sol' ? status(429) : ok({ items: [] }))
+    const { llm, clock } = setup(fetchFn)
+    await llm.distill('s', 'u')
+    expect(fetchFn).toHaveBeenCalledTimes(3)
+    clock.t = 9 * 60_000; fetchFn.mockClear()
+    await llm.distill('s', 'u')
+    expect(fetchFn.mock.calls.map(c => sent(c).model)).toEqual(['deepseek-v4.1-flash'])
+    clock.t = 10 * 60_000 + 1; fetchFn.mockClear()
+    await llm.distill('s', 'u')
+    expect(sent(fetchFn.mock.calls[0]).model).toBe('gpt-6.2-sol')
+  })
+
+  it('an older call that fails late does not undo a newer choice; a call that fails from the chosen route starts over at gpt', async () => {
+    let releaseOld
+    const fetchFn = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { releaseOld = () => resolve(status(503)) }))   // old call, gpt, hangs
+      .mockResolvedValueOnce(status(429)).mockResolvedValueOnce(status(429))                              // new call: gpt twice
+      .mockResolvedValueOnce(ok({ items: ['new'] }))                                                      // deepseek answers
+    const { llm, clock } = setup(fetchFn, { retries: 0 })
+    const old = llm.distill('s', 'u')
+    await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1))
+    expect(await llm.distill('s', 'u', { retries: 1 })).toEqual({ items: ['new'] })
+    fetchFn.mockResolvedValue(status(503))
+    releaseOld()
+    await expect(old).rejects.toThrow('The model service answered 503.')
+    fetchFn.mockReset(); fetchFn.mockResolvedValueOnce(ok({ items: ['stuck'] }))
+    expect(await llm.distill('s', 'u')).toEqual({ items: ['stuck'] })
+    expect(sent(fetchFn.mock.calls[0]).model).toBe('deepseek-v4.1-flash')
+    // The chosen route and the one after it fail: the next call goes back to gpt.
+    fetchFn.mockReset(); fetchFn.mockResolvedValue(status(503))
+    await expect(llm.distill('s', 'u')).rejects.toThrow()
+    clock.t = 60_000; fetchFn.mockReset(); fetchFn.mockResolvedValueOnce(ok({}))
+    await llm.distill('s', 'u')
+    expect(sent(fetchFn.mock.calls[0]).model).toBe('gpt-6.2-sol')
+  })
+
+  it('a request that is itself wrong (400) is not retried or sent elsewhere; bad JSON is retried but does not move later calls', async () => {
+    const fetchFn = vi.fn().mockResolvedValue(status(400))
+    const { llm, logged } = setup(fetchFn)
+    await expect(llm.distill('s', 'u')).rejects.toThrow('The model service answered 400.')
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    const bad = new Response(JSON.stringify({ choices: [{ message: { content: '{"秘密标记": 不是 JSON}' } }] }))
+    fetchFn.mockReset(); fetchFn.mockResolvedValueOnce(bad).mockResolvedValueOnce(bad.clone()).mockResolvedValueOnce(ok({ items: [] })).mockResolvedValueOnce(ok({ n: 2 }))
+    expect(await llm.distill('s', 'u')).toEqual({ items: [] })
+    expect(logged.join('\n')).not.toContain('秘密标记')
+    expect(logged.at(-1)).toContain('bad-json')
+    expect(await llm.distill('s', 'u')).toEqual({ n: 2 })
+    expect(sent(fetchFn.mock.calls[3]).model).toBe('gpt-6.2-sol')
+  })
+
+  it('a caller budget counts from the call, queue included; without attemptMs each request may use what is left', async () => {
+    const clock = { t: 0 }
+    const fetchFn = vi.fn(async (url, init) => { clock.t += 4000; return status(429) })
+    const fallbacks = llmFallbacks({ baseUrl: 'https://gw.test/v1', apiKey: 'k1', env: { DAZI_LLM_FALLBACK_MODEL: 'deepseek-v4.1-flash', DAZI_LLM_FALLBACK_BASE_URL: 'https://fallback.example/v1' } })
+    const llm = createMemoryLlm({ baseUrl: 'https://gw.test/v1', apiKey: 'k1', model: 'gpt', fallbacks, fetchFn, sleep: async () => {}, now: () => clock.t, log: () => {}, timeoutMs: 90_000 })
+    await expect(llm.distill('s', 'u', { timeoutMs: 7500, retries: 0 })).rejects.toThrow('The model service answered 429.')
+    expect(fetchFn).toHaveBeenCalledTimes(2)
+    // A background check with 120 seconds is not cut at the default 90.
+    clock.t = 0; const seen = []
+    fetchFn.mockReset(); fetchFn.mockImplementation(async (url, init) => { seen.push(init.signal); return ok({}) })
+    const spy = vi.spyOn(AbortSignal, 'timeout')
+    await llm.distill('s', 'u', { timeoutMs: 120_000, retries: 0 })
+    expect(spy).toHaveBeenLastCalledWith(120_000)
+    await llm.distill('s', 'u', { timeoutMs: 140_000, attemptMs: 60_000 })
+    expect(spy).toHaveBeenLastCalledWith(60_000)
+    spy.mockRestore()
+    // Waiting in the queue uses up the budget: three calls hold the slots past it, the fourth gives up without asking.
+    const gates = []
+    const queued = createMemoryLlm({ baseUrl: 'https://gw.test/v1', apiKey: 'k1', model: 'gpt', fetchFn: vi.fn(() => new Promise(r => gates.push(() => r(ok({}))))), now: () => clock.t, log: () => {}, maxConcurrent: 1 })
+    const holder = queued.distill('s', 'u')
+    const late = queued.distill('s', 'u', { timeoutMs: 5000 })
+    await vi.waitFor(() => expect(gates).toHaveLength(1))
+    clock.t += 6000; gates[0]()
+    await holder
+    await expect(late).rejects.toThrow('The model request timed out.')
+  })
+
+  it('an older call that answers late from a later route does not overwrite a newer choice', async () => {
+    let releaseOld
+    const calls = []
+    const fetchFn = vi.fn(async (url, init) => {
+      const { model } = JSON.parse(init.body); calls.push([url, model])
+      if (calls.length === 1) return status(429)                                                   // old: gpt
+      if (calls.length === 2) return new Promise(r => { releaseOld = () => r(ok({ who: 'old' })) })  // old: deepseek same gateway, slow
+      if (model === 'gpt-6.2-sol') return status(429)                                              // new: gpt
+      if (url === GPT) return status(503, '{"error":{"code":"model_not_found"}}')                 // new: deepseek same gateway gone
+      return ok({ who: 'new' })                                                                    // new: local
+    })
+    const { llm } = setup(fetchFn, { retries: 0 })
+    const old = llm.distill('s', 'u')
+    await vi.waitFor(() => expect(releaseOld).toBeTypeOf('function'))
+    expect(await llm.distill('s', 'u')).toEqual({ who: 'new' })
+    releaseOld()
+    expect(await old).toEqual({ who: 'old' })
+    calls.length = 0
+    fetchFn.mockImplementation(async (url, init) => { calls.push([url, JSON.parse(init.body).model]); return ok({}) })
+    await llm.distill('s', 'u')
+    expect(calls[0][0]).toBe(LOCAL)
+  })
+
+  it('a call waiting for a free place gives up at its deadline while the place is still held', async () => {
+    vi.useFakeTimers()
+    try {
+      let t = 0
+      const queued = createMemoryLlm({ baseUrl: 'https://gw.test/v1', apiKey: 'k1', model: 'gpt', fetchFn: vi.fn(() => new Promise(() => {})), now: () => t, log: () => {}, maxConcurrent: 1 })
+      queued.distill('s', 'u').catch(() => {})
+      const late = queued.distill('s', 'u', { timeoutMs: 3000 })
+      const settled = expect(late).rejects.toThrow('The model request timed out.')
+      t = 2500; await vi.advanceTimersByTimeAsync(2500)
+      await settled
+    } finally { vi.useRealTimers() }
+  })
+
+  it('a 400 whose text mentions a channel is still the request itself; a body that times out is a timeout, not bad JSON', async () => {
+    const fetchFn = vi.fn().mockResolvedValue(status(400, '{"error":{"code":"invalid_request","message":"no available channel for this input"}}'))
+    const { llm, logged } = setup(fetchFn, { retries: 0 })
+    await expect(llm.distill('s', 'u')).rejects.toThrow('The model service answered 400.')
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    const slow = { ok: true, status: 200, text: async () => { throw Object.assign(new Error('aborted'), { name: 'TimeoutError' }) } }
+    fetchFn.mockReset(); fetchFn.mockResolvedValueOnce(slow).mockResolvedValueOnce(ok({ items: [] }))
+    expect(await llm.distill('s', 'u')).toEqual({ items: [] })
+    expect(logged.at(-1)).toContain('（timeout）')
+  })
+
+  it('a freed place goes to the one waiting, not to a call that arrives meanwhile', async () => {
+    let inFlight = 0, most = 0
+    const gates = []
+    const fetchFn = vi.fn(() => { inFlight += 1; most = Math.max(most, inFlight); return new Promise(r => gates.push(() => { inFlight -= 1; r(ok({})) })) })
+    const llm = createMemoryLlm({ baseUrl: 'https://gw.test/v1', apiKey: 'k1', model: 'gpt', fetchFn, log: () => {}, maxConcurrent: 1 })
+    const a = llm.distill('s', 'u'), b = llm.distill('s', 'u')
+    await vi.waitFor(() => expect(gates).toHaveLength(1))
+    gates[0]()
+    const c = llm.distill('s', 'u')
+    await vi.waitFor(() => expect(gates).toHaveLength(2))
+    gates[1](); await vi.waitFor(() => expect(gates).toHaveLength(3)); gates[2]()
+    await Promise.all([a, b, c])
+    expect(most).toBe(1)
+  })
+
+  it('a 400 does not wait for its body; a 503 whose body times out is a timeout', async () => {
+    const never = { ok: false, status: 400, text: () => new Promise(() => {}) }
+    const fetchFn = vi.fn().mockResolvedValue(never)
+    const { llm } = setup(fetchFn, { retries: 0 })
+    await expect(llm.distill('s', 'u')).rejects.toThrow('The model service answered 400.')
+    const stalled = { ok: false, status: 503, text: async () => { throw Object.assign(new Error('aborted'), { name: 'TimeoutError' }) } }
+    const { llm: other, logged } = setup(vi.fn().mockResolvedValueOnce(stalled).mockResolvedValueOnce(ok({ items: [] })), { retries: 0 })
+    expect(await other.distill('s', 'u')).toEqual({ items: [] })
+    expect(logged[0]).toContain('（timeout）')
   })
 })
 

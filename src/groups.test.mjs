@@ -1,10 +1,10 @@
 // @vitest-environment node
 import { dissolutionCases } from './group-dissolve-fixture.mjs'
 import { transferCases } from './group-transfer-fixture.mjs'
-import { pickedCases } from './group-picked-fixture.mjs'
+import { pickedCases, withoutOwnList } from './group-picked-fixture.mjs'
 import { SYSTEM } from '../server/system-identity.mjs'
 import { checkGroupHistory } from './group-history-fixture.mjs'
-import { it, expect, vi } from 'vitest'
+import { it, expect, vi, onTestFinished } from 'vitest'
 import { createMemoryGroupStore,createGroups,registerGroupRoutes } from '../server/groups.mjs'
 import { createMemoryMessageStore,createMessages } from '../server/messages.mjs'
 import express from 'express'
@@ -299,7 +299,10 @@ it('shares only with opt-in, retries atomically, adapts old commands and keeps t
   expect((await m.tasks(a)).map(j=>j.id)).toEqual(expect.arrayContaining([old.task,mid]))
   expect((await m.task(a,mid)).groupId).toBe(gid)
   await expect(m.task(b,mid)).rejects.toMatchObject({statusCode:404})
+  // 命令行按编号读（AI 看过）不算本人看过：指派照旧未读（口径第 36 条）；本人在面板里打开才算
   await m.open(b,mid)
+  expect((await m.inbox(b,{unread:true})).some(m=>m.id===mid)).toBe(true)
+  await m.open(b,mid,'human')
   expect((await m.inbox(b,{open:true})).some(m=>m.id===mid)).toBe(true)
   expect((await m.inbox(b,{unread:true})).some(m=>m.id===mid)).toBe(false)
   await m.working(b,mid,'处理中')
@@ -337,7 +340,7 @@ it('counts across pages, merges mention and task notices, and advances the water
   expect((await g.detail(b,id,{tasksOnly:'1'})).group.unread).toBe(104)
   expect((await g.detail(b,id,{before:3})).group.unread).toBe(104)
   expect((await Promise.all([g.inbox(b,{claim:true,holder:'x'}),g.inbox(b,{claim:true,holder:'y'})])).flat().map(x=>x.id)).toEqual([message.id])
-  const latest=await g.detail(b,id)
+  const latest=await g.detail(b,id,{},'human')
   expect(latest.messages).toHaveLength(50)
   expect(latest.openTasks[0].id).toBe(message.id)
   expect(latest.group).toMatchObject({unread:0,openForMe:1})
@@ -393,11 +396,11 @@ it('only mutes broadcast mentions and keeps cancelled work closed until explicit
   expect(await groups.inbox(b,{unread:true})).toEqual([])
   const {message} = await groups.send(a,id,task([b],{mentions:[b.id]}))
   expect(await groups.inbox(b,{unread:true})).toHaveLength(1)
-  await groups.detail(b,id)
+  await groups.detail(b,id,{},'human')
   await groups.mutate(a,id,message.id,'assignees',{cancel:[b.id]})
   await expect(groups.mutate(b,id,message.id,'state',{state:'working',requestId:'work'})).rejects.toMatchObject({statusCode:409})
   await groups.mutate(a,id,message.id,'assignees',{add:[b.id]})
-  expect((await groups.detail(b,id)).openTasks[0].task.mine).toBe('read')
+  expect((await groups.detail(b,id,{},'human')).openTasks[0].task.mine).toBe('read')
   expect(await groups.inbox(b,{unread:true})).toEqual([])
   const body = {state:'done',note:'完成',requestId:'again'}
   await groups.mutate(b,id,message.id,'state',body)
@@ -739,12 +742,15 @@ it('peeking at a group leaves it unread; reading the latest page, or saying so, 
   expect(peeked.group).toMatchObject({ unread: 1, mentions: 1 })
   expect(await unread()).toMatchObject({ unread: 1, mentions: 1 })
   // The panel reporting that the latest page is on screen.
-  await g.update(b, id, 'read', { seq: peeked.messages.at(-1).seq })
+  await g.update(b, id, 'read', { seq: peeked.messages.at(-1).seq }, 'human')
   expect(await unread()).toMatchObject({ unread: 0, mentions: 0 })
-  // An agent reading the group (no peek) has read it.
-  await g.send(a, id, { kind: 'message', body: '第二条', requestId: randomUUID() })
+  // 他的 AI 从命令行读群、或说自己读到了哪：只算 AI 看过，本人的未读不动（口径第 36 条）；本人在面板里看了才清。
+  const second = (await g.send(a, id, { kind: 'message', body: '第二条', requestId: randomUUID() }, 'human')).message
   expect((await unread()).unread).toBe(1)
-  await g.detail(b, id)
+  await g.detail(b, id, {}, 'agent')
+  await g.update(b, id, 'read', { seq: second.seq }, 'agent')
+  expect((await unread()).unread).toBe(1)
+  await g.detail(b, id, {}, 'human')
   expect((await unread()).unread).toBe(0)
 })
 
@@ -835,6 +841,392 @@ it('选人开的项目群和话题群一样最多 50 人，超了不收人，也
   expect((await g.detail(lead, group.id)).group.memberCount).toBe(50)
 })
 
+it('项目成员变了给新人补历史分享时，知识库一时打不了标记：轮询和群列表照常，下次成员再变会补上', async () => {
+  const shared = [], store = createMemoryGroupStore()
+  let down = false, tried = 0
+  const { groups: g, roles } = fixture({
+    store,
+    projectById: async () => ({ id: 'p', name: '正式项目' }),
+    projectRosters: async () => new Map([['p', [...roles].map(([id, role]) => ({ id, name: id, role }))]]),
+    share: async (_, uri, p) => {
+      tried++
+      if (down === 'other') throw Object.assign(new Error('别的故障'), { statusCode: 503, code: 'PROJECT_ERROR' })
+      if (down) throw Object.assign(new Error('暂时无法在知识库里标记这条内容，请稍后再确认'), { statusCode: 503, code: 'SHARE_TAG_FAILED' })
+      shared.push(p.id); return { uri, title: '条目' }
+    },
+  })
+  const { group } = await g.create(a, { name: '项目群', projectId: 'p' })
+  // 出事的是 11-27 前开的老群：没有自己的名单，跟着项目成员走。
+  await withoutOwnList(store, group.id)
+  await g.stamp(a)
+  await g.send(a, group.id, { kind: 'message', body: '资料', attachments: [{ uri: 'uri' }], requestId: 'entry' })
+  await g.send(a, group.id, { kind: 'message', body: '资料二', attachments: [{ uri: 'uri2' }], requestId: 'entry2' })
+  shared.length = 0
+  tried = 0
+  down = true
+  roles.set(e.id, 'member')
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    await expect(g.stamp(b)).resolves.toEqual(expect.any(String))
+    // 第一次打不上就整轮停：两条历史、好几个人，只试了一次，只记一条，日志里不带条目地址。
+    expect(tried).toBe(1)
+    expect(logged).toHaveBeenCalledTimes(1)
+    expect(logged.mock.calls[0][1]).toBe(JSON.stringify({ groupId: group.id, code: 'SHARE_TAG_FAILED', status: 503 }))
+    // 名单没再变：轮询、列群、发消息都不再去试。
+    await g.stamp(b)
+    expect((await g.list(b, { all: true })).groups.map(row => row.id)).toContain(group.id)
+    await g.send(b, group.id, { kind: 'message', body: '照常说话', requestId: 'plain' })
+    expect(tried).toBe(1)
+  } finally { logged.mockRestore() }
+  expect(shared).toEqual([])
+  // 已有待补标记，名单再变只通知后台立即重试。
+  down = 'other'
+  roles.set('后来加入', 'member')
+  const since = Date.now()
+  await expect(g.stamp(b)).resolves.toEqual(expect.any(String))
+  expect(tried).toBe(1)
+  const retry = await store.transaction(group.id, null, d => d.group.meta_json.shareRetry)
+  expect(retry.attempts).toBe(0)
+  expect(Date.parse(retry.nextAt)).toBeGreaterThanOrEqual(since)
+  expect(Date.parse(retry.nextAt)).toBeLessThanOrEqual(Date.now())
+  down = false
+  expect(await g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, done: 1 })
+  expect(shared).toEqual(expect.arrayContaining([e.id, '后来加入']))
+  expect(await store.transaction(group.id, null, d => d.group.meta_json.shareRetry)).toBeUndefined()
+  expect(await g.retryHistoryShares()).toEqual({ tried: 0, done: 0, deferred: 0, gaveUp: 0 })
+})
+
+it('无排队标记时，对账仍向调用方报告其他授权错误', async () => {
+  const store = createMemoryGroupStore(), share = vi.fn(async () => ({}))
+  const { groups: g, roles } = fixture({ store, share })
+  const { group: { id } } = await g.create(a, { name: '项目群', projectId: 'p' })
+  await withoutOwnList(store, id)
+  await g.send(a, id, { body: '资料', attachments: [{ uri: 'uri' }], requestId: 'entry' })
+  roles.set(e.id, 'member')
+  share.mockRejectedValueOnce(Object.assign(new Error('别的故障'), { statusCode: 503, code: 'PROJECT_ERROR' }))
+  await expect(g.stamp(b)).rejects.toMatchObject({ statusCode: 503, code: 'PROJECT_ERROR' })
+  expect(await store.transaction(id, null, d => d.group.meta_json.shareRetry)).toBeUndefined()
+})
+
+const noRetries = { tried: 0, done: 0, deferred: 0, gaveUp: 0 }
+async function deferredHistory(options = {}) {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const start = Date.UTC(2026, 11, 9)
+  const at = ms => new Date(start + ms).toISOString()
+  vi.setSystemTime(at(-1000))
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+  onTestFinished(() => {
+    logged.mockRestore()
+    vi.useRealTimers()
+  })
+  const store = createMemoryGroupStore(), projectById = vi.fn(async () => ({ id: 'p', name: '正式项目' }))
+  const projectMembers = vi.fn(async () => [...roles].map(([id, role]) => ({ id, name: id, role })))
+  const share = vi.fn(async (_, uri) => ({ uri, title: '条目' }))
+  const { groups: g, roles } = fixture({ store, projectById, projectMembers, share, rosterTtlMs: 1000, shareRetryDelaysMs: [100, 300], ...options })
+  const { group: { id } } = await g.create(a, { name: '项目群', projectId: 'p' })
+  await withoutOwnList(store, id)
+  const mids = []
+  for (const uri of ['first', 'second']) {
+    const { message } = await g.send(a, id, { body: '资料', attachments: [{ uri }], requestId: uri })
+    mids.push(message.id)
+  }
+  vi.setSystemTime(start)
+  roles.set(e.id, 'member')
+  const unavailable = Object.assign(new Error('暂时不能标记'), { code: 'SHARE_TAG_FAILED', statusCode: 503 })
+  share.mockRejectedValueOnce(unavailable)
+  await g.stamp(a)
+  const mark = () => store.transaction(id, null, d => d.group.meta_json.shareRetry)
+  expect(await mark()).toEqual({ attempts: 0, nextAt: at(100) })
+  share.mockClear()
+  const recipients = () => store.transaction(id, null, d =>
+    mids.map(mid => d.messages.find(m => m.id === mid)?.attachments_json[0]?.sharedWith ?? []))
+  return { g, store, roles, id, projectById, projectMembers, share, logged, mark, at, unavailable, mids, recipients }
+}
+
+it('后台到点按当前成员补历史分享，并发写回不重复，名单哈希保留', async () => {
+  const { g, id, store, roles, projectById, share, mark, at, recipients } = await deferredHistory()
+  vi.setSystemTime(at(99))
+  expect(await g.retryHistoryShares()).toEqual(noRetries)
+  expect(projectById).not.toHaveBeenCalled()
+  roles.delete(e.id)
+  roles.set('新成员', 'member')
+  roles.set('群里已移除', 'member')
+  const before = await store.transaction(id, null, d => {
+    d.group.meta_json.removed = ['群里已移除']
+    return { hash: d.group.roster_hash, rev: d.group.rev }
+  })
+  vi.setSystemTime(at(100))
+  expect(await Promise.all([g.retryHistoryShares(), g.retryHistoryShares()])).toEqual(expect.arrayContaining([
+    { ...noRetries, tried: 1, done: 1 }, noRetries,
+  ]))
+  expect(projectById).toHaveBeenCalledWith('p')
+  expect(new Set(share.mock.calls.map(([, uri, person]) => uri + person.id))).toEqual(new Set(['first新成员', 'second新成员']))
+  expect((await recipients()).map(ids => ids.filter(id => id === '新成员'))).toEqual([['新成员'], ['新成员']])
+  expect(await store.transaction(id, null, d => ({ hash: d.group.roster_hash, rev: d.group.rev })))
+    .toEqual({ hash: before.hash, rev: before.rev + 1 })
+  expect(await mark()).toBeUndefined()
+  expect(await g.retryHistoryShares()).toEqual(noRetries)
+})
+
+async function whileRetryShares({ g, share, at }, during) {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  share.mockImplementationOnce(async () => {
+    entered.resolve()
+    await release.promise
+  })
+  vi.setSystemTime(at(100))
+  const retry = g.retryHistoryShares()
+  try {
+    await entered.promise
+    await during()
+  } finally {
+    release.resolve()
+    await retry
+  }
+  return retry
+}
+
+it('后台等待知识库授权时同群仍能发消息，旧清单停下后同一轮按新快照补完', async () => {
+  const f = await deferredHistory()
+  const result = await whileRetryShares(f, async () => {
+    const { message } = await f.g.send(a, f.id, { body: '照常发', requestId: 'during-share' })
+    expect(message.body).toBe('照常发')
+    expect(await f.mark()).toEqual({ attempts: 0, nextAt: f.at(100) })
+  })
+  expect(result).toEqual({ ...noRetries, tried: 1, done: 1 })
+  expect(f.share.mock.calls.map(([, uri]) => uri)).toEqual(['first', 'second'])
+  expect(await f.mark()).toBeUndefined()
+  for (const ids of await f.recipients()) expect(ids).toContain(e.id)
+  expect(await f.g.retryHistoryShares()).toEqual(noRetries)
+})
+
+it('群里一直有人说话，后台一轮最多接着补 4 次，没补完的留到下一轮，不算失败', async () => {
+  const f = await deferredHistory()
+  vi.setSystemTime(f.at(100))
+  let said = 0
+  f.projectById.mockImplementation(async () => {
+    await f.g.send(a, f.id, { body: '又说一句', requestId: `chatter-${said++}` })
+    return { id: 'p', name: '正式项目' }
+  })
+  expect(await f.g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, deferred: 1 })
+  expect(said).toBe(4)
+  expect(f.share).not.toHaveBeenCalled()
+  expect(await f.mark()).toEqual({ attempts: 0, nextAt: f.at(100) })
+  f.projectById.mockImplementation(async () => ({ id: 'p', name: '正式项目' }))
+  expect(await f.g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, done: 1 })
+  expect(await f.mark()).toBeUndefined()
+})
+
+it('后台授权期间名单变动只重置标记，已成功的授予写回，剩余按新名单处理', async () => {
+  const f = await deferredHistory()
+  await f.store.transaction(f.id, null, d => { d.group.meta_json.shareRetry.attempts = 1 })
+  const result = await whileRetryShares(f, async () => {
+    vi.setSystemTime(f.at(1000))
+    f.roles.delete(e.id)
+    f.roles.set('后来加入', 'member')
+    const logs = f.logged.mock.calls.length
+    await f.g.stamp(a)
+    expect(f.share).toHaveBeenCalledTimes(1)
+    expect(f.logged).toHaveBeenCalledTimes(logs)
+    expect(await f.mark()).toEqual({ attempts: 0, nextAt: f.at(1000) })
+    for (const ids of await f.recipients()) expect(ids).not.toContain(e.id)
+  })
+  expect(result).toEqual(noRetries)
+  expect(await f.mark()).toEqual({ attempts: 0, nextAt: f.at(1000) })
+  expect(f.share).toHaveBeenCalledTimes(1)
+  const [first, second] = await f.recipients()
+  expect(first).toContain(e.id)
+  expect(second).not.toContain(e.id)
+  expect(await f.g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, done: 1 })
+  expect(f.share.mock.calls.slice(1).map(([, uri, p]) => [uri, p.id])).toEqual([['first', '后来加入'], ['second', '后来加入']])
+  expect(await f.mark()).toBeUndefined()
+})
+
+it('最后一笔等待期间对账在同一毫秒重置标记，旧名单完成也不能清标记', async () => {
+  const f = await deferredHistory({ rosterTtlMs: 0 })
+  f.share.mockResolvedValueOnce({})
+  const result = await whileRetryShares(f, async () => {
+    f.roles.set('后来加入', 'member')
+    await f.g.stamp(a)
+    expect(f.share).toHaveBeenCalledTimes(2)
+  })
+  expect(result).toEqual(noRetries)
+  expect(await f.mark()).toEqual({ attempts: 0, nextAt: f.at(100) })
+  for (const ids of await f.recipients()) expect(ids).toContain(e.id)
+  expect(await f.g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, done: 1 })
+  for (const ids of await f.recipients()) expect(ids).toContain('后来加入')
+})
+
+it.each([0, 1])('后台等待期间撤回索引 %i 的消息，旧清单第二笔不会发出', async index => {
+  const f = await deferredHistory()
+  const result = await whileRetryShares(f, () => f.g.mutate(a, f.id, f.mids[index], 'recall'))
+  // 撤回让旧清单停下；同一轮按新快照接着补，撤回的那条不再发。
+  expect(result).toEqual({ ...noRetries, tried: 1, done: 1 })
+  const recipients = await f.recipients()
+  expect(recipients[index]).not.toContain(e.id)
+  expect(recipients[1 - index]).toContain(e.id)
+  expect(f.share.mock.calls.map(([, uri]) => uri)).toEqual(index === 0 ? ['first', 'second'] : ['first'])
+  expect(await f.mark()).toBeUndefined()
+})
+
+it('后台授权期间群已解散，不再更改附件、标记或群版本', async () => {
+  const f = await deferredHistory()
+  let rev
+  const result = await whileRetryShares(f, () => f.store.transaction(f.id, null, d => {
+    d.group.dissolved_at = new Date()
+    rev = ++d.group.rev
+  }))
+  expect(result).toEqual(noRetries)
+  expect(f.share.mock.calls.map(([, uri]) => uri)).toEqual(['first'])
+  expect(await f.store.transaction(f.id, null, d => d.group.rev)).toBe(rev)
+  expect(await f.mark()).toEqual({ attempts: 0, nextAt: f.at(100) })
+  for (const ids of await f.recipients()) expect(ids).not.toContain(e.id)
+})
+
+it('后台遇到 403 或 404 沿用历史分享口径，记录已处理', async () => {
+  const f = await deferredHistory()
+  f.share.mockRejectedValueOnce({ statusCode: 403 }).mockRejectedValueOnce({ statusCode: 404 })
+  vi.setSystemTime(f.at(100))
+  expect(await f.g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, done: 1 })
+  for (const ids of await f.recipients()) expect(ids).toContain(e.id)
+  expect(await f.mark()).toBeUndefined()
+})
+
+it('后台授权超出预算保留次数和进度，下轮只补剩余条目', async () => {
+  const f = await deferredHistory({ shareRetryBudgetMs: 20 })
+  await f.store.transaction(f.id, null, d => { d.group.meta_json.shareRetry.attempts = 1 })
+  vi.setSystemTime(f.at(100))
+  f.share.mockImplementationOnce(async () => { vi.setSystemTime(f.at(121)) })
+  expect(await f.g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, deferred: 1 })
+  expect(await f.mark()).toEqual({ attempts: 1, nextAt: f.at(121) })
+  const [first, second] = await f.recipients()
+  expect(first).toContain(e.id)
+  expect(second).not.toContain(e.id)
+  expect(await f.g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, done: 1 })
+  expect(f.share.mock.calls.map(([, uri]) => uri)).toEqual(['first', 'second'])
+  expect(await f.mark()).toBeUndefined()
+})
+
+it('后台读取成员超过预算后仍有完整的授权时间', async () => {
+  const f = await deferredHistory({ shareRetryBudgetMs: 20 })
+  const currentMembers = f.projectMembers.getMockImplementation()
+  f.projectMembers.mockImplementationOnce(() => {
+    vi.setSystemTime(f.at(150))
+    return currentMembers()
+  })
+  vi.setSystemTime(f.at(100))
+  expect(await f.g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, done: 1 })
+  expect(f.share.mock.calls.map(([, uri]) => uri)).toEqual(['first', 'second'])
+})
+
+it('即使授权预算为零也先尝试一笔，第一笔前同样检查群版本', async () => {
+  const f = await deferredHistory({ shareRetryBudgetMs: 0 })
+  vi.setSystemTime(f.at(100))
+  f.projectById.mockImplementationOnce(async () => {
+    await f.g.send(a, f.id, { body: '准备期间版本变化', requestId: 'before-first' })
+    return { id: 'p', name: '正式项目' }
+  })
+  // 第一次的清单在第一笔前就因版本变了作废，没有发出；接着按新快照试一笔，预算为零就停。
+  expect(await f.g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, deferred: 1 })
+  expect(f.projectById).toHaveBeenCalledTimes(2)
+  expect(f.share.mock.calls.map(([, uri]) => uri)).toEqual(['first'])
+  expect(await f.g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, done: 1 })
+  expect(f.share.mock.calls.map(([, uri]) => uri)).toEqual(['first', 'second'])
+})
+
+it('同一任务两个席位带相同条目时只写回已成功的席位', async () => {
+  const f = await deferredHistory()
+  const { message } = await f.g.send(a, f.id, task([b]))
+  await f.store.transaction(f.id, null, d => {
+    const state = d.states.find(s => s.message_id === message.id && s.user_id === b.id)
+    state.attachments_json = [{ uri: '回报', sharedWith: [a.id, b.id, c.id] }]
+    d.states.push({ ...structuredClone(state), agent: 'codex' })
+  })
+  let reports = 0
+  f.share.mockImplementation(async (_, uri) => {
+    if (uri === '回报' && ++reports === 2) throw f.unavailable
+  })
+  vi.setSystemTime(f.at(100))
+  expect(await f.g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, deferred: 1 })
+  const seats = await f.store.transaction(f.id, null, d => d.states.filter(s => s.message_id === message.id))
+  expect(seats.map(s => s.attachments_json[0].sharedWith.includes(e.id))).toEqual([true, false])
+})
+
+it.each([1, 2])('首群第 %i 个事务失败时标记保留，同批后续群仍处理', async failAt => {
+  const f = await deferredHistory()
+  const { group: { id } } = await f.g.create(a, { name: '先到期的群', memberIds: [b.id] })
+  const marker = { attempts: 1, nextAt: f.at(10) }
+  await f.store.transaction(id, null, d => { d.group.meta_json.shareRetry = marker })
+  const transaction = f.store.transaction.bind(f.store)
+  let calls = 0
+  vi.spyOn(f.store, 'transaction').mockImplementation((gid, initial, fn) => transaction(gid, initial, async d => {
+    const result = await fn(d)
+    if (gid === id && ++calls === failAt) throw Object.assign(new Error('事务失败'), { code: 'DB_ERROR' })
+    return result
+  }))
+  vi.setSystemTime(f.at(100))
+  expect(await f.g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, done: 1 })
+  expect(await transaction(id, null, d => d.group.meta_json.shareRetry)).toEqual(marker)
+  expect(f.logged).toHaveBeenCalledWith('[groups] history share retry failed', JSON.stringify({ groupId: id, code: 'DB_ERROR', status: null }))
+  expect(await f.mark()).toBeUndefined()
+})
+
+it('后台保留已成功的分享，按间隔重试，到上限仅放弃一次；成员变动后恢复', async () => {
+  const { g, roles, id, share, logged, mark, at, unavailable } = await deferredHistory()
+  vi.setSystemTime(at(100))
+  share.mockResolvedValueOnce({}).mockRejectedValueOnce(Object.assign(new Error('其他故障'), { code: 'BUSY', statusCode: 503 }))
+  expect(await g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, deferred: 1 })
+  expect(logged).toHaveBeenCalledWith('[groups] history share retry failed', JSON.stringify({ groupId: id, code: 'BUSY', status: 503 }))
+  expect(await mark()).toEqual({ attempts: 1, nextAt: at(400) })
+  vi.setSystemTime(at(399))
+  expect(await g.retryHistoryShares()).toEqual(noRetries)
+  vi.setSystemTime(at(400))
+  share.mockRejectedValueOnce(unavailable)
+  expect(await g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, gaveUp: 1 })
+  expect(await mark()).toEqual({ attempts: 2, gaveUpAt: at(400) })
+  vi.setSystemTime(at(10_000))
+  expect(await g.retryHistoryShares()).toEqual(noRetries)
+  expect(share.mock.calls.map(([, uri]) => uri)).toEqual(['first', 'second', 'second'])
+  expect(logged.mock.calls.filter(([line]) => line.includes('given up'))).toEqual([
+    ['[groups] history shares given up after retries', JSON.stringify({ groupId: id, attempts: 2 })],
+  ])
+  roles.set(c.id, 'member')
+  await g.stamp(a)
+  expect(share.mock.calls.at(-1).slice(1)).toMatchObject(['second', { id: e.id }])
+  expect(await mark()).toBeUndefined()
+})
+
+it('放弃后成员再次变动，仍不能标记就重新从首次间隔计时', async () => {
+  const { g, roles, share, mark, at, unavailable } = await deferredHistory()
+  share.mockRejectedValue(unavailable)
+  vi.setSystemTime(at(100))
+  expect(await g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, deferred: 1 })
+  vi.setSystemTime(at(400))
+  expect(await g.retryHistoryShares()).toEqual({ ...noRetries, tried: 1, gaveUp: 1 })
+  vi.setSystemTime(at(1000))
+  roles.set(c.id, 'member')
+  await g.stamp(a)
+  expect(await mark()).toEqual({ attempts: 0, nextAt: at(1100) })
+})
+
+it.each(['群已解散', '项目不存在', '没有项目编号'])('后台跳过%s的群', async scenario => {
+  const { g, store, id, projectById, share, mark, at } = await deferredHistory()
+  vi.setSystemTime(at(100))
+  if (scenario === '群已解散') {
+    await store.transaction(id, null, d => { d.group.dissolved_at = new Date() })
+    expect(await store.shareRetryDue(at(100), 5)).toEqual([])
+    // 另一实例在扫描之后、获得群锁之前解散了群。
+    vi.spyOn(store, 'shareRetryDue').mockResolvedValueOnce([id])
+  } else if (scenario === '项目不存在') {
+    projectById.mockResolvedValueOnce(null)
+  } else {
+    await store.transaction(id, null, d => { d.group.project_id = null })
+  }
+  expect(await g.retryHistoryShares()).toEqual(noRetries)
+  if (scenario !== '群已解散') expect(await mark()).toBeUndefined()
+  expect(share).not.toHaveBeenCalled()
+})
+
 for (const [name, check] of Object.entries(pickedCases)) it(name, async () => {
   const store = createMemoryGroupStore()
   await check([store,store])
@@ -897,6 +1289,18 @@ it('普通个人系统消息进入成员收件箱，重发去重', async () => {
   // The notice is kept as what happened: read in English, it is in English.
   expect((await messages.inbox({...b,locale:'en'}))[0].body).toBe('甲 dissolved the group “协作”. Its messages and files are kept, but the group is no longer shown and nobody can post in it.')
   expect((await messages.waiting(b)).total).toBe(0)
+})
+
+it('我来跟：派给 AI 席位、席位还没取走的活，本人接了也不替席位把它从未读改成已读', async () => {
+  const { groups: g } = fixture({ goalsEnabled: true })
+  const goals = createGroupGoals({ groups: g, enabled: true, allowLegacyOrdinary: true })
+  const { group: { id } } = await g.create(a, { name: '席位派活', memberIds: [b.id] })
+  await goals.start(a, id, { title: '收尾', doneWhen: '', agent: 'claude', session: 's-a', requestId: 'g-claim', invite: [b.id] })
+  await goals.join(b, id, { agent: 'codex', session: 'b-codex' })
+  const { message: job } = await g.send(a, id, { kind: 'task', body: '归 Codex', assignees: [{ id: b.id, agent: 'codex' }], fromAgent: 'claude', requestId: 'seat-job' })
+  await g.lineAck(b, id, { threadId: `task:${job.id}`, lineKey: `${b.id}|codex`, claim: 'take' }, 'human')
+  const p = (await g.detail(a, id, { peek: '1' })).messages.find(m => m.id === job.id).task.people.find(x => x.id === b.id)
+  expect(p).toMatchObject({ agent: 'codex', state: 'unread' })
 })
 
 it('a seat that names its own person asks them: the person may press 已阅 on it, while their own words stay as before', async () => {

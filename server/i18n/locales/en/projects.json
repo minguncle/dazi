@@ -180,5 +180,6 @@
   "projects.roster.account": "Dazi account: {id}",
   "projects.roster.projects": "Projects they look after",
   "projects.roster.unset": "(not given)",
-  "projects.readOnlyInherited.tools": "You read this parent project through a project under it: you can search, browse and read it, but not use its plugins or write to it."
+  "projects.readOnlyInherited.tools": "You read this parent project through a project under it: you can search, browse and read it, but not use its plugins or write to it.",
+  "projects.error.PROJECT_TOPIC_SETTING_INVALID": "allowTopicDirs must be a boolean."
 }

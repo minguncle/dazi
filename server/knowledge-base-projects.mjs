@@ -79,7 +79,7 @@ function bodyFields(body, allowed) {
   if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !allowed.includes(k))) throw appError('REQUEST_FIELDS_UNSUPPORTED', 400, null, { key: 'projects.fieldsInvalid' })
   return body
 }
-export function registerKnowledgeBaseProjectRoutes(app, { service, plugins, notes, ownSpaces = async () => new Set(), listing = null }) {
+export function registerKnowledgeBaseProjectRoutes(app, { service, plugins, notes, ownSpaces = async () => new Set(), listing = null, onProjectRenamed = null }) {
   const { store } = service
   const route = handler => async (req, res) => {
     res.set('Cache-Control', 'no-store')
@@ -111,16 +111,22 @@ export function registerKnowledgeBaseProjectRoutes(app, { service, plugins, note
     res.status(201).json({ project: await store.create(input) })
   }))
   app.patch('/api/kb-projects/:id', route(async (req, res) => {
-    const { listing: wanted, ...fields } = bodyFields(req.body, ['name', 'description', 'client', 'industry', 'expectedRevision', 'listing'])
+    const { listing: wanted, ...fields } = bodyFields(req.body, ['name', 'description', 'client', 'industry', 'expectedRevision', 'listing', 'allowTopicDirs'])
     // The listing is saved on its own: changing only who sees the project in the directory is not a new revision of it.
     if (wanted !== undefined) {
       if (!listing) throw appError('PROJECT_DIRECTORY_UNAVAILABLE')
       await listing.set(req.params.id, wanted)
     }
     // A department space has no client and keeps none; any other project may not have its client taken away.
-    if (fields.client !== undefined && !(await store.snapshot()).projects.find(p => p.id === req.params.id && !p.deletedAt)?.departmentId) needsClient(fields.client)
+    const existing = (await store.snapshot()).projects.find(p => p.id === req.params.id && !p.deletedAt) ?? null
+    if (fields.client !== undefined && !existing?.departmentId) needsClient(fields.client)
     const changed = Object.keys(fields).some(key => key !== 'expectedRevision')
-    res.json({ project: changed ? await store.update(req.params.id, fields) : (await store.snapshot()).projects.find(p => p.id === req.params.id && !p.deletedAt) ?? null, ...(wanted !== undefined ? { listing: wanted } : {}) })
+    const updated = changed ? await store.update(req.params.id, fields) : existing
+    if (changed && onProjectRenamed && existing?.name && updated?.name && existing.name !== updated.name) {
+      try { await onProjectRenamed(updated.id, existing.name, updated.name) }
+      catch (err) { console.error(JSON.stringify({ event: 'kb_project.group_name_sync_failed', projectId: updated.id, from: existing.name, to: updated.name, error: err?.message || String(err) })) }
+    }
+    res.json({ project: updated, ...(wanted !== undefined ? { listing: wanted } : {}) })
   }))
   const project = async id => {
     const found = (await store.snapshot()).projects.find(p => p.id === id && !p.deletedAt)

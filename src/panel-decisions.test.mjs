@@ -1,16 +1,15 @@
 // @vitest-environment node
 // 决策在面板里的样子和点法：页面脚本原样跑在 JSDOM 里，网络请求只记下来、按用例回话。服务端的规矩（谁能看到什么、
 // 能不能投）在 decisions.test.mjs；这里只看页面照服务端给的视图画得对不对、点了发出去的请求对不对。
+import { openPanelDom, runPanelScript } from './test/panel-dom.mjs'
 import { expect, test } from 'vitest'
-import { JSDOM } from 'jsdom'
 import { readFile } from 'node:fs/promises'
 import { panelTemplate } from './test/i18n.mjs'
 
 async function panelPage(t, { answer = () => ({}) } = {}) {
   const html = (await panelTemplate({ locale: 'zh-CN' }))
     .replaceAll('__NONCE__', 'n').replaceAll('__AVATARS__', 'v').replaceAll('__PANEL_VERSION__', 'v').replaceAll('__TAB_ICONS__', '')
-  const dom = new JSDOM(html, { url: 'http://127.0.0.1/app', runScripts: 'outside-only', pretendToBeVisual: true })
-  t.onTestFinished(() => dom.window.close())
+  const dom = openPanelDom(t.onTestFinished, html, { url: 'http://127.0.0.1/app', runScripts: 'outside-only', pretendToBeVisual: true })
   const { window } = dom, sent = []
   window.fetch = async (url, init = {}) => {
     const call = { url: String(url), method: init.method || 'GET', body: typeof init.body === 'string' ? JSON.parse(init.body) : init.body ?? null }
@@ -30,7 +29,7 @@ async function panelPage(t, { answer = () => ({}) } = {}) {
   const exposed = 'state, renderDecisionCard, putDecision, decisionPayload, newDecisionDraft, sideRowBadge, actionableCount, renderDmItems, decisionsWaitingBy, openDecisionDialog, decisionForTask, decisionNeedsMe, '
     + 'renderDecisionEditor, attachDecisionImage, decisionInLink, rememberDecisionToOpen, takeDecisionToOpen'
   expect(script).toContain('  start()\n})()')
-  window.eval(script.replace('  start()\n})()', `  Object.assign(window, { ${exposed} })\n})()`))
+  runPanelScript(dom, script.replace('  start()\n})()', `  Object.assign(window, { ${exposed} })\n})()`))
   return { window, document: window.document, sent }
 }
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setTimeout(resolve, 0)) }

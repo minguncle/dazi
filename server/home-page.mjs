@@ -35,7 +35,9 @@ export function clientDownloadCard(download, locale = DEFAULT_LOCALE) {
     return typeof url === 'string' && /^\/client\/download\/[^/?#]+\/[^/?#]+$/.test(url) ? [`<a class="bypass-btn" href="${attr(url)}">${marked(locale, label)}<span class="arr" aria-hidden="true">↓</span></a>`] : []
   })
   if (!buttons.length) return ''
-  const note = `${marked(locale, 'home.download.version', { version: String(download.version ?? '') })}${download.platforms?.['darwin-aarch64'] ? ` · ${marked(locale, 'home.download.macNote')}` : ''}`
+  const mac = download.platforms?.['darwin-aarch64']?.url
+  const universal = mac && download.platforms?.['darwin-x86_64']?.url === mac
+  const note = `${marked(locale, 'home.download.version', { version: String(download.version ?? '') })}${mac ? ` · ${marked(locale, universal ? 'home.download.macUniversal' : 'home.download.macNote')}` : ''}`
   return `      <!-- The desktop client: this card only when an installer is published -->
       <div class="panel-bypass client-dl enter enter-3">
         <div class="bypass-copy">

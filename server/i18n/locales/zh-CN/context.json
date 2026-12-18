@@ -155,5 +155,12 @@
   "context.alert.deletedConflicts": "删掉的条目的冲突单没撤掉",
   "context.scope.deletedProject": "已删除项目",
   "context.scope.label": "{name}（项目上下文）",
-  "context.scope.labelDeleted": "{name}（已删除项目）"
+  "context.scope.labelDeleted": "{name}（已删除项目）",
+  "context.error.NOTE_MOVED": "这个条目已经更新或改了名字，重新载入列表后再打开",
+  "context.error.NOTE_MOVE_UNAVAILABLE": "原文件地址暂时无法更新",
+  "context.error.NOTE_ORIGINAL_MISSING": "找不到条目的原文件，无法移动",
+  "context.error.NOTE_ORIGINAL_MISMATCH": "原文件目录与条目不一致，无法移动",
+  "context.error.NOTE_MOVE_SCOPE": "只能移动本项目资料（沉淀/ 目录）里带日期的条目",
+  "context.error.NOTE_MOVE_CONFLICT": "目标目录已有同日期同标题的条目",
+  "context.error.NOTE_MOVE_DIRECTORY": "只能移动带日期的条目目录"
 }

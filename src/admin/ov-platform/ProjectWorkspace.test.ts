@@ -84,7 +84,7 @@ describe('项目工作台', () => {
   })
   it('六个标签和概览统计正确，无可用知识库时禁止下载并指向通用 Skill，切项目返回概览', async () => {
     await start()
-    expect(wrapper.findAll('[role="tab"]').map(t => t.text())).toEqual(['概览', '知识库', '沉淀', '插件', '成员与权限', 'Skill'])
+    expect(wrapper.findAll('[role="tab"]').map(t => t.text())).toEqual(['概览', '知识库', '资料', '插件', '成员与权限', 'Skill'])
     expect(wrapper.get('[aria-label="知识库统计"]').text()).toContain('可用 1 / 共 2')
     expect(wrapper.get('[aria-label="知识库统计"]').text()).toContain('1 个异常')
     expect(wrapper.get('[aria-label="插件统计"]').text()).toContain('已启用 1 / 共 3')
@@ -94,11 +94,11 @@ describe('项目工作台', () => {
     for (const button of wrapper.findAll('button').filter(b => b.text() === '下载项目 Skill')) expect(button.attributes('disabled')).toBeDefined()
     expect(wrapper.get('[aria-label="Skill 状态"]').text()).toContain('通用 Skill 登录即用')
     await tab('skill')
-    expect(wrapper.get('#pane-skill').text()).toContain('沉淀')
+    expect(wrapper.get('#pane-skill').text()).toContain('资料')
     expect(wrapper.get('#pane-skill').text()).toContain('dazi.py login')
     expect(wrapper.get('#pane-skill').text()).not.toContain('只检索本项目已导入')
   })
-  it('沉淀列出 import 和自动沉淀的条目，按分类筛选，点开看正文和来源人，概览显示条数', async () => {
+  it('资料列出 import 和自动资料的条目，按分类筛选，点开看正文和来源人，概览显示条数', async () => {
     await start(); await tab('notes')
     const pane = wrapper.get('#pane-notes')
     expect(pane.text()).toContain('含今天查询报502'); expect(pane.text()).toContain('卡点/投放')
@@ -106,7 +106,7 @@ describe('项目工作台', () => {
     expect(pane.text()).toContain('客户会纪要'); expect(pane.text()).toContain('会议纪要')
     expect(pane.findAll('tr').find(r => r.text().includes('早期资料'))!.text()).toContain('未分类')
     expect(pane.findAll('tr').find(r => r.text().includes('客户会纪要'))!.text()).not.toContain('未分类')
-    await pane.get('input[aria-label="搜索沉淀标题"]').setValue('纪要')
+    await pane.get('input[aria-label="搜索资料标题"]').setValue('纪要')
     expect(pane.text()).not.toContain('含今天查询报502')
     await pane.findAll('button').find(b => b.text() === '客户会纪要')!.trigger('click'); await flushPromises()
     expect(vi.mocked(api).mock.calls.map(([path]) => path)).toContain(`/kb-projects/p1/notes/read?uri=${encodeURIComponent('viking://resources/客户/示例咖啡/示例咖啡试点/沉淀/2026-11-06_客户会纪要')}`)
@@ -114,7 +114,7 @@ describe('项目工作台', () => {
     expect(drawer.textContent).toContain('来源人：李小安'); expect(drawer.textContent).toContain('会议纪要')
     expect(drawer.innerHTML).toContain('<strong>平均分配</strong>')
     await tab('overview')
-    expect(wrapper.get('[aria-label="沉淀统计"]').text()).toContain('3 条')
+    expect(wrapper.get('[aria-label="资料统计"]').text()).toContain('3 条')
   })
   it('没分类的条目可以在列表里定分类，自动归档到目录的不提供修改', async () => {
     const base = vi.mocked(api).getMockImplementation()!
@@ -140,7 +140,7 @@ describe('项目工作台', () => {
     expect(wrapper.get('.desktop-projects').findAll('.project-option').length).toBeGreaterThan(0)
     expect((wrapper.get('input[aria-label="搜索项目"]').element as HTMLInputElement).value).toBe('')
   })
-  it('沉淀条目确认后才删除，取消则不发请求', async () => {
+  it('资料条目确认后才删除，取消则不发请求', async () => {
     const uri = 'viking://resources/客户/示例咖啡/示例咖啡试点/沉淀/2026-10-20_早期资料'
     const confirm = vi.spyOn(ElMessageBox, 'confirm')
     await start(); await tab('notes')
@@ -156,22 +156,22 @@ describe('项目工作台', () => {
     expect(vi.mocked(api).mock.calls.filter(([path, init]) => path === '/kb-projects/p1/notes' && !init?.method).length).toBe(loads + 1)
     confirm.mockRestore()
   })
-  it('项目列表带沉淀条数，还没数出来的不显示，打开沉淀后以实际条数为准', async () => {
+  it('项目列表带资料条数，还没数出来的不显示，打开资料后以实际条数为准', async () => {
     projects[1]!.noteCount = 7; projects[2]!.noteCount = 0
     await start()
     const options = wrapper.get('.desktop-projects').findAll('.project-option')
-    expect(options[0]!.text()).toContain('2 个知识库 · 7 条沉淀')
-    expect(options[1]!.text()).toContain('0 个知识库 · 0 条沉淀')
-    expect(options[2]!.text()).not.toContain('条沉淀')
+    expect(options[0]!.text()).toContain('2 个知识库 · 7 条资料')
+    expect(options[1]!.text()).toContain('0 个知识库 · 0 条资料')
+    expect(options[2]!.text()).not.toContain('条资料')
     await tab('notes')
-    expect(wrapper.get('.desktop-projects').findAll('.project-option')[0]!.text()).toContain('3 条沉淀')
+    expect(wrapper.get('.desktop-projects').findAll('.project-option')[0]!.text()).toContain('3 条资料')
   })
-  it('沉淀标出已分享到哪里；部门空间另列别的项目分享进来的，点开看正文和出处', async () => {
+  it('资料标出已分享到哪里；部门空间另列别的项目分享进来的，点开看正文和出处', async () => {
     await start(); await tab('notes')
     expect(wrapper.get('#pane-notes').text()).toContain('全公司')
-    expect(wrapper.find('[aria-label="分享进来的沉淀"]').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="分享进来的资料"]').exists()).toBe(false)
     await select('开发空间'); await tab('notes')
-    const shared = wrapper.get('[aria-label="分享进来的沉淀"]')
+    const shared = wrapper.get('[aria-label="分享进来的资料"]')
     expect(shared.text()).toContain('早餐场景结论'); expect(shared.text()).toContain('北山酒店'); expect(shared.text()).toContain('李四')
     await shared.findAll('button').find(b => b.text() === '早餐场景结论')!.trigger('click'); await flushPromises()
     expect(document.body.querySelector('.el-drawer')!.textContent).toContain('来自：北山酒店')

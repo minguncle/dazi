@@ -88,7 +88,8 @@ test('import assembles ordered tags using current standard names and the project
   const result = await context.import(scope, { ...valid, title: ' 早餐:搭配? ', kind: '复盘', tags: ['日期=2024-02-29', '场景=早餐', '产品=DemoCoffee标准版'] })
   const tags = ['type=案例', 'kind=复盘', '项目=示例咖啡试点', '客户=示例咖啡', '行业=咖啡', '产品=标准版', '场景=早餐', '日期=2024-02-29', '来源人=严七', '范围=项目', '状态=待确认']
   expect(result).toEqual({ uri: `${parent}/2026-10-21_早餐-搭配-.md`, parent, tags, status: 'ok', conflicts: [] })
-  expect(addMarkdown).toHaveBeenCalledExactlyOnceWith(scope.config, { content: `# 早餐:搭配?\n\n${valid.content}`, fileName: '2026-10-21_早餐-搭配-.md', parent, tags })
+  // Kept whole: the store would otherwise cut it at its headings, and the parts carry no order of their own.
+  expect(addMarkdown).toHaveBeenCalledExactlyOnceWith(scope.config, { content: `# 早餐:搭配?\n\n${valid.content}`, fileName: '2026-10-21_早餐-搭配-.md', parent, tags, parseMode: 'no_split' })
   expect(viking).not.toHaveBeenCalled()
 })
 

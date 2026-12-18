@@ -2,7 +2,8 @@
 import { testDatabase } from './test/mysql-database.mjs'
 import { describe, expect, it } from 'vitest'
 import mysql from 'mysql2/promise'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { createSqlDutyItems, migrateDutyRoutes } from '../server/duty-items.mjs'
 import { createDuty, createDutyStore, dutyGroupName } from '../server/duty.mjs'
 import { createGroupGoals } from '../server/group-goals.mjs'
 import { createGroupStore, createGroups, migrateGroups } from '../server/groups.mjs'
@@ -58,6 +59,43 @@ const definitionOf = async (pool, table) => (await pool.query('SHOW CREATE TABLE
 const activeRows = async (pool, userId) => (await pool.query("SELECT * FROM kb_duty_sessions WHERE user_id=? AND state IN ('starting','on')", [userId]))[0]
 
 describe('值守 MySQL', () => {
+  databaseTest('lead/check 只认本次首脑的钥匙，只读当前状态和心跳', () => database(async pool => {
+    const { duty, store, groups, goals } = services(pool)
+    const start = await duty.start(me, { ...lead, requestId: 'open' })
+    const id = start.duty.id
+    const past = new Date(Date.now() - 11 * MINUTE)
+    await pool.query('UPDATE kb_group_goal_seats SET seen_at=? WHERE goal_id=?', [past, start.goal.id])
+    await pool.query('UPDATE kb_group_goals SET lead_heartbeat=? WHERE id=?', [past, start.goal.id])
+    const snapshot = async () => ({
+      row: await store.latest(me.id),
+      beats: (await pool.query('SELECT s.seen_at,g.lead_heartbeat FROM kb_group_goal_seats s JOIN kb_group_goals g ON g.id=s.goal_id WHERE g.id=?', [start.goal.id]))[0],
+    })
+    const before = await snapshot()
+    const unknown = { known: false, state: 'off', leads: false }
+    const owned = (state, leads = false, mode = 'lead') => ({ known: true, state, mode, leads })
+    expect(await duty.checkLead(me, id, start.leadKey)).toEqual(owned('broken', true))
+    for (const key of ['0'.repeat(64), 'bad', undefined]) {
+      expect(await duty.checkLead(me, id, key)).toEqual(owned('broken'))
+    }
+    const foreign = await store.request(peer.id, 'claude')
+    for (const asked of ['other', foreign.id, id + ' ', null, '', 42]) {
+      expect(await duty.checkLead(me, asked, start.leadKey)).toEqual(unknown)
+    }
+    expect(await snapshot()).toEqual(before)
+    await duty.stop(me, { dutyId: id })
+    expect(await duty.checkLead(me, id, start.leadKey)).toEqual(owned('off'))
+    const dispatch = await store.request(me.id, 'dispatch')
+    expect(await duty.checkLead(me, id, start.leadKey)).toEqual(owned('off'))
+    expect(await duty.checkLead(me, dispatch.id, start.leadKey)).toEqual(owned('starting', false, 'dispatch'))
+    await migrateDutyRoutes(pool)
+    const dispatchService = createDuty({ store, groups, goals, enabled: true, itemStore: createSqlDutyItems(pool) })
+    await dispatchService.dispatchStart(me)
+    const beforeDispatch = await store.byId(dispatch.id)
+    expect(await dispatchService.checkLead(me, dispatch.id, start.leadKey)).toEqual(owned('on', false, 'dispatch'))
+    expect(await store.byId(dispatch.id)).toEqual(beforeDispatch)
+  }))
+
+
   databaseTest('建表幂等：四张新表都在，重复迁移不报错、不动已有的行', () => database(async (pool, db) => {
     const store = createDutyStore(pool)
     const row = await store.request('u1', 'claude')

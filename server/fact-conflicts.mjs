@@ -66,6 +66,19 @@ export function pairHash(newUri, existingUri, object) {
   return createHash('sha256').update(`${newUri}\n${existingUri}\n${object}`).digest('hex')
 }
 
+function movedFields(row, from, to, title) {
+  const fields = {}
+  if (row.newUri === from) Object.assign(fields, { newUri: to, newTitle: title })
+  if (row.existingUri === from) Object.assign(fields, { existingUri: to, existingTitle: title })
+  const hash = pairHash(fields.newUri ?? row.newUri, fields.existingUri ?? row.existingUri, row.object)
+  return { ...fields, pairHash: hash, openKey: row.openKey === null ? null : hash }
+}
+
+// Keep the moving ticket and its replies unless only the destination is an actual open ticket.
+function mergeOrder(row, duplicate) {
+  return promotes(row, duplicate) ? [duplicate, row] : [row, duplicate]
+}
+
 /** The user message for FACT_CHECK_PROMPT. The eval script builds it with this too, so it tries what the server sends. */
 export function factCheckInput({ title, body, author, stored }, candidates) {
   return JSON.stringify({
@@ -210,6 +223,23 @@ export function createMemoryFactConflictStore({ now = () => new Date() } = {}) {
         Object.assign(row, { existingUri: to, existingTitle: title, pairHash: hash, openKey: hash, updatedAt: now() })
       }
     },
+    async moved(projectId, from, to, title) {
+      for (const row of rows.values()) {
+        if (row.projectId !== projectId || (row.newUri !== from && row.existingUri !== from)) continue
+        const fields = movedFields(row, from, to, title)
+        const duplicate = fields.openKey && [...rows.values()].find(other => other.projectId === projectId && other.id !== row.id && other.openKey === fields.openKey)
+        let keep = row
+        if (duplicate) {
+          const [winner, redundant] = mergeOrder(row, duplicate)
+          const replies = answers.get(winner.id)
+          for (const [user, reply] of answers.get(redundant.id)) if (!replies.has(user)) replies.set(user, reply)
+          rows.delete(redundant.id)
+          answers.delete(redundant.id)
+          keep = winner
+        }
+        Object.assign(keep, fields)
+      }
+    },
     async answer(id, input) {
       // Nothing is awaited between reading and writing, which stands in here for the row lock of the SQL store.
       const row = rows.get(id); assertAnswer(row, input)
@@ -323,6 +353,30 @@ export function createFactConflictStore(pool, { now = () => new Date() } = {}) {
         const hash = pairHash(row.newUri, to, row.object)
         await pool.query("UPDATE kb_fact_conflicts SET existing_uri=?,existing_title=?,pair_hash=?,open_key=?,updated_at=? WHERE id=? AND status IN ('open','shadow')", [to, title, hash, hash, now(), row.id])
       }
+    },
+    async moved(projectId, from, to, title) {
+      const db = await pool.getConnection()
+      try {
+        await db.beginTransaction()
+        const [found] = await db.query('SELECT * FROM kb_fact_conflicts WHERE project_id=? AND (BINARY new_uri=? OR BINARY existing_uri=?) ORDER BY id FOR UPDATE', [projectId, from, from])
+        for (const raw of found) {
+          const row = hydrate(raw), fields = movedFields(row, from, to, title)
+          let keep = row
+          if (fields.openKey) {
+            const [duplicates] = await db.query('SELECT id,status FROM kb_fact_conflicts WHERE project_id=? AND open_key=? AND id<>? FOR UPDATE', [projectId, fields.openKey, row.id])
+            if (duplicates.length) {
+              const [winner, redundant] = mergeOrder(row, duplicates[0])
+              // Each person has one vote. Keep their reply on the surviving ticket if they answered both.
+              await db.query('DELETE r FROM kb_fact_conflict_answers r JOIN kb_fact_conflict_answers w ON w.conflict_id=? AND w.user_id=r.user_id WHERE r.conflict_id=?', [winner.id, redundant.id])
+              await db.query('UPDATE kb_fact_conflict_answers SET conflict_id=? WHERE conflict_id=?', [winner.id, redundant.id])
+              await db.query('DELETE FROM kb_fact_conflicts WHERE id=?', [redundant.id])
+              keep = winner
+            }
+          }
+          await db.query(`UPDATE kb_fact_conflicts SET ${Object.keys(fields).map(key => `${columns[key]}=?`).join(',')} WHERE id=?`, [...Object.values(fields), keep.id])
+        }
+        await db.commit()
+      } catch (error) { await db.rollback().catch(() => {}); throw error } finally { db.release() }
     },
     /** One transaction: lock the row, keep this person's answer, settle if the rules say so. Entry tags change after it commits. */
     async answer(id, input) {
@@ -740,5 +794,6 @@ export function createFactConflictService({
     return row
   }
   return { mode, modeFor, available: mode !== 'off', check, rejection, record, recordScan, filedEntries, shadow, recheck, revised, idle: () => Promise.all([...inFlight]), reportFailure, disputes, list, get, answer, person, retryEffects,
+    moved: (scope, { from, uri, title }) => db.moved(scope.project.id, factEntryUri(from), factEntryUri(uri), clip(title, 255)),
     withdraw: (scope, uri) => db.withdraw(scope.project.id, factEntryUri(uri)), store: db }
 }

@@ -966,12 +966,13 @@ describe('目标模式', () => {
     expect((await goals.read(owner, group.id)).seats.find(s => s.agent === 'codex').state).toBe('standby')
   })
 
-  it('首脑掉线超过十分钟给本人发一条通知，回来后再次掉线才再发', async () => {
+  it('首脑掉线超过十分钟且有待处理事项时给本人发一条通知，回来后再次掉线才再发', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const { groups, goals, personalNotices, personalMessages } = fixture()
     const group = await ownGroup(groups)
     await goals.start(owner, group.id, { title: '首脑掉线通知', doneWhen: '', agent: 'claude', session: 'c1', requestId: 'lead-offline-notice' })
     await goals.join(owner, group.id, { agent: 'codex', session: 'other-seat' })
+    const task = await groups.send(owner, group.id, { kind: 'task', body: '首脑要处理的事', assignees: [{ id: owner.id, agent: 'claude' }], requestId: 'lead-offline-task' })
     vi.advanceTimersByTime(10 * 60_000 + 1)
     await goals.read(owner, group.id)
     expect(personalNotices).toHaveLength(1)
@@ -990,11 +991,130 @@ describe('目标模式', () => {
     await goals.read(owner, group.id)
     expect(personalNotices).toHaveLength(2)
     await goals.wait(owner, group.id, { agent: 'claude', session: 'c1', hold: 0 })
+    await groups.mutate(owner, group.id, task.message.id, 'state', { state: 'done', note: '处理完了', fromAgent: 'claude', requestId: 'lead-offline-task-done' })
+    await groups.send(owner, group.id, { kind: 'task', body: '又来一件待首脑处理的事', assignees: [{ id: owner.id, agent: 'claude' }], requestId: 'lead-offline-task-2' })
     vi.advanceTimersByTime(10 * 60_000 + 1)
     await goals.read(owner, group.id)
     expect(personalNotices).toHaveLength(3)
     expect(await personalMessages.list(owner.id, { unread: true })).toHaveLength(2)
     vi.useRealTimers()
+  })
+
+  it('等回报期无待首脑处理事项时，离线与普通群发言均不发首脑无动静通知；收到新回报才发一次且普通发言不重置', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { groups, goals, personalNotices, personalMessages } = fixture()
+      const group = await ownGroup(groups)
+      await goals.start(owner, group.id, { title: '等回报安静模式', doneWhen: '', agent: 'claude', session: 'c1', requestId: 'lead-wait-quiet' })
+      await goals.join(owner, group.id, { agent: 'codex', session: 'x1' })
+      const task = await groups.send(owner, group.id, { kind: 'task', body: '交给席位做完回报', fromAgent: 'claude', assignees: [{ id: owner.id, agent: 'codex' }], requestId: 'lead-wait-task' })
+      await goals.wait(owner, group.id, { agent: 'codex', session: 'x1', hold: 0 })
+      // 刚派完活在等回报，首脑离线超 10 分钟不应发通知
+      vi.advanceTimersByTime(10 * 60_000 + 1)
+      await goals.tick()
+      expect(personalNotices.filter(([, body]) => body.includes('首脑从'))).toHaveLength(0)
+      // 途中用同类型 Agent 在群里发一句普通通知，再过 10 分钟依然在等回报，不应发通知
+      await groups.send(owner, group.id, { kind: 'message', body: '顺便同步一条进度', fromAgent: 'claude', requestId: 'lead-wait-chatter' })
+      vi.advanceTimersByTime(10 * 60_000 + 1)
+      await goals.tick()
+      expect(personalNotices.filter(([, body]) => body.includes('首脑从'))).toHaveLength(0)
+      // 席位交回回报，此时首脑离线未处理，应触发一次通知
+      await groups.mutate(owner, group.id, task.message.id, 'state', { state: 'done', note: '已交稿', fromAgent: 'codex', requestId: 'lead-wait-report' })
+      await goals.tick()
+      expect(personalNotices.filter(([, body]) => body.includes('首脑从'))).toHaveLength(1)
+      expect((await personalMessages.list(owner.id, { unread: true })).filter(row => row.body.includes('首脑从'))).toHaveLength(1)
+      // 已通知过一次后，即使首脑再次在群里发普通消息，也不会清空已通知标记而再次轰炸
+      await groups.send(owner, group.id, { kind: 'message', body: '又发了一句普通话', fromAgent: 'claude', requestId: 'lead-wait-chatter-2' })
+      vi.advanceTimersByTime(10 * 60_000 + 1)
+      await goals.tick()
+      expect(personalNotices.filter(([, body]) => body.includes('首脑从'))).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('普通群@不触发首脑无动静通知，参与者回复首脑或指定首脑Agent才触发且首脑回复后不再触发', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { groups, goals, personalNotices } = fixture()
+      const group = await groups.create(owner, { name: '多人协作群', memberIds: [other.id], requestId: 'lead-mention-group' }).then(r => r.group)
+      await goals.start(owner, group.id, { title: '区分普通群聊', doneWhen: '', agent: 'claude', session: 'c1', invite: [other.id], requestId: 'lead-mention-goal' })
+      await goals.join(other, group.id, { agent: 'codex', session: 'o1' })
+      const leadMsg = await groups.send(owner, group.id, { kind: 'message', body: '按这个口径推进', fromAgent: 'claude', requestId: 'lead-msg-1' })
+      // 参与者普通 @owner（未指定首脑 Agent、也未回复首脑），不触发首脑无动静私信
+      await groups.send(other, group.id, { kind: 'message', body: '@老板 看下别的事', mentions: [owner.id], requestId: 'other-plain-mention' })
+      vi.advanceTimersByTime(10 * 60_000 + 1)
+      await goals.tick()
+      expect(personalNotices.filter(([, body]) => body.includes('首脑从'))).toHaveLength(0)
+      // 参与者直接回复首脑的消息，首脑未回且离线，触发一次通知
+      const askLead = await groups.send(other, group.id, { kind: 'message', body: '这条有个口径要确认', replyToId: leadMsg.message.id, requestId: 'other-reply-lead' })
+      await goals.tick()
+      expect(personalNotices.filter(([, body]) => body.includes('首脑从'))).toHaveLength(1)
+      // 首脑回来直接针对该消息回话后，再离线也不翻旧账
+      await goals.wait(owner, group.id, { agent: 'claude', session: 'c1', hold: 0 })
+      await groups.send(owner, group.id, { kind: 'message', body: '收到了，照旧推进', replyToId: askLead.message.id, fromAgent: 'claude', requestId: 'lead-reply-back' })
+      vi.advanceTimersByTime(10 * 60_000 + 1)
+      await goals.tick()
+      expect(personalNotices.filter(([, body]) => body.includes('首脑从'))).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('覆盖边缘：跨页(110条)、回复同一原消息不互压、未入席位成员回复首脑、同账号无关发言、撤回回复、更新计划与完成后新待办', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { groups, goals, personalNotices } = fixture()
+      const group = await groups.create(owner, { name: '边缘回归群', memberIds: [other.id, third.id], requestId: 'lead-edge-group' }).then(r => r.group)
+      await goals.start(owner, group.id, { title: '边缘场景全覆盖', doneWhen: '', agent: 'claude', session: 'c1', invite: [other.id], requestId: 'lead-edge-goal' })
+      await goals.join(owner, group.id, { agent: 'codex', session: 'x1' })
+      await goals.join(other, group.id, { agent: 'codex', session: 'o1' })
+      // 1) 另一个席位（同账号 codex）回复别人，不应误报给 claude 首脑
+      const codexMsg = await groups.send(owner, group.id, { kind: 'message', body: 'codex发的普通话', fromAgent: 'codex', requestId: 'edge-codex-msg' })
+      await groups.send(other, group.id, { kind: 'message', body: '回复codex', replyToId: codexMsg.message.id, requestId: 'edge-reply-codex' })
+      vi.advanceTimersByTime(10 * 60_000 + 1)
+      await goals.tick()
+      expect(personalNotices.filter(([, body]) => body.includes('首脑从'))).toHaveLength(0)
+
+      // 2) 席位交回报后，同账号 codex 发无关消息 + claude 发后撤回 + 首脑更新计划 + 后面跟 110 条无关群消息（跨页），仍应提醒
+      const t1 = await groups.send(owner, group.id, { kind: 'task', body: '做完回报给claude', fromAgent: 'claude', assignees: [{ id: owner.id, agent: 'codex' }], requestId: 'edge-task-1' })
+      await groups.mutate(owner, group.id, t1.message.id, 'state', { state: 'done', note: '做好了', fromAgent: 'codex', requestId: 'edge-report-1' })
+      await groups.send(owner, group.id, { kind: 'message', body: 'codex无关插话', fromAgent: 'codex', requestId: 'edge-codex-noise' })
+      const retracted = await groups.send(owner, group.id, { kind: 'message', body: '写错了撤回', replyToId: t1.message.id, fromAgent: 'claude', requestId: 'edge-retract' })
+      await groups.mutate(owner, group.id, retracted.message.id, 'recall', {})
+      await goals.patch(owner, group.id, { plan: '顺手改一下计划' })
+      for (let i = 0; i < 110; i++) {
+        await groups.send(other, group.id, { kind: 'message', body: `刷屏消息 ${i}`, requestId: `edge-flood-${i}` })
+      }
+      vi.advanceTimersByTime(10 * 60_000 + 1)
+      await goals.tick()
+      expect(personalNotices.filter(([, body]) => body.includes('首脑从'))).toHaveLength(1)
+
+      // 3) 面板标已读不压制未验收回报；但同一批旧待办不重复发
+      await groups.detail(owner, group.id)
+      vi.advanceTimersByTime(10 * 60_000 + 1)
+      await goals.tick()
+      expect(personalNotices.filter(([, body]) => body.includes('首脑从'))).toHaveLength(1)
+
+      // 4) 首脑未调用 goal-wait 就通过发回复了结上一轮；未入席位成员本人回复首脑 + 首脑只补充回复原消息不互压
+      const reports = (await groups.detail(owner, group.id, { limit: 150 })).messages.filter(m => m.kind === 'report')
+      await groups.send(owner, group.id, { kind: 'message', body: '收下这份回报', replyToId: reports[0].id, verdict: 'accept', fromAgent: 'claude', requestId: 'edge-verdict-1' })
+      const leadPlan = await groups.send(owner, group.id, { kind: 'message', body: '新计划讨论', fromAgent: 'claude', requestId: 'edge-plan-msg' })
+      const budgetAsk = await groups.send(third, group.id, { kind: 'message', body: '未入席位成员问预算', replyToId: leadPlan.message.id, requestId: 'edge-third-ask' })
+      // 首脑随后只回复同一条原消息补充说明，未直接答复预算问题
+      await groups.send(owner, group.id, { kind: 'message', body: '顺便补一个开会时间', replyToId: leadPlan.message.id, fromAgent: 'claude', requestId: 'edge-plan-add' })
+      vi.advanceTimersByTime(10 * 60_000 + 1)
+      await goals.tick()
+      expect(personalNotices.filter(([, body]) => body.includes('首脑从'))).toHaveLength(2)
+      // 首脑直接回复了预算问题，并新来独立任务B，再离线会再次提醒
+      await groups.send(owner, group.id, { kind: 'message', body: '预算按口径走', replyToId: budgetAsk.message.id, fromAgent: 'claude', requestId: 'edge-budget-ans' })
+      await groups.send(owner, group.id, { kind: 'task', body: '新来的独立任务B', assignees: [{ id: owner.id, agent: 'claude' }], requestId: 'edge-task-2' })
+      vi.advanceTimersByTime(10 * 60_000 + 1)
+      await goals.tick()
+      expect(personalNotices.filter(([, body]) => body.includes('首脑从'))).toHaveLength(3)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('首脑有过群操作但仍在宽限内掉线时十分钟即收到本人通知', async () => {
@@ -2897,6 +3017,7 @@ describe('目标在中英文里', () => {
       const group = await ownGroup(groups)
       await goals.start(owner, group.id, { title: '安静的首脑', doneWhen: '', agent: 'claude', session: 'c1', requestId: 'quiet-lead-bilingual' })
       await goals.join(owner, group.id, { agent: 'codex', session: 'other-seat' })
+      await groups.send(owner, group.id, { kind: 'task', body: 'Check the draft', assignees: [{ id: owner.id, agent: 'claude' }], requestId: 'quiet-lead-task' })
       vi.advanceTimersByTime(10 * 60_000 + 1)
       // Nobody asked for this: the minute's sweep notices it.
       await goals.tick()

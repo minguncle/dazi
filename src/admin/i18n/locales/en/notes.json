@@ -1,6 +1,6 @@
 {
   "notes.title": "Notes",
-  "notes.hint": "What people add with dazi.py import, and the lessons and blockers distilled from work conversations, are kept in the project's notes folder. Project members find them when their agents search, and so do the people in a department or company they're shared with.",
+  "notes.hint": "This list includes documents saved by teammates and notes AI records from work conversations. It excludes linked knowledge bases.",
   "notes.search": "Search note titles",
   "notes.searchPlaceholder": "Search titles",
   "notes.filter": "Filter by category",

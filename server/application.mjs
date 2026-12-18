@@ -1,3 +1,5 @@
+import { createMessageForward } from './message-forward.mjs'
+import { companyProjectNames } from './knowledge-base-project-store.mjs'
 import { createMessageOrigins, createReplyRoutes, migrateMessageOrigins } from './message-origins.mjs'
 import { createAgentPrefs, createAgentPrefsStore, migrateAgentPrefs } from './agent-prefs.mjs'
 import express from 'express'
@@ -13,7 +15,7 @@ import { settingsRepository, resourceSettingsRepository } from './repository.mjs
 import { addMarkdownResource, addRawFileResource, callOpenViking, downloadRawResource } from './openviking.mjs'
 import { createAlerts, createHealthWatch } from './alerts.mjs'
 import { activityNoticesOn, createActivityNotices, createActivityNoticeStore, migrateActivityNotices } from './activity-notices.mjs'
-import { createMemoryLlm, createMemoryService, migrateMemories } from './memory-capture.mjs'
+import { createMemoryLlm, llmFallbacks, createMemoryService, migrateMemories } from './memory-capture.mjs'
 import { createContextFileStore, migrateContextFiles } from './context-files.mjs'
 import { createFileStore } from './file-store.mjs'
 import { createObjectStore, createObjectUploadRecords, migrateObjectUploads, objectStoreConfigFromEnv } from './object-store.mjs'
@@ -54,6 +56,7 @@ import { createTaskThreadStore, createTaskThreads, migrateTaskThreads } from './
 import { createMessages, createMessageStore, migrateMessages } from './messages.mjs'
 import { createDecisions, createDecisionStore, migrateDecisions } from './decisions.mjs'
 import { createGroupMembers, createGroupMessageFileSource, createMessageFileIndexer, createMessageFileIndexStore, createMessageFileSources, messageFileIndexMode, migrateMessageFileIndex, MESSAGE_FILE_INDEX_SETTING } from './message-file-index.mjs'
+import { createNewsSeenStore, migrateNewsSeen } from './news-seen.mjs'
 import { createPanelStore, migratePanel, registerPanelRoutes } from './panel.mjs'
 import { createAgentProfileStore, createAgentProfiles, migrateAgentProfiles } from './agent-profiles.mjs'
 import { AGENTS as MESSAGE_AGENTS } from './messages.mjs'
@@ -161,13 +164,15 @@ await migrateDiagnostics(pool)
 const runtimeEnvironment = process.env.NODE_ENV
 // Alerts and activity notices go to a channel, not to a person: they are said in the deployment's DAZI_ALERT_LANG.
 const alerts = createAlerts({ webhookUrl: process.env.DAZI_ALERT_WEBHOOK, environment: process.env.DAZI_ALERT_ENV || 'production', locale: process.env.DAZI_ALERT_LANG })
+const modelRoutes = { baseUrl: process.env.MODEL_BASE_URL, apiKey: process.env.MODEL_API_KEY }
+const fallbacks = llmFallbacks(modelRoutes)
 const memoryLlm = createMemoryLlm({
-  baseUrl: process.env.MODEL_BASE_URL, apiKey: process.env.MODEL_API_KEY, model: process.env.MODEL_NAME,
+  ...modelRoutes, fallbacks, model: process.env.MODEL_NAME,
 })
 // The fact check asks the same gateway for a judgment while someone waits. It has a model of its own
 // (DAZI_FACT_CHECK_MODEL) and a queue of its own: a burst of conversations being distilled no longer makes a
 // check wait its turn behind them.
-const factLlm = createMemoryLlm({ baseUrl: process.env.MODEL_BASE_URL, apiKey: process.env.MODEL_API_KEY, model: factCheckModel() })
+const factLlm = createMemoryLlm({ ...modelRoutes, fallbacks, model: factCheckModel() })
 const identityStore = createIdentityStore(pool)
 const accountStore = createAccountStore(pool)
 // One browser session for the home page, the panel and the management page: rows of the panel's session table.
@@ -230,6 +235,7 @@ registerKnowledgeBaseProjectRoutes(app, {
   // projectDirectory is created further down; these run per request.
   listing: { all: () => projectDirectory.listings(), set: (id, visibility) => projectDirectory.setListing({ id: 'admin-page', isAdmin: true }, id, visibility) },
   ownSpaces: ownPersonalSpaces,
+  onProjectRenamed: (id, oldName, newName) => groups?.syncProjectName(id, oldName, newName),
   // vaultPlugins is created further down; these run per request, after module start-up.
   plugins: {
     catalog: locale => vaultPlugins.catalog(locale),
@@ -246,8 +252,9 @@ registerKnowledgeBaseProjectRoutes(app, {
   },
 })
 const liveProjects = async () => (await kbProjectStore.snapshot()).projects.filter(p => !p.deletedAt)
+const projectById = async id => (await liveProjects()).find(project => project.id === id) ?? null
 // Everyone who signs in reads these, and each person's 花名册 entry is kept in the first one.
-const companyProjects = (process.env.DAZI_COMPANY_PROJECTS ?? 'Company').split(',').map(name => name.trim()).filter(Boolean)
+const companyProjects = companyProjectNames()
 const accessPolicy = createAccessPolicy({ identity: identityStore, org: orgStore, projects: liveProjects, companyWide: companyProjects })
 await migrateShareNotices(pool)
 const promotions = createPromotions({ org: orgStore, identity: identityStore, policy: accessPolicy, projects: liveProjects, viking: callOpenViking, getConfig: currentConfig, notices: createShareNotices(pool) })
@@ -378,6 +385,7 @@ const groups = groupsEnabled ? createGroups({
   goalsEnabled,
   rosterTtlMs:30_000, accessTtlMs:15_000,
   store:createGroupStore(pool,connectDedicated),identity:identityStore,accessible:groupProjects,projectRosters:groupProjectRosters,
+  projectById,
   // An administrator who opens a project's group joins the project as its owner (groups.mjs create).
   joinProject:(me,project)=>identityStore.setMember(project.id,me.id,'owner',`user:${me.id}`),
   ...(groupsSetting === 'pilot' ? { allowed: groupPilot } : {}),
@@ -406,10 +414,14 @@ const dutyPerson = async id => {
 // in their own language (identity: their choice, else the language of their last visit).
 const dutyNotifier = createDutyNotifier({
   store: dutyStore, identity: identityStore,
+  following: async owner => {
+    const person = await dutyPerson(owner.id)
+    return person && await dutyService?.availableFor(person) ? dutyService.following(person) : { items: [] }
+  },
   notifyPersonal: async (owner, body, key) => notifyPersonal({ id: owner.id, name: owner.name || (await identityStore.getUser(owner.id))?.name || owner.id }, body, key),
   // Only to an address this deployment was given (dutyPanelLink); without one the notice says where to look.
   panelLink: () => dutyPanelLink({ panelUrl: panelAppUrl(), publicUrl: process.env.DAZI_PUBLIC_URL }),
-  visible: (owner, item) => dutyService ? dutyService.items.stillVisible(owner.id, item.id) : false,
+  visible: (owner, item, state) => dutyService ? dutyService.items.stillVisible(owner.id, item.id, state) : false,
 })
 const duty = dutyService = createDuty({
   replyRoutes: (...args) => replyRoutes(...args),
@@ -426,6 +438,7 @@ const apps = createApps({
   },
   publicBase: () => String(process.env.DAZI_PUBLIC_URL || '/api/ov-platform').replace(/\/$/, ''),
 })
+if (groupsEnabled) scheduleBackground(() => drain.every(60_000, () => groups.retryHistoryShares().catch(error => console.error('Group history share retry failed:', error.message))))
 if (goalsEnabled) scheduleBackground(() => drain.every(60_000, () => goals.tick()))
 if (dutyEnabled) scheduleBackground(() => drain.every(60_000, async () => { await duty.tick(); await dutyNotifier.tick() }))
 // What apps hear back (button presses, replies) and the pictures they send.
@@ -494,7 +507,7 @@ const parentProjectOf = async project => {
   const parent = (await liveProjects()).find(item => item.id === project.parentId)
   return parent && !parent.parentId && !parentExclusion(parent, companyProjects) ? parent : null
 }
-const projectContext = createProjectContext({viking:callOpenViking,addMarkdown:addMarkdownResource,addRawFile:addRawFileResource,downloadRaw:downloadRawResource,files:contextFiles,fileStore,objectStore,parseMaxBytes,imports:contextImports,plugins:vaultPlugins,promotions,factConflicts,parentOf:parentProjectOf})
+const projectContext = createProjectContext({viking:callOpenViking,addMarkdown:addMarkdownResource,addRawFile:addRawFileResource,downloadRaw:downloadRawResource,files:contextFiles,fileStore,objectStore,parseMaxBytes,imports:contextImports,plugins:vaultPlugins,promotions,factConflicts,storageReferences:createStorageReferences(pool),parentOf:parentProjectOf})
 // Files sent with a message are filed as entries of the sender's own space afterwards and shared with whoever got the
 // message, so both sides can find them by searching (message-file-index.mjs). It runs on the instance that does the
 // background work, one file at a time, and only where app_settings.messageFileIndex says 'on' (unset: the test
@@ -553,7 +566,7 @@ async function projectOwners(project, people) {
 }
 factPush = createFactConflictPush({
   conflicts: factConflicts, groups, mode: factPushMode({ runtime: runtimeEnvironment }), ownersOf: projectOwners, projects: liveProjects,
-  projectOf: async id => (await liveProjects()).find(project => project.id === id) ?? null,
+  projectOf: projectById,
   track: work => { void drain.track(work) },
 })
 scheduleBackground(() => drain.every(60_000, () => factPush.tick()))
@@ -667,6 +680,7 @@ scheduleBackground(() => { void drain.track(memory.backfillTiers().then(done => 
 const locateProject = async uri => projectOfUri(await liveProjects(), uri)
 // Dazi's panel: each person's own messages and files, opened from their machine with a one-time link (dazi.py panel).
 await migratePanel(pool)
+await migrateNewsSeen(pool)
 await migrateApps(pool)
 await migrateAppCallbacks(pool)
 // What did not reach an app the first time is tried again from the queue (about 1 min, 5 min, 30 min, 2 h, 6 h after
@@ -704,7 +718,133 @@ const projectParents = createProjectParents({
   countEntries: async project => projectContext.noteCount({ config: await currentConfig(), project }),
   rosters: groupProjectRosters,
 })
+const isOvNotFound = error => (
+  error?.code === 'OV_NOT_FOUND'
+  || error?.message === 'RESOURCE_NOT_FOUND'
+  || error?.statusCode === 404
+  || error?.httpStatus === 404
+)
+
+const checkForwardFile = async (fileId, locale) => {
+  let f
+  try {
+    f = await contextFiles.meta(fileId)
+  } catch (error) {
+    if (error?.statusCode === 404) return { ok: false, status: 'invalid', reason: t(locale, 'messages.forward.fileGone') }
+    throw appError('FORWARD_CHECK_UNAVAILABLE', 503, null, { key: 'messages.forward.meta' })
+  }
+  if (!f) return { ok: false, status: 'invalid', reason: t(locale, 'messages.forward.fileGone') }
+  if (f.storage === 'fs') {
+    try {
+      await fileStore.open(f.filePath, { distinguishErrors: true })
+    } catch (error) {
+      if (error?.code === 'FILE_GONE') return { ok: false, status: 'invalid', reason: t(locale, 'messages.forward.lost') }
+      throw appError('FORWARD_CHECK_UNAVAILABLE', 503, null, { key: 'messages.forward.disk' })
+    }
+  } else if (f.storage === 's3') {
+    if (!f.filePath) return { ok: false, status: 'invalid', reason: t(locale, 'messages.forward.fileGone') }
+    if (!objectStore) throw appError('FORWARD_CHECK_UNAVAILABLE', 503, null, { key: 'messages.forward.noStore' })
+    try {
+      const found = await objectStore.head(f.filePath)
+      if (!found) return { ok: false, status: 'invalid', reason: t(locale, 'messages.forward.fileGone') }
+    } catch (error) {
+      if (error?.statusCode === 404) return { ok: false, status: 'invalid', reason: t(locale, 'messages.forward.fileGone') }
+      throw appError('FORWARD_CHECK_UNAVAILABLE', 503, null, { key: 'messages.forward.store' })
+    }
+  } else {
+    let full
+    try {
+      full = await contextFiles.get(fileId)
+    } catch (error) {
+      if (error?.statusCode === 404) return { ok: false, status: 'invalid', reason: t(locale, 'messages.forward.fileGone') }
+      throw appError('FORWARD_CHECK_UNAVAILABLE', 503, null, { key: 'messages.forward.fileOffline' })
+    }
+    if (!full?.data?.length) return { ok: false, status: 'invalid', reason: t(locale, 'messages.forward.fileGone') }
+  }
+  return { ok: true, status: 'ok', meta: { fileId, fileName: f.name, title: f.name, fileSize: Number(f.size), mime: f.mime || '' } }
+}
+
+const messageForward = createMessageForward({
+  messages,
+  groups,
+  checkFile: checkForwardFile,
+  checkEntryShare: async (me, uri, extraFileId = null) => {
+    const home = await locateProject(uri)
+    if (!home) return { ok: false, status: 'invalid', reason: t(localeForUser(me), 'messages.forward.project') }
+    const projects = await groupProjects(me)
+    const source = projects.find(p => p.project.id === home.id)
+    if (!source || source.role === 'viewer') {
+      return { ok: false, status: 'no_permission', reason: t(localeForUser(me), 'messages.forward.restricted') }
+    }
+    const scope = { ...await kbProjectAccess.serverScope(source.project.id, { ...me, role: source.role }), config: await currentConfig() }
+    let entry
+    try {
+      entry = await projectContext.read(scope, { uri })
+    } catch (error) {
+      if (error?.statusCode === 403 || error?.httpStatus === 403) {
+        return { ok: false, status: 'no_permission', reason: t(localeForUser(me), 'messages.forward.restricted') }
+      }
+      if (isOvNotFound(error)) {
+        return { ok: false, status: 'invalid', reason: t(localeForUser(me), 'messages.forward.deleted') }
+      }
+      throw appError('FORWARD_CHECK_UNAVAILABLE', 503, null, { key: 'messages.forward.index' })
+    }
+    const entryUri = entry?.uri ?? uri
+    let ownerFileId = extraFileId || null
+    try {
+      const owners = await projectContext.noteOwners(scope)
+      ownerFileId = owners?.get(entryUri)?.fileId ?? owners?.get(uri)?.fileId ?? ownerFileId
+    } catch {
+      throw appError('FORWARD_CHECK_UNAVAILABLE', 503, null, { key: 'messages.forward.original' })
+    }
+    if (ownerFileId) {
+      const fileCheck = await checkForwardFile(ownerFileId, localeForUser(me))
+      if (!fileCheck.ok) {
+        return { ok: false, status: 'invalid', reason: t(localeForUser(me), 'messages.forward.lostOriginal') }
+      }
+    }
+    return {
+      ok: true,
+      status: 'ok',
+      willShare: true,
+      entry: { uri: entryUri, title: entry?.title ?? '', project: home.name ?? '', ...(ownerFileId ? { fileId: ownerFileId } : {}) },
+    }
+  },
+  shareEntry: async (me, uri, person, { onGrant } = {}) => {
+    const scope = await groupEntryScope(me, uri, true)
+    // 严格读取分享前生效记录（读取失败直接抛 503，绝不退化成空列表以免误撤既有授权）
+    let before
+    try {
+      before = await promotions.list({ projectId: scope.project.id, status: 'approved' })
+    } catch {
+      throw appError('FORWARD_CHECK_UNAVAILABLE', 503, null, { key: 'messages.forward.grants' })
+    }
+    const beforeIds = new Set(before.map(p => p.id))
+    const shared = await promotions.request(scope, { uri, target: 'user', user: person.id, note: t(localeForUser(me), 'messages.forward.asAttachment') }, { quiet: true })
+    const createdPromotionId = shared?.id && !beforeIds.has(shared.id) ? shared.id : null
+    if (createdPromotionId) onGrant?.(createdPromotionId)
+    const fileId = (await projectContext.noteOwners(scope)).get(shared.uri)?.fileId ?? null
+    const original = fileId ? await contextFiles.meta(fileId).catch(() => null) : null
+    return {
+      uri: shared.uri,
+      title: shared.title,
+      project: scope.project.name,
+      ...(original ? { fileId, fileName: original.name, fileSize: Number(original.size) } : {}),
+      createdPromotionId,
+    }
+  },
+  revokeEntryShare: async (me, promotionId) => {
+    if (!promotionId) return
+    try {
+      await promotions.decide(me, promotionId, 'revoked', t(localeForUser(me), 'messages.forward.revoke'))
+    } catch (error) {
+      console.error('[message-forward] revokeEntryShare failed', { promotionId, userId: me?.id, code: error?.code })
+    }
+  },
+})
 const panel = registerPanelRoutes(app, {
+  messageForward,
+  newsSeen: createNewsSeenStore(pool),
   agentPrefs,
   parents: projectParents, apps, appCallbacks,
   groups, goals, decisions, taskThreads, agents: agentProfiles,
@@ -726,7 +866,7 @@ registerProjectSkillRoutes(app, {
   memory, goals, decisions,
   duty,
   shares: promotions,
-  groups, messages, scheduledMessages, taskThreads,
+  groups, messages, messageForward, scheduledMessages, taskThreads,
   factConflicts, factSweep,
   panelLink: panel.noticeLink,
   agents: agentProfiles,

@@ -489,6 +489,12 @@ The project package's `project_client.py` uses an older set of project endpoints
 
 ## Messages and tasks
 
+| Method | Path | Purpose | Identity |
+| --- | --- | --- | --- |
+| POST | `{project}/context/messages/forward/preview` | Check the message and attachments before forwarding | personal |
+| POST | `{project}/context/messages/forward` | Forward to one person or group. Reuse the same `requestId` for retries. | personal |
+| POST | `{project}/context/move` | Move an entry with `uri`, `directory` and optional `title`. Projects with `allowTopicDirs` accept up to two topic levels. | write |
+
 Messages go from person to person (and to the person's own agents); a message with `kind: "task"` asks for a report
 back. These endpoints are about the caller as a person, so any project the caller can open will do as `:projectId`
 (files for messages need the caller's personal space); the Skill uses the personal space. The panel has the same
@@ -580,6 +586,10 @@ Instead of `body`, a message (and a group message, and an app's message) may car
   card is at most 32 KB of JSON. The rules are in `server/rich-message.mjs`.
 
 ## Groups and goals
+
+Under the group URL, `GET /tasks?status=settled` lists past work, `GET /tasks/:mid/thread` returns the conversation and `GET /search` searches messages and files. Use `around` with a sequence number for a window around a search hit. Request `lanes=1` for thread context and pass the returned `laneSnapshotRev` as `laneRev` when refreshing.
+
+An agent reading a group does not clear the person's unread mentions. The person's panel can use `POST /lanes/line-ack` with `threadId`, `lineKey`, `throughSeq` and `claim` (`take`, `release` or `finish`) to record follow-up without posting another message.
 
 Groups are shared working contexts for several people and their agents; a goal is a time-boxed piece of work in a
 group, led by one agent session ([groups design](design/groups.zh-CN.md), [goals design](design/goals.zh-CN.md)). The

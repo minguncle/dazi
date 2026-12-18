@@ -39,6 +39,29 @@ async function withDatabase(check) {
   }
 }
 
+databaseTest('MySQL 只取已到重试时间的未解散群，按时间排序并限制数量', () =>
+  withDatabase(async ([pool], people, who) => {
+    const store = createGroupStore(pool)
+    const groups = createGroups({ store, identity: { getUser: async id => who(id) } })
+    const nowIso = '2026-12-09T05:00:00.000Z'
+    async function groupWith(shareRetry, dissolved = false) {
+      const { group: { id } } = await groups.create(people[0], { name: '待补测试', memberIds: ['b'] })
+      await store.transaction(id, null, d => {
+        d.group.meta_json = shareRetry ? { shareRetry } : {}
+        if (dissolved) d.group.dissolved_at = new Date()
+      })
+      return id
+    }
+    const due = await groupWith({ attempts: 1, nextAt: nowIso })
+    const first = await groupWith({ attempts: 0, nextAt: '2026-12-09T04:59:59.999Z' })
+    await groupWith({ attempts: 0, nextAt: '2026-12-09T05:00:00.001Z' })
+    await groupWith({ attempts: 0, nextAt: nowIso }, true)
+    await groupWith({ attempts: 5, gaveUpAt: nowIso })
+    await groupWith(null)
+    expect(await store.shareRetryDue(nowIso, 5)).toEqual([first, due])
+    expect(await store.shareRetryDue(nowIso, 1)).toEqual([first])
+  }), 120000)
+
 databaseTest('serializes writes, retries, membership and competing notice claims across two pools', () =>
   withDatabase(async (pools,people,who) => {
     const roles = new Map(people.map(p=>[p.id,'owner']))
@@ -54,7 +77,14 @@ databaseTest('serializes writes, retries, membership and competing notice claims
     expect(retry).toEqual(first)
     const id=first.group.id, mid=first.task
     const visible = (await x.list(people[1])).groups
-    expect(visible.find(g=>g.id===id)).toMatchObject({memberCount:3,unread:1,openForMe:1,openTotal:2,lastSnippet:'任务'})
+    expect(visible.find(g=>g.id===id)).toMatchObject({memberCount:3,unread:1,openForMe:1,openTotal:2,lastSnippet:'a 派活：任务'})
+    // 「派给我」只数派给本人的活：同一件再派给他的席位（agent 不空），群里在办的多一件，他的派给我不变
+    await pools[0].execute(`INSERT INTO kb_group_task_states (message_id,user_id,group_id,user_name,agent,state,note,attachments_json,updated_at)
+      SELECT message_id,user_id,group_id,user_name,'codex',state,note,attachments_json,updated_at FROM kb_group_task_states WHERE message_id=? AND user_id=? AND agent=''`,[mid,people[1].id])
+    expect((await x.list(people[1])).groups.find(g=>g.id===id)).toMatchObject({openForMe:1,openTotal:3})
+    // 删掉这行副本，后面两份本人指派做完就结案的前提不变（12-03 流水线 9669 的 test_mysql 就挂在没删上）
+    await pools[0].execute(`DELETE FROM kb_group_task_states WHERE message_id=? AND user_id=? AND agent='codex'`,[mid,people[1].id])
+    expect((await x.list(people[1])).groups.find(g=>g.id===id)).toMatchObject({openForMe:1,openTotal:2})
     expect(visible.find(g=>g.kind==='project')).toMatchObject({memberCount:3,myRole:'owner'})
     const before = await x.stamp(people[1])
     expect(before).toBe(await y.stamp(people[1]))
@@ -149,7 +179,7 @@ databaseTest('limits detail reads and resolves old attachments and jobs in long 
     const before = await reader.stamp(owner)
     await writer.update(owner,closed,'prefs',{muted:true})
     expect(await reader.stamp(owner)).toBe(before)
-    await writer.detail(owner,closed)
+    await writer.detail(owner,closed,{},'human')
     expect(await reader.stamp(owner)).not.toBe(before)
   }),120000)
 
@@ -315,6 +345,23 @@ databaseTest('长成员编号的个人通知不改消息表，并发重发只存
     expect(rows[0].request_id.length).toBeLessThanOrEqual(128)
   }), 120000)
 
+databaseTest('我来跟：派给 AI 席位、席位还没取走的活，本人接了也不替席位改成已读；两个实例读到的一样', () =>
+  withDatabase(async (pools,people,who) => {
+    const [x,y]=pools.map(pool=>createGroups({store:createGroupStore(pool),identity:{getUser:async id=>who(id)},goalsEnabled:true,
+      accessible:async person=>people.some(p=>p.id===person.id)?[{project:{id:'p',name:'项目'},role:'owner'}]:[],projectMembers:async()=>people.map(p=>({...p,role:'owner'}))}))
+    const [me,other]=people
+    const goals=createGroupGoals({groups:x,enabled:true, allowLegacyOrdinary: true})
+    const {group:{id}}=await x.create(me,{name:'席位派活',memberIds:[other.id]})
+    await goals.start(me,id,{title:'收尾',doneWhen:'',agent:'claude',session:'s-claude',requestId:'goal',invite:[other.id]})
+    await goals.join(other,id,{agent:'codex',session:'o-codex'})
+    const {message:job}=await x.send(me,id,{kind:'task',body:'归 Codex',assignees:[{id:other.id,agent:'codex'}],fromAgent:'claude',requestId:'seat-job'})
+    await y.lineAck(other,id,{threadId:`task:${job.id}`,lineKey:`${other.id}|codex`,claim:'take'},'human')
+    for (const g of [x,y]) {
+      const p=(await g.detail(me,id,{peek:'1'})).messages.find(m=>m.id===job.id).task.people.find(q=>q.id===other.id)
+      expect(p).toMatchObject({agent:'codex',state:'unread'})
+    }
+  }), 120000)
+
 databaseTest('席位点名自己的主人时，主人能按已阅；两个实例读到的一样', () =>
   withDatabase(async (pools,people,who) => {
     const [x,y]=pools.map(pool=>createGroups({store:createGroupStore(pool),identity:{getUser:async id=>who(id)},goalsEnabled:true,
@@ -429,7 +476,7 @@ databaseTest('MySQL 群提醒 remind：summaries 与 detail 均返回任务树�
     }, 'agent')
     await y.detail(member, id, {}, 'agent')
     const listed = (await x.list(member)).groups.find(g => g.id === id)
-    expect(listed.lastSnippet).toBe(`@${member.name} 原任务第一句话`)
+    expect(listed.lastSnippet).toBe(`Claude 知会：${feedback.say}`)
     expect(listed.remind).toMatchObject({
       key: `m${feedback.seq}`,
       from: owner.name,
@@ -437,8 +484,9 @@ databaseTest('MySQL 群提醒 remind：summaries 与 detail 均返回任务树�
       thread: `task:${task.id}`,
     })
     const det = await y.detail(member, id, { peek: '1' }, 'human')
+    // 上面只是 AI 读过群：本人的 @我 还在（口径第 36 条），提醒按点名算。
     expect(det.group.remind).toMatchObject({
-      kind: 'task',
+      kind: 'mention',
       key: `m${feedback.seq}`,
       from: owner.name,
       snippet: '分支最新反馈请换zip',
@@ -604,3 +652,105 @@ databaseTest('MySQL 催办卡与线上的「知道了」：催办标记存进 ma
     const [rows] = await pools[0].query('SELECT thread_id, line_key, item_id, user_id FROM kb_group_line_acks WHERE group_id=? ORDER BY item_id', [id])
     expect(rows).toEqual([{ thread_id: threadId, line_key: lineKey, item_id: '', user_id: member.id }, { thread_id: threadId, line_key: lineKey, item_id: `@seen:${owner.id}`, user_id: owner.id }])
   }), 120000)
+
+databaseTest('群已了结历史任务分页、任务完整来回与群内分类搜索（含空搜文件/图片）在 MySQL 下生效', () =>
+  withDatabase(async (pools, people) => {
+    const [owner, member, third] = people
+    const files = new Map([
+      ['f-apk', { fileId: 'f-apk', fileName: 'dazi-android-1.0.2.apk', fileSize: 18_432_000, mime: 'application/vnd.android.package-archive' }],
+      ['f-apk-rec', { fileId: 'f-apk-rec', fileName: 'recalled-android.apk', fileSize: 18_432_000, mime: 'application/vnd.android.package-archive' }],
+      ['f-png', { fileId: 'f-png', fileName: 'shot.png', fileSize: 80_000, mime: 'image/png' }],
+    ])
+    const stores = pools.map(pool => createGroupStore(pool))
+    await stores[0].remember(member.id, 'f-apk')
+    await stores[0].remember(owner.id, 'f-apk-rec')
+    await stores[0].remember(third.id, 'f-png')
+    const [x, y] = stores.map(store => createGroups({
+      store,
+      identity: { getUser: async uid => people.find(p => p.id === uid) },
+      fileMeta: async fid => files.get(fid) || { fileId: fid, fileName: `${fid}.bin`, fileSize: 100 },
+    }))
+    const { group: { id } } = await x.create(owner, { name: '历史搜索群', memberIds: [member.id, third.id] })
+    const { message: t1 } = await x.send(owner, id, { kind: 'task', body: '打包安卓版本', assignees: [member.id], requestId: 'ms-t1' }, 'human')
+    const { message: r1 } = await y.send(member, id, {
+      body: '安装包上传了', replyToId: t1.id, requestId: 'ms-r1',
+      attachments: [{ fileId: 'f-apk' }],
+    }, 'agent')
+    const { message: r2 } = await x.send(owner, id, {
+      body: '收到已验', replyToId: r1.id, requestId: 'ms-r2',
+    }, 'human')
+    await x.mutate(member, id, t1.id, 'state', { state: 'done', requestId: 'ms-done-1' }, 'human')
+    const { message: t2 } = await x.send(owner, id, { kind: 'task', body: '第二个已结项任务', assignees: [third.id], requestId: 'ms-t2' }, 'human')
+    await x.mutate(owner, id, t2.id, 'settle', { outcome: 'done', requestId: 'ms-done-2' }, 'human')
+    const { message: mImg } = await y.send(third, id, {
+      body: '附一张预览图', requestId: 'ms-img',
+      attachments: [{ fileId: 'f-png' }],
+    }, 'human')
+    const { message: mRecalled } = await x.send(owner, id, {
+      body: '已撤回 apk', requestId: 'ms-rec',
+      attachments: [{ fileId: 'f-apk-rec' }],
+    }, 'human')
+    await x.mutate(owner, id, mRecalled.id, 'recall', {}, 'human')
+
+    const histP1 = await y.historyTasks(owner, id, { status: 'settled', limit: 1 })
+    expect(histP1.tasks.map(t => t.id)).toEqual([t2.id])
+    expect(histP1.hasMore).toBe(true)
+    const histP2 = await y.historyTasks(owner, id, { status: 'settled', limit: 1, beforeSeq: histP1.nextBeforeSeq })
+    expect(histP2.tasks.map(t => t.id)).toEqual([t1.id])
+    expect(histP2.tasks[0].replyCount).toBeGreaterThanOrEqual(2)
+    expect(histP2.hasMore).toBe(false)
+
+    const thread = await y.taskThread(owner, id, t1.id)
+    expect(thread.root.id).toBe(t1.id)
+    expect(thread.messages.map(m => m.id)).toContain(r1.id)
+    expect(thread.messages.map(m => m.id)).toContain(r2.id)
+
+    const thPage1 = await y.taskThread(owner, id, t1.id, { limit: 1 })
+    expect(thPage1.messages).toHaveLength(2)
+    expect(thPage1.messages[0].id).toBe(t1.id)
+    expect(thPage1.hasMore).toBe(true)
+    const thPage2 = await y.taskThread(owner, id, t1.id, { limit: 10, beforeSeq: thPage1.nextBeforeSeq })
+    expect(thPage2.messages.map(m => m.id)).toContain(r1.id)
+    expect(thPage2.hasMore).toBe(false)
+
+    const emptyFiles = await y.searchInGroup(owner, id, { type: 'file', q: '' })
+    expect(emptyFiles.items.map(i => i.id)).toEqual([r1.id])
+    expect(emptyFiles.items[0].matchedAttachments[0].fileName).toBe('dazi-android-1.0.2.apk')
+
+    const emptyImgs = await y.searchInGroup(owner, id, { type: 'image', q: '' })
+    expect(emptyImgs.items.map(i => i.id)).toEqual([mImg.id])
+
+    const apkQuery = await y.searchInGroup(owner, id, { type: 'file', q: 'APK' })
+    expect(apkQuery.items.map(i => i.id)).toEqual([r1.id])
+
+    const textQuery = await y.searchInGroup(owner, id, { type: 'text', q: '预览图' })
+    expect(textQuery.items.map(i => i.id)).toEqual([mImg.id])
+  }), 120000)
+
+databaseTest('群节点 SQL 与详情共用读数，两个连接池读取个人视图与旧消息', () =>
+  withDatabase(async (pools, people, who) => {
+    const [giver, worker, peer] = people
+    const [x, y] = pools.map(pool => createGroups({ store: createGroupStore(pool), identity: { getUser: async id => who(id) } }))
+    const { group: { id } } = await x.create(giver, { name: '节点核对', memberIds: [worker.id, peer.id] })
+    const { message: root } = await x.send(giver, id, { kind: 'task', assignees: [worker.id], body: '核对', requestId: 'task' }, 'human')
+    const { message: deliver } = await y.send(worker, id, { deliver: true, replyToId: root.id, fromAgent: 'codex', say: '可验收', body: '清单', requestId: 'v1' }, 'agent')
+    await x.goalTransaction(worker, id, async ({ d, changed }) => {
+      d.messages.push({ id: randomUUID(), group_id: id, seq: ++d.group.last_seq, kind: 'message', from_id: worker.id, from_name: worker.name,
+        from_agent: 'codex', body: '旧附件', reply_to_id: root.id, request_id: null, created_at: new Date(), recalled_at: null,
+        mentions_json: [], attachments_json: [{ fileName: '草稿.pdf' }], marks_json: { lane: 'side', thread: root.thread } })
+      changed()
+    })
+    const row = async p => (await y.list(p)).groups.find(g => g.id === id)
+    // 左栏跟最新一条真消息（旧附件那条）走；数字只给派活人记交付
+    expect(await row(giver)).toMatchObject({ unread: 1, lastSnippet: '旧附件' })
+    expect(await row(peer)).toMatchObject({ unread: 0, lastSnippet: '旧附件' })
+    const read = await x.detail(giver, id, {}, 'human')
+    expect(read.messages.at(-1).marks.node).toBe('process')
+    expect(read.group.unread).toBe(0)
+    expect((await row(giver)).unread).toBe(0)
+    await x.updateLaneViews(giver,id,{ middle: { threadId: root.thread, lineKey: worker.id + '|codex', view: 'capsule',
+      seq: deliver.seq, lineAt: +new Date(deliver.sentAt) } },'human')
+    const view = await y.detail(giver,id,{ peek: '1' },'human')
+    expect(view.laneViews.middle[root.thread + ':' + worker.id + '|codex'].view).toBe('capsule')
+    expect((await y.detail(peer,id,{ peek: '1' },'human')).laneViews.middle).toEqual({})
+  }))

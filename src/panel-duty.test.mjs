@@ -2,8 +2,9 @@
 // 值守在面板里的样子和点法：真的页面跑在 JSDOM 里，后面是装在内存里的整套搭子，值守是真的服务（src/panel-open-fixture.mjs
 // 的 duty）。服务端自己的规矩（谁的事、只回一次、通知）在 duty*.test.mjs 里验；这里只验页面：胶囊、状态行、确认卡、
 // 叫起和复制、记录、规则、同事那边看到的标记。
+import { openPanelDom, runPanelScript } from './test/panel-dom.mjs'
 import { afterEach, expect, test, vi } from 'vitest'
-import { JSDOM, VirtualConsole } from 'jsdom'
+import { VirtualConsole } from 'jsdom'
 import { randomUUID } from 'node:crypto'
 import { openPanelFixture, PANEL } from './panel-open-fixture.mjs'
 
@@ -81,10 +82,9 @@ async function openPage(t, f, session, { shell = null, hash = '', sessionStorage
   const url = `${f.origin}${PANEL}/app${hash}`
   const navigations = [], virtualConsole = new VirtualConsole()
   virtualConsole.on('jsdomError', error => { if (/navigation/i.test(String(error?.message))) navigations.push(error.message); else console.error(error) })
-  const dom = new JSDOM(await (await fetch(`${f.origin}${PANEL}/app`, { headers: { 'Accept-Language': 'zh-CN' } })).text(), { url, runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole })
+  const dom = openPanelDom(t.onTestFinished, await (await fetch(`${f.origin}${PANEL}/app`, { headers: { 'Accept-Language': 'zh-CN' } })).text(), { url, runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole }, { settleMs: 450 })
   const { window } = dom
   // Nothing new is asked once the test is over; what is still on its way lands before the window goes.
-  t.onTestFinished(async () => { window.fetch = () => new Promise(() => {}); await new Promise(resolve => setTimeout(resolve, 450)); window.close() })
   const errors = [], calls = [], copied = [], held = [], scrolled = [], delays = []
   window.addEventListener('error', event => errors.push(String(event.error?.message || event.message)))
   window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
@@ -114,7 +114,7 @@ async function openPage(t, f, session, { shell = null, hash = '', sessionStorage
   for (const [key, value] of Object.entries(sessionStorage)) window.sessionStorage.setItem(key, value)
   if (session) window.sessionStorage.setItem('dazi-panel-session', session)
   const script = window.document.querySelector('script[nonce]').textContent
-  window.eval(script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, loadMessages, openConversation, openGroup, refreshDuty, renderSettings, show } })\n  start()\n})()'))
+  runPanelScript(dom, script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, loadMessages, openConversation, openGroup, refreshDuty, renderSettings, show } })\n  start()\n})()'))
   const doc = window.document, $ = id => doc.getElementById(id), panel = window.__panel
   await vi.waitFor(() => expect($('app').hidden).toBe(false), { timeout: 8000 })
   // 值守问过一次、答案落到页面上了（开着，或者没开放）。
@@ -937,7 +937,7 @@ test('规则和设置：锁定的两段只读，保存只发改过的段，恢�
   page.button('.duty-foot', '保存').click()
   await vi.waitFor(() => expect(page.all('.duty-rule-head .act-link')).toHaveLength(1))
   expect(page.sent('PUT', 'duty/settings').map(call => call.body)).toEqual([
-    { rules: [{ key: 'idle', text: '同一件事来回两轮就转我。' }], extra: '发版的事一律转我。', watchGroups: [tea.id], excludeGroups: [], remindMinutes: 60 }])
+    { rules: [{ key: 'idle', text: '同一件事来回两轮就转我。' }], extra: '发版的事一律转我。', watchGroups: [tea.id], excludeGroups: [], remindMinutes: 60, tellDecided: 'evening' }])
   expect(page.toasts()).toContain('值守的规则和设置已保存')
   expect(await f.duty.settings(principal(PEOPLE.lin))).toMatchObject({ extra: '发版的事一律转我。', watchGroups: [tea.id], remindMinutes: 60 })
   // 改过的那段旁边有「恢复这一段」；别的段没有。

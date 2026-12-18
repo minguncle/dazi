@@ -5,7 +5,8 @@ import { testDatabase } from './test/mysql-database.mjs'
 import { describe, expect, it, beforeAll, afterAll } from 'vitest'
 import mysql from 'mysql2/promise'
 import dotenv from 'dotenv'
-import { createFactConflictStore, migrateFactConflicts, PUSH_TRIES } from '../server/fact-conflicts.mjs'
+import { randomBytes } from 'node:crypto'
+import { createFactConflictStore, migrateFactConflicts, pairHash, PUSH_TRIES } from '../server/fact-conflicts.mjs'
 import { createFactSweepStore, migrateFactSweeps } from '../server/fact-sweep.mjs'
 import { createContextImportStore, migrateContextImports } from '../server/context-imports.mjs'
 
@@ -97,6 +98,48 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('fact conflicts i
     expect(await store.get(settled.id)).toMatchObject({ existingUri: settled.existingUri, existingTitle: '旧' })
     // The pair under its new address is the one that is open now: recording it again finds this row.
     expect((await store.create(row('moved', { existingUri: to }))).id).toBe(open.id)
+  })
+
+  it('moves both sides and their history in one project, preserving replies, authors, status and the unique open key', async () => {
+    const project = 'directory-move', input = row(project)
+    const from = input.newUri, to = from.replace('/2026-', '/专题/2026-'), title = '整理后的标题'
+    const withdrawn = await store.create(input)
+    await store.withdraw(project, from)
+    const settled = await store.create(input)
+    await store.answer(settled.id, { userId: 'u1', userName: '甲', pick: 'existing' })
+    const open = await store.create(input)
+    await store.answer(open.id, { userId: 'u1', userName: '甲', pick: 'new', note: '仍按原口径' })
+    const shadow = await store.create({ ...input, status: 'shadow', newUri: input.existingUri, existingUri: from })
+    const otherProject = await store.create({ ...input, projectId: 'other-project' })
+    const before = await Promise.all([withdrawn, settled, open, shadow].map(item => store.get(item.id)))
+    const replies = await store.getAnswers(open.id)
+
+    await store.moved(project, from, to, title)
+    await store.moved(project, from, to, title)
+    for (const record of before) {
+      const side = record.newUri === from ? 'new' : 'existing'
+      const changed = { ...record, [side + 'Uri']: to, [side + 'Title']: title }
+      const hash = pairHash(changed.newUri, changed.existingUri, changed.object)
+      expect(await store.get(record.id)).toEqual({ ...changed, pairHash: hash, openKey: record.openKey ? hash : null })
+    }
+    expect(await store.get(otherProject.id)).toEqual(otherProject)
+    expect(await store.getAnswers(open.id)).toEqual(replies)
+    expect((await store.create({ ...input, newUri: to })).id).toBe(open.id)
+  })
+
+  it('merges colliding open keys while keeping the moving ticket and the replies already given', async () => {
+    const project = 'directory-collision', input = row(project), to = input.newUri.replace('/2026-', '/专题/2026-')
+    const moving = await store.create(input), duplicate = await store.create({ ...input, newUri: to })
+    await store.answer(moving.id, { userId: 'u1', userName: '甲', pick: 'new', note: '原单表态' })
+    await store.answer(duplicate.id, { userId: 'u1', userName: '甲', pick: 'new', note: '另一张单上的表态' })
+    await store.answer(duplicate.id, { userId: 'u2', userName: '乙', pick: 'existing' })
+    const kept = await store.getAnswers(moving.id)
+    const additional = (await store.getAnswers(duplicate.id)).find(a => a.userId === 'u2')
+    await store.moved(project, input.newUri, to, '新标题')
+    expect(await store.listOpen(project)).toEqual([{ ...moving, newTitle: '新标题', newUri: to, pairHash: duplicate.pairHash, openKey: duplicate.openKey }])
+    expect(await store.getAnswers(moving.id)).toEqual(expect.arrayContaining([...kept, additional]))
+    expect(await store.get(duplicate.id)).toBeNull()
+    expect(await store.getAnswers(duplicate.id)).toEqual([])
   })
 
   it('lists what a person is a side of and what is in the projects they own; shadows only to the owner who asks for them', async () => {

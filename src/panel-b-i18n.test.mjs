@@ -412,7 +412,7 @@ test('a group in English on the real page: the top bar, the timeline and the dra
     purpose: ['Purpose', 'Shared working context'],
     members: 'Members 2',
     pinned: ['Pinned', '易青报价口径：含税，按季度结算', 'Unpin'],
-    tools: ['Quote', 'Unpin'],
+    tools: ['Quote', 'Forward', 'Unpin'],
     heads: ['Group details', 'Open work (1)', 'Files in the group (0)', 'Members (2 / 50)', 'Apps and bots'],
     sub: '2 members · You own this group',
     danger: ['Transfer ownership', 'Leave group', 'Dissolve group'],
@@ -426,7 +426,7 @@ test('a group in English on the real page: the top bar, the timeline and the dra
     purpose: ['目的', '多人共享工作上下文'],
     members: '成员 2',
     pinned: ['置顶', '易青报价口径：含税，按季度结算', '取消置顶'],
-    tools: ['引用回复', '取消置顶'],
+    tools: ['引用回复', '转发', '取消置顶'],
     heads: ['群详情', '未了结的活 (1)', '群内资料 (0)', '成员 (2 / 50)', '应用和机器人'],
     sub: '2 位成员 · 你是群主',
     danger: ['转让群主', '退出此群', '解散群'],
@@ -457,6 +457,12 @@ test('delivery cards follow the turn until explicit closure and preserve each se
   const rows = [task, report, verdict]
   const key = 'owner|claude'
   const lines = (messages = rows, acks = {}) => w.deliveryLines(messages, acks, {})
+  const ask = row('ping', 1, 'giver', { thread: 'root:ping', lane: 'side', fromAgent: 'claude', mentions: [{ id: 'owner', name: 'Owner' }] })
+  const pending = lines([ask])
+  expect(pending[0]).toMatchObject({ state: 'waiting', turn: 'owner', key: 'giver|claude' })
+  expect(lines([ask], { 'giver|claude': { claims: { owner: { seq: 1 } } } })[0]).toMatchObject({ state: 'following', turn: 'owner' })
+  expect(lines([ask], { 'giver|claude': { finished: { owner: { seq: 1 } } } })[0].turn).toBeNull()
+  expect(lines([{ ...ask, mentions: [{ id: 'owner', agents: ['codex'] }] }])[0].turn).toBeNull()
   const [accepted] = lines()
   expect(accepted).toMatchObject({ state: 'accept', turn: 'owner', round: 2, key })
   expect(lines(rows, { [key]: { seq: 3 } })[0]).toMatchObject({ state: 'ready', turn: 'giver' })

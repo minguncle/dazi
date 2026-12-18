@@ -5,5 +5,6 @@
   "panelapi.error.PANEL_ATTACHMENT_OUT_OF_REACH": "What you attached isn't in a project you can open.",
   "panelapi.error.PANEL_ATTACHMENT_NOT_FOUND": "This message has no such attachment.",
   "panelapi.readOnly.modify": "You're a read-only member of this project and can't make changes.",
-  "panelapi.note.editBlocked": "Only entries in the 沉淀 folder can be edited."
+  "panelapi.note.editBlocked": "Only entries in the 沉淀 folder can be edited.",
+  "panelapi.error.PANEL_NEWS_INVALID": "Unknown release."
 }

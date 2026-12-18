@@ -66,6 +66,22 @@ test.each([
   try { const result = await server.run(['--project', p1, 'conflict', 'abcdef01', ...flags]); expect(result.code).toBe(0); const request = server.requests.at(-1); expect(request.method).toBe('POST'); expect(request.url).toContain(`/kb-projects/${p2}/skill-api/context/conflicts/abcdef0123456789/answer`); expect(request.body).toMatchObject(expected) } finally { await server.close() }
 })
 
+test('conflict --reapply posts the full id in the owning project and prints the result', async () => {
+  const id = 'abcdef0123456789'
+  const restored = { id, restored: [{ uri: 'old-uri', from: '已过期', to: '有效' }] }
+  const server = await fakeServer(({ method }) => method === 'GET'
+    ? { body: { available: true, conflicts: [{ ...conflict(id), status: 'resolved', mine: 'owner' }] } }
+    : { body: restored })
+  try {
+    const result = await server.run(['--project', p1, 'conflict', 'abcdef01', '--reapply'])
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual(restored)
+    expect(server.requests.at(-1)).toMatchObject({
+      method: 'POST', url: `/kb-projects/${p2}/skill-api/context/conflicts/${id}/reapply`, body: {},
+    })
+  } finally { await server.close() }
+}, PYTHON_CHILD_TIMEOUT_MS)
+
 test('closed conflict returns exit code 1', async () => {
   const server = await fakeServer(({ method }) => method === 'GET' ? { body: { available: true, conflicts: [conflict('abcdef0123456789')] } } : { status: 409, body: { code: 'FACT_CONFLICT_CLOSED', error: 'closed' } })
   try { const result = await server.run(['--project', p1, 'conflict', 'abcdef01', '--pick', 'new']); expect(result.code).toBe(1); expect(result.stderr).toContain('这张冲突单已经了结') } finally { await server.close() }

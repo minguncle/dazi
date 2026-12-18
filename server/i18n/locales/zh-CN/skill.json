@@ -19,5 +19,8 @@
   "skill.request.storageBusy": "搭子存储暂时没响应，不是你这边输入的问题，不用改内容；过一两分钟再试。存入类的请求再试前先看一眼上次有没有存进去。",
   "skill.request.failed": "操作未完成，请核对输入或联系管理员",
   "skill.request.tooLarge": "请求内容超过限制",
-  "skill.request.bodyInvalid": "请求正文无效"
+  "skill.request.bodyInvalid": "请求正文无效",
+  "skill.capture.share": "   - 每轮对话后，搭子可能把选中的工作原话分享给项目同事。查看分享提示，按本人要求撤回或移到个人空间。",
+  "skill.capture.text": "- **对话摘录**：部署的搭子服务接收对话，保留选中的工作原话、说话人和日期。其余对话不保存。",
+  "skill.capture.access": "- 项目摘录仅项目成员可查。公司通用摘录所有同事可查。分享提示会列出接收范围。"
 }

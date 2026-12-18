@@ -129,7 +129,7 @@ describe('what a sweep finds', () => {
     expect(w.alerts.report).not.toHaveBeenCalled()
   })
 
-  it('finds minutes stored after a statement that say otherwise, and never retires the minutes whoever is right', async () => {
+  it('finds minutes stored after a statement that say otherwise, and leaves both statuses intact whoever is right', async () => {
     const setup = async () => {
       const w = sweeping()
       const stated = await w.put('2026-11-10', '私信已换乙工具'), record = await w.put('2026-11-16', '账号归属纪要', { by: 'u-new', author: '新作者', tags: minutes })
@@ -143,13 +143,13 @@ describe('what a sweep finds', () => {
     }
     const agreed = await setup()
     await agreed.w.facts.answer(as(owner), agreed.id, { pick: 'new' })
-    expect(agreed.w.status(agreed.stated)).toBe('已过期'); expect(agreed.w.status(agreed.record)).toBe('有效')
+    expect(agreed.w.status(agreed.stated)).toBe('有效'); expect(agreed.w.status(agreed.record)).toBe('有效')
     const kept = await setup()
     await kept.w.facts.answer(as(owner), kept.id, { pick: 'existing' })
     expect(kept.w.status(kept.stated)).toBe('有效'); expect(kept.w.status(kept.record)).toBe('有效')
     const corrected = await setup()
     await corrected.w.facts.answer(as(owner), corrected.id, { pick: 'other', statement: '私信双十一后才换乙工具，现在还是甲工具' })
-    expect(corrected.w.status(corrected.stated)).toBe('已过期'); expect(corrected.w.status(corrected.record)).toBe('有效')
+    expect(corrected.w.status(corrected.stated)).toBe('有效'); expect(corrected.w.status(corrected.record)).toBe('有效')
   })
 
   it('does not ask someone about two statements of their own', async () => {

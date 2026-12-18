@@ -135,7 +135,7 @@ test('the MCP server describes its tools in the language of the run', async () =
   const notice = english.find(tool => tool.name === 'context_plugins')
   expect(notice.description.startsWith(before) && notice.description.endsWith(after)).toBe(true)
   for (const tool of english.filter(tool => tool !== notice)) expect(hanLeft(JSON.stringify(tool)), tool.name).toEqual([])
-  expect(chinese.find(tool => tool.name === 'context_read').description).toBe('读取一篇资料的原文。')
+  expect(chinese.find(tool => tool.name === 'context_read').description).toBe('读取一篇资料的原文。同时返回 nature 和 tags，引用 AI加工 内容前先查原文。')
 })
 
 test('the duty starts with either language\'s words, and both Skill bodies name both', async () => {

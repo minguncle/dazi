@@ -587,3 +587,33 @@ it('requires an explicit switch and rejects stale credentials across duty modes'
   await expect(f.duty.items.route(me, item.itemId, { agent: 'codex', device: 'work', dispatchEpoch: first.duty.dispatchEpoch }))
     .rejects.toMatchObject({ code: 'DUTY_DISPATCH_STALE' })
 })
+
+it('已发断连通知后：间隔十余分钟的孤立暗唤醒单次取事不会误清断连或发假恢复，连续稳定轮询满 25 秒才恢复', async () => {
+  const f = await fixture()
+  const started = await f.duty.dispatchStart(me)
+  await f.events()
+  // 26 分钟没来取事：标记断连并记下已发断连通知（模拟线上 06:21 已报「值守断了」）
+  later(26 * 60_000)
+  await f.duty.tick()
+  const brokenRow = await f.sessions.byId(started.duty.id)
+  expect(brokenRow.broken_since).toBeTruthy()
+  await f.sessions.markBrokenNotice(brokenRow, new Date(Date.now()))
+
+  // 第一次暗唤醒（闪醒 20 秒只发 1 次请求）：不清空 broken_since，维持 broken，避免误报「值守已恢复」
+  await f.events()
+  await f.duty.tick()
+  expect((await f.duty.get(me)).state).toBe('broken')
+  expect((await f.sessions.byId(started.duty.id)).broken_since).toBeTruthy()
+
+  // 15 分钟后第二次孤立暗唤醒：超过连续窗口 90 秒，重新计为首触，仍维持 broken
+  later(15 * 60_000)
+  await f.events()
+  await f.duty.tick()
+  expect((await f.duty.get(me)).state).toBe('broken')
+
+  // 早上真正唤醒：第 1 次取事开启探测，26 秒后第 2 次持续取事确认稳定恢复，清空 broken_since
+  later(26_000)
+  await f.events()
+  expect((await f.duty.get(me)).state).toBe('on')
+  expect((await f.sessions.byId(started.duty.id)).broken_since).toBeNull()
+})

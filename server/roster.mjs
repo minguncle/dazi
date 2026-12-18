@@ -17,6 +17,6 @@ export async function writeRosterEntry({ user, profile, projectName, projects, a
   const content = [`# ${title}`, '', `- ${t(locale, 'projects.roster.name', { name: user.name })}`, `- ${t(locale, 'projects.roster.post', { post: profile.title || unset })}`,
     `- ${t(locale, 'projects.roster.account', { id: user.id })}`, '', `## ${t(locale, 'projects.roster.projects')}`, '', profile.intro || unset, ''].join('\n')
   const requestId = `roster-${createHash('sha256').update(String(user.id)).digest('hex').slice(0, 32)}`
-  const result = await context.import(scope, { title, content, type: '实体', kind: '花名册', author: user.name, requestId })
+  const result = await context.import(scope, { title, content, type: '实体', kind: '花名册', author: user.name, requestId }, undefined, { nature: '原始' })
   return { project: project.name, uri: result.uri }
 }

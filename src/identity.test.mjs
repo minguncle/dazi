@@ -296,12 +296,13 @@ test('everyone signed in reads the company knowledge base, and their 花名册 e
   const writes = []
   const write = locale => writeRosterEntry({ user: { id: 'u9', name: '小王' }, profile: { title: '客户经理', intro: '负责示例咖啡', locale }, projectName: '公司共享知识', projects: async () => list,
     access: { serverScope: async (id, principal) => ({ project: list.find(p => p.id === id), principal }) },
-    context: { import: async (scope, input) => { writes.push({ scope, input }); return { uri: 'viking://resources/x' } } } })
+    context: { import: async (scope, input, upload, options) => { writes.push({ scope, input, upload, options }); return { uri: 'viking://resources/x' } } } })
   // Written in the language of the person filling it in.
   const roster = await write('zh-CN')
   expect(roster).toEqual({ project: '公司共享知识', uri: 'viking://resources/x' })
   expect(writes[0].scope.project.id).toBe('c1')
   expect(writes[0].input).toMatchObject({ title: '花名册：小王', type: '实体', kind: '花名册', author: '小王', requestId: expect.stringMatching(/^roster-[0-9a-f]{32}$/) })
+  expect(writes[0].options).toEqual({ nature: '原始' })
   expect(writes[0].input.content).toContain('客户经理')
   expect(writes[0].input.content).toBe('# 花名册：小王\n\n- 姓名／称呼：小王\n- 岗位：客户经理\n- 搭子账号：u9\n\n## 负责的项目\n\n负责示例咖啡\n')
   // In English the same entry, replacing the Chinese one (the same requestId); type and kind stay the values they are.

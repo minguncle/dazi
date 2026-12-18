@@ -604,5 +604,8 @@
   "panel.b.lanes.replyTo": "在群里回 {name}",
   "panel.b.lanes.replyHere": "在群里回复",
   "panel.b.lanes.replyAndFinish": "回复并标为已处理",
-  "panel.b.lanes.markDone": "标为已处理"
+  "panel.b.lanes.markDone": "标为已处理",
+  "panel.b.lanes.original": "AI 原文",
+  "panel.b.lanes.hideOriginal": "收起 AI 原文",
+  "panel.b.lanes.quiet": "其他 AI 协作（{count}）"
 }

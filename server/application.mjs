@@ -20,7 +20,10 @@ import { createContextFileStore, migrateContextFiles } from './context-files.mjs
 import { createFileStore } from './file-store.mjs'
 import { createObjectStore, createObjectUploadRecords, migrateObjectUploads, objectStoreConfigFromEnv } from './object-store.mjs'
 import { createContextImportStore, migrateContextImports } from './context-imports.mjs'
+import { createProjectBrief } from './project-brief.mjs'
+import { createHiddenNotes, followAddresses, createRewriteArchive, migrateHiddenNotes } from './hidden-notes.mjs'
 import { SYSTEM } from './system-identity.mjs'
+import { captureMode } from './conversation-excerpts.mjs'
 import { createFactConflictService, factCheckMode, factCheckModel, migrateFactConflicts } from './fact-conflicts.mjs'
 import { createFactConflictPush, factPushMode } from './fact-conflict-push.mjs'
 import { createFactSweep, factSweepMode, migrateFactSweeps } from './fact-sweep.mjs'
@@ -55,6 +58,7 @@ import { createScheduledMessages, createScheduledStore, migrateScheduledMessages
 import { createTaskThreadStore, createTaskThreads, migrateTaskThreads } from './task-threads.mjs'
 import { createMessages, createMessageStore, migrateMessages } from './messages.mjs'
 import { createDecisions, createDecisionStore, migrateDecisions } from './decisions.mjs'
+import { createStrongPokes, createStrongPokeStore, migrateStrongPokes } from './strong-pokes.mjs'
 import { createGroupMembers, createGroupMessageFileSource, createMessageFileIndexer, createMessageFileIndexStore, createMessageFileSources, messageFileIndexMode, migrateMessageFileIndex, MESSAGE_FILE_INDEX_SETTING } from './message-file-index.mjs'
 import { createNewsSeenStore, migrateNewsSeen } from './news-seen.mjs'
 import { createPanelStore, migratePanel, registerPanelRoutes } from './panel.mjs'
@@ -158,6 +162,7 @@ await migrateActivityNotices(pool)
 await migrateOrg(pool)
 await migrateContextFiles(pool)
 await migrateContextImports(pool)
+await migrateHiddenNotes(pool)
 await migrateFactConflicts(pool)
 await migrateFactSweeps(pool)
 await migrateDiagnostics(pool)
@@ -292,6 +297,7 @@ await migrateMessages(pool)
 await migrateMessageOrigins(pool)
 await migrateAgentPrefs(pool)
 await migrateScheduledMessages(pool)
+await migrateStrongPokes(pool)
 // Group uploads and membership are shared by both HTTP instances.
 // Groups are on wherever DAZI_GROUPS_ENABLED says so ('true', 'false', 'pilot'). Unset, the configuration's default
 // (true, configuration.json) applies; set empty, they are on where NODE_ENV is production or test and off otherwise.
@@ -368,6 +374,8 @@ const origins = createMessageOrigins(pool)
 const groupMessageStore = createMessageStore(pool, onDutyMessage, { origins })
 // 值守 is made after the groups and the goals it is built on, which both tell it things: set once it exists.
 let dutyService = null
+let strongPokes = null
+const onStrongPokeAutoResolve = info => strongPokes ? strongPokes.cancelForMessage(info) : 0
 // What Dazi tells one person on their own. `body` is the words, or an event (system-events.mjs) that is put into words
 // for whoever reads it; the body kept with an event is its words in the recipient's language, for anything that reads
 // the body as it is.
@@ -382,6 +390,7 @@ const notifyPersonal = async (person, body, requestId, options = {}) => {
 }
 const groups = groupsEnabled ? createGroups({
   origins,
+  onStrongPokeAutoResolve,
   goalsEnabled,
   rosterTtlMs:30_000, accessTtlMs:15_000,
   store:createGroupStore(pool,connectDedicated),identity:identityStore,accessible:groupProjects,projectRosters:groupProjectRosters,
@@ -448,6 +457,7 @@ const appCallbacks = createAppCallbacks({ apps, store: createAppCallbackStore(po
 const agentPrefs = createAgentPrefs({ store: createAgentPrefsStore(pool), duty })
 const messages = createMessages({ groups, appEvents: appCallbacks, delivery: agentPrefs.read,
   onDutySettled: (me, id, reason) => dutyService?.items.settledElsewhere(me, id, reason),
+  onStrongPokeAutoResolve,
   store: groupMessageStore, identity: identityStore, org: orgStore,
   share: (scope, uri, person) => projectContext.attachFor(scope, uri, person),
   // projectContext is created just below; this runs per message.
@@ -458,6 +468,11 @@ const messages = createMessages({ groups, appEvents: appCallbacks, delivery: age
     if (!project) throw appError('PLATFORM_FILE_GONE', 404)
     return projectContext.file({ config: await currentConfig(), project }, fileId)
   },
+})
+strongPokes = createStrongPokes({
+  store: createStrongPokeStore(pool),
+  messages,
+  groups,
 })
 const taskThreads = groupsEnabled ? createTaskThreads({
   store: createTaskThreadStore(pool, connectDedicated), groups, messages, identity: identityStore,
@@ -487,7 +502,8 @@ if (decisionsEnabled) scheduleBackground(() => drain.every(60_000, () => decisio
 // variable and a restart, not a release. While it records,
 // the demo projects (client 演示客户) are checked for real, so the whole flow can be tried where it will run.
 // The service and the project context are built for each other, so the service asks for the context when it first needs it.
-const contextImports = createContextImportStore(pool)
+const hiddenNotes = createHiddenNotes({ pool })
+const contextImports = followAddresses(createContextImportStore(pool), hiddenNotes)
 // Built just below, once the service it reads from exists; the service only tells it that something changed.
 let factPush = null
 const factConflicts = createFactConflictService({
@@ -507,7 +523,7 @@ const parentProjectOf = async project => {
   const parent = (await liveProjects()).find(item => item.id === project.parentId)
   return parent && !parent.parentId && !parentExclusion(parent, companyProjects) ? parent : null
 }
-const projectContext = createProjectContext({viking:callOpenViking,addMarkdown:addMarkdownResource,addRawFile:addRawFileResource,downloadRaw:downloadRawResource,files:contextFiles,fileStore,objectStore,parseMaxBytes,imports:contextImports,plugins:vaultPlugins,promotions,factConflicts,storageReferences:createStorageReferences(pool),parentOf:parentProjectOf})
+const projectContext = createProjectContext({hidden:hiddenNotes,viking:callOpenViking,addMarkdown:addMarkdownResource,addRawFile:addRawFileResource,downloadRaw:downloadRawResource,files:contextFiles,fileStore,objectStore,parseMaxBytes,imports:contextImports,plugins:vaultPlugins,promotions,factConflicts,storageReferences:createStorageReferences(pool),parentOf:parentProjectOf})
 // Files sent with a message are filed as entries of the sender's own space afterwards and shared with whoever got the
 // message, so both sides can find them by searching (message-file-index.mjs). It runs on the instance that does the
 // background work, one file at a time, and only where app_settings.messageFileIndex says 'on' (unset: the test
@@ -536,7 +552,7 @@ const messageFileIndexer = createMessageFileIndexer({
     const space = (await liveProjects()).find(project => owned.has(project.id) && project.client === '个人空间')
     return space ? { ...await kbProjectAccess.serverScope(space.id, { kind: 'user', id: user.id, name: user.name, role: 'owner' }), config: await currentConfig() } : null
   },
-  importText: (scope, input) => projectContext.import(scope, input),
+  importText: (scope, input) => projectContext.import(scope, input, undefined, { nature: '原始' }),
   share: (scope, uri, person) => projectContext.attachFor(scope, uri, person),
   mode: async () => messageFileIndexMode((await settingsRepository.getAll())[MESSAGE_FILE_INDEX_SETTING], runtimeEnvironment),
 })
@@ -591,7 +607,10 @@ const panelAppUrl = () => {
   try { return new URL('/app', configured).href } catch { return null }
 }
 
+const noteArchive = createRewriteArchive({ hidden: hiddenNotes, projects: liveProjects, imports: contextImports, setNoteStatus: projectContext.setNoteStatus,
+  scopeFor: async id => ({ ...await kbProjectAccess.serverScope(id, { kind: 'system', name: '搭子归档' }), config: await currentConfig() }) })
 const identityRoutes = registerIdentityRoutes(app, {
+  noteArchive,
   store: identityStore, org: orgStore, policy: accessPolicy, promotions,
   accounts: accountStore, sessions: webSessions, oidc, signup: signupSettings,
   projects: liveProjects,
@@ -641,10 +660,14 @@ if (alerts.enabled) {
   scheduleBackground(() => drain.every(60_000, () => healthWatch.tick().catch(error => console.error('Health watch failed:', error.message))))
 }
 const memory = createMemoryService({ pool, context: projectContext, alerts,
+  // Taking back runs as the system: the author may have only read access to the project by now.
+  asSystem: async id => ({ ...await kbProjectAccess.serverScope(id, { kind: 'system', name: '搭子撤回' }), config: await currentConfig() }),
   // Company-wide knowledge is reached through a promotion, never written to directly.
   spaces: async () => (await liveProjects()).filter(project => !companyProjects.includes(project.name)),
   // Shares to a department or the company go out unreviewed for now (decided 11-08); set this to 1 to review them again.
   reviewShares: process.env.DAZI_MEMORY_SHARE_REVIEW === '1',
+  // 'excerpt': colleagues get paragraphs of the conversation word for word. Anything else keeps the rewriting of before.
+  excerpts: captureMode() === 'excerpt', hidden: hiddenNotes, imports: contextImports,
   llm: memoryLlm,
   // Tidying writes the searchable copies as the space's own person, and tells them what came of it.
   spaceScope: async spaceId => {
@@ -843,7 +866,7 @@ const messageForward = createMessageForward({
   },
 })
 const panel = registerPanelRoutes(app, {
-  messageForward,
+  messageForward, strongPokes,
   newsSeen: createNewsSeenStore(pool),
   agentPrefs,
   parents: projectParents, apps, appCallbacks,
@@ -862,6 +885,7 @@ const projectDirectory = createProjectDirectory({ store: createListingStore(pool
 registerProjectSkillRoutes(app, {
   replyRoutes,
   agentPrefs,
+  brief: createProjectBrief({ context: projectContext, imports: contextImports }),
   parents: projectParents,
   memory, goals, decisions,
   duty,
@@ -890,3 +914,6 @@ httpServer = app.listen(port, host, () => {
 })
 // Node otherwise requires a complete request within five minutes; slow 500 MB imports need the nginx 1800-second route window.
 httpServer.requestTimeout = 30 * 60_000
+
+// Taking back, made to hold: what is still in a project after it was taken back moves out, leftover marks come off.
+if (captureMode() === 'excerpt') scheduleBackground(() => drain.every(300_000, () => memory.settleWithdrawals().catch(error => console.error(`Withdrawal sweep failed: ${error.message}`))))

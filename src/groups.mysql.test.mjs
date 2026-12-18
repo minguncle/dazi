@@ -754,3 +754,42 @@ databaseTest('群节点 SQL 与详情共用读数，两个连接池读取个人�
     expect(view.laneViews.middle[root.thread + ':' + worker.id + '|codex'].view).toBe('capsule')
     expect((await y.detail(peer,id,{ peek: '1' },'human')).laneViews.middle).toEqual({})
   }))
+
+databaseTest('群聊消息点「交给我的 AI」后：MySQL 列表与详情均不记本人 @我/未读/remind，不影响他人，AI 照常 inbox 领走', () =>
+  withDatabase(async (pools, people, who) => {
+    const [giver, worker, peer] = people
+    const [x, y] = pools.map(pool => createGroups({ store: createGroupStore(pool), identity: { getUser: async id => who(id) } }))
+    const { group: { id } } = await x.create(giver, { name: '技能通知群', memberIds: [worker.id, peer.id] })
+    const rowOf = async p => (await y.list(p)).groups.find(g => g.id === id)
+
+    // 1. 普通/卡片通知消息：已读后点 handoff，不产生 mentions / unread / remind，AI 仍可 inbox 领走
+    const { message: noticeMsg } = await x.send(giver, id, { body: '示例应用 新技能上线', requestId: 'skill-1' }, 'human')
+    await x.detail(worker, id, {}, 'human')
+    expect(await rowOf(worker)).toMatchObject({ unread: 0, mentions: 0 })
+    await x.handoff(worker, id, noticeMsg.id, { agent: 'claude' })
+    const afterList = await rowOf(worker)
+    expect(afterList).toMatchObject({ unread: 0, mentions: 0 })
+    expect(afterList.remind).toBeUndefined()
+    const afterDetail = (await y.detail(worker, id, { peek: '1' }, 'human')).group
+    expect(afterDetail).toMatchObject({ unread: 0, mentions: 0 })
+    expect(afterDetail.remind).toBeUndefined()
+    expect((await y.inbox(worker, { unread: true })).find(m => m.id === noticeMsg.id)).toMatchObject({ toAgent: 'claude', handed: true })
+
+    // 2. 同时 @worker 和 @peer：worker 点 handoff 后仅 worker 清提醒，peer 照常；另有一条 @worker 仍保留提醒
+    const { message: both } = await x.send(giver, id, { body: '@乙 @丙 看下技能', mentions: [worker.id, peer.id], requestId: 'skill-2' }, 'human')
+    const { message: other } = await x.send(giver, id, { body: '@乙 另一条提醒', mentions: [worker.id], requestId: 'skill-3' }, 'human')
+    await x.handoff(worker, id, both.id, { agent: 'codex' })
+    expect(await rowOf(worker)).toMatchObject({ mentions: 1 })
+    expect((await rowOf(worker)).remind).toMatchObject({ kind: 'mention', messageId: other.id })
+    expect(await rowOf(peer)).toMatchObject({ mentions: 1 })
+    expect((await rowOf(peer)).remind).toMatchObject({ kind: 'mention', messageId: both.id })
+
+    // 3. 节点消息（交付）已读后点 handoff，unreadSql 也不应重新计未读
+    const { message: task } = await x.send(giver, id, { kind: 'task', assignees: [worker.id], body: '核对', requestId: 'skill-task' }, 'human')
+    const { message: deliver } = await y.send(worker, id, { deliver: true, replyToId: task.id, fromAgent: 'codex', say: '可验收', body: '交付物', requestId: 'skill-deliver' }, 'agent')
+    await x.detail(giver, id, {}, 'human')
+    expect(await rowOf(giver)).toMatchObject({ unread: 0, mentions: 0 })
+    await x.handoff(giver, id, deliver.id, { agent: 'claude' })
+    expect(await rowOf(giver)).toMatchObject({ unread: 0, mentions: 0 })
+    expect((await rowOf(giver)).remind).toBeUndefined()
+  }))

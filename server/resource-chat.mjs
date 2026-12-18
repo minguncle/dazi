@@ -3,6 +3,8 @@ import { answerWithModel } from './model-chat.mjs'
 import { DEFAULT_LOCALE, appError, t } from './i18n/index.mjs'
 
 const root = 'viking://resources'
+// Kept for bringing back only: never searched or offered (memory-capture.mjs, taking back).
+const WITHDRAWN = `${root}/.已撤回`
 
 function validUri(uri) {
   if (typeof uri !== 'string' || !uri.startsWith(`${root}/`)) return false
@@ -20,7 +22,7 @@ export function createResourceChat({ call = callOpenViking, answer = answerWithM
     const rows = Array.isArray(result) ? result : result?.entries ?? result?.files ?? []
     const unique = new Map()
     for (const row of rows) {
-      if (!validUri(row.uri) || row.uri.slice(root.length + 1).includes('/') || !(row.isDir ?? row.is_dir)) continue
+      if (!validUri(row.uri) || row.uri === WITHDRAWN || row.uri.slice(root.length + 1).includes('/') || !(row.isDir ?? row.is_dir)) continue
       unique.set(row.uri, { uri: row.uri, name: row.name || row.uri.slice(root.length + 1) })
     }
     return [...unique.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
@@ -40,7 +42,7 @@ export function createResourceChat({ call = callOpenViking, answer = answerWithM
     if (!query) throw appError('REQUEST_INVALID', 400, null, { key: 'viking.chat.question' })
     const result = await call(config, 'search', { query, targetUri })
     // Enforce the selected boundary even if the search service returns unrelated hits.
-    const resources = (result?.resources ?? []).filter(item => validUri(item?.uri)
+    const resources = (result?.resources ?? []).filter(item => validUri(item?.uri) && !item.uri.startsWith(`${WITHDRAWN}/`)
       && (item.uri === targetUri || item.uri.startsWith(`${targetUri}/`))).slice(0, 8)
     if (!resources.length) return { answer: t(locale, 'viking.chat.nothingFound'), sources: [], targetUri }
     return { ...await answer(config, messages, { resources }, { locale }), targetUri }

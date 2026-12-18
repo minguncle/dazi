@@ -625,3 +625,40 @@ it('催一下按序号看接手盖没盖到；没派活的事里他回过话、�
   await g.ack(b, id, ask.id, 'human')
   await g.nudge(a, id, { userId: b.id, body: '乙，方案那条', threadId: `task:${job.id}`, lineKey: `${b.id}|`, requestId: randomUUID() }, 'human')
 })
+
+it('群聊消息点「交给我的 AI」后不向本人再发 @我/未读/强提醒，同时 AI 照常从 inbox 领走，且不影响他人和同群其他 @我', async () => {
+  const g = fixture(), id = await room(g)
+  const rowOf = async p => (await g.list(p)).groups.find(x => x.id === id)
+  // 1. 复现 示例应用 通知助手等卡片/普通消息：未 @乙、乙已读后点击「交给我的 AI」
+  const cardMsg = (await g.send(a, id, say({ body: '新技能上线：点击交给我的 AI 安装' }), 'human')).message
+  await g.detail(b, id, {}, 'human')
+  expect(await rowOf(b)).toMatchObject({ unread: 0, mentions: 0 })
+  expect((await rowOf(b)).remind).toBeUndefined()
+
+  await g.handoff(b, id, cardMsg.id, { agent: 'claude' })
+  expect(await rowOf(b)).toMatchObject({ unread: 0, mentions: 0 })
+  expect((await rowOf(b)).remind).toBeUndefined()
+  const peeked = (await g.detail(b, id, { peek: '1' })).group
+  expect(peeked).toMatchObject({ unread: 0, mentions: 0 })
+  expect(peeked.remind).toBeUndefined()
+  expect((await g.inbox(b, { unread: true })).find(m => m.id === cardMsg.id)).toMatchObject({ toAgent: 'claude', handed: true })
+
+  // 2. 同时 @乙 和 @丙 的消息：乙转给 AI 后乙不再被提醒，丙照常收到 @我 提醒；同群另一条未转交的 @乙 照常提醒
+  const both = (await g.send(a, id, say({ body: '@乙 @丙 看下这个包', mentions: [b.id, c.id] }), 'human')).message
+  const other = (await g.send(a, id, say({ body: '@乙 还有另一件事', mentions: [b.id] }), 'human')).message
+  await g.handoff(b, id, both.id, { agent: 'codex' })
+  expect(await rowOf(b)).toMatchObject({ mentions: 1 })
+  expect((await rowOf(b)).remind).toMatchObject({ kind: 'mention', messageId: other.id })
+  expect(await rowOf(c)).toMatchObject({ mentions: 1 })
+  expect((await rowOf(c)).remind).toMatchObject({ kind: 'mention', messageId: both.id })
+
+  // 3. 节点类消息（交付）：派活人已读后再转给 AI，不把 unread 重新翻回 1
+  const task = (await g.send(a, id, say({ kind: 'task', body: '出清单', assignees: [b.id] }), 'human')).message
+  const deliver = (await g.send(b, id, say({ deliver: true, replyToId: task.id, fromAgent: 'codex', say: '已交付', body: '清单正文' }), 'agent')).message
+  await g.detail(a, id, {}, 'human')
+  expect(await rowOf(a)).toMatchObject({ unread: 0, mentions: 0 })
+  await g.handoff(a, id, deliver.id, { agent: 'claude' })
+  expect(await rowOf(a)).toMatchObject({ unread: 0, mentions: 0 })
+  expect((await rowOf(a)).remind).toBeUndefined()
+  expect((await g.inbox(a, { unread: true })).find(m => m.id === deliver.id)).toMatchObject({ toAgent: 'claude', handed: true })
+})

@@ -5,6 +5,26 @@ import { appError } from './i18n/index.mjs'
 export const CONTEXT_TYPES = Object.freeze(['规范', '实体', '决策', '案例', '状态', '原料', '数据'])
 export const CONTEXT_SCOPES = Object.freeze(['项目', '客户', '行业', '公司'])
 
+export const NATURES = Object.freeze(['原始', 'AI加工'])
+
+export function natureOf(tags) {
+  if (!Array.isArray(tags)) return ''
+  for (const tag of tags) {
+    const nature = NATURES.find(value => `性质=${value}`.toLowerCase() === String(tag).toLowerCase())
+    if (nature) return nature
+  }
+  return ''
+}
+
+export function inferNature({ tags, uri, root, record }) {
+  const explicit = natureOf(tags)
+  if (explicit) return explicit
+  if (root && uri?.startsWith(root + '/') && /^(群聊|邮件|知识库|会议)\//u.test(uri.slice(root.length + 1))) return '原始'
+  if (record?.requestId?.startsWith('mem-')) return 'AI加工'
+  if (record) return record.file ? '原始' : 'AI加工'
+  return '未标注'
+}
+
 // Document kinds decide the default type. Order matters: the first match wins,
 // so the more specific kinds come before the generic ones.
 const KIND_RULES = [
@@ -34,7 +54,7 @@ export function normalizeTagValue(value) {
  * Builds the OpenViking tag list for one write. Missing required tags are not invented:
  * the record is marked `状态=待确认` so a person confirms it.
  */
-export function buildContextTags({ type, kind, project, client, industry, source, scope = '项目', status } = {}) {
+export function buildContextTags({ type, kind, project, client, industry, source, scope = '项目', status, nature = '原始' } = {}) {
   const tags = []
   const add = (key, value) => {
     const normalized = normalizeTagValue(value)
@@ -49,6 +69,8 @@ export function buildContextTags({ type, kind, project, client, industry, source
   add('项目', project)
   add('客户', client)
   add('行业', industry)
+  if (!NATURES.includes(nature)) throw new Error('性质只能是原始或AI加工')
+  add('性质', nature)
   add('来源人', source)
   add('范围', CONTEXT_SCOPES.includes(scope) ? scope : '项目')
   add('状态', status ?? (needsReview ? '待确认' : '有效'))

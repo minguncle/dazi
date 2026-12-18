@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { createProjectContext } from '../server/context-api.mjs'
 import { registerProjectSkillRoutes } from '../server/knowledge-base-project-skill-routes.mjs'
 import { createMemoryContextFileStore } from '../server/context-files.mjs'
+import { createMemoryContextImportStore } from '../server/context-imports.mjs'
 import { isolatedDaziEnv } from './test/dazi-env.mjs'
 import { PYTHON_CHILD_TIMEOUT_MS } from './test/python-timeouts.mjs'
 import { copySkillScripts } from './test/skill-scripts.mjs'
@@ -48,7 +49,7 @@ test.each([
   ['tags must be an array', { tags: '产品=标准版' }], ['too many tags', { tags: Array(11).fill('产品=标准版') }],
   ['non-string tag', { tags: [1] }], ['missing equals', { tags: ['产品'] }], ['extra equals', { tags: ['产品=黑=标'] }],
   ['empty tag value', { tags: ['产品= '] }], ['empty tag key', { tags: ['=标准版'] }], ['unknown key', { tags: ['部门=研发'] }],
-  ['unknown status', { tags: ['状态=乱写'] }],
+  ['unknown status', { tags: ['状态=乱写'] }], ['unknown nature', { tags: ['性质=其他'] }],
   ...['type', '项目', '客户', '行业', '来源人', '敏感'].map(key => [`reserved ${key}`, { tags: [`${key}=其他`] }]),
   ['malformed date', { tags: ['日期=2026-1-01'] }], ['invalid date', { tags: ['日期=2026-02-30'] }],
   ['invalid month', { tags: ['日期=2026-13-01'] }], ['invalid leap day', { tags: ['日期=2025-02-29'] }],
@@ -86,7 +87,7 @@ test('import assembles ordered tags using current standard names and the project
   t.onTestFinished(() => vi.restoreAllMocks())
   const { context, addMarkdown, viking } = fixture()
   const result = await context.import(scope, { ...valid, title: ' 早餐:搭配? ', kind: '复盘', tags: ['日期=2024-02-29', '场景=早餐', '产品=DemoCoffee标准版'] })
-  const tags = ['type=案例', 'kind=复盘', '项目=示例咖啡试点', '客户=示例咖啡', '行业=咖啡', '产品=标准版', '场景=早餐', '日期=2024-02-29', '来源人=严七', '范围=项目', '状态=待确认']
+  const tags = ['type=案例', 'kind=复盘', '项目=示例咖啡试点', '客户=示例咖啡', '行业=咖啡', '产品=标准版', '场景=早餐', '日期=2024-02-29', '性质=AI加工', '来源人=严七', '范围=项目', '状态=待确认']
   expect(result).toEqual({ uri: `${parent}/2026-10-21_早餐-搭配-.md`, parent, tags, status: 'ok', conflicts: [] })
   // Kept whole: the store would otherwise cut it at its headings, and the parts carry no order of their own.
   expect(addMarkdown).toHaveBeenCalledExactlyOnceWith(scope.config, { content: `# 早餐:搭配?\n\n${valid.content}`, fileName: '2026-10-21_早餐-搭配-.md', parent, tags, parseMode: 'no_split' })
@@ -109,11 +110,11 @@ test('import normalizes every tag value and supports kind from tags without dupl
   const result = await context.import({ ...scope, project: { ...project, name: '项目,甲', client: '客户=甲', industry: '咖啡,饮品' } }, {
     ...valid, kind: '复盘,总结', author: ' 严七\t团队 ', tags: ['kind=复盘,总结', '产品=新品,特调', '场景=午后\t休息'],
   })
-  expect(result.tags).toEqual(['type=案例', 'kind=复盘-总结', '项目=项目-甲', '客户=客户-甲', '行业=咖啡-饮品', '产品=新品-特调', '场景=午后-休息', '来源人=严七-团队', '范围=项目', '状态=待确认'])
+  expect(result.tags).toEqual(['type=案例', 'kind=复盘-总结', '项目=项目-甲', '客户=客户-甲', '行业=咖啡-饮品', '产品=新品-特调', '场景=午后-休息', '性质=AI加工', '来源人=严七-团队', '范围=项目', '状态=待确认'])
   const taggedKind = await context.import(scope, { ...valid, tags: ['kind=复盘'] })
   expect(taggedKind.tags[1]).toBe('kind=复盘')
   const minimal = await context.import({ ...scope, project: { ...project, industry: '' } }, valid)
-  expect(minimal.tags).toEqual(['type=案例', '项目=示例咖啡试点', '客户=示例咖啡', '来源人=严七', '范围=项目', '状态=有效'])
+  expect(minimal.tags).toEqual(['type=案例', '项目=示例咖啡试点', '客户=示例咖啡', '性质=AI加工', '来源人=严七', '范围=项目', '状态=有效'])
 })
 
 test('import accepts inclusive size limits and preserves an existing Markdown heading', async () => {
@@ -196,7 +197,7 @@ test('import routes require a credential, reject unknown fields and return valid
   const { endpoint, addMarkdown, access } = await platform(t)
   expect((await request(endpoint, valid, '')).status).toBe(401)
   expect((await request(endpoint, valid, 'Bearer wrong')).status).toBe(401)
-  for (const body of [{}, { ...valid, type: '数据' }, { ...valid, parent: 'viking://resources' }, { ...valid, tags: ['状态=乱写'] }, { ...valid, tags: ['日期=2026-02-30'] }]) {
+  for (const body of [{}, { ...valid, type: '数据' }, { ...valid, nature: '原始' }, { ...valid, parent: 'viking://resources' }, { ...valid, tags: ['状态=乱写'] }, { ...valid, tags: ['日期=2026-02-30'] }]) {
     expect((await request(endpoint, body)).status).toBe(400)
   }
   const response = await request(endpoint, valid)
@@ -320,6 +321,36 @@ function fileFixture(overrides = {}) {
 }
 const system = name => ({ ...scope, principal: { kind: 'system', id: 'x', name, role: 'member' } })
 const b64 = text => Buffer.from(text).toString('base64')
+
+test.each([
+  ['system default', true, {}, undefined, '原始'],
+  ['system explicit original', true, { tags: ['性质=原始'] }, undefined, '原始'],
+  ['system explicit AI', true, { tags: ['性质=ai加工'] }, undefined, 'AI加工'],
+  ['caller text', false, {}, undefined, 'AI加工'],
+  ['parsed document', false, { file: 'a.pdf', content: undefined }, undefined, '原始'],
+  ['caller text and document', false, { file: 'a.pdf' }, undefined, 'AI加工'],
+  ['media with description', false, { file: 'a.mp3' }, undefined, '原始'],
+  ['image with description', false, { file: 'a.png' }, undefined, '原始'],
+  ['caller declares AI on a file', false, { file: 'a.mp3', tags: ['性质=AI加工'] }, undefined, 'AI加工'],
+  ['internal option', false, { tags: ['性质=AI加工'] }, '原始', '原始'],
+])('%s writes exactly one nature and replays it', async (_, asSystem, patch, nature, expected) => {
+  const { context, addMarkdown } = fileFixture({ imports: createMemoryContextImportStore(), parseFile: async () => '解析正文' })
+  const actor = asSystem ? system('同步') : scope
+  const input = { ...valid, ...patch, requestId: 'test-nature', ...(patch.file && { file: { name: patch.file, contentBase64: b64('file') } }) }
+  const first = await context.import(actor, input, undefined, { nature })
+  expect(first.tags.filter(t => t.startsWith('性质='))).toEqual([`性质=${expected}`])
+  expect(addMarkdown.mock.calls[0][1].tags).toEqual(first.tags)
+  expect(await context.import(actor, input, undefined, { nature })).toMatchObject({ tags: first.tags, replayed: true })
+  expect(addMarkdown).toHaveBeenCalledTimes(1)
+})
+
+test('rejects a caller claim to original or an unsupported internal nature before writing', async () => {
+  const { context, addMarkdown } = fixture()
+  await expect(context.import(scope, { ...valid, tags: ['性质=原始'] })).rejects.toMatchObject({ statusCode: 400,
+    code: 'NOTE_ORIGINAL', message: 'Callers cannot specify 性质=原始. Dazi identifies originals from uploaded files. Omit the tag or use 性质=AI加工.' })
+  await expect(context.import(scope, valid, undefined, { nature: '其他' })).rejects.toMatchObject({ statusCode: 400 })
+  expect(addMarkdown).not.toHaveBeenCalled()
+})
 
 test('a web page is filed as its body under the entry\'s own title: headings, tables and links kept, the page itself kept for download', async () => {
   const page = '<!doctype html><html><head><title>收录预览</title><script>x()</script></head><body><h1>项目知识</h1><p>见 <a href="https://www.example.com/a">规范</a>和<a href="#doc1">目录</a>。</p>'

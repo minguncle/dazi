@@ -985,6 +985,16 @@ test('客户端分页的图标：0.5.19 起的客户端报了现在用哪款才�
   expect([...setting(q, 'icon').querySelectorAll('button')].map(b => b.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'false', 'false'])
 }, PANELS_MS)
 
+test('强力拍一拍设置单独显示，按客户端存的动效、声音和会议模式渲染', async t => {
+  const { shell } = clientSettingsShell({ values: { poke_enter_style: 'shake', poke_sound_enabled: true, poke_meeting_mode: false } })
+  const p = await panel(t, { session: 'zps_live', local: 'zps_live', me: meForSettings, shell })
+  await openClientSettings(p)
+  expect(p.$('client-settings-strong-poke').textContent).toBe('强力拍一拍')
+  expect([...setting(p, 'poke_enter_style').querySelectorAll('button')].map(b => b.getAttribute('aria-pressed'))).toEqual(['false', 'true'])
+  expect(setting(p, 'poke_sound_enabled').getAttribute('aria-checked')).toBe('true')
+  expect(setting(p, 'poke_meeting_mode').getAttribute('aria-checked')).toBe('false')
+}, PANELS_MS)
+
 test('客户端里点设置：打开设置的客户端分页，按客户端存的值画；改一项只经客户端写这一项，不找服务器', async t => {
   const { shell, settings } = clientSettingsShell()
   const p = await panel(t, { session: 'zps_live', local: 'zps_live', me: meForSettings, shell })

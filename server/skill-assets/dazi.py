@@ -3855,6 +3855,9 @@ class ContextClient:
             except ValueError:
                 answered = None
             answered = answered if isinstance(answered, dict) else {}
+            reason = answered.get('error', detail)
+            if path == 'import' and error.code == 400 and isinstance(reason, str) and '性质=原始' in reason:
+                raise DaziHTTPError(reason, error.code, answered.get('code'), reason, answered) from None
             # The words keep "HTTP <status>" in either language: callers look for it there (`'HTTP 404' in str(error)`).
             raise DaziHTTPError(t('cli.client.requestFailed', status=error.code, detail=detail), error.code,
                                    answered.get('code'), answered.get('error'), answered) from None
@@ -4694,6 +4697,15 @@ def parse_role(value):
 # the projects not heard from by then are named, so «found nothing» and «did not finish» are told apart.
 SEARCH_PROJECTS_AT_ONCE = 4
 SEARCH_ALL_DEADLINE_SECONDS = 60
+
+
+def brief_command(args):
+    """The project's one page for whoever starts on it: shown, or replaced by what its owner has read and agreed to."""
+    client = ContextClient(access=resolve_access(args.config, args.project))
+    if not args.file:
+        return client.call('brief')
+    text = sys.stdin.read() if args.file == '-' else Path(args.file).read_text(encoding='utf-8')
+    return client.call('brief', 'POST', {'content': text, 'confirmed': bool(args.confirmed), **({'basedOn': args.based_on} if args.based_on else {})}, timeout=900)
 
 
 def search_command(args):
@@ -5984,6 +5996,11 @@ def conflict_command(client, args):
             return 2
     project_id = (selected.get('project') or {}).get('id')
     detail_client = ContextClient(args.config, project_id) if project_id else client
+    if args.reapply:
+        path = 'conflicts/' + quote(str(selected['id']), safe='') + '/reapply'
+        result = detail_client.call(path, 'POST', {})
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
     choices = [args.pick, args.other, args.not_conflict]
     if sum(value is not None for value in choices) > 1:
         raise ValueError(t('cli.conflict.oneChoice'))
@@ -6290,12 +6307,17 @@ def main(argv=None):
     sweep_mode.add_argument('--sweep-now', action='store_true', help=t('cli.help.sweepNow'))
     sweep_mode.add_argument('--shadow', action='store_true', help=t('cli.help.shadow'))
     sweep_mode.add_argument('--all', action='store_true', help=t('cli.help.conflictsAll'))
+    b = sub.add_parser('brief', help=t('cli.help.brief.brief'))
+    b.add_argument('file', nargs='?', help=t('cli.help.brief.file'))
+    b.add_argument('--based-on', dest='based_on', help=t('cli.help.brief.based'))
+    b.add_argument('--confirmed', action='store_true', help=t('cli.help.brief.confirmed'))
     co = sub.add_parser('conflict', help=t('cli.help.conflict'))
     co.add_argument('id', help=t('cli.help.conflictId'))
     answer = co.add_mutually_exclusive_group()
     answer.add_argument('--pick', choices=['new', 'existing'])
     answer.add_argument('--other')
     answer.add_argument('--not-conflict')
+    answer.add_argument('--reapply', action='store_true', help=t('cli.help.brief.reapply'))
     co.add_argument('--note', help=t('cli.help.conflictNote'))
     for cmd in ('group', 'group-send', 'group-reply', 'group-react', 'group-pat', 'group-new', 'group-edit', 'group-add', 'group-remove', 'group-leave', 'group-dissolve', 'group-transfer', 'group-pin', 'group-unpin'):
         if cmd == 'group-dissolve':
@@ -6461,7 +6483,8 @@ def main(argv=None):
     i.add_argument('file', help=t('cli.help.importFile'))
     i.add_argument('--title', required=True); i.add_argument('--type', required=True); i.add_argument('--author', required=True)
     i.add_argument('--directory', help=t('cli.help.importDir'))
-    i.add_argument('--kind'); i.add_argument('--tag', action='append', default=[])
+    i.add_argument('--kind'); i.add_argument('--tag', action='append', default=[],
+        help=t('cli.help.brief.nature'))
     i.add_argument('--confirm-conflicts', action='store_true', help=t('cli.help.confirmConflicts'))
     i.add_argument('--request-id', help=t('cli.help.importRequestId'))
     i.add_argument('--note', help=t('cli.help.importNote'))
@@ -6626,6 +6649,9 @@ def main(argv=None):
                 project = next((p['id'] for p in (personal_session()[3].get('projects') or []) if p.get('personalSpace')), None)
             except Exception:
                 project = None
+        if args.command == 'brief':
+            print(json.dumps(brief_command(args), ensure_ascii=False, indent=2))
+            return 0
         if args.command == 'search':
             print(json.dumps(search_command(args), ensure_ascii=False, indent=2))
             return 0

@@ -656,6 +656,10 @@ button.meta-pill:hover{background:var(--surface-hover);color:var(--ink)}
 
 .msg-pat-line{width:100%;text-align:center;font-size:12.5px;color:var(--ink-3);padding:2px 0;-webkit-user-select:none;user-select:none}
 .msg-avatar.pat-ready{cursor:pointer}
+/* 点头像看大图（12-11）：群成员行、消息旁的头像。浮层里只放这一张，方的圆角大图。 */
+.drawer-member[data-group-member]>.avatar-img,.msg-avatar>.avatar-img{cursor:zoom-in}
+dialog#image-lightbox.is-avatar .lb-counter,dialog#image-lightbox.is-avatar #lightbox-zoom{display:none}
+dialog#image-lightbox.is-avatar.is-avatar #lightbox-img{width:min(320px,70vmin);height:min(320px,70vmin);max-width:none;max-height:none;border-radius:24px;object-fit:cover;cursor:default}
 
 .chat-head-avatar{align-self:center;display:inline-flex;flex:none}
 .chat-head-avatar.is-group-trigger{cursor:pointer;border-radius:8px;transition:opacity .14s ease,box-shadow .14s ease}
@@ -1076,6 +1080,9 @@ button.meta-pill:hover{background:var(--surface-hover);color:var(--ink)}
 .kb-group-tag{flex:none;padding:0 6px;border-radius:6px;background:var(--hover);color:var(--ink-2);font-weight:600}
 .kb-row.is-auto .kb-row-title{color:var(--ink-3)}
 .kb-row.is-auto:hover .kb-row-title{color:var(--ink)}
+/* What an AI put together (a summary, minutes it wrote up, what it noted down on its own): marked where it is listed and where it is read, so it is not taken for an original. Originals carry no mark: they are most of what is kept. */
+.kb-ai{flex:none;display:inline-flex;align-items:center;height:15px;padding:0 4px;border-radius:4px;border:1px solid var(--hairline);font-size:10px;line-height:1;font-weight:500;letter-spacing:.02em;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.kb-doc-nature{display:flex;align-items:center;gap:6px;font-size:12px;line-height:1.5;color:var(--ink-3)}
 /* A folder that is open keeps its line in sight while what it holds scrolls by, each level under the one above it. */
 .kb-node.open>.kb-row{position:sticky;top:0;z-index:9;background:var(--stage)}
 .kb-node.open>.kb-row:hover{background:linear-gradient(var(--hover),var(--hover)),var(--stage)}
@@ -1742,6 +1749,156 @@ html.sidebar-collapsed #side-resizer{display:none}
 html[data-theme="dark"] .toast.remind-toast:hover{background:rgba(44,44,52,calc(var(--gl-toast-a-dark,.82) + .06))}
 html[data-theme="dark"] .toast-ico.is-remind{background:rgba(245,158,11,.18)}
 html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,113,.18)}
+/* ==== 强力拍一拍（催他干活） · 搭子 Liquid Glass ==== */
+.sp-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:6px}
+.msg-item:not(.mine) .sp-foot{justify-content:flex-start}
+.sp-btn{position:relative;overflow:hidden;display:inline-flex;align-items:center;justify-content:center;gap:5px;height:26px;padding:0 11px;border:0;border-radius:999px;font:500 12px/1 var(--font);color:var(--ink);background:var(--film,rgba(255,255,255,.72));box-shadow:var(--control-edge,0 0 0 1px rgba(0,0,0,.09),0 1px 2px rgba(0,0,0,.06));cursor:pointer;white-space:nowrap;transition:background .18s ease,box-shadow .18s ease,transform .12s ease}
+.sp-btn:hover{background:var(--film-hover,rgba(255,255,255,.92))}
+.sp-btn:active{transform:scale(.97)}
+.sp-btn:disabled{opacity:.76;cursor:not-allowed;transform:none}
+.sp-btn.cooling{color:var(--ink-3)}
+.sp-btn.cooling::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--cd-pct,0%);background:var(--accent-soft);pointer-events:none;transition:width .25s linear}
+.sp-btn>span{position:relative;z-index:1}
+.sp-btn.pri{background:var(--accent);color:var(--accent-fg,#fff);box-shadow:0 1px 3px rgba(0,0,0,.14)}
+.sp-btn.pri:hover{filter:brightness(.94)}
+.sp-receipt-list{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;font-size:12px;color:var(--ink-2)}
+.sp-receipt{display:inline-flex;align-items:center;gap:5px;line-height:1.4}
+.sp-receipt::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ink-3);flex:none}
+.sp-receipt.is-ok{color:var(--green,#0f7743)}.sp-receipt.is-ok::before{background:var(--green,#0f7743)}
+.sp-receipt.is-warn{color:var(--amber,#a55b00)}.sp-receipt.is-warn::before{background:var(--amber,#a55b00)}
+.sp-receipt.is-bad{color:var(--red,#c92a45)}.sp-receipt.is-bad::before{background:var(--red,#c92a45)}
+.sp-receipt.is-accent{color:var(--accent)}.sp-receipt.is-accent::before{background:var(--accent)}
+.sp-picker{margin-top:8px;padding:10px 12px;border-radius:12px;border:1px solid var(--hairline,rgba(0,0,0,.08));background:var(--surface,var(--card));display:flex;flex-direction:column;gap:8px;max-width:420px}
+.sp-picker-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink-3)}
+.sp-picker-chips{display:flex;gap:6px;flex-wrap:wrap}
+.sp-chip{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;border:0;border-radius:999px;background:var(--film,rgba(128,128,136,.1));color:var(--ink);font:500 12px/1 var(--font);cursor:pointer;box-shadow:var(--control-edge,0 0 0 1px rgba(0,0,0,.08))}
+.sp-chip[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent);box-shadow:0 0 0 1.5px var(--accent);font-weight:600}
+.sp-picker-row{display:flex;gap:6px;align-items:center}
+.sp-picker-input{flex:1;min-width:0;height:30px;padding:0 11px;border:1px solid var(--hairline-strong,rgba(0,0,0,.12));border-radius:999px;background:var(--bg,transparent);color:var(--ink);font:13px var(--font);outline:none}
+.sp-picker-input:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+/* 网页版无客户端时的强力拍一拍正中央 Liquid Glass 浮层 */
+.sp-overlay{position:fixed;inset:0;z-index:1200;display:flex;align-items:center;justify-content:center;padding:18px;pointer-events:none}
+.sp-overlay[hidden]{display:none!important}
+.sp-stack{position:relative;width:100%;max-width:440px;pointer-events:auto}
+.sp-stack.has-more::before{content:"";position:absolute;left:12px;right:12px;bottom:-8px;height:20px;border-radius:0 0 22px 22px;background:var(--card,#fff);opacity:.82;border:1px solid var(--hairline,rgba(0,0,0,.08));box-shadow:0 12px 28px -8px rgba(0,0,0,.18);z-index:-1}
+.sp-stack.has-many::after{content:"";position:absolute;left:24px;right:24px;bottom:-15px;height:20px;border-radius:0 0 20px 20px;background:var(--card,#fff);opacity:.6;border:1px solid var(--hairline,rgba(0,0,0,.08));z-index:-2}
+.sp-modal{border-radius:26px;padding:18px 20px;display:flex;flex-direction:column;gap:12px;background:rgba(255,255,255,.88);-webkit-backdrop-filter:blur(calc(33px * var(--gl-blur-k,1))) saturate(calc(100% + 93% * (var(--gl-blur-k,1) * 2 - 1)));backdrop-filter:blur(calc(33px * var(--gl-blur-k,1))) saturate(calc(100% + 93% * (var(--gl-blur-k,1) * 2 - 1)));box-shadow:0 0 0 .5px rgba(0,0,0,.12),0 30px 80px -12px rgba(0,0,0,.3),inset 0 0 0 1px rgba(255,255,255,.45),inset 0 1px 0 rgba(255,255,255,.95);color:var(--ink)}
+html[data-theme="dark"] .sp-modal{background:rgba(44,44,46,.9);box-shadow:0 0 0 .5px rgba(0,0,0,.7),0 30px 90px -12px rgba(0,0,0,.65),inset 0 0 0 1px rgba(255,255,255,.08),inset 0 1px 0 rgba(255,255,255,.16)}
+@media (prefers-color-scheme:dark){html[data-theme="auto"] .sp-modal{background:rgba(44,44,46,.9);box-shadow:0 0 0 .5px rgba(0,0,0,.7),0 30px 90px -12px rgba(0,0,0,.65),inset 0 0 0 1px rgba(255,255,255,.08),inset 0 1px 0 rgba(255,255,255,.16)}}
+@media (prefers-reduced-transparency:reduce){.sp-modal{background:var(--card,#fff)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}}
+html[data-shell-material="reduced"] .sp-modal{background:var(--card,#fff)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+.sp-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.sp-modal-sender{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.sp-modal-avatar{width:36px;height:36px;border-radius:50%;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font-weight:700;font-size:14px;flex:none}
+.sp-modal-title{font-size:15px;font-weight:650;color:var(--ink);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sp-modal-sub{font-size:12px;color:var(--ink-3);margin-top:2px}
+.sp-modal-tag{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:7px;background:var(--accent-soft);color:var(--accent);font-size:12px;font-weight:600}
+.sp-modal-tag[hidden]{display:none!important}
+.sp-modal-head-act{position:relative;display:flex;align-items:center;gap:6px;flex:none}
+.sp-btn.sp-close{width:28px;height:28px;padding:0;font-size:16px;line-height:1}
+.sp-snooze-pop{position:absolute;top:34px;right:0;min-width:166px;padding:6px;border-radius:14px;background:var(--card,#fff);border:1px solid var(--hairline,rgba(0,0,0,.09));box-shadow:0 12px 32px -8px rgba(0,0,0,.22);display:flex;flex-direction:column;gap:2px;z-index:20}
+.sp-snooze-pop[hidden]{display:none!important}
+.sp-snooze-opt{border:0;background:transparent;color:var(--ink);text-align:left;padding:7px 10px;border-radius:9px;font:500 13px/1.3 var(--font);cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;white-space:nowrap}
+.sp-snooze-opt:hover{background:var(--track-bg,rgba(0,0,0,.05))}
+.sp-modal-banner{border-radius:10px;padding:8px 11px;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(201,42,69,.10);color:var(--red,#c92a45);border:1px solid rgba(201,42,69,.22)}
+.sp-modal-box{background:var(--card,#fff);border:1px solid var(--hairline,rgba(0,0,0,.08));border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.sp-modal-note{font-size:13px;color:var(--accent);font-weight:600}
+.sp-modal-body{font-size:14px;color:var(--ink);line-height:1.58;font-weight:500;max-height:112px;overflow-y:auto;word-break:break-word;user-select:text}
+.sp-modal-body a{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.sp-modal-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink-3)}
+.sp-modal-status{display:inline-flex;align-items:center;gap:5px;color:var(--amber,#a55b00);font-weight:500}
+.sp-modal-status::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--amber,#a55b00)}
+.sp-reply-wrap{display:flex;flex-direction:column;gap:8px}
+.sp-reply-bar{display:flex;align-items:center;gap:6px;padding:4px 4px 4px 12px;border-radius:999px;background:var(--bg,rgba(255,255,255,.78));border:1px solid var(--hairline-strong,rgba(0,0,0,.12))}
+.sp-reply-bar:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft);background:var(--card,#fff)}
+.sp-reply-input{flex:1;min-width:0;height:28px;border:0;background:transparent;color:var(--ink);font:13px/1.4 var(--font);outline:none}
+.sp-quick-chips{display:flex;gap:6px;flex-wrap:wrap}
+.sp-modal-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding-top:2px}
+.sp-modal-actions-g{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+@keyframes spAnimWiggle{0%{opacity:0;transform:scale(.55) rotate(-14deg) translateY(16px)}28%{opacity:1;transform:scale(1.05) rotate(8deg) translateY(-4px)}46%{transform:scale(.99) rotate(-6deg) translateY(0)}62%{transform:scale(1.01) rotate(4deg)}78%{transform:scale(1) rotate(-2deg)}90%{transform:scale(1) rotate(1deg)}100%{opacity:1;transform:scale(1) rotate(0deg)}}
+@keyframes spAnimShake{0%{opacity:0;transform:scale(.86)}14%{opacity:1;transform:translate(-10px,-6px) scale(1.01)}26%{transform:translate(10px,5px)}38%{transform:translate(-9px,4px)}50%{transform:translate(9px,-5px)}62%{transform:translate(-6px,3px)}74%{transform:translate(5px,-3px)}86%{transform:translate(-3px,1px)}100%{opacity:1;transform:translate(0,0) scale(1)}}
+.sp-modal.anim-wiggle{animation:spAnimWiggle .72s cubic-bezier(.22,1,.36,1) both}
+.sp-modal.anim-shake{animation:spAnimShake .62s ease-out both}
+@media (prefers-reduced-motion:reduce){.sp-modal.anim-wiggle,.sp-modal.anim-shake{animation:none!important}}
+/* 群信息侧栏在窄宽度下不溢出（12-11）。抽屉的滚动区是一列弹性盒，按钮有写死的最小高度，不关掉收缩会被压到 28px、字掉出卡片。 */
+#context-drawer .drawer-section{flex:none;height:auto;line-height:1.5}
+/* 分页（文件、全部成员）顶上已有返回条，第一张卡片的标题按普通小标题排，不再当顶栏撑 56px。 */
+#context-drawer .drawer-page-section>.drawer-head{height:auto;min-height:24px;margin:0 0 8px;padding:0;border-bottom:0;font-size:12px;color:var(--ink-3)}
+/* 资料页和群搜索「资料」结果里的链接：靠左，最多两行，放不下截断带省略号，整条地址悬停看。 */
+.gsearch-item>.group-material-link{justify-content:flex-start;align-items:flex-start;box-sizing:border-box;width:100%;min-width:0;height:auto;padding:6px 9px;border-radius:10px;line-height:1.4;white-space:normal;text-decoration:none}
+.gsearch-item>.group-material-link>.ico{margin-top:1px}
+.gsearch-item>.group-material-link>span{flex:1;min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;word-break:break-all;text-decoration:underline;text-underline-offset:2px}
+.gsearch-item>.file-chip-group{align-self:flex-start;max-width:100%}
+#context-drawer [data-group-info="members"]>.drawer-head{gap:6px}
+#context-drawer [data-group-info="members"]>.drawer-head>span:first-child{margin-right:auto}
+.gsearch-file-acts{min-width:0}
+.gsearch-file-acts>.gsearch-file-sub{flex:1;min-width:0}
+/* 值守名单：单列网格要写明可以收窄，不然一行里不换行的字把列撑宽，名单就出横向滚动条。放不下时状态折到第二行。 */
+.head-duty-list{grid-template-columns:minmax(0,1fr);overflow-x:hidden}
+.head-duty-row{flex-wrap:wrap;row-gap:2px}
+.head-duty-who{max-width:100%}
+.head-duty-meta{flex:0 1 auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.drawer-duty-card{grid-template-columns:minmax(0,1fr)}
+.head-duty-rule{grid-template-columns:minmax(0,1fr)}
+.head-duty-rule-cap{gap:8px}
+.head-duty-rule-cap>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.head-duty-rule-cap>.drawer-duty-head-tag{flex:none}
+/* 三段选择：字多或侧栏窄时一格里折行，不裁字。 */
+.group-duty-seg button{height:auto;min-height:28px;padding:4px 6px;line-height:1.25;white-space:normal;overflow-wrap:anywhere}
+/* ---- 2026-12-13 主聊天框事脉静默轨（方案 A） ---- */
+.lane-human-bridge{height:auto;min-height:0;margin-top:4px;padding:3px 9px 3px 6px;border-radius:8px;background:transparent;box-shadow:none;font-size:12px;line-height:1.45;color:var(--ink-2)}
+.lane-human-bridge:hover{background:var(--hover);box-shadow:inset 0 0 0 1px var(--hairline);color:var(--ink)}
+.lane-human-bridge:active{background:var(--selected);box-shadow:inset 0 0 0 1px var(--hairline-strong)}
+.lane-human-bridge.is-urgent{background:var(--tl-red-pill-bg);box-shadow:var(--tl-red-pill-edge);color:var(--tl-red-ink);font-weight:600}
+.lane-human-bridge.is-urgent:hover{background:var(--tl-red-wash);color:var(--tl-red-ink)}
+.lane-human-bridge .b-elbow{color:var(--ink-4);font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:12px;flex:none;line-height:1}
+.lane-human-bridge .b-step{color:var(--ink-3);font-size:11px;white-space:nowrap;flex:none;font-variant-numeric:tabular-nums}
+.lane-fold-item.is-ledger{display:block;padding-left:42px;margin:2px 0}
+.lane-ledger{max-width:min(640px,100%);border-radius:13px;background:var(--stage);box-shadow:inset 0 0 0 1px var(--hairline-strong);overflow:hidden}
+.lane-ledger.is-quiet-only{border-radius:11px;box-shadow:inset 0 0 0 1px var(--hairline)}
+.lane-ledger-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:var(--surface);border-bottom:1px solid var(--hairline);font-size:11px;color:var(--ink-3)}
+.lane-ledger-head-l{display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--ink-2);min-width:0}
+.lane-ledger-head-r{display:inline-flex;align-items:center;gap:8px;flex:none}
+.lane-ledger-stat-me{color:var(--tl-red-ink);font-weight:600}
+.lane-ledger-raw-btn{height:22px;min-height:0;padding:0 7px;border-radius:6px;font-size:11px;font-weight:500;color:var(--ink-3);background:transparent}
+.lane-ledger-raw-btn:hover{background:var(--hover);color:var(--ink)}
+.lane-ledger-row{width:100%;display:flex;align-items:center;gap:9px;min-height:0;padding:8px 12px;border-radius:0;text-align:left;background:transparent;border-bottom:1px solid var(--hairline);transition:background-color .14s ease,opacity .14s ease}
+.lane-ledger-row:last-child{border-bottom:0}
+.lane-ledger-row:hover{background:var(--hover)}
+.lane-ledger-row:active{transform:none;background:var(--selected)}
+.lane-ledger-row.is-urgent{align-items:flex-start;padding:9px 12px;background:var(--tl-red-wash)}
+.lane-ledger-row.is-urgent:hover{background:var(--tl-red-pill-bg)}
+.lane-ledger-row.is-muted{opacity:.72}
+.lane-ledger-row.is-muted:hover{opacity:1}
+.lane-ledger-row .lane-dot{width:7px;height:7px;flex:none}
+.lane-ledger-row.is-urgent .lane-dot{margin-top:6px}
+.lane-ledger-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.lane-ledger-line1{display:flex;align-items:center;gap:6px;min-width:0}
+.lane-ledger-title{font-size:13px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lane-ledger-sub{font-size:12px;color:var(--ink-2);line-height:1.45;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lane-ledger-row.is-urgent .lane-ledger-sub{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.lane-ledger-right{display:inline-flex;align-items:center;gap:6px;flex:none}
+.lane-ledger-ball{display:inline-flex;align-items:center;height:20px;min-height:0;padding:0 7px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap;background:var(--surface);color:var(--ink-2)}
+.lane-ledger-ball.k-ask,.lane-ledger-ball.k-stuck{background:var(--tl-red-pill-bg);box-shadow:var(--tl-red-pill-edge);color:var(--tl-red-ink)}
+.lane-ledger-ball.k-doing,.lane-ledger-ball.k-wait{background:var(--tl-yellow-pill-bg);box-shadow:var(--tl-yellow-pill-edge);color:var(--tl-yellow-ink)}
+.lane-ledger-ball.k-done{background:var(--tl-green-pill-bg);box-shadow:var(--tl-green-pill-edge);color:var(--tl-green-ink)}
+.lane-ledger-ball.k-old{background:var(--surface);color:var(--ink-3)}
+.lane-ledger-steps{font-size:11px;color:var(--ink-4);white-space:nowrap;font-variant-numeric:tabular-nums}
+.lane-ledger-quiet-wrap{border-top:1px solid var(--hairline)}
+.lane-ledger.is-quiet-only .lane-ledger-quiet-wrap{border-top:0}
+.lane-ledger-quiet-btn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:0;height:32px;padding:0 12px;border-radius:0;font-size:12px;color:var(--ink-3);text-align:left;background:transparent;transition:background-color .14s ease,color .14s ease}
+.lane-ledger-quiet-btn:hover{background:var(--hover);color:var(--ink-2)}
+.lane-ledger-quiet-btn:active{transform:none;background:var(--selected)}
+.lane-ledger-quiet-txt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lane-ledger-quiet-act{flex:none;font-size:11px;font-weight:600;color:var(--ink-3);white-space:nowrap}
+.lane-ledger-quiet-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:4px 12px 6px;border-top:1px solid var(--hairline);background:var(--surface)}
+@media(max-width:860px){
+  .lane-fold-item.is-ledger{padding-left:0}
+  .lane-ledger{max-width:100%}
+}
+@media(prefers-reduced-motion:reduce){
+  .lane-ledger-row,.lane-ledger-quiet-btn,.lane-human-bridge{transition:none}
+}
 </style>
 <script type="application/json" id="installed-news">__PANEL_RELEASES__</script>
 </head>
@@ -2252,6 +2409,21 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
     sideFilter: 'all',
     groupViewFilter: 'all',
     laneVisibility: new Map(),
+    strongPokesIncoming: [],
+    strongPokesOutgoing: [],
+    strongPokeCooldownUntil: 0,
+    strongPokeCooldownMs: 15000,
+    strongPokeClockOffset: 0,
+    strongPokePickerKey: '',
+    strongPokePickerPicked: new Set(),
+    strongPokePickerNote: '',
+    strongPokeSendingKey: '',
+    strongPokeWebDismissed: new Set(),
+    strongPokeWebShownIds: new Set(),
+    strongPokeWebDrafts: new Map(),
+    strongPokeWebCurrentId: '',
+    strongPokeWebError: '',
+    strongPokeWebSnoozeOpen: false,
     laneTraceGroups: new Set(),
     drawerOpen: false,
     settledOpen: false,
@@ -2450,7 +2622,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
     if (!response.ok) {
       const code = data.code || ''
       finished(response.status, data.error)
-      throw Object.assign(new Error(data.error || ([502, 503, 504].includes(response.status) ? t('panel.a.request.gateway') : t('panel.a.state.notDone'))), { status: response.status, code, transient: response.status >= 500 && code !== 'GROUP_UNAVAILABLE', unsaid: !data.error, details: data.details })
+      throw Object.assign(new Error(data.error || ([502, 503, 504].includes(response.status) ? t('panel.a.request.gateway') : t('panel.a.state.notDone'))), { status: response.status, code, transient: response.status >= 500 && code !== 'GROUP_UNAVAILABLE', unsaid: !data.error, details: data.details, cooldownUntil: data.cooldownUntil })
     }
     finished(response.status)
     return data
@@ -4596,6 +4768,8 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
   function syncLightboxZoomUi() {
     const dlg = $('image-lightbox'), zoomBtn = $('lightbox-zoom'), stage = $('lightbox-stage')
     if (!dlg || !zoomBtn) return
+    // 头像是定好大小的一张图，没有「原始大小」这一档：点图、双击、快捷键切过来都拉回去。
+    if (state.lightbox.items[state.lightbox.index]?.avatar) state.lightbox.actualSize = false
     const actual = Boolean(state.lightbox.actualSize)
     dlg.classList.toggle('zoom-actual', actual)
     dlg.classList.toggle('zoom-fit', !actual)
@@ -4628,8 +4802,9 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
     captionEl.textContent = lightboxCaption(cur)
     prevBtn.hidden = lb.items.length <= 1
     nextBtn.hidden = lb.items.length <= 1
-    newTabBtn.hidden = inClient() || Boolean(cur.localOnly && !cur.localUrl)
-    dlBtn.hidden = Boolean(cur.localOnly && !cur.localUrl)
+    newTabBtn.hidden = inClient() || Boolean(cur.localOnly && !cur.localUrl) || Boolean(cur.avatar)
+    dlBtn.hidden = Boolean(cur.avatar) || Boolean(cur.localOnly && !cur.localUrl)
+    dlg.classList.toggle('is-avatar', Boolean(cur.avatar))
     syncLightboxZoomUi()
 
     if (cur.localUrl) return showLightboxImage(imgEl, statusEl, cur.localUrl, cur.fileName)
@@ -4660,10 +4835,44 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
     showLightboxImage(imgEl, statusEl, loaded.url, cur.fileName)
   }
 
+  // 点头像看大图：群成员行和消息旁的头像。用现成的看图浮层，只放这一张。消息旁的头像双击是拍一拍，所以单击等一小会儿，
+  // 等到的是双击就不开。
+  let avatarZoomTimer = 0
+  // 等着开的头像作废：这期间用户已经去看别的图、换了会话或开了别的弹窗，就不再弹出来盖住它。
+  const cancelAvatarZoom = () => { clearTimeout(avatarZoomTimer); avatarZoomTimer = 0 }
+  function openAvatarZoom(img) {
+    const dlg = $('image-lightbox'), url = img.currentSrc || img.src
+    if (!dlg || !url) return
+    const name = img.closest('[data-avatar-name]')?.dataset.avatarName || img.closest('[data-group-member]')?.dataset.groupMember || ''
+    closeContextMenu()
+    state.lightbox.items = [{ key: `avatar:${url}`, fileName: name || t('panel.c.zoom.avatar'), caption: name, localUrl: url, localOnly: true, avatar: true }]
+    state.lightbox.index = 0
+    state.lightbox.actualSize = false
+    if (!dlg.open) dlg.showModal()
+    renderLightboxFrame()
+  }
+  document.addEventListener('click', e => {
+    const img = e.target instanceof Element ? e.target.closest('img.avatar-img') : null
+    if (!img || e.button || e.defaultPrevented) return
+    const spot = img.closest('.drawer-member[data-group-member],.msg-avatar')
+    if (!spot || img.closest('button,a,label,[role="button"],[role="menuitem"],[role="option"]')) return
+    cancelAvatarZoom()
+    if (!spot.classList.contains('pat-ready')) return openAvatarZoom(img)
+    const at = state.current
+    avatarZoomTimer = setTimeout(() => {
+      avatarZoomTimer = 0
+      if (img.isConnected && state.current === at && !document.querySelector('dialog[open]')) openAvatarZoom(img)
+    }, 260)
+  })
+  document.addEventListener('dblclick', e => {
+    if (e.target instanceof Element && e.target.closest('.msg-avatar')) cancelAvatarZoom()
+  }, true)
+
   // A set of pictures of their own, such as a decision's options side by side, rather than those of the conversation.
   function openImageSet(items, index = 0) {
     const dlg = $('image-lightbox')
     if (!dlg || !items.length) return
+    cancelAvatarZoom()
     closeContextMenu()
     state.lightbox.items = items
     state.lightbox.index = Math.min(Math.max(0, index), items.length - 1)
@@ -4675,6 +4884,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
   function openImageLightbox(target) {
     const dlg = $('image-lightbox')
     if (!dlg) return
+    cancelAvatarZoom()
     closeContextMenu()
     if (target.localUrl) {
       state.lightbox.items = [{
@@ -7459,7 +7669,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
     const sender = incoming ? contactFor(m.fromId || `name:${m.from}`) : null
     const waiting = incoming && decisionNeedsMe(m.decision.id)
     return el('div', { class: `timeline-item msg-item decision-item${incoming ? '' : ' mine'}`, 'data-dom-id': domId, tabindex: '0' },
-      incoming ? el('span', { class: 'msg-avatar' }, avatar(sender.avatar, 28)) : null,
+      incoming ? el('span', { class: 'msg-avatar', 'data-avatar-name': m.from || sender.realName || '' }, avatar(sender.avatar, 28)) : null,
       el('div', { class: 'msg-col' },
         el('div', { class: 'msg-meta' },
           waiting ? el('span', { class: 'state-dot' }) : null,
@@ -8423,6 +8633,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
         const dmInNode = el('div', { class: `timeline-item msg-item${isClosedSelfTask ? ' task-settled' : ''}`, 'data-dom-id': it.domId, 'data-act-key': actKey, tabindex: '0' },
           el('span', {
             class: `msg-avatar${canPatPeer ? ' pat-ready' : ''}`,
+            'data-avatar-name': m.from || sender.realName || '',
             ...(canPatPeer ? {
               title: t('panel.a.dm.patTitle', { name: m.from || sender.realName }),
               ondblclick: e => { e.preventDefault(); triggerDmPat(peerId) },
@@ -8545,6 +8756,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
         const peerOutNode = el('div', { class: 'timeline-item msg-item', 'data-dom-id': it.domId, 'data-act-key': actKey, tabindex: '0' },
           el('span', {
             class: `msg-avatar${canPatPeer ? ' pat-ready' : ''}`,
+            'data-avatar-name': m.to || peer.realName || '',
             ...(canPatPeer ? {
               title: t('panel.a.dm.patTitle', { name: m.to || peer.realName }),
               ondblclick: e => { e.preventDefault(); triggerDmPat(peerId) },
@@ -8666,6 +8878,9 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
             }, icon('settle', 13), el('span', { text: t(closeOutBusy ? 'panel.a.reply.closing' : 'panel.a.reply.noReport') })))
         : null
 
+      const canStrongPokeDm = Boolean(!m.toSelf && !m.toApp && !m.localState && !m.pat && !m.outcome && !isClosedOutTask && m.state !== 'replied' && m.toId && m.toId !== state.me?.id)
+      const dmStrongPokeBlock = canStrongPokeDm ? renderStrongPokeDmBlock(m) : renderStrongPokeReceiptOnly('dm', m.id)
+
       const copyableOut = String(humanBody || '').trim()
       const dmOutNode = el('div', { class: `timeline-item msg-item mine${isClosedOutTask ? ' task-settled' : ''}`, 'data-dom-id': it.domId, tabindex: '0' },
         el('div', { class: 'msg-col' },
@@ -8676,7 +8891,8 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
           renderAttachList(m.id, (m.attachments || []).filter(a => !inlineImageIds(m.forward ? parseMessageLayers(m.forward.originalBody).humanBody : humanBody).has(a?.fileId) && !cardImageIds(m.forward ? m.forward.originalCard : m.card).has(a?.fileId)), outActKey),
           dmOutPills,
           renderDecisionLink(m),
-          outCloseAction))
+          outCloseAction,
+          dmStrongPokeBlock))
       if (!m.localState) {
         msgContextConfigs.set(dmOutNode, () => ({
           emojis: canReactOut ? dmEmojis : [],
@@ -8687,6 +8903,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
             copyableOut ? { label: t('panel.a.menu.copyText'), icon: 'copy', run: () => copyText(copyableOut).then(ok => toast(t(ok ? 'panel.a.menu.copied' : 'panel.a.menu.copyFailed'), ok ? '' : 'warn')) } : null,
             canCloseOutTask ? { label: t('panel.a.reply.noReport'), icon: 'settle', sepBefore: true, run: () => closeDmTask(m) } : null,
             unreadRecall ? { label: t('panel.a.dm.recall'), icon: 'undo', danger: true, sepBefore: true, run: runDmDeleteOrRecall } : null,
+            canStrongPokeDm ? { label: t('panel.c.poke.dm'), icon: 'pat', run: () => triggerStrongPoke({ sourceType: 'dm', messageId: m.id, targetName: m.to }) } : null,
             fwdGateDmOut ? { label: t('panel.a.forward.action'), icon: 'reply', run: forwardEntryRun(fwdGateDmOut, { sourceType: 'dm', messageId: m.id }) } : null,
           ].filter(Boolean),
         }))
@@ -9843,6 +10060,48 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
       : null
 
     const returns = lane === 'main' && !trace ? renderReturnCards(detail, filtered, threadLines) : new Map()
+    // Use the same visibility and current-turn data as the side panel. One thread appears
+    // once: a delivery card, a link on its human message, or a row among the AI updates.
+    const bridges = new Map()
+    if (lane === 'main' && !trace) {
+      const lastHuman = new Map(), lastStep = new Map()
+      for (const m of timeline) {
+        if (!threadLines.has(m.thread) || m.recalled) continue
+        if (m.lane === 'side') lastStep.set(m.thread, m)
+        else if (!m.fromAgent && !isSystemMsg(m)) lastHuman.set(m.thread, m)
+      }
+      const sections = new Map()
+      for (const [thread, last] of lastStep) {
+        const lines = threadLines.get(thread)
+        if (lines.some(line => line.delivery)) continue
+        const human = lastHuman.get(thread)
+        const pending = lines.find(line => line.turn === state.me.id) || lines.find(line => line.turn)
+        const preview = parseMessageLayers(last.body || '').humanBody.slice(0, 80) || t('panel.b.lanes.read')
+        const read = () => openLaneReader(group.id, thread)
+        if (human && last.seq > human.seq) {
+          bridges.set(human.id, el('button', { type: 'button', class: 'lane-human-bridge' + (pending?.turn === state.me.id ? ' is-urgent' : ''), onclick: read },
+            el('span', { class: 'b-elbow', 'aria-hidden': 'true' }), el('span', { class: 'b-txt', text: preview }),
+            pending ? el('span', { class: 'b-step', text: lineProgress(pending) }) : null))
+          continue
+        }
+        const pos = filtered.findLastIndex(m => m.seq < last.seq)
+        if (!sections.has(pos)) sections.set(pos, { mine: [], waiting: [], quiet: [] })
+        const bucket = sections.get(pos)
+        const mine = pending?.turn === state.me.id
+        const active = pending && (mine || lines.some(line => line.person.id === state.me.id))
+        const target = mine ? bucket.mine : active ? bucket.waiting : bucket.quiet
+        target.push(el('button', { type: 'button', class: 'lane-ledger-row', onclick: read },
+          el('span', { class: 'b-txt', text: preview }),
+          pending ? el('span', { class: mine ? 'lane-ledger-stat-me' : 'b-step', text: lineProgress(pending) }) : null))
+      }
+      for (const [pos, part] of sections) {
+        const quiet = part.quiet.length ? el('details', {},
+          el('summary', { class: 'lane-ledger-quiet-btn', text: t('panel.b.lanes.quiet', { count: part.quiet.length }) }), ...part.quiet) : null
+        const ledger = el('section', { class: 'timeline-item lane-fold-item is-ledger' },
+          el('div', { class: 'lane-ledger' }, ...part.mine, ...part.waiting, quiet))
+        returns.set(pos, [...(returns.get(pos) || []), ledger])
+      }
+    }
     if (!filtered.length && !returns.size) {
       return [
         moreNode,
@@ -10217,12 +10476,16 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
           ? el('span', { class: 'msg-avatar is-seat' }, agentIcon(m.fromAgent) || el('span', { class: 'sys-avatar', text: SEAT_BADGE[m.fromAgent] || String(m.fromAgent).slice(0, 2).toUpperCase() }))
           : el('span', {
             class: `msg-avatar${canPat ? ' pat-ready' : ''}`,
+            'data-avatar-name': m.from || sender.realName || '',
             ...(canPat ? {
               title: t('panel.b.timeline.patHint', { name: m.from || sender.realName }),
               ondblclick: e => { e.preventDefault(); triggerGroupPat(m.fromId) },
             } : {}),
           }, avatar(sender.avatar, 28))
 
+      const grpStrongPokeTargets = (!isSys && !m.recalled && m.mine && canReplyInRoom) ? strongPokeGroupTargets(detail, m) : []
+      const canStrongPokeGrp = grpStrongPokeTargets.length > 0
+      const grpStrongPokeBlock = canStrongPokeGrp ? renderStrongPokeGroupBlock(group, m, grpStrongPokeTargets) : renderStrongPokeReceiptOnly('group', m.id)
       const grpItemNode = el('div', { class: `timeline-item msg-item${m.mine && !seatSide ? ' mine' : ''}${callPending ? ' calls-owner' : ''}${decisionInfo ? ' decision-item' : ''}`, 'data-dom-id': domId, 'data-act-key': actKey, tabindex: '0' },
         avatarNode,
         el('div', { class: 'msg-col' },
@@ -10236,7 +10499,8 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
           decisionInfo ? null : renderAttachList(m.id, (m.attachments || []).filter(a => !inlineImageIds(m.forward ? parseMessageLayers(m.forward.originalBody).humanBody : humanBody).has(a?.fileId) && !cardImageIds(m.forward ? m.forward.originalCard : m.card).has(a?.fileId)), actKey, { isGroup: true, groupId: group.id }),
           renderDecisionLink(m, { groupId: group.id }),
           pillsBlock,
-          actionNode))
+          actionNode,
+          grpStrongPokeBlock))
 
       msgContextConfigs.set(grpItemNode, () => ({
         emojis: (canReplyInRoom && !m.recalled && availableEmojis.length > 0) ? availableEmojis : [],
@@ -10247,6 +10511,13 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
             label: t('panel.b.timeline.reply'),
             icon: 'reply',
             run: () => setComposerQuote(isSys ? t('common.brand.name') : (m.fromAgent ? t('panel.b.agentOf', { name: m.from, agent: AGENT_SHORT[m.fromAgent] || m.fromAgent }) : m.from), quoteSnippetText, domId, m.id, !isSys && !m.mine && m.fromId ? { id: m.fromId, name: m.from } : null, { system: isSys }),
+          } : null,
+          canStrongPokeGrp ? {
+            label: grpStrongPokeTargets.length > 1 ? t('panel.c.poke.choose') : t('panel.c.poke.person', { v0: grpStrongPokeTargets[0].name }),
+            icon: 'pat',
+            run: () => grpStrongPokeTargets.length === 1
+              ? triggerStrongPoke({ sourceType: 'group', groupId: group.id, messageId: m.id, targetIds: [grpStrongPokeTargets[0].id], targetName: grpStrongPokeTargets[0].name })
+              : toggleStrongPokePicker(`group:${m.id}`, grpStrongPokeTargets),
           } : null,
           fwdGateGrp ? {
             label: t('panel.a.forward.action'),
@@ -10294,6 +10565,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
           } : null,
         ].filter(Boolean),
       }))
+      if (bridges.has(m.id)) grpItemNode.append(bridges.get(m.id))
       return grpItemNode
     })
 
@@ -11450,7 +11722,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
   }, true)
 
   function renderGroupMaterial(gid, item) {
-    if (item.type === 'link') return el('a', { href: item.url, text: item.title, target: '_blank', rel: 'noopener noreferrer' })
+    if (item.type === 'link') return el('div', { class: 'gsearch-item' }, el('a', { class: 'meta-link group-material-link', href: item.url, title: item.url, target: '_blank', rel: 'noopener noreferrer' }, el('span', { text: item.title })))
     return renderFileChip(item.messageId, { fileName: item.title, fileId: item.fileId, fileSize: item.fileSize, uri: item.url },
       { isGroup: true, groupId: gid, streamUnknownSize: true })
   }
@@ -11961,13 +12233,13 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
               el('span', { text: t('panel.b.drawer.taskProgress', { name: taskItem.from, done: taskItem.task?.done || 0, total: activeDenom }) }))
           }) : [el('div', { class: 'drawer-note', text: t('panel.b.drawer.noOpenWork') })])),
 
-        el('div', { class: 'drawer-section' },
+        el('div', { class: 'drawer-section drawer-page-section', 'data-group-info': 'files' },
           el('div', { class: 'drawer-head' }, el('span', { text: t('panel.b.drawer.files', { count: uniqueDocs.length }) })),
           uniqueDocs.length
             ? el('div', { class: 'attach-wrap' }, ...uniqueDocs.slice(0, 10).map(a => renderFileChip(a.msgId, a, { isGroup: true, groupId: group.id })))
             : el('div', { class: 'drawer-note', text: t('panel.b.drawer.noFiles') })),
 
-        el('div', { class: 'drawer-section' },
+        el('div', { class: 'drawer-section drawer-page-section', 'data-group-info': 'members' },
           el('div', { class: 'drawer-head' },
             el('span', { text: t('panel.b.drawer.members', { n: `${totalMembers}${capped ? ' / 50' : ''}` }) }),
             canInvite && (!capped || totalMembers < 50) ? el('button', {
@@ -12011,7 +12283,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
             const clientsFull = clientLabels.join(' · ')
             const fullName = real && shown !== real ? t('panel.b.drawer.nameWithReal', { shown, real }) : displayName
             const rowTitle = [fullName, roleTag, clientsFull].filter(Boolean).join(' · ')
-            return el('div', { class: 'drawer-member', title: rowTitle },
+            return el('div', { class: 'drawer-member', 'data-group-member': displayName, title: rowTitle },
               avatar(info.avatar, 24),
               el('span', { class: 'drawer-member-name', text: displayName }),
               roleTag ? el('span', { class: ownsGroup ? 'drawer-role-tag is-owner' : 'drawer-role-tag', text: roleTag }) : null,
@@ -12722,9 +12994,692 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
     clientUpdateWatch = setTimeout(look, 2000)
   }
 
+  function strongPokeWebPref(key, fallback) {
+    try {
+      const v = localStorage.getItem(`zy_sp_${key}`)
+      return v == null ? fallback : v
+    } catch { return fallback }
+  }
+  function setStrongPokeWebPref(key, val) {
+    try { localStorage.setItem(`zy_sp_${key}`, String(val)) } catch {}
+  }
+  function clientStrongPokeCard({ shell, controls }) {
+    const hasNative = Boolean(controls && typeof controls.value('poke_enter_style') === 'string')
+    const previewBtn = el('button', {
+      type: 'button',
+      class: 'act-link',
+      text: t('panel.c.poke.preview'),
+      'data-client-action': 'preview-strong-poke',
+      onclick: guard(async () => {
+        if (typeof window.__zhiyuanShell?.strongPoke?.preview === 'function') {
+          await fromClient(() => window.__zhiyuanShell.strongPoke.preview())
+        } else {
+          openStrongPokeWebPreview()
+        }
+      }),
+    })
+    let styleGroup
+    let soundCtrl
+    let meetingCtrl
+    if (hasNative) {
+      const { choose, toggle } = controls
+      styleGroup = choose('poke_enter_style', t('panel.c.poke.animation'), [
+        ['wiggle', t('panel.c.poke.wiggle')],
+        ['shake', t('panel.c.poke.shake')],
+      ], 'wiggle')
+      soundCtrl = toggle('poke_sound_enabled', t('panel.c.poke.sound'))
+      meetingCtrl = toggle('poke_meeting_mode', t('panel.c.poke.focus'))
+    } else {
+      let curStyle = strongPokeWebPref('enter_style', 'wiggle') === 'shake' ? 'shake' : 'wiggle'
+      const styleButtons = [['wiggle', t('panel.c.poke.wiggle')], ['shake', t('panel.c.poke.shake')]].map(([val, label]) => {
+        const b = el('button', {
+          type: 'button',
+          'data-choice-value': val,
+          'aria-pressed': String(curStyle === val),
+          text: label,
+          onclick: () => {
+            curStyle = val
+            setStrongPokeWebPref('enter_style', val)
+            for (const x of styleButtons) x.setAttribute('aria-pressed', String(x.dataset.choiceValue === val))
+          },
+        })
+        return b
+      })
+      styleGroup = el('div', { class: 'seg', role: 'group', 'aria-label': t('panel.c.poke.animation') }, ...styleButtons)
+      const makeSwitch = (prefKey, label, defOn) => {
+        let on = strongPokeWebPref(prefKey, defOn ? '1' : '0') === '1'
+        const sw = el('button', {
+          type: 'button',
+          class: 'settings-switch',
+          role: 'switch',
+          'aria-checked': String(on),
+          'aria-label': label,
+          onclick: () => {
+            on = !on
+            setStrongPokeWebPref(prefKey, on ? '1' : '0')
+            if (prefKey === 'meeting_mode') renderStrongPokeWebModal({ force: true })
+            sw.setAttribute('aria-checked', String(on))
+          },
+        })
+        return sw
+      }
+      soundCtrl = makeSwitch('sound_enabled', t('panel.c.poke.sound'), true)
+      meetingCtrl = makeSwitch('meeting_mode', t('panel.c.poke.focus'), false)
+    }
+    return [el('p', { class: 'settings-sub-label', id: 'client-settings-strong-poke', text: t('panel.c.poke.title') }),
+      settingsRow(t('panel.c.poke.enter'), t('panel.c.poke.enterHint'), [styleGroup, previewBtn]),
+      settingsRow(t('panel.c.poke.sound'), t('panel.c.poke.soundHint'), [soundCtrl]),
+      settingsRow(t('panel.c.poke.meeting'), t(hasNative ? 'panel.c.poke.meetingHint' : 'panel.c.poke.webMeetingHint'), [meetingCtrl])]
+  }
+
+  // ==== 强力拍一拍（催他干活）：发起、冷却、回执、网页降级弹窗与桌面端双向桥接 ====
+  const STRONG_POKE_AUTO_EXPOSE_MS = 15 * 60 * 1000
+  let strongPokeCdTimer = 0
+  let strongPokeOverlayEl = null
+  let strongPokeAudio = null
+
+  const strongPokeServerNow = () => Date.now() + (state.strongPokeClockOffset || 0)
+  const strongPokeRemainingMs = () => Math.max(0, (state.strongPokeCooldownUntil || 0) - strongPokeServerNow())
+
+  function playStrongPokeCoughSound() {
+    try {
+      if (strongPokeWebPref('sound_enabled', '1') !== '1') return
+      if (!window.AudioContext) return
+      strongPokeAudio ??= new AudioContext()
+      const tone = strongPokeAudio.createOscillator(), volume = strongPokeAudio.createGain()
+      tone.connect(volume).connect(strongPokeAudio.destination)
+      volume.gain.value = 0.1
+      tone.start()
+      tone.stop(strongPokeAudio.currentTime + 0.2)
+    } catch { /* 浏览器自动播放策略拦截时不报错 */ }
+  }
+
+  function syncStrongPokeCooldownButtons() {
+    const remMs = strongPokeRemainingMs()
+    const totalMs = state.strongPokeCooldownMs || 15000
+    const sec = Math.ceil(remMs / 1000)
+    const pct = remMs > 0 ? Math.max(0, Math.min(100, ((totalMs - remMs) / totalMs) * 100)) : 0
+    for (const btn of document.querySelectorAll('.sp-btn[data-sp-trigger="1"]')) {
+      const span = btn.querySelector('span')
+      const baseLabel = btn.dataset.spLabel || t('panel.c.poke.action')
+      if (remMs > 0) {
+        btn.classList.add('cooling')
+        btn.style.setProperty('--cd-pct', `${pct.toFixed(1)}%`)
+        btn.setAttribute('aria-disabled', 'true')
+        if (span) span.textContent = t('panel.c.poke.cooldown', { v0: sec })
+      } else {
+        btn.classList.remove('cooling')
+        btn.style.removeProperty('--cd-pct')
+        btn.removeAttribute('aria-disabled')
+        if (span) span.textContent = baseLabel
+      }
+    }
+    if (remMs > 0 && !strongPokeCdTimer) {
+      strongPokeCdTimer = setInterval(() => {
+        if (strongPokeRemainingMs() <= 0) {
+          clearInterval(strongPokeCdTimer)
+          strongPokeCdTimer = 0
+        }
+        syncStrongPokeCooldownButtons()
+      }, 250)
+    } else if (remMs <= 0 && strongPokeCdTimer) {
+      clearInterval(strongPokeCdTimer)
+      strongPokeCdTimer = 0
+    }
+  }
+
+  function strongPokeReceiptInfo(poke) {
+    if (!poke) return null
+    const who = poke.targetName || t('panel.c.poke.peer')
+    switch (poke.state) {
+      case 'pending': return { tone: 'warn', text: t('panel.c.poke.offline', { v0: who }) }
+      case 'delivered': return { tone: 'accent', text: t('panel.c.poke.waiting', { v0: who }) }
+      case 'protected': return { tone: 'warn', text: t('panel.c.poke.protected', { v0: who }) }
+      case 'snoozed': return { tone: 'accent', text: poke.snoozeLabel === '已暂时收起' ? t('panel.c.poke.hidden', { v0: who }) : t('panel.c.poke.snoozed', { v0: who, v1: poke.snoozeLabel || t('panel.c.poke.later') }) }
+      case 'handed_ai': return { tone: 'ok', text: t('panel.c.poke.given', { v0: who }) }
+      case 'replied': return { tone: 'ok', text: poke.replyText ? t('panel.c.poke.replyText', { v0: who, v1: poke.replyText }) : t('panel.c.poke.replyOk', { v0: who }) }
+      case 'opened': return { tone: 'ok', text: t('panel.c.poke.opened', { v0: who }) }
+      case 'expired': return { tone: '', text: t('panel.c.poke.expired', { v0: who }) }
+      default: return null
+    }
+  }
+
+  function outgoingStrongPokesFor(sourceType, messageId) {
+    const byTarget = new Map()
+    for (const p of state.strongPokesOutgoing || []) {
+      if (p.sourceType !== sourceType || p.messageId !== messageId) continue
+      if (p.state === 'cancelled') continue
+      if (!byTarget.has(p.targetId)) byTarget.set(p.targetId, p)
+    }
+    return [...byTarget.values()]
+  }
+
+  function renderStrongPokeReceiptOnly(sourceType, messageId) {
+    const list = outgoingStrongPokesFor(sourceType, messageId)
+    if (!list.length) return null
+    const items = list.map(p => {
+      const info = strongPokeReceiptInfo(p)
+      return info ? el('span', { class: `sp-receipt${info.tone ? ` is-${info.tone}` : ''}`, text: info.text }) : null
+    }).filter(Boolean)
+    return items.length ? el('div', { class: 'sp-receipt-list' }, ...items) : null
+  }
+
+  function strongPokeTriggerButton(label, onClick) {
+    const remMs = strongPokeRemainingMs()
+    const totalMs = state.strongPokeCooldownMs || 15000
+    const sec = Math.ceil(remMs / 1000)
+    const pct = remMs > 0 ? Math.max(0, Math.min(100, ((totalMs - remMs) / totalMs) * 100)) : 0
+    const btn = el('button', {
+      type: 'button',
+      class: `sp-btn${remMs > 0 ? ' cooling' : ''}`,
+      'data-sp-trigger': '1',
+      'data-sp-label': label,
+      ...(remMs > 0 ? { 'aria-disabled': 'true' } : {}),
+      onclick: () => {
+        const left = strongPokeRemainingMs()
+        if (left > 0) {
+          toast(t('panel.c.poke.seconds', { v0: Math.max(1, Math.ceil(left / 1000)) }), 'warn')
+          return
+        }
+        onClick()
+      },
+    }, el('span', { text: remMs > 0 ? t('panel.c.poke.cooldown', { v0: sec }) : label }))
+    if (remMs > 0) btn.style.setProperty('--cd-pct', `${pct.toFixed(1)}%`)
+    return btn
+  }
+
+  function renderStrongPokeDmBlock(m) {
+    const sentMs = Date.parse(m.sentAt || m.createdAt || '') || 0
+    const over15m = sentMs > 0 && (Date.now() - sentMs >= STRONG_POKE_AUTO_EXPOSE_MS)
+    const receipts = renderStrongPokeReceiptOnly('dm', m.id)
+    if (!over15m && !receipts) return null
+    const btn = strongPokeTriggerButton(t('panel.c.poke.action'), () => triggerStrongPoke({ sourceType: 'dm', messageId: m.id, targetName: m.to }))
+    return el('div', { class: 'sp-wrap' },
+      el('div', { class: 'sp-foot' }, btn),
+      receipts)
+  }
+
+  function strongPokeGroupTargets(detail, m) {
+    if (!detail || !m) return []
+    const members = Array.isArray(detail.members) ? detail.members : []
+    const byId = new Map(members.map(mem => [mem.id, mem.name || mem.id]))
+    const msgs = Array.isArray(detail.messages) ? detail.messages : []
+    const replied = new Set()
+    const states = Array.isArray(m.states) ? m.states : []
+    for (const s of states) {
+      if (s?.userId && !['pending', 'working'].includes(s.state)) replied.add(s.userId)
+    }
+    const baseSeq = Number(m.seq || 0)
+    for (const other of msgs) {
+      if (!other || other.recalled || other.fromId === m.fromId) continue
+      if (baseSeq > 0 && Number(other.seq || 0) <= baseSeq) continue
+      if (other.replyToId === m.id || other.kind === 'report') replied.add(other.fromId)
+    }
+    const assignees = states.filter(s => ['pending', 'working'].includes(s.state)).map(s => s.userId).filter(Boolean)
+    const rawMentions = Array.isArray(m.mentions)
+      ? m.mentions.map(item => (typeof item === 'string' ? item : item?.id)).filter(Boolean)
+      : []
+    const mentions = rawMentions.includes('all')
+      ? members.map(mem => mem.id)
+      : rawMentions.filter(id => id && id !== 'all')
+    const pool = assignees.length ? assignees : mentions
+    return [...new Set(pool)]
+      .filter(uid => uid && uid !== state.me?.id && !replied.has(uid) && byId.has(uid))
+      .map(uid => ({ id: uid, name: byId.get(uid) }))
+  }
+
+  function toggleStrongPokePicker(key, targets) {
+    if (state.strongPokePickerKey === key) {
+      state.strongPokePickerKey = ''
+      state.strongPokePickerNote = ''
+    } else {
+      state.strongPokePickerKey = key
+      state.strongPokePickerPicked = new Set(targets.map(target => target.id))
+      state.strongPokePickerNote = ''
+    }
+    renderDetail()
+  }
+
+  function renderStrongPokeGroupBlock(group, m, targets) {
+    const pickerKey = `group:${m.id}`
+    const pickerOpen = state.strongPokePickerKey === pickerKey
+    const sentMs = Date.parse(m.sentAt || m.createdAt || '') || 0
+    const over15m = sentMs > 0 && (Date.now() - sentMs >= STRONG_POKE_AUTO_EXPOSE_MS)
+    const receipts = renderStrongPokeReceiptOnly('group', m.id)
+    if (!over15m && !receipts && !pickerOpen) return null
+    const label = targets.length > 1 ? t('panel.c.poke.count', { v0: targets.length }) : t('panel.c.poke.name', { v0: targets[0].name })
+    const triggerBtn = strongPokeTriggerButton(label, () => {
+      if (targets.length === 1) {
+        triggerStrongPoke({ sourceType: 'group', groupId: group.id, messageId: m.id, targetIds: [targets[0].id], targetName: targets[0].name })
+      } else {
+        toggleStrongPokePicker(pickerKey, targets)
+      }
+    })
+    let pickerEl = null
+    if (pickerOpen) {
+      const chips = targets.map(target => {
+        const picked = state.strongPokePickerPicked.has(target.id)
+        return el('button', {
+          type: 'button',
+          class: 'sp-chip',
+          'aria-pressed': String(picked),
+          text: target.name,
+          onclick: () => {
+            if (state.strongPokePickerPicked.has(target.id)) state.strongPokePickerPicked.delete(target.id)
+            else state.strongPokePickerPicked.add(target.id)
+            renderDetail()
+          },
+        })
+      })
+      const noteInput = el('input', {
+        type: 'text',
+        class: 'sp-picker-input',
+        maxlength: '200',
+        placeholder: t('panel.c.poke.note'),
+        value: state.strongPokePickerNote || '',
+        oninput: e => { state.strongPokePickerNote = e.target.value },
+      })
+      const sendBtn = el('button', {
+        type: 'button',
+        class: 'sp-btn pri',
+        text: t('panel.c.poke.now'),
+        onclick: () => {
+          const ids = [...state.strongPokePickerPicked]
+          if (!ids.length) return toast(t('panel.c.poke.select'), 'warn')
+          const names = targets.filter(target => ids.includes(target.id)).map(target => target.name).join('、')
+          const note = (state.strongPokePickerNote || '').trim()
+          state.strongPokePickerKey = ''
+          state.strongPokePickerNote = ''
+          triggerStrongPoke({ sourceType: 'group', groupId: group.id, messageId: m.id, targetIds: ids, targetName: names, note })
+        },
+      })
+      pickerEl = el('div', { class: 'sp-picker' },
+        el('div', { class: 'sp-picker-head' },
+          el('span', { text: t('panel.c.poke.only') }),
+          el('button', { type: 'button', class: 'meta-link', text: t('panel.c.poke.cancel'), onclick: () => { state.strongPokePickerKey = ''; renderDetail() } })),
+        el('div', { class: 'sp-picker-chips' }, ...chips),
+        el('div', { class: 'sp-picker-row' }, noteInput, sendBtn))
+    }
+    return el('div', { class: 'sp-wrap' },
+      el('div', { class: 'sp-foot' }, triggerBtn),
+      pickerEl,
+      receipts)
+  }
+
+  async function triggerStrongPoke({ sourceType, groupId = null, messageId, targetIds = null, targetName = '', note = '' }) {
+    const left = strongPokeRemainingMs()
+    if (left > 0) {
+      toast(t('panel.c.poke.seconds', { v0: Math.max(1, Math.ceil(left / 1000)) }), 'warn')
+      return
+    }
+    const key = `${sourceType}:${messageId}`
+    if (state.strongPokeSendingKey === key) return
+    state.strongPokeSendingKey = key
+    try {
+      const payload = {
+        sourceType,
+        messageId,
+        ...(groupId ? { groupId } : {}),
+        ...(Array.isArray(targetIds) ? { targetIds } : {}),
+        ...(note ? { note } : {}),
+      }
+      const res = await api('strong-pokes', { method: 'POST', body: payload })
+      if (Number(res?.serverNow) > 0) state.strongPokeClockOffset = Number(res.serverNow) - Date.now()
+      state.strongPokeCooldownMs = Number(res?.cooldownMs) || 15000
+      state.strongPokeCooldownUntil = Number(res?.cooldownUntil) || (strongPokeServerNow() + state.strongPokeCooldownMs)
+      if (Array.isArray(res?.pokes)) {
+        const ids = new Set(res.pokes.map(p => p.id))
+        state.strongPokesOutgoing = [...res.pokes, ...(state.strongPokesOutgoing || []).filter(p => !ids.has(p.id))]
+      }
+      toast(targetName ? t('panel.c.poke.sentTo', { v0: targetName }) : t('panel.c.poke.sent'))
+      renderDetail()
+      syncStrongPokeCooldownButtons()
+    } catch (err) {
+      if (err?.code === 'PANEL_SIGN_IN_NEEDED') {
+        if (err?.code === 'PANEL_SIGN_IN_NEEDED') return gate(t('panel.c.poke.signIn'))
+      }
+      if (err?.code === 'STRONG_POKE_COOLDOWN' && Number(err?.cooldownUntil) > 0) {
+        state.strongPokeCooldownUntil = Number(err.cooldownUntil)
+        syncStrongPokeCooldownButtons()
+      }
+      toast(err?.message || t('panel.c.poke.failed'), 'warn')
+    } finally {
+      if (state.strongPokeSendingKey === key) state.strongPokeSendingKey = ''
+    }
+  }
+
+  function waitDurationLabel(isoStr) {
+    const ms = Date.parse(isoStr || '')
+    if (!Number.isFinite(ms)) return t('panel.c.poke.just')
+    const mins = Math.max(0, Math.floor((Date.now() - ms) / 60000))
+    if (mins < 1) return t('panel.c.poke.just')
+    if (mins < 60) return t('panel.c.poke.minutes', { v0: mins })
+    const hrs = Math.floor(mins / 60)
+    return t('panel.c.poke.hours', { v0: hrs })
+  }
+
+  function locateStrongPokeOrigin(poke) {
+    if (!poke) return
+    show('messages')
+    if (poke.sourceType === 'group' && poke.groupId) {
+      jumpToGroupMessage(poke.groupId, poke.messageId, { seq: poke.taskSeq || 0 })
+    } else if (poke.senderId) {
+      openSearchPeer(poke.senderId, poke.messageId)
+    }
+  }
+
+  async function executeStrongPokeAction(detail) {
+    const pokeId = String(detail?.id || '').trim()
+    const kind = String(detail?.kind || '').trim()
+    if (!pokeId || !kind) return
+    const poke = (state.strongPokesIncoming || []).find(p => p.id === pokeId) || detail.poke || null
+    if (kind === 'status') {
+      await api(`strong-pokes/${encodeURIComponent(pokeId)}/status`, {
+        method: 'POST',
+        body: {
+          status: detail.status,
+          ...(detail.collapsed ? { collapsed: true } : {}),
+          ...(detail.snoozeMinutes ? { snoozeMinutes: detail.snoozeMinutes } : {}),
+          ...(detail.afterMeeting ? { afterMeeting: true } : {}),
+          ...(detail.snoozeLabel ? { snoozeLabel: detail.snoozeLabel } : {}),
+        },
+      }).catch(() => {})
+      await refreshStrongPokes({ quiet: true }).catch(() => {})
+      return
+    }
+    if (kind === 'reply') {
+      await api(`strong-pokes/${encodeURIComponent(pokeId)}/respond`, {
+        method: 'POST',
+        body: { action: 'reply', text: detail.text },
+      })
+      state.strongPokesIncoming = (state.strongPokesIncoming || []).filter(p => p.id !== pokeId)
+      state.strongPokeWebDrafts.delete(pokeId)
+      state.strongPokeWebError = ''
+      renderStrongPokeWebModal()
+      toast(t('panel.c.poke.replied'))
+      await loadMessages(true, { skipSame: true }).catch(() => {})
+      return
+    }
+    if (kind === 'handoff_ai') {
+      await api(`strong-pokes/${encodeURIComponent(pokeId)}/respond`, {
+        method: 'POST',
+        body: { action: 'handoff_ai', ...(detail.agent ? { agent: detail.agent } : {}) },
+      })
+      state.strongPokesIncoming = (state.strongPokesIncoming || []).filter(p => p.id !== pokeId)
+      state.strongPokeWebDrafts.delete(pokeId)
+      state.strongPokeWebError = ''
+      renderStrongPokeWebModal()
+      toast(t('panel.c.poke.handed'))
+      await loadMessages(true, { skipSame: true }).catch(() => {})
+      return
+    }
+    if (kind === 'open') {
+      await api(`strong-pokes/${encodeURIComponent(pokeId)}/respond`, {
+        method: 'POST',
+        body: { action: 'open' },
+      }).catch(() => {})
+      state.strongPokesIncoming = (state.strongPokesIncoming || []).filter(p => p.id !== pokeId)
+      state.strongPokeWebDrafts.delete(pokeId)
+      state.strongPokeWebError = ''
+      renderStrongPokeWebModal()
+      if (poke) locateStrongPokeOrigin(poke)
+      await refreshStrongPokes({ quiet: true }).catch(() => {})
+    }
+  }
+
+  function linkifyStrongPokeText(text) {
+    const frag = document.createDocumentFragment()
+    const raw = String(text || '')
+    const re = /(https?:\/\/[^\s<>"'`]+)/g
+    let last = 0
+    let match
+    while ((match = re.exec(raw)) !== null) {
+      if (match.index > last) frag.append(raw.slice(last, match.index))
+      const url = match[1].replace(/[),.;!?，。；！？】》]+$/, '')
+      const trail = match[1].slice(url.length)
+      const a = el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', text: url })
+      frag.append(a)
+      if (trail) frag.append(trail)
+      last = match.index + match[0].length
+    }
+    if (last < raw.length) frag.append(raw.slice(last))
+    return frag
+  }
+
+  function openStrongPokeWebPreview() {
+    state.strongPokeWebPreview = {
+      id: '__preview__',
+      sourceType: 'dm',
+      senderName: t('panel.c.poke.sample'),
+      note: t('panel.c.poke.sampleTitle'),
+      summary: t('panel.c.poke.sampleBody'),
+      sourceSentAt: new Date(Date.now() - 18 * 60 * 1000).toISOString(),
+      createdAt: new Date().toISOString(),
+      state: 'delivered',
+      isPreview: true,
+    }
+    state.strongPokeWebShownIds.delete('__preview__')
+    state.strongPokeWebSnoozeOpen = false
+    state.strongPokeWebError = ''
+    renderStrongPokeWebModal({ force: true })
+  }
+
+  function dismissStrongPokeWebCurrent() {
+    if (state.strongPokeWebPreview) {
+      state.strongPokeWebPreview = null
+      state.strongPokeWebSnoozeOpen = false
+      state.strongPokeWebError = ''
+      state.strongPokeWebCurrentId = ''
+      renderStrongPokeWebModal({ force: true })
+      return true
+    }
+    const curId = state.strongPokeWebCurrentId
+    if (!curId) return false
+    state.strongPokeWebDismissed.add(curId)
+    state.strongPokeWebSnoozeOpen = false
+    state.strongPokeWebError = ''
+    renderStrongPokeWebModal({ force: true })
+    void executeStrongPokeAction({ id: curId, kind: 'status', status: 'snoozed', collapsed: true, snoozeLabel: '已暂时收起' })
+    return true
+  }
+
+  function renderStrongPokeWebModal({ force = false } = {}) {
+    // 桌面端客户端会通过原生置顶浮窗承接，面板不再重复叠第二张卡。
+    if (typeof window.__zhiyuanShell?.strongPoke?.sync === 'function') {
+      if (strongPokeOverlayEl) strongPokeOverlayEl.hidden = true
+      state.strongPokeWebCurrentId = ''
+      return
+    }
+    const nowMs = strongPokeServerNow()
+    const realQueue = strongPokeWebPref('meeting_mode', '0') === '1' ? [] : (state.strongPokesIncoming || []).filter(p => {
+      if (state.strongPokeWebDismissed.has(p.id)) return false
+      if (p.state === 'snoozed') {
+        if (!p.snoozeUntil) return false
+        return Date.parse(p.snoozeUntil) <= nowMs
+      }
+      return true
+    })
+    const queue = state.strongPokeWebPreview ? [state.strongPokeWebPreview] : realQueue
+    if (!queue.length) {
+      if (strongPokeOverlayEl) strongPokeOverlayEl.hidden = true
+      state.strongPokeWebCurrentId = ''
+      state.strongPokeWebError = ''
+      state.strongPokeWebSnoozeOpen = false
+      return
+    }
+    if (!strongPokeOverlayEl) {
+      strongPokeOverlayEl = el('div', { class: 'sp-overlay', role: 'dialog', 'aria-modal': 'false', 'aria-label': t('panel.c.poke.dialog') })
+      document.body.append(strongPokeOverlayEl)
+    }
+    const current = queue[0]
+    const isPreview = Boolean(current.isPreview)
+    // 轮询期间如果当前正在看的还是同一张卡且没有显式强制重绘，保留用户输入和焦点不打断
+    if (!force && !strongPokeOverlayEl.hidden && state.strongPokeWebCurrentId === current.id) {
+      const tagEl = strongPokeOverlayEl.querySelector('.sp-modal-tag')
+      if (tagEl) {
+        tagEl.hidden = queue.length <= 1
+        if (queue.length > 1) tagEl.textContent = `1 / ${queue.length}`
+      }
+      return
+    }
+    state.strongPokeWebCurrentId = current.id
+    const isNewArrival = !state.strongPokeWebShownIds.has(current.id)
+    if (isNewArrival) {
+      state.strongPokeWebShownIds.add(current.id)
+      playStrongPokeCoughSound()
+      if (!isPreview && current.state === 'pending') {
+        void executeStrongPokeAction({ id: current.id, kind: 'status', status: 'delivered' })
+      }
+    }
+    const enterStyle = strongPokeWebPref('enter_style', 'wiggle') === 'shake' ? 'shake' : 'wiggle'
+    const closePreview = () => { state.strongPokeWebPreview = null; state.strongPokeWebSnoozeOpen = false; state.strongPokeWebError = ''; state.strongPokeWebCurrentId = ''; renderStrongPokeWebModal({ force: true }) }
+    const stackClass = `sp-stack${queue.length > 1 ? ' has-more' : ''}${queue.length > 2 ? ' has-many' : ''}`
+    const sourceText = isPreview
+      ? t('panel.c.poke.effect', { v0: enterStyle === 'shake' ? t('panel.c.poke.shake') : t('panel.c.poke.wiggle') })
+      : (current.sourceType === 'group' && current.groupName
+        ? t('panel.c.poke.group', { v0: current.groupName, v1: waitDurationLabel(current.sourceSentAt || current.createdAt) })
+        : t('panel.c.poke.direct', { v0: waitDurationLabel(current.sourceSentAt || current.createdAt) }))
+    const draft = state.strongPokeWebDrafts.get(current.id) || ''
+    const inputEl = el('input', {
+      type: 'text',
+      class: 'sp-reply-input',
+      maxlength: '500',
+      placeholder: t('panel.c.poke.reply'),
+      value: draft,
+    })
+    const sendBtn = el('button', {
+      type: 'button',
+      class: `sp-btn${draft.trim() ? ' pri' : ''}`,
+      text: t('panel.c.poke.send'),
+      disabled: !draft.trim(),
+    })
+    const sendQuick = text => guard(async () => {
+      if (isPreview) { closePreview(); toast(t('panel.c.poke.end')); return }
+      const val = String(text || '').trim()
+      if (!val) return toast(t('panel.c.poke.empty'), 'warn')
+      try {
+        await executeStrongPokeAction({ id: current.id, kind: 'reply', text: val, poke: current })
+      } catch (err) {
+        state.strongPokeWebError = err?.message || t('panel.c.poke.retry')
+        renderStrongPokeWebModal({ force: true })
+      }
+    })()
+    inputEl.addEventListener('input', () => {
+      state.strongPokeWebDrafts.set(current.id, inputEl.value)
+      const has = Boolean(inputEl.value.trim())
+      sendBtn.disabled = !has
+      sendBtn.classList.toggle('pri', has)
+    })
+    inputEl.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); sendQuick(inputEl.value) }
+    })
+    sendBtn.onclick = () => sendQuick(inputEl.value)
+
+    const snoozeMenu = el('div', { class: 'sp-snooze-pop', hidden: !state.strongPokeWebSnoozeOpen },
+      el('button', { type: 'button', class: 'sp-snooze-opt', text: t('panel.c.poke.delay15'), onclick: guard(async () => { state.strongPokeWebSnoozeOpen = false; if (isPreview) { closePreview(); return } state.strongPokeWebDismissed.add(current.id); renderStrongPokeWebModal({ force: true }); await executeStrongPokeAction({ id: current.id, kind: 'status', status: 'snoozed', snoozeMinutes: 15, snoozeLabel: t('panel.c.poke.in15') }) }) }),
+      el('button', { type: 'button', class: 'sp-snooze-opt', text: t('panel.c.poke.delay60'), onclick: guard(async () => { state.strongPokeWebSnoozeOpen = false; if (isPreview) { closePreview(); return } state.strongPokeWebDismissed.add(current.id); renderStrongPokeWebModal({ force: true }); await executeStrongPokeAction({ id: current.id, kind: 'status', status: 'snoozed', snoozeMinutes: 60, snoozeLabel: t('panel.c.poke.in60') }) }) }))
+
+    const bodyEl = el('div', { class: 'sp-modal-body' })
+    bodyEl.append(linkifyStrongPokeText(current.summary || t('panel.c.poke.pending')))
+
+    const modal = el('div', { class: `sp-modal${isNewArrival ? ` anim-${enterStyle}` : ''}` },
+      el('div', { class: 'sp-modal-head' },
+        el('div', { class: 'sp-modal-sender' },
+          el('div', { class: 'sp-modal-avatar', text: (current.senderName || t('panel.c.poke.initial')).slice(0, 1) }),
+          el('div', {},
+            el('div', { class: 'sp-modal-title' },
+              el('span', { text: t('panel.c.poke.sender', { v0: current.senderName || t('panel.c.poke.colleague') }) }),
+              el('span', { class: 'sp-modal-tag', text: `1 / ${queue.length}`, hidden: queue.length <= 1 })),
+            el('div', { class: 'sp-modal-sub', text: sourceText }))),
+        el('div', { class: 'sp-modal-head-act' },
+          el('button', { type: 'button', class: 'sp-btn', text: t('panel.c.poke.snooze'), onclick: e => { e.stopPropagation(); state.strongPokeWebSnoozeOpen = !state.strongPokeWebSnoozeOpen; renderStrongPokeWebModal({ force: true }) } }),
+          el('button', { type: 'button', class: 'sp-btn sp-close', text: '×', title: isPreview ? t('panel.c.poke.closePreview') : t('panel.c.poke.dismiss'), 'aria-label': isPreview ? t('panel.c.poke.closePreview') : t('panel.c.poke.hide'), onclick: () => { if (isPreview) { closePreview(); return } dismissStrongPokeWebCurrent() } }),
+          snoozeMenu)),
+      state.strongPokeWebError
+        ? el('div', { class: 'sp-modal-banner' },
+            el('span', { text: state.strongPokeWebError }),
+            el('button', { type: 'button', class: 'sp-btn', text: t('panel.c.poke.close'), onclick: () => dismissStrongPokeWebCurrent() }))
+        : null,
+      el('div', { class: 'sp-modal-box' },
+        current.note ? el('div', { class: 'sp-modal-note', text: t('panel.c.poke.noteLine', { v0: current.note }) }) : null,
+        bodyEl,
+        el('div', { class: 'sp-modal-meta' },
+          el('span', { class: 'sp-modal-status', text: isPreview ? t('panel.c.poke.demo') : t('panel.c.poke.wait') }),
+          el('span', { text: t('panel.c.poke.attached') }))),
+      el('div', { class: 'sp-reply-wrap' },
+        el('div', { class: 'sp-reply-bar' }, inputEl, sendBtn),
+        el('div', { class: 'sp-quick-chips' },
+          el('button', { type: 'button', class: 'sp-btn', text: t('panel.c.poke.seen'), onclick: () => sendQuick(t('panel.c.poke.seenBody')) }),
+          el('button', { type: 'button', class: 'sp-btn', text: t('panel.c.poke.busy'), onclick: () => sendQuick(t('panel.c.poke.busyBody')) }),
+          el('button', { type: 'button', class: 'sp-btn', text: t('panel.c.poke.done'), onclick: () => sendQuick(t('panel.c.poke.doneBody')) }))),
+      el('div', { class: 'sp-modal-actions' },
+        el('div', { class: 'sp-modal-actions-g' },
+          el('button', { type: 'button', class: 'sp-btn pri', text: t('panel.c.poke.ai'), onclick: guard(async () => { if (isPreview) { closePreview(); return } try { await executeStrongPokeAction({ id: current.id, kind: 'handoff_ai', poke: current }) } catch (err) { state.strongPokeWebError = err?.message || t('panel.c.poke.aiFail'); renderStrongPokeWebModal({ force: true }) } }) }),
+          el('button', { type: 'button', class: 'sp-btn', text: t('panel.c.poke.open'), onclick: guard(() => isPreview ? closePreview() : executeStrongPokeAction({ id: current.id, kind: 'open', poke: current })) }))))
+
+    modal.addEventListener('click', () => {
+      if (state.strongPokeWebSnoozeOpen) {
+        state.strongPokeWebSnoozeOpen = false
+        renderStrongPokeWebModal({ force: true })
+      }
+    })
+    strongPokeOverlayEl.replaceChildren(el('div', { class: stackClass }, modal))
+    strongPokeOverlayEl.hidden = false
+  }
+
+  async function refreshStrongPokes({ quiet = false } = {}) {
+    if (!token) return
+    let data
+    try {
+      data = await api('strong-pokes')
+    } catch (err) {
+      if (err instanceof Expired) throw err
+      if (err?.status === 404 || err?.status === 503) return
+      if (!quiet) throw err
+      return
+    }
+    if (!data || typeof data !== 'object') return
+    if (Number(data.serverNow) > 0) state.strongPokeClockOffset = Number(data.serverNow) - Date.now()
+    if (Number(data.cooldownMs) > 0) state.strongPokeCooldownMs = Number(data.cooldownMs)
+    state.strongPokeCooldownUntil = Number(data.cooldownUntil) || 0
+    const prevOutJson = JSON.stringify(state.strongPokesOutgoing || [])
+    state.strongPokesIncoming = Array.isArray(data.incoming) ? data.incoming : []
+    state.strongPokesOutgoing = Array.isArray(data.outgoing) ? data.outgoing : []
+    if (typeof window.__zhiyuanShell?.strongPoke?.sync === 'function') {
+      void Promise.resolve(window.__zhiyuanShell.strongPoke.sync(state.strongPokesIncoming)).catch(() => {})
+    } else {
+      renderStrongPokeWebModal()
+    }
+    syncStrongPokeCooldownButtons()
+    if (JSON.stringify(state.strongPokesOutgoing) !== prevOutJson && $('messages')?.classList.contains('on')) {
+      renderDetail()
+    }
+  }
+
+  window.addEventListener('dazi-strong-poke-action', event => {
+    void executeStrongPokeAction(event?.detail).catch(err => {
+      toast(err?.message || t('panel.c.poke.error'), 'warn')
+    })
+  })
+  window.addEventListener('dazi-strong-poke-locate', event => {
+    locateStrongPokeOrigin(event?.detail)
+  })
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+    if (!strongPokeOverlayEl || strongPokeOverlayEl.hidden) return
+    if (state.strongPokeWebSnoozeOpen) {
+      event.preventDefault()
+      state.strongPokeWebSnoozeOpen = false
+      renderStrongPokeWebModal({ force: true })
+      return
+    }
+    if (dismissStrongPokeWebCurrent()) {
+      event.preventDefault()
+    }
+  })
   async function renderClientSettings(host, stale) {
     const shell = clientSettingsShell()
-    if (!shell) { host.replaceChildren(el('p', { class: 'settings-member-meta', text: t('panel.c.client.onlyInClient') })); return }
+    if (!shell) { host.replaceChildren(el('p', { class: 'settings-member-meta', text: t('panel.c.client.onlyInClient') }), ...clientStrongPokeCard({})); return }
     const [got, wake] = await Promise.all([fromClient(() => shell.read()), typeof shell.wake === 'function' ? shell.wake().catch(() => null) : null])
     if (stale()) return
     const values = got?.values || {}, mac = got?.platform === 'macos'
@@ -12787,6 +13742,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
       settingsRow(t('panel.c.client.sound'), t('panel.c.client.soundHint'), [toggle('notify_sound', t('panel.c.client.sound'))]),
       settingsRow(t('panel.c.client.clock'), t('panel.c.client.clockHint'), [toggle('clock_reminders', t('panel.c.client.clock'))]),
       settingsRow(t('panel.c.client.fun'), t('panel.c.client.funHint'), [toggle('island_fun', t('panel.c.client.fun'))]),
+      ...clientStrongPokeCard({ shell, controls: { toggle, choose, value: key => values[key] } }),
       label(t('panel.c.client.wakeLabel')),
       settingsRow(t('panel.c.client.wakeLabel'), t('panel.c.client.wakeHint'), [toggle('wake_enabled', t('panel.c.client.wakeLabel'))]),
       settingsRow(t('panel.c.client.wakeClaude'), t('panel.c.client.wakeClaudeHint'), [toggle('wake_claude', t('panel.c.client.wakeClaude'))]),
@@ -12885,9 +13841,17 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
   const DUTY_DISPATCH_EVENT_ORDER = { 'duty-unclaimed': 1, duty: 2, 'duty-answer': 3, 'duty-cancel': 4 }
   const DUTY_DISPATCH_DEVICE_KEY = 'dazi-duty-device'
   const DUTY_DISPATCH_TAKEN_OVER_PREFIX = 'taken_over:'
+  // Sleep / DarkWake guard: pause polling while the OS sleeps, and after an unexpected wall-clock jump (>90s)
+  // require continuous wakefulness (~35s) before resuming so 2–26s macOS DarkWake bursts never touch the server.
+  const DUTY_DISPATCH_SLEEP_TICK_MS = 5000
+  const DUTY_DISPATCH_SLEEP_GAP_MS = 90000
+  const DUTY_DISPATCH_DARK_WAKE_SETTLE_TICKS = 7
+  const DUTY_DISPATCH_SETTLE_MAX_TICK_MS = 15000
   let dutyDispatchRun = null, dutyDispatchUnsupported = false, dutyDispatchStopping = false
   let dutyDispatchDenied = '', dutyDispatchPageHidden = false, dutyDispatchSaved = null
   let dutyDispatchLocalOwner = null, dutyDispatchDeviceId = ''
+  let dutyDispatchSystemSleeping = false, dutyDispatchWakeSettleTicks = 0
+  let dutyDispatchLastClockAt = 0, dutyDispatchClockTimer = null
   const isDispatchDuty = () => state.duty?.duty?.mode === 'dispatch'
   const dutyDispatchBridge = () => {
     const duty = window.__zhiyuanShell?.duty
@@ -12990,12 +13954,76 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
   // Each run owns a generation. A late bridge or HTTP answer cannot act on the next duty, even with the same id.
   const dutyDispatchCurrent = run => dutyDispatchRun === run && live && state.me?.id === run.userId
     && shownDutyDispatchKey() === run.key && ownsDutyDispatch(run.userId, run.id)
+    && !dutyDispatchSystemSleeping && dutyDispatchWakeSettleTicks === 0
     && ['on', 'broken'].includes(dutyState()) && (!run.ownsLease || run.ownsLease())
+  function syncDutyDispatchClockTimer() {
+    const need = Boolean(dutyDispatchRun || dutyDispatchWakeSettleTicks > 0) && !dutyDispatchSystemSleeping && !dutyDispatchPageHidden
+    if (need) {
+      if (!dutyDispatchLastClockAt) dutyDispatchLastClockAt = Date.now()
+      if (!dutyDispatchClockTimer) dutyDispatchClockTimer = setInterval(observeDutyDispatchClock, DUTY_DISPATCH_SLEEP_TICK_MS)
+      return
+    }
+    if (dutyDispatchClockTimer) {
+      clearInterval(dutyDispatchClockTimer)
+      dutyDispatchClockTimer = null
+    }
+  }
+  function observeDutyDispatchClock() {
+    if (dutyDispatchSystemSleeping) return true
+    const now = Date.now()
+    if (!dutyDispatchLastClockAt) {
+      dutyDispatchLastClockAt = now
+      return dutyDispatchWakeSettleTicks > 0
+    }
+    const delta = now - dutyDispatchLastClockAt
+    dutyDispatchLastClockAt = now
+    if (delta > DUTY_DISPATCH_SLEEP_GAP_MS) {
+      dutyDispatchWakeSettleTicks = DUTY_DISPATCH_DARK_WAKE_SETTLE_TICKS
+      haltDutyDispatch()
+      syncDutyDispatchClockTimer()
+      return true
+    }
+    if (dutyDispatchWakeSettleTicks > 0) {
+      if (delta >= 0 && delta <= DUTY_DISPATCH_SETTLE_MAX_TICK_MS) {
+        dutyDispatchWakeSettleTicks -= 1
+      }
+      if (dutyDispatchWakeSettleTicks === 0) {
+        syncDutyDispatchClockTimer()
+        if (canDispatchDuty() && token) {
+          syncDutyDispatch()
+          refreshDuty()
+        }
+        return false
+      }
+      return true
+    }
+    return false
+  }
+  function setDutyDispatchSystemPower(detail) {
+    const sleeping = Boolean(detail?.sleeping)
+    if (sleeping) {
+      dutyDispatchSystemSleeping = true
+      dutyDispatchWakeSettleTicks = 0
+      haltDutyDispatch()
+      syncDutyDispatchClockTimer()
+      return
+    }
+    const wasPaused = dutyDispatchSystemSleeping || dutyDispatchWakeSettleTicks > 0
+    dutyDispatchSystemSleeping = false
+    dutyDispatchWakeSettleTicks = 0
+    dutyDispatchLastClockAt = 0
+    syncDutyDispatchClockTimer()
+    if (wasPaused && canDispatchDuty() && token) {
+      syncDutyDispatch()
+      refreshDuty()
+    }
+  }
   function haltDutyDispatch() {
     const run = dutyDispatchRun
     dutyDispatchRun = null
     if (run?.wideNote && run.wideNote === dutyNote) closeDutyNote()
     run?.controller.abort()
+    syncDutyDispatchClockTimer()
   }
   function askDutyDispatchWide(run, bridge) {
     if (typeof bridge?.confirmWide !== 'function' || run.confirmingWide || run.resendWide
@@ -13155,11 +14183,12 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
       let since = cursor
       for (const [, { retry }] of retrying) if (retry.since < since) since = retry.since
       let data
+      if (observeDutyDispatchClock() || !dutyDispatchCurrent(run)) return
       try {
         data = await pollDutyDispatch(since, run)
         if (data?.on !== false && (data?.on !== true || !Array.isArray(data.events) || typeof data.cursor !== 'string')) throw new Error()
       } catch (error) {
-        if (!dutyDispatchCurrent(run)) return
+        if (observeDutyDispatchClock() || !dutyDispatchCurrent(run)) return
         if (error.status === 403) {
           dutyDispatchDenied = run.key
           haltDutyDispatch()
@@ -13262,15 +14291,17 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
     }
   }
   function syncDutyDispatch() {
+    if (canDispatchDuty() && dutyDispatchLastClockAt) observeDutyDispatchClock()
     if (dutyDispatchRun && !dutyDispatchCurrent(dutyDispatchRun)) {
       if (dutyState() === 'off' && state.me?.id === dutyDispatchRun.userId) void cancelDutyDispatchSessions(dutyDispatchRun, dutyDispatchRun.userId, dutyDispatchRun.id)
       haltDutyDispatch()
     }
-    if (dutyDispatchRun || dutyDispatchPageHidden || dutyDispatchStopping || !canDispatchDuty() || !live || dutyState() !== 'on') return
+    if (dutyDispatchRun || dutyDispatchPageHidden || dutyDispatchStopping || dutyDispatchSystemSleeping || dutyDispatchWakeSettleTicks > 0 || !canDispatchDuty() || !live || dutyState() !== 'on') return
     const key = shownDutyDispatchKey()
     if (!key || dutyDispatchDenied === key || !ownsDutyDispatch(state.me.id, state.duty.duty.id)) return
     dutyDispatchDenied = ''
     const run = dutyDispatchRun = { key, id: state.duty.duty.id, epoch: state.duty.duty.dispatchEpoch, userId: state.me.id, controller: new AbortController() }
+    syncDutyDispatchClockTimer()
     const { signal } = run.controller
     withDutyDispatchLock(run, async () => {
       if (!dutyDispatchCurrent(run)) return
@@ -13281,7 +14312,8 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
       if (dutyDispatchRun === run) haltDutyDispatch()
     })
   }
-  window.addEventListener('pagehide', () => { dutyDispatchPageHidden = true; haltDutyDispatch() })
+  window.addEventListener('dazi-system-power', event => setDutyDispatchSystemPower(event?.detail))
+  window.addEventListener('pagehide', () => { dutyDispatchPageHidden = true; dutyDispatchWakeSettleTicks = 0; dutyDispatchSystemSleeping = false; dutyDispatchLastClockAt = 0; haltDutyDispatch() })
   window.addEventListener('pageshow', event => {
     if (!event.persisted) return
     dutyDispatchPageHidden = false
@@ -14366,7 +15398,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
       tools.replaceChildren(...[
         sideCount ? el('button', { type: 'button', class: 'head-action', 'aria-expanded': String(lanesOpen), 'aria-controls': 'group-lanes',
           text: t('panel.b.lanes.count', { count: sideCount }) + (turnCount ? ' · ' + t('panel.b.lanes.myTurns', { count: turnCount }) : ''), onclick: toggleLanes }) : null,
-        sideCount ? el('button', { type: 'button', class: 'head-action lane-trace', text: t('panel.b.lanes.trace'),
+        sideCount ? el('button', { type: 'button', class: 'head-action lane-trace group-ai-all', text: t(state.laneTraceGroups.has(gid) ? 'panel.b.lanes.hideOriginal' : 'panel.b.lanes.original'),
           'aria-pressed': String(state.laneTraceGroups.has(gid)), onclick: toggleTrace }) : null,
         (openTaskCount > 0 || state.groupViewFilter === 'tasks') ? el('button', {
           type: 'button',
@@ -16562,6 +17594,9 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
     await loadConflicts({ status: (state.current === 'conflicts' && state.conflictsTab === 'all') ? 'all' : 'open', quiet: true }).catch(err => {
       if (err instanceof Expired) throw err
     })
+    await refreshStrongPokes({ quiet: true }).catch(err => {
+      if (err instanceof Expired) throw err
+    })
     // The newest conversation is opened once, when the message page is first shown with nothing chosen. Later refreshes,
     // pushes and time spent in settings or the install guide only bring new data: they never change what is on screen.
     // The welcome card and the connected note keep the right side too.
@@ -17238,6 +18273,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
       canDelete: Boolean(own || projObj.personal || projObj.role === 'owner'),
       useFilesRead: Boolean(own || isDatedNote),
       abstract: String(rawEntry.abstract || '').trim(),
+      nature: String(rawEntry.nature || own?.nature || ''),
     }
   }
 
@@ -17260,6 +18296,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
       canDelete: Boolean(f.canWrite || f.mine || pObj.role === 'owner' || f.project.personal),
       useFilesRead: true,
       abstract: '',
+      nature: String(f.nature || ''),
     }
   }
 
@@ -17441,7 +18478,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
       try {
         const data = await api('search', { method: 'POST', body: { project: proj.id, q } })
         if (state.kbSearch !== run) return
-        for (const r of data.results || []) run.hits.push({ ...parseKbTreeEntry({ uri: r.uri, isDir: false, abstract: r.abstract }, proj), origin: String(r.origin || ''), score: Number(r.score) || 0 })
+        for (const r of data.results || []) run.hits.push({ ...parseKbTreeEntry({ uri: r.uri, isDir: false, abstract: r.abstract, nature: r.nature }, proj), origin: String(r.origin || ''), score: Number(r.score) || 0 })
       } catch (err) {
         if (err instanceof Expired) { expired = true; return }
         run.failed++
@@ -17756,6 +18793,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
         projectName: item.projectName || spaceNameOf(projObj),
         uri: resolvedUri,
         title: resolvedTitle,
+        nature: String(res.nature || (Array.isArray(res.tags) ? res.tags : []).map(String).find(tag => /^性质=/.test(tag))?.slice(3).replace(/^ai/i, 'AI') || item.nature || ''),
         content: String(res.content ?? ''),
         truncated: Boolean(res.truncated),
         kind: resolvedKind,
@@ -18238,6 +19276,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
           el('h2', { class: 'kb-doc-title', text: doc.title }),
           lockNode),
         metaBits.length ? el('div', { class: 'kb-doc-meta', text: metaBits.join(' · ') }) : null,
+        doc.nature === 'AI加工' ? el('div', { class: 'kb-doc-nature' }, el('span', { class: 'kb-ai', text: 'AI' }), el('span', { text: t('panel.c.kb.aiHint') })) : null,
         toolButtons.length || viewSwitch ? el('div', { class: 'kb-toolbar' }, ...toolButtons, viewSwitch) : null,
         classifyBar),
       view === 'original' ? renderKbOriginal(doc) : renderKbMarkdown(doc.content, doc.title),
@@ -18316,8 +19355,9 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
       stage)
   }
 
-  function kbRowButton(row, idx, { depth = 0, open = false, flat = false, meta = '', onclick }) {
+  function kbRowButton(row, idx, { depth = 0, open = false, flat = false, meta = '', ai = 0, onclick }) {
     const it = row.item, isFolder = row.kind === 'folder'
+    if (!isFolder && it.nature === 'AI加工') ai = 1
     const selected = row.kind === 'entry' && state.kbSelectedKey === it.key
     return el('button', {
       type: 'button',
@@ -18332,7 +19372,8 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
       flat ? null : el('span', { class: 'kb-row-chev' }, isFolder ? icon('chevRight', 12) : null),
       it.root && !flat ? null : icon(isFolder ? 'folder' : 'file', 14),
       el('span', { class: 'kb-row-title', text: it.title }),
-      meta ? el('span', { class: 'kb-row-meta', text: meta }) : null)
+      ai && !isFolder ? el('span', { class: 'kb-ai', title: t('panel.c.kb.aiTitle'), text: 'AI' }) : null,
+      meta || (ai && isFolder) ? el('span', { class: 'kb-row-meta', ...(ai && isFolder ? { title: t('panel.c.poke.aiCount', { v0: ai }) } : {}), text: ai && isFolder ? `${meta ? meta + ' · ' : ''}AI ${ai}` : meta }) : null)
   }
   const kbNote = (text, action) => el('li', { class: 'kb-note', role: 'presentation' }, el('span', { text }), action || null)
   const kbAutoLabel = () => el('li', { class: 'kb-group', role: 'presentation', title: t('panel.c.kb.autoHint') },
@@ -18383,7 +19424,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
       rows.push({ kind: 'folder', item: it, parent, open })
       const meta = it.root ? (proj.inherited ? t('panel.c.kb.tree.inherited') : proj.role === 'viewer' ? t('panel.c.kb.reader.readOnly') : '') : (listed?.status === 'ready' && listed.entries.length ? fmt.number(listed.entries.length) : '')
       const li = el('li', { class: `kb-node${open ? ' open' : ''}`, role: 'presentation' },
-        kbRowButton(rows[idx], idx, { depth, open, meta, onclick: () => { state.kbFocusIdx = idx; toggleKbFolder(proj.id, it.uri) } }))
+        kbRowButton(rows[idx], idx, { depth, open, meta, ai: it.root || it.auto || listed?.status !== 'ready' ? 0 : listed.entries.filter(e => e.nature === 'AI加工').length, onclick: () => { state.kbFocusIdx = idx; toggleKbFolder(proj.id, it.uri) } }))
       if (open) li.append(el('ul', { class: 'kb-kids', role: 'group' }, ...branch(proj, it.uri, depth + 1, idx)))
       return li
     }
@@ -18661,6 +19702,7 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
       try {
         const data = await api(`changes?since=${encodeURIComponent(stamp)}`)
         if (stamp && data.changed) await guard(loadMessages)(true)
+        if (data.membership && state.membership && data.membership !== state.membership) await guard(refreshProjects)()
         stamp = data.stamp
         await pollNews(data.panel)
       } catch (err) {
@@ -18670,8 +19712,16 @@ html[data-theme="dark"] .toast-ico.is-remind.is-calls{background:rgba(248,113,11
     }
   }
 
+  // Added to a project, taken out of one or given another role while the page is open: the server's version of the
+  // project list moved, so the list is read again and the knowledge base shows it, without a reload.
+  async function refreshProjects() {
+    applyMe(await api('me'))
+    if ($('files')?.classList.contains('on')) renderKbExplorer()
+  }
+
   function applyMe(me) {
     state.me = me.user
+    state.membership = me.membership || ''
     restoreCardForm(me.user?.id)
     state.agentPrefs = me.agentPrefs || null
     state.myAgent = me.agent || { name: '', named: false, avatar: 'lead', bio: '', clients: [] }

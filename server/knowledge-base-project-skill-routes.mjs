@@ -35,7 +35,7 @@ export function registerProjectSkillDownloadRoutes(app,{access,store,platformApi
   }))
   app.post('/api/kb-projects/:projectId/skill/rotate',route(async(req,res)=>{bodyFields(req.body||{},[]);const project=await store.rotate(req.params.projectId);res.json({rotated:true,credentialEpoch:project.credentialEpoch})}))
 }
-export function registerProjectSkillRoutes(app,{messageForward=null,agentPrefs=null,replyRoutes=null,access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,scheduledMessages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,taskThreads=null,factConflicts,diagnostics,events,identity,parents}) {
+export function registerProjectSkillRoutes(app,{brief=null,messageForward=null,agentPrefs=null,replyRoutes=null,access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,scheduledMessages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,taskThreads=null,factConflicts,diagnostics,events,identity,parents}) {
   const base='/api/kb-projects/:projectId/skill-api'
   // Words in the request's language (docs/i18n.md): an appError a module threw is said in it, an older error keeps its words.
   const fail=(res,error)=>{
@@ -143,6 +143,7 @@ export function registerProjectSkillRoutes(app,{messageForward=null,agentPrefs=n
         }
         return factConflicts.answer(s, req.params.id, input)
       }))
+      app.post(`${base}/context/conflicts/:id/reapply`,read((req,s)=>factConflicts.reapply(s,req.params.id)))
     }
     const importFields=['title','content','summary','file','type','kind','author','tags','confirmConflicts','requestId','directory']
     // Large files come as multipart: part "file" plus part "meta" (the JSON fields, with fileName), so nothing is Base64-inflated.
@@ -226,13 +227,17 @@ export function registerProjectSkillRoutes(app,{messageForward=null,agentPrefs=n
       access.requireWrite?.(scope)
       return scope
     }
-    app.post(`${base}/context/capture`,read((req,s)=>{access.requireWrite?.(s);return memory.capture(s,{...bodyFields(req.body||{},['agent','sessionId','text','projects','mode']),open:openSpace(req)})}))
+    if(brief){
+      app.get(`${base}/context/brief`,read((_req,s)=>brief.read(s)))
+      app.post(`${base}/context/brief`,read((req,s)=>{access.requireWrite?.(s);return brief.write(s,bodyFields(req.body||{},['content','basedOn','confirmed']))}))
+    }
+    app.post(`${base}/context/capture`,read((req,s)=>{access.requireWrite?.(s);return memory.capture(s,{...bodyFields(req.body||{},['agent','sessionId','text','earlier','projects','mode']),open:openSpace(req)})}))
       app.get(`${base}/context/memories/recall`,read((_req,s)=>memory.recall(s)))
       // POST carries the prompt, which can be far longer than a URL; it sits before /:id so "recall" is not read as an id.
       // A client that can pass shares on asks for them; each is handed out once, so an older client never swallows one.
       app.post(`${base}/context/memories/recall`,read(async(req,s)=>{
         // skillVersion lets an installed Skill notice a newer one and update itself.
-        const recalled={...await memory.recall(s,{query:String(req.body?.query??'').slice(0,4000),sessionId:req.body?.sessionId,backlog:req.body?.backlog===true}),skillVersion:GENERIC_VERSION}
+        const recalled={...await memory.recall(s,{query:String(req.body?.query??'').slice(0,4000),sessionId:req.body?.sessionId,backlog:req.body?.backlog===true,filed:req.body?.filed===true}),skillVersion:GENERIC_VERSION}
         if(s.principal?.kind!=='user')return recalled
         // Which client this person is working in right now is what the address book shows of them.
         if(agents&&req.body?.agent)agents.seen(s.principal.id,req.body.agent).catch(()=>{})
@@ -254,7 +259,7 @@ export function registerProjectSkillRoutes(app,{messageForward=null,agentPrefs=n
       }))
       app.get(`${base}/context/memories/stats`,read((_req,s)=>memory.stats(s)))
       app.get(`${base}/context/memories`,read((req,s)=>memory.list(s,{status:req.query.status})))
-      app.post(`${base}/context/memories/:id`,read((req,s)=>{access.requireWrite?.(s);return memory.act(s,req.params.id,{...bodyFields(req.body||{},['action','title','body','tier','triggers']),open:openSpace(req)})}))
+      app.post(`${base}/context/memories/:id`,read((req,s)=>{access.requireWrite?.(s);return memory.act(s,req.params.id,{...bodyFields(req.body||{},['action','title','body','tier','triggers','project']),open:openSpace(req)})}))
     }
     app.post(`${base}/context/promote`,read((req,s)=>{access.requireWrite?.(s);return context.promote(s,bodyFields(req.body||{},['uri','target','department','user','note']))}))
     // What colleagues shared with this person lately, for "show me what 赵六 shared".

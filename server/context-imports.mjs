@@ -53,6 +53,11 @@ export function createMemoryContextImportStore({ now = () => Date.now(), staleMs
     async release(projectId, requestId) {
       if (rows.get(key(projectId, requestId))?.state === 'pending') rows.delete(key(projectId, requestId))
     },
+    async drop(projectId, requestId, uri) { const row = rows.get(key(projectId, requestId)); if (row?.state === 'done' && row.result?.uri === uri) rows.delete(key(projectId, requestId)) },
+    async excerpts() {
+      return [...rows].filter(([k, row]) => k.includes('\nsay-') && row.state === 'done' && row.result?.uri)
+        .map(([k, row]) => ({ projectId: k.slice(0, k.indexOf('\n')), requestId: k.slice(k.indexOf('\n') + 1), uri: row.result.uri, updatedAt: row.updatedAt }))
+    },
     async results(projectId) {
       const done = [...rows].filter(([k, row]) => k.startsWith(`${projectId}\n`) && row.state === 'done' && row.result)
       // requestId: the id each record is kept under, for whoever has to write a new version of that record.
@@ -117,6 +122,16 @@ export function createContextImportStore(pool, { staleMs = STALE_IMPORT_MS } = {
     },
     async release(projectId, requestId) {
       await pool.query('DELETE FROM kb_context_imports WHERE project_id=? AND request_id=? AND state=?', [projectId, requestId, 'pending'])
+    },
+    /** Forgets a finished record (an entry taken out of the project); one being moved right now stays. */
+    async drop(projectId, requestId, uri) {
+      // Only the record checked: moved since, the record says where it is now and stays.
+      await pool.query("DELETE FROM kb_context_imports WHERE project_id=? AND request_id=? AND state='done' AND JSON_UNQUOTE(JSON_EXTRACT(result_json, '$.uri'))=?", [projectId, requestId, uri])
+    },
+    /** Every excerpt filed anywhere (conversation-excerpts.mjs), for the sweep that checks each is where it should be. */
+    async excerpts() {
+      const [rows] = await pool.query("SELECT project_id, request_id, result_json, updated_at FROM kb_context_imports WHERE request_id LIKE 'say-%' AND state='done' AND result_json IS NOT NULL")
+      return rows.flatMap(row => { try { const { uri } = JSON.parse(row.result_json); return uri ? [{ projectId: row.project_id, requestId: row.request_id, uri, updatedAt: +new Date(row.updated_at) }] : [] } catch { return [] } })
     },
     /** What each finished import of a project answered (its uri and tags): the tags of an entry without asking the store per entry. */
     async results(projectId) {

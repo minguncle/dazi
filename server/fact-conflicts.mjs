@@ -1,3 +1,5 @@
+// What a conflict shows of a statement its author took back.
+const TAKEN_BACK = '（这段已由本人撤回）'
 import { createHash, randomUUID } from 'node:crypto'
 import { canonicalProjectUri, isProjectUriWithin } from './knowledge-base-project-access.mjs'
 import { DEFAULT_LOCALE, appError, errorMessage, isAppError, normalizeLocale, t } from './i18n/index.mjs'
@@ -112,6 +114,21 @@ export function conflictPointsOf(output, candidates, { writerId, locale = 'zh-CN
   return points
 }
 
+/**
+ * Statements the new entry plainly replaces (verdict update). Nobody is asked about these, so nothing rests on the
+ * model's word: both quotes must be found, as given, in the two texts; otherwise the old statement stands unmarked.
+ */
+export function replacedPointsOf(output, candidates, body) {
+  const squash = text => String(text ?? '').replace(/[\s>*]+/g, '')
+  return (Array.isArray(output?.claims) ? output.claims : []).flatMap(claim => {
+    const found = claim?.verdict === 'update' ? claim.replaced : null
+    const candidate = found && (candidates || []).find(item => item.no === Number(found.existing_no))
+    const was = squash(found?.existing_quote), is = squash(found?.new_quote)
+    if (!candidate || [...was].length < 6 || [...is].length < 6 || !squash(candidate.excerpt).includes(was) || !squash(body).includes(is)) return []
+    return [{ object: clip(claim.object, 200), newQuote: clip(found.new_quote, 120), newTime: clip(claim.time, 64), existingNo: candidate.no, existingQuote: clip(found.existing_quote, 120), reason: clip(claim.reason, 500) }]
+  }).slice(0, 3)
+}
+
 function publicConflict(row, answers, projectName, mine, locale) {
   return {
     id: row.id, project: { id: row.projectId, name: projectName || row.projectId }, status: row.status, source: row.source,
@@ -181,7 +198,7 @@ const blankRow = (input, at) => {
     existingIsClaim: false, model: '', reason: '', resolution: null, resolutionNote: '', resolvedById: null, resolvedByName: null, resolvedFromAgent: null,
     resolvedAt: null, resultUri: null, effectsAt: null, effectsTries: 0, createdAt: at, updatedAt: at,
     newIsClaim: true, pushGroupId: null, pushMessageId: null, pushedAt: null, pushTries: 0, nudgedAt: null, escalatedAt: null, closedAt: null,
-    ...input, pairHash: hash, openKey: hash,
+    ...input, pairHash: hash, openKey: input.status === 'resolved' ? null : hash,
   }
 }
 // Where a conflict stands with the project's group (事实冲突设计 7.7): which message it was put in, and which of the
@@ -210,12 +227,27 @@ export function createMemoryFactConflictStore({ now = () => new Date() } = {}) {
       rows.set(row.id, row); answers.set(row.id, new Map()); return copy(row)
     },
     async listOpen(projectId) { return copy([...rows.values()].filter(row => row.projectId === projectId && row.status === 'open')) },
+    async listResolved(projectId) { return copy([...rows.values()].filter(row => row.projectId === projectId && row.status === 'resolved')) },
     async listFor(filter) { return copy(visibleRows([...rows.values()], filter)) },
     async aboutEntry(projectId, newUri) { return copy([...rows.values()].filter(row => row.projectId === projectId && row.newUri === newUri)) },
     async get(id) { return copy(rows.get(id) || null) },
     async getAnswers(id) { return copy([...(answers.get(id)?.values() || [])]) },
     async withdraw(projectId, uri) {
       for (const row of rows.values()) if (row.projectId === projectId && row.newUri === uri && ['open', 'shadow'].includes(row.status)) Object.assign(row, { status: 'withdrawn', openKey: null, updatedAt: now() })
+    },
+    async readdress(projectId, from, to) {
+      for (const row of rows.values()) if (row.projectId === projectId && !['open', 'shadow'].includes(row.status)) {
+        if (row.newUri === from) row.newUri = to
+        if (row.existingUri === from) row.existingUri = to
+      }
+    },
+    async forget(projectId, uri) {
+      for (const row of rows.values()) {
+        if (row.projectId !== projectId || (row.newUri !== uri && row.existingUri !== uri)) continue
+        if (['open', 'shadow'].includes(row.status)) Object.assign(row, { status: 'withdrawn', openKey: null, updatedAt: now() })
+        if (row.newUri === uri) row.newQuote = TAKEN_BACK
+        if (row.existingUri === uri) row.existingQuote = TAKEN_BACK
+      }
     },
     async moveExisting(projectId, from, to, title) {
       for (const row of rows.values()) if (row.projectId === projectId && row.existingUri === from && ['open', 'shadow'].includes(row.status)) {
@@ -335,6 +367,7 @@ export function createFactConflictStore(pool, { now = () => new Date() } = {}) {
       return (await select('id=?', [found.id]))[0]
     },
     listOpen: projectId => select("project_id=? AND status='open' ORDER BY created_at", [projectId]),
+    listResolved: projectId => select("project_id=? AND status='resolved' ORDER BY created_at", [projectId]),
     async listFor({ userId, ownerProjectIds = [], projectId, status }) {
       const clauses = [`(${ownerProjectIds.length ? 'project_id IN (?) OR ' : ''}(status<>'shadow' AND (new_author_id=? OR existing_author_id=?)))`]
       const values = [...(ownerProjectIds.length ? [ownerProjectIds] : []), userId, userId]
@@ -346,6 +379,17 @@ export function createFactConflictStore(pool, { now = () => new Date() } = {}) {
     aboutEntry: (projectId, newUri) => select('project_id=? AND new_uri=?', [projectId, newUri]),
     async get(id) { return (await select('id=?', [id]))[0] ?? null },
     async getAnswers(id) { const [rows] = await pool.query('SELECT * FROM kb_fact_conflict_answers WHERE conflict_id=? ORDER BY updated_at,user_id', [id]); return answerRows(rows) },
+    // A renamed entry: the decided conflicts that quote it follow it as well, so taking it back later finds them.
+    async readdress(projectId, from, to) {
+      await pool.query("UPDATE kb_fact_conflicts SET new_uri=? WHERE project_id=? AND BINARY new_uri=? AND status NOT IN ('open','shadow')", [to, projectId, from])
+      await pool.query("UPDATE kb_fact_conflicts SET existing_uri=? WHERE project_id=? AND BINARY existing_uri=? AND status NOT IN ('open','shadow')", [to, projectId, from])
+    },
+    // Taken back by its author: what the conflicts quoted of it goes too, decided ones included.
+    async forget(projectId, uri) {
+      await pool.query("UPDATE kb_fact_conflicts SET status='withdrawn',open_key=NULL,updated_at=? WHERE project_id=? AND (BINARY new_uri=? OR BINARY existing_uri=?) AND status IN ('open','shadow')", [now(), projectId, uri, uri])
+      await pool.query('UPDATE kb_fact_conflicts SET new_quote=? WHERE project_id=? AND BINARY new_uri=?', [TAKEN_BACK, projectId, uri])
+      await pool.query('UPDATE kb_fact_conflicts SET existing_quote=? WHERE project_id=? AND BINARY existing_uri=?', [TAKEN_BACK, projectId, uri])
+    },
     async withdraw(projectId, uri) { await pool.query("UPDATE kb_fact_conflicts SET status='withdrawn',open_key=NULL,updated_at=? WHERE project_id=? AND new_uri=? AND status IN ('open','shadow')", [now(), projectId, uri]) },
     // The earlier statement of an undecided conflict now lives at another address (it was renamed): the conflict follows it.
     async moveExisting(projectId, from, to, title) {
@@ -544,7 +588,7 @@ export function createFactConflictService({
         const output = await llm.distill(factCheckPrompt(locale), factCheckInput(input, candidates), { timeoutMs: allowed.model, retries: 0 })
         const conflicts = conflictPointsOf(output, candidates, { writerId, locale })
         if (conflicts === null) throw appError('FACT_CHECK_BAD_ANSWER', 502)
-        return { available: true, skipped: false, conflicts, candidates }
+        return { available: true, skipped: false, conflicts, candidates, replaced: replacedPointsOf(output, candidates, input.body) }
       }, allowed.all, () => appError('FACT_CHECK_TIMEOUT', 504, { seconds: allowed.all / 1000 })))
     } catch (error) {
       await (quiet ? note(error) : reportFailure(error))
@@ -586,6 +630,22 @@ export function createFactConflictService({
       if (status === 'open' && rows.length) changed()
       return rows
     } catch (error) { await (quiet ? note(error) : reportFailure(error, 'facts.alert.notRecorded')); return null }
+  }
+  /**
+   * Old statements the new entry replaces are marked as such straight away, the way a settled conflict marks them: a
+   * search shows which sentence no longer holds and where the new one is. The old entry itself is not changed.
+   */
+  async function recordReplaced(scope, { replaced = [], candidates }, input, uri) {
+    try {
+      const me = scope.principal, at = now()
+      for (const point of replaced) {
+        const old = candidates.find(item => item.no === point.existingNo)
+        await db.create({ projectId: scope.project.id, status: 'resolved', source: 'update', question: `${point.object}：说法已更新`, object: point.object,
+          newUri: factEntryUri(uri), newTitle: clip(input.title, 255), newQuote: point.newQuote, newTime: point.newTime, newAuthorId: me?.kind === 'user' ? me.id : null, newAuthorName: clip(me?.name || input.author, 128),
+          existingUri: old.uri, existingTitle: clip(old.title, 255), existingQuote: point.existingQuote, existingTime: '', existingStored: old.stored, existingAuthorId: old.authorId, existingAuthorName: clip(old.author, 128), existingIsClaim: old.isClaim,
+          model: clip(llm.model, 64), reason: point.reason, resolution: 'new', resolutionNote: '新说法写明了变化，系统自动标记', resolvedById: 'system', resolvedByName: '系统', resolvedAt: at, effectsAt: at })
+      }
+    } catch (error) { note(error) }
   }
   /**
    * While only recording, the check runs once the entry is in (`uri`) and no writer waits for it: what it finds is kept
@@ -649,6 +709,8 @@ export function createFactConflictService({
       if (was !== at) await db.moveExisting(projectId, was, at, clip(title, 255))
       const asked = (await db.aboutEntry(projectId, was)).some(row => row.status === 'open')
       await db.withdraw(projectId, was)
+      // What is settled or withdrawn by now follows it too, so taking it back later finds what those quoted of it.
+      if (was !== at) await db.readdress?.(projectId, was, at)
       // A save answers while the store is still at work on the text, and the store ends that work by putting the tags of
       // the save back: a state set before then would be lost. Five minutes is longer than it takes; after that, go on.
       if (settled) await withinTime(() => settled, 5 * 60_000, 'the store is still at work').catch(() => {})
@@ -692,29 +754,41 @@ export function createFactConflictService({
   async function get(scope, id) {
     return { conflict: await show(await visible(scope, id), scope.principal, scope.project.name) }
   }
+  async function reapply(scope, id) {
+    if (scope.principal?.role !== 'owner') throw appError('FACT_REPLAY_MISSING', 404)
+    const row = await visible(scope, id)
+    if (row.status !== 'resolved') throw appError('FACT_REPLAY_OPEN', 409)
+    const restored = []
+    const from = '已过期'
+    const restore = async (uri, to) => {
+      const result = await context().setNoteStatus(scope, uri, to, { onlyIf: from })
+      if (!result.gone && !result.skipped) restored.push({ uri: result.uri, from, to })
+    }
+    if (['new', 'other'].includes(row.resolution)) await restore(row.existingUri, '有效')
+    if (['existing', 'other'].includes(row.resolution)) await restore(row.newUri, '待确认')
+    return { id: row.id, restored }
+  }
   /**
-   * After a conflict is settled the entries are marked to match. The conflict is already `resolved` in the database, so a
+   * After a conflict is settled, release the new entry if eligible or write the correction. The conflict is already `resolved` in the database, so a
    * run that fails is retried (retryEffects); run twice it ends the same. `locale`: the language of whoever settled it,
    * for the correction written into the project (an entry, like anything a person writes, keeps its words).
    */
   async function applyEffects(row, locale = DEFAULT_LOCALE) {
     try {
-      const service = context()
-      const scope = await scopeFor(row.projectId, { kind: 'user', id: row.resolvedById, name: row.resolvedByName, role: 'member' })
-      const mark = (uri, status) => service.setNoteStatus(scope, uri, status)
+      const resolvedScope = () => scopeFor(row.projectId, { kind: 'user', id: row.resolvedById, name: row.resolvedByName, role: 'member' })
       // The new entry goes back to 有效 only when nothing else holds it: no other open conflict, and none already settled against it.
       const fresh = row.newIsClaim === undefined || Boolean(row.newIsClaim)
       const release = async () => {
         if (!fresh) return
+        const scope = await resolvedScope()
         const others = (await db.aboutEntry(row.projectId, row.newUri)).filter(other => other.id !== row.id)
-        if (!others.some(other => other.status === 'open' || (other.status === 'resolved' && ['existing', 'other'].includes(other.resolution)))) await mark(row.newUri, '有效')
+        if (!others.some(other => other.status === 'open' || (other.status === 'resolved' && ['existing', 'other'].includes(other.resolution)))) {
+          await context().setNoteStatus(scope, row.newUri, '有效')
+        }
       }
-      // Minutes or a file are a record of their day and hold more than the one sentence: evidence never expires here.
-      const retire = async () => { if (row.existingIsClaim) await mark(row.existingUri, '已过期') }
-      if (row.resolution === 'new') { await release(); await retire() }
-      else if (row.resolution === 'existing') { if (fresh) await mark(row.newUri, '已过期') }
-      else if (row.resolution === 'not_conflict') await release()
+      if (row.resolution === 'new' || row.resolution === 'not_conflict') await release()
       else if (row.resolution === 'other') {
+        const service = context(), scope = await resolvedScope()
         if (!row.resultUri) {
           const statement = textOf(row.resolutionNote)
           if (!statement) throw appError('FACT_CORRECTION_MISSING', 500)
@@ -726,8 +800,6 @@ export function createFactConflictService({
           }, undefined, { skipFactCheck: true })
           await db.markEffects(row.id, { resultUri: saved.uri, complete: false })
         }
-        if (fresh) await mark(row.newUri, '已过期')
-        await retire()
       }
       await db.markEffects(row.id)
     } catch (error) {
@@ -769,6 +841,26 @@ export function createFactConflictService({
     }
     return uri => byEntry.get(factEntryUri(uri))
   }
+  async function superseded(projectId) {
+    const byEntry = new Map()
+    const add = (uri, quote, by, { id, resolvedAt: at }) => {
+      const key = factEntryUri(uri)
+      if (!byEntry.has(key)) byEntry.set(key, [])
+      byEntry.get(key).push({ id, quote, by, at })
+    }
+    for (const row of await db.listResolved(projectId)) {
+      if (row.resolution === 'new') {
+        add(row.existingUri, row.existingQuote, { uri: row.newUri, title: row.newTitle }, row)
+      } else if (row.resolution === 'existing') {
+        add(row.newUri, row.newQuote, { uri: row.existingUri, title: row.existingTitle }, row)
+      } else if (row.resolution === 'other' && row.resultUri) {
+        const by = { uri: row.resultUri, title: entryName(factEntryUri(row.resultUri)).title }
+        add(row.newUri, row.newQuote, by, row)
+        add(row.existingUri, row.existingQuote, by, row)
+      }
+    }
+    return uri => byEntry.get(factEntryUri(uri))
+  }
   /**
    * The same three for someone who comes without a project in hand (the panel): the conflict says which project it is,
    * and the person's place in that project is looked up. No place there, no conflict: the same 404 as any other reason.
@@ -793,7 +885,8 @@ export function createFactConflictService({
     changed()
     return row
   }
-  return { mode, modeFor, available: mode !== 'off', check, rejection, record, recordScan, filedEntries, shadow, recheck, revised, idle: () => Promise.all([...inFlight]), reportFailure, disputes, list, get, answer, person, retryEffects,
+  return { mode, modeFor, available: mode !== 'off', check, rejection, record, recordReplaced, recordScan, filedEntries, shadow, recheck, revised, idle: () => Promise.all([...inFlight]), reportFailure, disputes, superseded, list, get, answer, reapply, person, retryEffects,
     moved: (scope, { from, uri, title }) => db.moved(scope.project.id, factEntryUri(from), factEntryUri(uri), clip(title, 255)),
-    withdraw: (scope, uri) => db.withdraw(scope.project.id, factEntryUri(uri)), store: db }
+    withdraw: (scope, uri) => db.withdraw(scope.project.id, factEntryUri(uri)),
+    forget: (scope, uri) => db.forget(scope.project.id, factEntryUri(uri)), store: db }
 }

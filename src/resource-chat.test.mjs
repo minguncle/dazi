@@ -60,4 +60,11 @@ describe('按资源库测试对话', () => {
     await g.chat({}, { messages, targetUri: a }, { locale: 'en' })
     expect(g.answer.mock.calls[0][3]).toEqual({ locale: 'en' })
   })
+  it('不列出、不检索已撤回的内容', async () => {
+    const gone = 'viking://resources/.已撤回'
+    const f = fixture([{ uri: `${gone}/p/say-1_原话/正文.md` }, { uri: `${a}/正文.md` }])
+    f.call.mockImplementation(async (_, action) => action === 'ls' ? [{ uri: a, isDir: true }, { uri: gone, isDir: true }] : { resources: [{ uri: `${gone}/p/say-1_原话/正文.md` }, { uri: `${a}/正文.md` }] })
+    expect((await f.libraries({})).map(x => x.uri)).toEqual([a])
+    expect((await f.chat({}, { messages })).sources).toEqual([`${a}/正文.md`])
+  })
 })

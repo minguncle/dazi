@@ -51,7 +51,7 @@ const bearer = authorization => /^Bearer\s+(.+)$/i.exec(String(authorization ?? 
  * (account-store.mjs). `oidc` is an OpenID Connect client or null; `signup` says whether people may make their own
  * account (`{ enabled, inviteCode }`). Left out, each is made in memory, which is what most tests want.
  */
-export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(), policy, promotions, projects, publicBase, buildGenericSkill, createProject, renameProject, removeProject, attachDepartment, writeRoster, memories, memoryList, memoryAct, projectPlugins, panelLink, notices = null, agentSeen = null, knownAgent = null, deviceLimits = DEVICE_LIMITS,
+export function registerIdentityRoutes(app, { noteArchive = null, store, org = createMemoryOrgStore(), policy, promotions, projects, publicBase, buildGenericSkill, createProject, renameProject, removeProject, attachDepartment, writeRoster, memories, memoryList, memoryAct, projectPlugins, panelLink, notices = null, agentSeen = null, knownAgent = null, deviceLimits = DEVICE_LIMITS,
   accounts = createMemoryAccountStore({ identity: store }), sessions = createWebSessions({ store: createMemorySessionStore(), identity: store }),
   oidc = null, signup = { enabled: false, inviteCode: '' }, loginLimiter = createLoginLimiter(), passwordParams = PASSWORD_PARAMS,
   // Whose request this counts as, the same way as the client downloads: the entry in front of the own domain rewrites X-Real-IP.
@@ -944,6 +944,17 @@ export function registerIdentityRoutes(app, { store, org = createMemoryOrgStore(
       const { note } = bodyFields(req.body || {}, ['note'])
       return { promotion: await promotions.decide(adminActor(req), req.params.id, status, note ?? '', localeOf(req)) }
     }))
+  }
+  // Entries the model rewrote before the switch to excerpts: what there is, out of sight as one batch, and back again.
+  if (noteArchive) {
+    app.get('/api/identity/note-archive', admin(async () => noteArchive.plan()))
+    for (const [action, fields] of [['apply', ['batch', 'expected']], ['tag', ['batch', 'limit']], ['restore', ['batch', 'projectId', 'limit']]]) {
+      app.post(`/api/identity/note-archive/${action}`, admin(async req => {
+        const result = await noteArchive[action](bodyFields(req.body || {}, fields))
+        console.info(JSON.stringify({ event: 'vault.note_archive', action, ...result }))
+        return result
+      }))
+    }
   }
   app.get('/api/system-clients', admin(async () => ({ clients: await store.listSystemClients() })))
   app.post('/api/system-clients', admin(async (req, res) => { res.status(201); return { client: await store.createSystemClient(bodyFields(req.body, ['name', 'readProjects', 'writeProjects'])) } }))

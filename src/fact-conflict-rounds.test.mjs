@@ -70,12 +70,12 @@ describe('a conflict, from the write to the closing line', () => {
     // 旧作者 gives way: settled, the entries marked, and the group told under the message that asked.
     const answered = await w.panel(earlier, 'POST', `/conflicts/${id}/answer`, { pick: 'new', note: '我那条是活动前写的' })
     expect(answered).toMatchObject({ status: 200, data: { conflict: { status: 'resolved', canAnswer: false, picks: [], resolution: { pick: 'new', by: { id: earlier.id } } } } })
-    expect(w.status(saved.uri)).toBe('有效'); expect(w.status(existing)).toBe('已过期')
+    expect(w.status(saved.uri)).toBe('有效'); expect(w.status(existing)).toBe('有效')
     await w.push.idle()
     const after = (await w.timeline(writer)).messages
     expect(after.map(message => message.conflict.event)).toEqual(['opened', 'settled'])
     expect(after[1]).toMatchObject({ system: true, replyToId: after[0].id, mentions: [{ id: writer.id, name: '新作者' }] })
-    expect(after[1].body).toBe('【已定】私信现在用甲工具还是乙工具？\n旧作者确认：新的对。原来的《私信接待口径》已标成已过期。')
+    expect(after[1].body).toBe('【已定】私信现在用甲工具还是乙工具？\n旧作者确认：新的对。原来《私信接待口径》里引用的那句已被取代。被判不对的原话会在检索里注明，条目里的其他内容照常可用。')
     expect((await w.panel(writer, 'POST', `/conflicts/${id}/answer`, { pick: 'existing' }))).toMatchObject({ status: 409, data: { code: 'FACT_CONFLICT_CLOSED' } })
     expect((await w.panel(earlier, 'GET', '/conflicts')).data.conflicts).toEqual([])
     expect((await w.panel(earlier, 'GET', '/conflicts?status=all')).data.conflicts.map(conflict => conflict.status)).toEqual(['resolved'])
@@ -88,9 +88,9 @@ describe('a conflict, from the write to the closing line', () => {
     await w.panel(writer, 'POST', `/conflicts/${id}/answer`, { pick: 'new' }); await w.panel(earlier, 'POST', `/conflicts/${id}/answer`, { pick: 'existing' })
     expect((await w.panel(owner, 'GET', `/conflicts/${id}`)).data.conflict).toMatchObject({ status: 'open', answers: [{ pick: 'new' }, { pick: 'existing' }] })
     expect((await w.panel(owner, 'POST', `/conflicts/${id}/answer`, { pick: 'existing' })).data.conflict).toMatchObject({ status: 'resolved', resolution: { pick: 'existing', by: { id: owner.id } } })
-    expect(w.status(saved.uri)).toBe('已过期'); expect(w.status(existing)).toBe('有效')
+    expect(w.status(saved.uri)).toBe('待确认'); expect(w.status(existing)).toBe('有效')
     await w.push.idle()
-    expect((await w.timeline(owner)).messages.at(-1).body).toBe('【已定】私信现在用甲工具还是乙工具？\n负责人确认：原来的对。新的《私信接待工具现状》已标成已过期。')
+    expect((await w.timeline(owner)).messages.at(-1).body).toBe('【已定】私信现在用甲工具还是乙工具？\n负责人确认：原来的对。新写的《私信接待工具现状》里引用的那句已被取代。被判不对的原话会在检索里注明，条目里的其他内容照常可用。')
   })
 
   for (const [fromAgent, author] of [['codex', '负责人 的 AI'], [undefined, '负责人']]) it(`attributes a winning correction to ${author} in the record, group and entry`, async t => {

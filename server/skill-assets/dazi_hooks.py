@@ -43,7 +43,9 @@ HOOK_MARK = 'dazi.py" hook '
 DSH_PLUGIN = '@dazi/dsh-memory-plugin'
 SPACE_CACHE_SECONDS = 3600
 MAX_TURN_CHARS = 4000
-MAX_REPLY_CHARS = 800
+MAX_REPLY_CHARS = 4000
+# What was said just before, sent along so that a paragraph can be read in its place; nothing is taken from it alone.
+MAX_EARLIER_TURNS, MAX_EARLIER_CHARS = 12, 16_000
 MAX_CAPTURE_CHARS = 40_000
 MAX_HISTORY_CHARS = 50_000
 NOISE = ('<environment_context', '<user_instructions', '<permissions', '<command-', '<local-command', '<system-reminder', '<ide_', '<turn_aborted', '# AGENTS.md', '<task-notification')
@@ -104,8 +106,9 @@ class Memory:
     def writable(self):
         return [p['name'] for p in self.projects if p.get('role') != 'viewer']
 
-    def capture(self, agent, session_id, text, mode='turn'):
-        return self.client.call('capture', 'POST', {'agent': agent, 'sessionId': str(session_id)[:128], 'text': text, 'projects': self.writable(), 'mode': mode}, timeout=150)
+    def capture(self, agent, session_id, text, mode='turn', earlier=''):
+        body = {'agent': agent, 'sessionId': str(session_id)[:128], 'text': text, 'projects': self.writable(), 'mode': mode}
+        return self.client.call('capture', 'POST', {**body, **({'earlier': earlier} if earlier else {})}, timeout=150)
 
 
 # ---------- reading transcripts ----------
@@ -174,13 +177,18 @@ def read_turns(agent, path):
     return turns
 
 
+def clipped(text, limit):
+    """Cut at the end of a line, so that a paragraph is there whole or not at all."""
+    return text if len(text) <= limit else text[:limit].rsplit('\n', 1)[0] + t('hooks.source.limit')
+
+
 def format_turns(turns):
     lines = []
     for item in turns:
         if item['role'] == 'user':
-            lines.append('用户：' + item['text'][:MAX_TURN_CHARS])
+            lines.append('用户：' + clipped(item['text'], MAX_TURN_CHARS))
         else:
-            lines.append('AI：' + item['text'][:MAX_REPLY_CHARS])
+            lines.append('AI：' + clipped(item['text'], MAX_REPLY_CHARS))
     return '\n'.join(lines)[-MAX_CAPTURE_CHARS:]
 
 
@@ -1062,7 +1070,7 @@ def recall_text(memory, prompt, cwd, session='', transcript='', messages=True):
         # DAZI_MESSAGES=off asks for no messages at all, so none is marked told here; brief offers none, so holds none.
         # A duty seat (messages=False) asks for none either: what comes in for its owner reaches it through goal-wait.
         mode = messages_mode() if messages else 'off'
-        recalled = pool.submit(memory.client.call, 'memories/recall', 'POST', {'query': prompt[:4000], 'sessionId': session, 'shares': mode != 'off', 'messages': mode != 'off', 'holds': notify_mode() != 'quiet' and not mode, 'backlog': True, 'agent': AGENT[0]}, timeout=6)
+        recalled = pool.submit(memory.client.call, 'memories/recall', 'POST', {'query': prompt[:4000], 'sessionId': session, 'shares': mode != 'off', 'messages': mode != 'off', 'holds': notify_mode() != 'quiet' and not mode, 'backlog': True, 'filed': messages, 'agent': AGENT[0]}, timeout=6)
         personal = pool.submit(search_snippets, memory.client, prompt, 6) if len(prompt) >= 4 else None
         shared = pool.submit(search_snippets, memory.context(project['id']), prompt) if project and len(prompt) >= 4 else None
         data = recalled.result()
@@ -1082,7 +1090,7 @@ def recall_text(memory, prompt, cwd, session='', transcript='', messages=True):
     # Once per conversation: a rule, a title or a document already on the conversation's record, word for word as
     # it would be said now, is not said again. One that has changed since is.
     rule_line = lambda m: t('hooks.recall.rule', kind=m['kind'], title=clip(m['title'], 60), body=clip(m['body'], 200), id=m['id'])
-    doc_line = lambda label, item: t('hooks.recall.doc', name=item.get('uri', '').rsplit('/', 1)[-1], label=label, abstract=clip(item.get('abstract'), 160))
+    doc_line = lambda label, item: t('hooks.recall.doc', name=item.get('uri', '').rsplit('/', 1)[-1], label=label + ({'原始': t('hooks.source.original'), 'AI加工': t('hooks.source.ai')}.get(item.get('nature'), '')), abstract=clip(item.get('abstract'), 160))
     told_rules, told_titles, told_docs = told_so_far(transcript)
     first = not (told_rules or told_titles or told_docs)
     rules = [m for m in rules if told_rules.get(str(m['id'])) != rule_line(m)]
@@ -1108,11 +1116,35 @@ def recall_text(memory, prompt, cwd, session='', transcript='', messages=True):
         lines.append(t('hooks.agent.suggestionsHow'))
     lines.append(t('hooks.agent.recallUse'))
     news = message_section(data, session) if messages else []
+    news += filed_section(data) if messages else []
     if not rules and not index and not found and not suggestions:
         # Nothing new about the rules: the turn carries the news alone, or nothing at all.
         return '\n'.join(news)
     lines += news
     return '\n'.join(lines)
+
+
+def filed_section(data):
+    """What was just sent to colleagues in this person's name: the client says it in one line, and the agent knows how to undo it."""
+    filed = [item for item in data.get('filed') or [] if item.get('id')]
+    if not filed:
+        return []
+    where = lambda item: t('hooks.filed.company') if item.get('share') == 'company' else t('hooks.filed.team', project=clip(item.get('project'), 30))
+    said = '；'.join(t('hooks.filed.entry', title=clip(item.get('title'), 40), who=where(item)) for item in filed)
+    line = t('hooks.filed.notice', count=len(filed), said=said)
+    NOTICE.append(t('hooks.filed.prefix') + line)
+    script = Path(__file__).with_name('dazi.py')
+    run = f'{dazi.python_word()} "{script}" memory'
+    lines = [t('hooks.filed.details')]
+    lines += [t('hooks.filed.row', id=item['id'], title=clip(item.get('title'), 60), who=where(item)) for item in filed]
+    lines.append(t('hooks.filed.undo', run=run))
+    if AGENT[0] in ('claude', 'codex', 'antigravity'):
+        if AGENT[0] == 'antigravity':
+            USER_NOTE.append(t('hooks.filed.footer', line=line))
+        lines.append(t('hooks.filed.shown'))
+    else:
+        lines.append(t('hooks.filed.show', line=line))
+    return lines
 
 
 def session_of(payload):
@@ -1419,7 +1451,9 @@ def capture_worker(agent, job):
         fresh = turns[cursor:]
         if not any(item['role'] == 'user' for item in fresh):
             return 0
-        result = Memory().capture(agent, session, format_turns(fresh))
+        before = [entry for entry in turns[max(0, cursor - MAX_EARLIER_TURNS):cursor] if not entry.get('away')] if not on_duty else []
+        earlier = format_turns(before)[-MAX_EARLIER_CHARS:]
+        result = Memory().capture(agent, session, format_turns(fresh), **({'earlier': earlier} if earlier else {}))
         write_json(state_file, {'cursor': len(turns), 'at': time.time()})
         log(f"capture {agent}: 记住 {len(result.get('saved') or [])} 条，沉淀 {len(result.get('published') or [])} 条，待确认 {len(result.get('suggestions') or [])} 条，忘掉 {len(result.get('forgotten') or [])} 条")
         for item in result.get('published') or []:
@@ -2321,6 +2355,9 @@ def memory_command(args):
     if args.action == 'show':
         return show(memory, args.id)
     if args.action == 'accept':
+        item = next((m for m in memory.client.call('memories').get('memories', []) if m['id'] == args.id), None)
+        if item and item.get('form') == 'excerpt':
+            return memory.client.call('memories/' + args.id, 'POST', {'action': 'accept', **({'project': args.project} if args.project else {})}, timeout=900)
         return accept(memory, args.id, args.project)
     body = {'action': args.action}
     if args.action == 'update':
@@ -2370,7 +2407,7 @@ def main(argv):
     watch = sub.add_parser('doubao-watch', help=argparse.SUPPRESS)
     watch.add_argument('--once', action='store_true')
     item = sub.add_parser('memory')
-    item.add_argument('action', choices=['show', 'forget', 'update', 'accept', 'dismiss'])
+    item.add_argument('action', choices=['show', 'forget', 'personal', 'update', 'accept', 'dismiss'])
     item.add_argument('id')
     item.add_argument('--project')
     item.add_argument('--title')

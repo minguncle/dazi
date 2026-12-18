@@ -277,6 +277,10 @@ const mainHumanSql = x => `(${x}from_id<>'${SYSTEM.id}' AND COALESCE(${x}from_ag
   NOT JSON_CONTAINS_PATH(COALESCE(${x}marks_json,JSON_OBJECT()), 'one', '$.goalEvent','$.app','$.bot','$.duty','$.decision'))`
 const notQuietSql = (x = '') => `${notPresenceSql(x)} AND ${notNudgeSql(x)} AND JSON_EXTRACT(${x}marks_json,'$.pat') IS NULL AND JSON_EXTRACT(${x}marks_json,'$.own') IS NULL
   AND NOT (${x}kind='report' AND ${laneNodeSql(x)}='process')`
+// 本人亲手点「交给我的 AI」后，kb_group_notices 里留给 AI 领活的待读记录不再算本人的人类未读、@我 或提醒。
+const handedByPerson = (m, uid) => Boolean(m && marksOf(m).handoffs?.[uid])
+const notHandedBySql = (x, uidExpr) =>
+  `NOT COALESCE(JSON_CONTAINS_PATH(${x}marks_json, 'one', CONCAT('$.handoffs.', JSON_QUOTE(${uidExpr}))), 0)`
 // Keep the two sets disjoint. A task assigned again can create a new notice
 // behind the chat read cursor. Multiple notice kinds still represent one message.
 const plainUnreadSql = (group, viewer, cursor) => `(SELECT COUNT(*) FROM kb_group_messages x
@@ -286,7 +290,7 @@ const plainUnreadSql = (group, viewer, cursor) => `(SELECT COUNT(*) FROM kb_grou
 const unreadSql = (group, viewer, cursor) => `(${plainUnreadSql(group, viewer, cursor)}
   + (SELECT COUNT(DISTINCT n.message_id) FROM kb_group_notices n JOIN kb_group_messages x ON x.id=n.message_id
     WHERE n.group_id=${group} AND n.user_id=${viewer} AND n.read_at IS NULL AND x.from_id<>n.user_id
-    AND x.recalled_at IS NULL AND ${laneNodeSql('x.')}<>'process'
+    AND x.recalled_at IS NULL AND ${laneNodeSql('x.')}<>'process' AND ${notHandedBySql('x.', 'n.user_id')}
     AND (n.kind<>'task' OR EXISTS (SELECT 1 FROM kb_group_task_states ts WHERE ts.message_id=n.message_id
       AND ts.user_id=n.user_id AND ts.agent='' AND ts.state<>'cancelled'))))`
 const metaOf = g => {
@@ -1028,13 +1032,17 @@ function computeGroupRemind({ locale = DEFAULT_LOCALE, uid, meName = '', calls =
   }
 }
 
+function personMentionMessages(d, uid, byId = new Map(d.messages.map(m => [m.id, m]))) {
+  return d.notices
+    .filter(n => n.user_id === uid && !n.read_at && n.kind === 'mention')
+    .map(n => byId.get(n.message_id))
+    .filter(m => m && !m.recalled_at && !handedByPerson(m, uid))
+}
+
 function docGroupRemind(d, uid, meName = '', locale = DEFAULT_LOCALE) {
   const byId = new Map(d.messages.map(m => [m.id, m]))
   const calls = d.messages.filter(m => callUnseen(m, uid))
-  const mentionMessages = d.notices
-    .filter(n => n.user_id === uid && !n.read_at && n.kind === 'mention')
-    .map(n => byId.get(n.message_id))
-    .filter(Boolean)
+  const mentionMessages = personMentionMessages(d, uid, byId)
   const openTaskIds = new Set(d.states.filter(s => s.user_id === uid && !s.agent && active(s.state)).map(s => s.message_id))
   const openTasks = [...openTaskIds].map(id => byId.get(id)).filter(m => m && !m.recalled_at)
   if (!calls.length && !mentionMessages.length && !openTasks.length) return null
@@ -1065,7 +1073,7 @@ function activity(d, uid, unread, calls = 0, locale = DEFAULT_LOCALE, meName = '
     muted: Boolean(pref?.muted),
     unread,
     calls,
-    mentions: d.notices.filter(n => n.user_id === uid && !n.read_at && n.kind === 'mention').length,
+    mentions: personMentionMessages(d, uid).length,
     openForMe: open.filter(s => s.user_id === uid && !s.agent).length,
     openTotal: open.length,
     lastAt: last?.created_at ?? d.group.created_at,
@@ -1095,7 +1103,7 @@ function laneWakeTargets(d, m) {
 function unreadNodeCount(d, uid) {
   const forMe = new Set(d.states.filter(s => s.user_id === uid && !s.agent && s.state !== 'cancelled').map(s => s.message_id))
   const notices = new Set(d.notices.filter(n => n.user_id === uid && !n.read_at && (n.kind !== 'task' || forMe.has(n.message_id))).map(n => n.message_id))
-  return d.messages.filter(m => notices.has(m.id) && m.from_id !== uid && classifyNode(m).node !== 'process').length
+  return d.messages.filter(m => notices.has(m.id) && m.from_id !== uid && !handedByPerson(m, uid) && classifyNode(m).node !== 'process').length
 }
 function unreadCount(d, uid, seq) {
   const plain = d.messages.filter(m => m.seq > seq && m.from_id !== uid && !m.recalled_at && mainHuman(m) &&
@@ -1983,10 +1991,7 @@ async function loadTransaction(c, d, previous) {
   d.remind = async (uid, meName = '', locale = DEFAULT_LOCALE) => {
     const calls = d.messages.filter(m => callUnseen(m, uid))
     const byId = new Map(d.messages.map(m => [m.id, m]))
-    const mentionMessages = d.notices
-      .filter(n => n.user_id === uid && !n.read_at && n.kind === 'mention')
-      .map(n => byId.get(n.message_id))
-      .filter(Boolean)
+    const mentionMessages = personMentionMessages(d, uid, byId)
     const openTaskIds = [...new Set(d.states.filter(s => s.user_id === uid && !s.agent && active(s.state)).map(s => s.message_id))]
     const openTasks = openTaskIds.map(id => byId.get(id)).filter(m => m && !m.recalled_at)
     if (!calls.length && !mentionMessages.length && !openTasks.length) return null
@@ -2293,7 +2298,9 @@ export function createGroupStore(pool, dedicated) {
         ${laneNodeSql('last.')} AS lastNode,
         (SELECT COUNT(*) FROM kb_group_members x WHERE x.group_id=g.id AND x.role<>'project' AND x.left_at IS NULL) AS members,
         ${unreadSql('g.id', 'viewer.uid', 'COALESCE(m.last_read_seq,0)')} AS unread,
-        (SELECT COUNT(*) FROM kb_group_notices x WHERE x.group_id=g.id AND x.user_id=? AND x.kind='mention' AND x.read_at IS NULL) AS mentions,
+        (SELECT COUNT(*) FROM kb_group_notices x JOIN kb_group_messages xm ON xm.id=x.message_id
+          WHERE x.group_id=g.id AND x.user_id=? AND x.kind='mention' AND x.read_at IS NULL
+          AND xm.recalled_at IS NULL AND ${notHandedBySql('xm.', 'x.user_id')}) AS mentions,
         (SELECT COUNT(*) FROM kb_group_messages x WHERE x.group_id=g.id AND x.from_id=? AND ${callUnseenSql('x.')}) AS calls,
         (SELECT COUNT(*) FROM kb_group_task_states x WHERE x.group_id=g.id AND x.user_id=? AND x.agent='' AND x.state IN ('unread','read','working')) AS openForMe,
         (SELECT COUNT(*) FROM kb_group_task_states x WHERE x.group_id=g.id AND x.state IN ('unread','read','working')) AS openTotal
@@ -2325,7 +2332,8 @@ export function createGroupStore(pool, dedicated) {
           FROM kb_group_messages WHERE group_id IN (?) AND from_id=? AND ${callUnseenSql()}`, [callGids, uid]).then(r => r[0]) : [],
         mentionGids.length ? pool.query(`SELECT m.id, m.group_id, m.seq, m.from_id, m.from_name, m.kind, m.body, m.attachments_json, m.created_at, m.recalled_at, m.marks_json
           FROM kb_group_notices n JOIN kb_group_messages m ON m.id=n.message_id
-          WHERE n.user_id=? AND n.group_id IN (?) AND n.kind='mention' AND n.read_at IS NULL AND m.recalled_at IS NULL`, [uid, mentionGids]).then(r => r[0]) : [],
+          WHERE n.user_id=? AND n.group_id IN (?) AND n.kind='mention' AND n.read_at IS NULL AND m.recalled_at IS NULL
+          AND ${notHandedBySql('m.', 'n.user_id')}`, [uid, mentionGids]).then(r => r[0]) : [],
         taskGids.length ? pool.query(`SELECT DISTINCT m.id, m.group_id, m.seq, m.from_id, m.from_name, m.kind, m.body, m.attachments_json, m.created_at, m.recalled_at, m.marks_json
           FROM kb_group_task_states s JOIN kb_group_messages m ON m.id=s.message_id
           WHERE s.user_id=? AND s.agent='' AND s.state IN ('unread','read','working') AND s.group_id IN (?) AND m.recalled_at IS NULL`, [uid, taskGids]).then(r => r[0]) : [],
@@ -3235,6 +3243,7 @@ function markRead(d, me, seq, canWork, shown = []) {
 
 export function createGroups({
   origins = null,
+  onStrongPokeAutoResolve = null,
   store, identity, accessible = async () => [], projectMembers, projectRosters, cards = async () => new Map(),
   projectById = null, shareRetryDelaysMs = [5, 10, 20, 40, 60].map(m => m * 60_000),
   shareRetryBudgetMs = 20_000,
@@ -5505,6 +5514,9 @@ export function createGroups({
               mentionedAt: mentionSpans(named.text, app.name), replyToId: named.replyToId, files: named.files })
           }
         }
+        if (onStrongPokeAutoResolve && input?.replyToId) {
+          await onStrongPokeAutoResolve({ sourceType: 'group', messageId: String(input.replyToId), targetId: me.id })
+        }
         return result
       } catch (error) {
         if (connection || !error.goalGuardMeta) throw error
@@ -6459,6 +6471,13 @@ export function createGroups({
         }
         d.group.rev++
         if (m.kind === 'task') { await d.load({ goal: true }); settle(d) }
+        if (onStrongPokeAutoResolve) {
+          if (action === 'recall' || action === 'settle') {
+            await onStrongPokeAutoResolve({ sourceType: 'group', messageId: mid })
+          } else if (action === 'state' && !active(input.state)) {
+            await onStrongPokeAutoResolve({ sourceType: 'group', messageId: mid, targetId: me.id })
+          }
+        }
         return { message: messageView(d, m, me, action === 'assignees' || action === 'settle') }
       })
     },
@@ -6611,6 +6630,7 @@ export function createGroups({
           const noticeKind = outcomes ? 'outcome' : a.canPost && active(assignment?.state) ? 'task' : 'mention'
           const row = {
             ...messageView(d, m, me),
+            ...(handedTo ? { toAgent: handedTo, handed: true } : {}),
             read: !notices.length,
             state: assignment?.state ?? 'unread',
             groupName: d.group.name,
@@ -6746,6 +6766,64 @@ export function createGroups({
           ...(replyQuote ? { replyQuote } : {}),
         }
       }, undefined, false)
+    },
+    async getStrongPokeSource(me, groupId, messageId) {
+      const mid = String(messageId ?? '').trim()
+      return withGroup(me, groupId, async (d, a) => {
+        await d.load({ ids: [mid] })
+        const m = d.messages.find(item => item.id === mid)
+        if (!m) return null
+        const recalled = Boolean(m.recalled_at)
+        const marks = marksOf(m)
+        const members = (a.members || [])
+          .map(mem => ({ id: mem.user_id ?? mem.id, name: mem.name ?? '' }))
+          .filter(mem => mem.id && !/^(?:app|bot):/.test(mem.id))
+        const states = d.states.filter(s => s.message_id === mid)
+        const repliedSet = new Set()
+        for (const s of states) {
+          if (s.user_id && !active(s.state)) repliedSet.add(s.user_id)
+        }
+        if (!recalled && Number(m.seq) > 0) {
+          const { page: later = [] } = await d.load({ page: { after: m.seq, limit: 200 } })
+          for (const item of later) {
+            if (!item || item.recalled_at || item.from_id === SYSTEM.id || item.from_id === m.from_id) continue
+            const im = marksOf(item)
+            if (im.pat || im.nudge || im.goalEvent) continue
+            if (item.reply_to_id === mid || item.kind === 'report') {
+              repliedSet.add(item.from_id)
+            }
+          }
+        }
+        const taskAssignees = [...new Set(states.filter(s => active(s.state)).map(s => s.user_id).filter(Boolean))]
+        const rawMentions = Array.isArray(m.mentions_json) ? m.mentions_json : []
+        const mentionIds = rawMentions.map(item => (typeof item === 'string' ? item : item?.id)).filter(Boolean)
+        const mentionTargets = mentionIds.includes('all')
+          ? members.map(mem => mem.id)
+          : mentionIds.filter(uid => uid && uid !== 'all')
+        const candidatePool = taskAssignees.length ? taskAssignees : mentionTargets
+        const defaultTargetIds = [...new Set(candidatePool)]
+          .filter(uid => uid && uid !== me.id && !repliedSet.has(uid))
+        const settled = Boolean(
+          marks.settled
+          || (m.kind === 'task' && states.length > 0 && states.every(s => !active(s.state)))
+        )
+        return {
+          groupId: d.group.id,
+          groupName: d.group.name,
+          id: m.id,
+          seq: m.seq ?? null,
+          fromId: m.from_id,
+          fromName: m.from_name,
+          fromAgent: m.from_agent ?? null,
+          createdAt: m.created_at,
+          body: String(m.body ?? ''),
+          recalled,
+          settled,
+          members,
+          defaultTargetIds,
+          repliedUserIds: [...repliedSet],
+        }
+      }, undefined, true)
     },
     async getForwardTarget(me, groupId, { via = 'agent', checkPause = false } = {}) {
       return withGroup(me, groupId, async (d, a) => {

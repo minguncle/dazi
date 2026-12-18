@@ -557,7 +557,7 @@ ask()`)
     expect(text).toContain('memory show')
     expect(text).toContain('《2026-11-04_双十一复盘.md》')
     expect(text).not.toContain('规则副本')
-    expect(text).toContain('"memories/recall", "POST", {"query": "帮我想想双十一", "sessionId": "s1", "shares": true, "messages": true, "holds": true, "backlog": true, "agent": ""}')
+    expect(text).toContain('"memories/recall", "POST", {"query": "帮我想想双十一", "sessionId": "s1", "shares": true, "messages": true, "holds": true, "backlog": true, "filed": true, "agent": ""}')
     // The rules are offered for reference: the agent's own written rules and this request come first.
     expect(text).toContain('供参考：和本机已有的成文规则（如 CLAUDE.md、AGENTS.md、项目规则）或用户这次的明确要求冲突时，以那些为准。')
     expect(text).not.toContain('优先于你的默认做法')

@@ -6,6 +6,9 @@
     { "text": "中", "within": "#langSwitch", "kind": "name", "why": "The language switch names Chinese in Chinese whatever the page is in; its title says it in the page's language." }
   ],
   "server/skill-assets/panel.html": [
+    { "text": "已暂时收起", "kind": "protocol", "why": "Snooze receipt shared with the desktop client." },
+    { "text": "/^性质=/", "kind": "protocol", "why": "Canonical nature tag read from the context API." },
+    { "text": "AI加工", "kind": "protocol", "why": "Canonical nature tag read from the context API." },
     { "match": ".*(?:收下.*accepted|要改.*revise).*", "kind": "compat", "why": "Recognize an explicit legacy delivery verdict in a reply before structured verdicts were available." },
     { "call": "noteDiagnosticEvent", "kind": "log", "why": "A page error's fallback words in the diagnostic record a person hands in with a log." },
     { "call": "finished", "kind": "log", "why": "A failed request's fallback words in the same diagnostic record; api() shows the person panel.a.request.* instead." },
@@ -29,6 +32,7 @@
     { "text": "/个人空间|dazi\\.py start/", "kind": "compat", "why": "An older server still running while instances are replaced answers a file with Chinese words about the personal space; recognised to say what is really going on (panel.a.upload.spaceNotReady)." }
   ],
   "server/skill-assets/dazi.py": [
+    { "text": "性质=原始", "kind": "protocol", "why": "Canonical nature tag read from the context API." },
     { "match": "^(收下|要改)$", "kind": "protocol", "why": "Chinese command-line aliases for the accept and revise verdicts." },
     { "text": "[已隐藏]", "kind": "log", "why": "What a secret is replaced with in the diagnostic report and cli.log, which src/diagnostics.test.mjs and src/vault-report.test.mjs check." },
     { "text": "\\1[标题已隐藏]", "kind": "log", "why": "What a title is replaced with in the hooks.log lines a diagnostic report carries." },
@@ -47,6 +51,8 @@
     { "text": "转不出文字", "kind": "compat", "why": "An older server says a picture, recording or video has no words only in Chinese; the code CONTEXT_MEDIA_NEEDS_TEXT is read first." }
   ],
   "server/skill-assets/dazi_hooks.py": [
+    { "text": "原始", "kind": "protocol", "why": "Canonical nature tag read from the context API." },
+    { "text": "AI加工", "kind": "protocol", "why": "Canonical nature tag read from the context API." },
     { "text": "用户：", "kind": "protocol", "why": "The mark of a person's turn in what capture hands the server, which parses it (docs/i18n.md, Command line); the Agent's is AI：." },
     { "text": "(?:（编号 ([^）]+)）| \\(ID ([^()]+)\\))$", "kind": "marker", "why": "A rule line's id at its end, （编号 a） in Chinese and (ID a) in English, read back from a transcript written in either language." },
     { "call": "log", "kind": "log", "why": "Lines of hooks.log: what capture saved and what it left alone." },

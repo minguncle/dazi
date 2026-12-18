@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { conflictPointsOf, createFactConflictService, createMemoryFactConflictStore, factCheckInput, factCheckMode, factCheckModel, factEntryUri, isFactClaim, pairHash, resolve } from '../server/fact-conflicts.mjs'
+import { replacedPointsOf, conflictPointsOf, createFactConflictService, createMemoryFactConflictStore, factCheckInput, factCheckMode, factCheckModel, factEntryUri, isFactClaim, pairHash, resolve } from '../server/fact-conflicts.mjs'
 import { createProjectContext, oneHitPerEntry } from '../server/context-api.mjs'
 import { createMemoryContextImportStore } from '../server/context-imports.mjs'
 import { createMemoryLlm } from '../server/memory-capture.mjs'
@@ -491,20 +491,20 @@ describe('who settles a conflict (design 3.4)', () => {
 })
 
 describe('what settling does to the entries', () => {
-  it('the new one is right: it is valid again and the statement it replaced expires', async () => {
+  it('the new one is right: it is valid again and the earlier entry keeps all its tags', async () => {
     const w = world(); const { existing, saved, id } = await w.dispute()
     const { conflict: settled } = await w.facts.answer(as(earlier), id, { pick: 'new' })
     expect(settled).toMatchObject({ status: 'resolved', resolution: { pick: 'new', by: { id: 'u-old', name: '旧作者' } }, mine: 'existing' })
-    expect([w.status(saved.uri), w.status(existing)]).toEqual(['有效', '已过期'])
-    // Only the state changes: the other tags of the entry stay as they were.
-    expect(w.tags.get(existing)).toEqual(['type=决策', 'kind=口径汇总', '来源人=旧作者', '状态=已过期'])
+    expect([w.status(saved.uri), w.status(existing)]).toEqual(['有效', '有效'])
+    // The earlier entry keeps its state and other tags.
+    expect(w.tags.get(existing)).toEqual(['type=决策', 'kind=口径汇总', '来源人=旧作者', '状态=有效'])
     expect((await w.store.get(id)).effectsAt).toBeInstanceOf(Date)
   })
 
-  it('the earlier one is right: the new one expires and the earlier is left alone', async () => {
+  it('the earlier one is right: the new one stays unconfirmed and the earlier is left alone', async () => {
     const w = world(); const { existing, saved, id } = await w.dispute()
     await w.facts.answer(as(writer), id, { pick: 'existing' })
-    expect([w.status(saved.uri), w.status(existing)]).toEqual(['已过期', '有效'])
+    expect([w.status(saved.uri), w.status(existing)]).toEqual(['待确认', '有效'])
   })
 
   it('they do not clash: the new one is valid again', async () => {
@@ -513,7 +513,7 @@ describe('what settling does to the entries', () => {
     expect([w.status(saved.uri), w.status(existing)]).toEqual(['有效', '有效'])
   })
 
-  it('neither is right: the correction is written as a new decision, unchecked, and both expire', async () => {
+  it('neither is right: the correction is written as a new decision, unchecked, and both old statuses stay as they were', async () => {
     const w = world(); const { existing, saved, id } = await w.dispute()
     const asked = w.llm.distill.mock.calls.length
     const { conflict: settled } = await w.facts.answer(as(owner), id, { pick: 'other', statement: '私信工作日用乙工具，周末和大促期间仍用甲工具接待，以运营排班表为准。', note: '问过运营了' })
@@ -523,11 +523,15 @@ describe('what settling does to the entries', () => {
     expect(written.tags).toEqual(expect.arrayContaining(['type=决策', 'kind=决策', '来源人=负责人', '状态=有效']))
     expect(written.content).toContain('私信工作日用乙工具，周末和大促期间仍用甲工具接待，以运营排班表为准。')
     expect(written.content).toContain(`更正自冲突单 ${id}。`)
-    expect(written.content).toContain(`替换条目：${saved.uri}`)
-    expect(written.content).toContain(`替换条目：${existing}`)
+    expect(written.content).toContain(`原话出处：${saved.uri}`)
+    expect(written.content).toContain(`原话出处：${existing}`)
     expect(settled.resolution).toMatchObject({ pick: 'other', note: '私信工作日用乙工具，周末和大促期间仍用甲工具接待，以运营排班表为准。', resultUri: `${written.parent}/${written.fileName.replace(/\.md$/, '')}` })
     expect(settled.answers).toMatchObject([{ by: { id: 'u-owner' }, pick: 'other', note: '问过运营了' }])
-    expect([w.status(saved.uri), w.status(existing)]).toEqual(['已过期', '已过期'])
+    expect([w.status(saved.uri), w.status(existing)]).toEqual(['待确认', '有效'])
+    const superseded = await w.facts.superseded(project.id)
+    const by = { uri: settled.resolution.resultUri, title: '私信工作日用乙工具，周末和大促期间仍用甲工具接待，以运营排班' }
+    expect(superseded(saved.uri)).toEqual([{ id, quote: '已经全部换成乙工具', by, at: settled.resolution.at }])
+    expect(superseded(existing)).toEqual([{ id, quote: '暂时还用甲工具', by, at: settled.resolution.at }])
     expect(w.llm.distill).toHaveBeenCalledTimes(asked)
   })
 
@@ -538,16 +542,16 @@ describe('what settling does to the entries', () => {
     expect([w.status(saved.uri), w.status(existing)]).toEqual(['有效', '有效'])
   })
 
-  it('keeps the new entry unconfirmed while another conflict about it is open, and expired once one went against it', async () => {
+  it('keeps the new entry unconfirmed while another conflict about it is open, and keeps it unconfirmed once one went against it', async () => {
     const w = world({ answer: conflict(1, 2) })
     const first = await w.seed(), second = await w.seed({ name: '2026-11-12_客户要求', tags: ['type=规范', 'kind=客户要求', '来源人=旧作者', '状态=有效'], score: 0.8 })
     const saved = await w.context.import(as(writer), { ...entry, confirmConflicts: true })
     const [a, b] = saved.conflicts
     expect([a.existing.uri, b.existing.uri]).toEqual([first, second])
     await w.facts.answer(as(owner), a.id, { pick: 'new' })
-    expect([w.status(saved.uri), w.status(first)]).toEqual(['待确认', '已过期'])
+    expect([w.status(saved.uri), w.status(first)]).toEqual(['待确认', '有效'])
     await w.facts.answer(as(owner), b.id, { pick: 'existing' })
-    expect(w.status(saved.uri)).toBe('已过期')
+    expect(w.status(saved.uri)).toBe('待确认')
 
     const other = world({ answer: conflict(1, 2) })
     await other.seed(); await other.seed({ name: '2026-11-12_客户要求', score: 0.8 })
@@ -555,7 +559,7 @@ describe('what settling does to the entries', () => {
     await other.facts.answer(as(owner), again.conflicts[0].id, { pick: 'existing' })
     await other.facts.answer(as(owner), again.conflicts[1].id, { pick: 'new' })
     // One of its statements was found wrong, so being right about the other does not make the entry valid again.
-    expect(other.status(again.uri)).toBe('已过期')
+    expect(other.status(again.uri)).toBe('待确认')
   })
 
   it('marks an entry a system wrote into its own folder', async () => {
@@ -585,7 +589,7 @@ describe('what settling does to the entries', () => {
     expect(w.status(saved.uri)).toBe('待确认')
     w.clock += 2 * 60_000
     await w.facts.retryEffects()
-    expect([w.status(saved.uri), w.status(existing)]).toEqual(['有效', '已过期'])
+    expect([w.status(saved.uri), w.status(existing)]).toEqual(['有效', '有效'])
     expect(await w.store.get(id)).toMatchObject({ effectsTries: 1, effectsAt: expect.any(Date) })
   })
 
@@ -598,10 +602,15 @@ describe('what settling does to the entries', () => {
     expect(w.alerts.report).toHaveBeenCalledWith('fact-check', '冲突定了但条目状态没改成，已重试五次，请人工处理', expect.any(String))
   })
 
-  it('writes the correction once though the marking after it is tried again', async () => {
+  it('writes the correction once even if recording completion needs a retry', async () => {
     const w = world(); const { id } = await w.dispute()
-    w.failTags = 1
+    const markEffects = w.store.markEffects
+    vi.spyOn(w.store, 'markEffects')
+      .mockImplementationOnce(markEffects)
+      .mockRejectedValueOnce(new Error('store away'))
+      .mockImplementation(markEffects)
     await w.facts.answer(as(owner), id, { pick: 'other', statement: '私信工作日用乙工具，周末仍用甲工具接待。' })
+    expect((await w.store.get(id)).effectsAt).toBeNull()
     const written = w.addMarkdown.mock.calls.length
     expect((await w.store.get(id)).resultUri).toEqual(expect.stringContaining('私信工作日用乙工具'))
     w.clock += 2 * 60_000
@@ -756,7 +765,7 @@ describe('an entry edited in place (the panel) is a new statement', () => {
     expect(renamed.uri).not.toBe(first.uri)
     expect(await w.open()).toMatchObject([{ id: saved.conflicts[0].id, newUri: saved.uri, existingUri: renamed.uri, existingTitle: '私信接待口径_十一月' }])
     await w.facts.answer(as(owner), saved.conflicts[0].id, { pick: 'new' })
-    expect([w.status(saved.uri), w.status(renamed.uri)]).toEqual(['有效', '已过期'])
+    expect([w.status(saved.uri), w.status(renamed.uri)]).toEqual(['有效', '有效'])
   })
 
   it('only records what it finds while the switch says record, and does nothing when it is off', async () => {
@@ -869,6 +878,57 @@ describe('the list of conflicts', () => {
   })
 })
 
+describe('replaying a legacy conflict', () => {
+  it('restores the earlier entry and keeps the losing quote marked in search', async () => {
+    const w = world()
+    const { existing, id } = await w.dispute()
+    const { conflict: settled } = await w.facts.answer(as(owner), id, { pick: 'new' })
+    await w.context.setNoteStatus(as(owner), existing, '已过期')
+
+    expect(await w.facts.reapply(as(owner), id)).toEqual({ id, restored: [{ uri: existing, from: '已过期', to: '有效' }] })
+    expect(w.status(existing)).toBe('有效')
+    const found = await w.context.search(as(bystander), { query: '私信接待口径', company: false })
+    expect(found.resources).toMatchObject([{ superseded: [{ id, quote: '暂时还用甲工具', at: settled.resolution.at }] }])
+  })
+
+  it('returns 404 to a non-owner who can see the conflict', async () => {
+    const w = world()
+    const { id } = await w.dispute()
+    await w.facts.answer(as(owner), id, { pick: 'new' })
+    expect((await w.facts.get(as(writer), id)).conflict.id).toBe(id)
+    await expect(w.facts.reapply(as(writer), id)).rejects.toMatchObject({ statusCode: 404 })
+  })
+
+  it('returns 409 for an open conflict', async () => {
+    const w = world()
+    const { id } = await w.dispute()
+    await expect(w.facts.reapply(as(owner), id)).rejects.toMatchObject({ statusCode: 409 })
+  })
+
+  it('restores both sides of an other resolution once and leaves later status changes alone', async () => {
+    const w = world()
+    const { existing, saved, id } = await w.dispute()
+    await w.facts.answer(as(owner), id, { pick: 'other', statement: '私信由人工接待。' })
+    await w.context.setNoteStatus(as(owner), existing, '已过期')
+    await w.context.setNoteStatus(as(owner), saved.uri, '已过期')
+
+    expect(await w.facts.reapply(as(owner), id)).toEqual({ id, restored: [
+      { uri: existing, from: '已过期', to: '有效' },
+      { uri: saved.uri, from: '已过期', to: '待确认' },
+    ] })
+    w.viking.mockClear()
+    expect(await w.facts.reapply(as(owner), id)).toEqual({ id, restored: [] })
+    expect(w.status(existing)).toBe('有效')
+    expect(w.status(saved.uri)).toBe('待确认')
+    expect(w.viking.mock.calls.map(([, action]) => action)).toEqual(['attrs', 'attrs'])
+
+    await w.context.setNoteStatus(as(owner), existing, '有冲突')
+    w.tags.delete(saved.uri)
+    expect(await w.facts.reapply(as(owner), id)).toEqual({ id, restored: [] })
+    expect(w.status(existing)).toBe('有冲突')
+  })
+})
+
 describe('entries in an open conflict are marked where they are listed', () => {
   it('marks both sides in search results and in the list of entries, until it is settled', async () => {
     const w = world(); const { existing, saved, id } = await w.dispute()
@@ -879,7 +939,32 @@ describe('entries in an open conflict are marked where they are listed', () => {
     const mine = await w.context.myNotes(as(owner))
     expect(Object.fromEntries(mine.entries.map(item => [item.uri, item.dispute?.side]))).toEqual({ [saved.uri]: 'new', [existing]: 'existing' })
     await w.facts.answer(as(owner), id, { pick: 'not_conflict', note: '说的不是一回事' })
-    expect((await w.context.search(as(bystander), { query: '私信用什么工具', company: false })).resources.every(item => !item.dispute)).toBe(true)
+    expect((await w.context.search(as(bystander), { query: '私信用什么工具', company: false })).resources.every(item => !item.dispute && !item.superseded)).toBe(true)
+  })
+
+  it('still finds an earlier entry with three decisions and marks only the quote that lost', async () => {
+    const w = world()
+    const { existing, saved, id } = await w.dispute({ text: '私信暂时还用甲工具接待。评论区由运营值班。上线先切主账号。' })
+    const { conflict: settled } = await w.facts.answer(as(owner), id, { pick: 'new' })
+    expect(w.status(existing)).toBe('有效')
+    const found = await w.context.search(as(bystander), { query: '私信接待口径', company: false })
+    expect(found.resources).toMatchObject([{ uri: `${existing}/2026-11-10_私信接待口径.md`, superseded: [{
+      id, quote: '暂时还用甲工具', by: { uri: saved.uri, title: entry.title }, at: settled.resolution.at,
+    }] }])
+    expect(found.resources[0].dispute).toBeUndefined()
+  })
+
+  it('keeps the new entry unconfirmed and marks its losing quote in search and my notes', async () => {
+    const w = world()
+    w.indexNew = true
+    const { existing, saved, id } = await w.dispute()
+    const { conflict: settled } = await w.facts.answer(as(owner), id, { pick: 'existing' })
+    expect(w.status(saved.uri)).toBe('待确认')
+    const superseded = [{ id, quote: '已经全部换成乙工具', by: { uri: existing, title: '私信接待口径' }, at: settled.resolution.at }]
+    const found = await w.context.search(as(writer), { query: entry.title, company: false })
+    expect(found.resources.find(item => item.uri.startsWith(saved.uri))?.superseded).toEqual(superseded)
+    const mine = await w.context.myNotes(as(writer))
+    expect(mine.entries.find(item => item.uri === saved.uri)?.superseded).toEqual(superseded)
   })
 
   it('marks nothing while only recording, and lists entries without marks when the conflicts cannot be read', async () => {
@@ -901,5 +986,32 @@ describe('what a client is told', () => {
     expect(Object.keys(before).length).toBeGreaterThan(0)
     expect(after).toEqual({ ...before, factCheck: { mode: 'on' } })
     expect((await world({ mode: 'record' }).context.capabilities(as(writer))).factCheck).toEqual({ mode: 'record' })
+  })
+})
+
+describe('说法已经变了：不问人，直接标出哪句被取代', () => {
+  const candidates = [{ no: 1, uri: 'viking://old', excerpt: '北山私信还没切回甲工具，每天 0 进线。' }]
+  const claim = replaced => ({ claims: [{ object: '北山接待', verdict: 'update', replaced }] })
+  it('两边的原话都真的在文里才算数，模型编的一句也不认', () => {
+    const body = '> 北山 11-23 已经切回甲工具了'
+    expect(replacedPointsOf(claim({ existing_no: 1, existing_quote: '北山私信还没切回甲工具', new_quote: '北山 11-23 已经切回甲工具了' }), candidates, body)).toHaveLength(1)
+    expect(replacedPointsOf(claim({ existing_no: 1, existing_quote: '北山私信暂停接待', new_quote: '北山 11-23 已经切回甲工具了' }), candidates, body)).toEqual([])
+    expect(replacedPointsOf(claim({ existing_no: 1, existing_quote: '北山私信还没切回甲工具', new_quote: '北山已经恢复接待了' }), candidates, body)).toEqual([])
+    expect(replacedPointsOf({ claims: [{ verdict: 'conflict', replaced: { existing_no: 1 } }] }, candidates, body)).toEqual([])
+  })
+
+  it('forgets what a conflict quoted of an entry taken back, on either side and once decided too', async () => {
+    const store = createMemoryFactConflictStore()
+    const open = await store.create({ projectId: 'p1', newUri: 'n', existingUri: 'gone', object: 'o', question: 'q', existingQuote: '原话', newQuote: '新话' })
+    await store.forget('p1', 'gone')
+    const after = await store.get(open.id)
+    expect(after).toMatchObject({ status: 'withdrawn', existingQuote: '（这段已由本人撤回）', newQuote: '新话' })
+  })
+
+  it('a withdrawn conflict follows a renamed entry too, so taking it back later finds what it quoted', async () => {
+    const store = createMemoryFactConflictStore()
+    const made = await store.create({ projectId: 'p1', newUri: 'old', existingUri: 'e', object: 'o', question: 'q', newQuote: '原话' })
+    await store.withdraw('p1', 'old'); await store.readdress('p1', 'old', 'new'); await store.forget('p1', 'new')
+    expect(await store.get(made.id)).toMatchObject({ newUri: 'new', newQuote: '（这段已由本人撤回）' })
   })
 })

@@ -19,5 +19,8 @@
   "skill.request.storageBusy": "Dazi's storage isn't responding right now. This isn't a problem with what you sent, so don't change it; try again in a minute or two. Before retrying a request that saves something, check whether the last one was saved.",
   "skill.request.failed": "That didn't work. Check what you sent, or contact an administrator.",
   "skill.request.tooLarge": "The request is larger than allowed.",
-  "skill.request.bodyInvalid": "The request body isn't valid."
+  "skill.request.bodyInvalid": "The request body isn't valid.",
+  "skill.capture.share": "   - After each turn Dazi can share selected verbatim work excerpts with project colleagues. Review the sharing notice. Withdraw or move excerpts to personal space on request.",
+  "skill.capture.text": "- **Verbatim excerpts**: the deployed service receives the conversation and keeps selected work paragraphs with speaker and date. The remaining conversation is not kept.",
+  "skill.capture.access": "- Project excerpts are available to project members. Company-wide excerpts are available to everyone. The sharing notice identifies recipients."
 }

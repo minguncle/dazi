@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { buildContextTags, inferDocumentKind, normalizeTagValue, projectTagsForSpace } from '../server/context-tags.mjs'
+import { natureOf, inferNature, buildContextTags, inferDocumentKind, normalizeTagValue, projectTagsForSpace } from '../server/context-tags.mjs'
 import { addMarkdownResource, callOpenViking } from '../server/openviking.mjs'
 
 const config = { openvikingUrl: 'https://ov.example', userApiKey: 'test-secret' }
@@ -17,9 +17,26 @@ test('derives the default type from the document kind, most specific rule first'
 
 test('builds complete tags and marks incomplete ones for confirmation instead of guessing', () => {
   expect(buildContextTags({ type: '规范', kind: 'brief', project: '示例咖啡试点', source: '王小明' }))
-    .toEqual(['type=规范', 'kind=brief', '项目=示例咖啡试点', '来源人=王小明', '范围=项目', '状态=有效'])
-  expect(buildContextTags({ source: '王小明' })).toEqual(['type=原料', '来源人=王小明', '范围=项目', '状态=待确认'])
+    .toEqual(['type=规范', 'kind=brief', '项目=示例咖啡试点', '性质=原始', '来源人=王小明', '范围=项目', '状态=有效'])
+  expect(buildContextTags({ source: '王小明' })).toEqual(['type=原料', '性质=原始', '来源人=王小明', '范围=项目', '状态=待确认'])
   expect(buildContextTags({ type: '规范', project: '示例咖啡试点', source: '王小明', scope: '宇宙' })).toContain('范围=项目')
+})
+
+test('nature is canonical on read, and older entries use only the source path or import record', () => {
+  const root = 'viking://resources/客户/示例/项目'
+  expect(natureOf(['性质=ai加工'])).toBe('AI加工')
+  expect(natureOf(['性质=原始'])).toBe('原始')
+  expect(natureOf(['性质=其他'])).toBe('')
+  expect(buildContextTags({ nature: 'AI加工' })).toContain('性质=AI加工')
+  for (const folder of ['群聊', '邮件', '会议', '知识库']) {
+    const uri = root + '/' + folder + '/内容'
+    expect(inferNature({ root, uri, record: {} })).toBe('原始')
+    expect(inferNature({ root, uri, tags: ['性质=ai加工'] })).toBe('AI加工')
+  }
+  expect(inferNature({ root, uri: root + '/其他/会议/内容' })).toBe('未标注')
+  expect(inferNature({ record: { file: { id: 'file' } } })).toBe('原始')
+  expect(inferNature({ record: { requestId: 'mem-123', file: { id: 'file' } } })).toBe('AI加工')
+  expect(inferNature({ record: {} })).toBe('AI加工')
 })
 
 test('keeps separators out of tag values so one value never splits into two tags', () => {
@@ -107,5 +124,5 @@ test('carries client and industry from projects, and scopes shared spaces to wha
   expect(projectTagsForSpace(snapshot, 'sameIndustry')).toEqual({ industry: '咖啡', scope: '行业' })
   expect(projectTagsForSpace(snapshot, 'mixed')).toEqual({})
   expect(buildContextTags({ type: '规范', client: '示例咖啡', scope: '客户', source: '王小明' }))
-    .toEqual(['type=规范', '客户=示例咖啡', '来源人=王小明', '范围=客户', '状态=有效'])
+    .toEqual(['type=规范', '客户=示例咖啡', '性质=原始', '来源人=王小明', '范围=客户', '状态=有效'])
 })

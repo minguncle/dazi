@@ -162,8 +162,61 @@ test('search covers this project plus company-wide content, filters by tags and 
   expect(company.filter.conds[0]).toEqual({ op: 'must', field: 'search_tags', conds: ['范围=公司'] })
   calls.length = 0
   await context.search({ project, config: {} }, { query: 'x', company: false })
-  expect(calls).toHaveLength(1)
+  expect(calls.map(call => call.action)).toEqual(['find', 'attrs'])
   await expect(context.search({ project, config: {} }, { query: 'x', tags: ['坏标签'] })).rejects.toMatchObject({ statusCode: 400 })
+})
+
+test('search and both read paths keep available tags and infer older entries when attrs is unavailable', async () => {
+  const scope = { project, config: {} }
+  const file = root + '/沉淀/2026-12-01_原件', part = file + '/正文.md'
+  const source = root + '/会议/逐字稿', known = root + '/知识库/已标注'
+  const unknown = root + '/其他/无记录'
+  const tags = ['type=原料', '性质=ai加工', '来源人=Agent']
+  const imports = { results: vi.fn(async () => [
+    { uri: file, file: { id: 'file' }, tags: ['kind=文档'], requestId: 'old-file' },
+    { uri: file, tags: ['kind=资料'], requestId: 'classify:123' },
+  ]) }
+  const viking = vi.fn(async (_config, action, { uri }, options) => {
+    if (action === 'find') return { resources: [
+      { uri: known, tags, provenance: { source: 'storage' } }, { uri: part }, { uri: source }, { uri: unknown },
+    ] }
+    if (action === 'attrs') {
+      expect(options.timeoutMs).toBe(5000)
+      if (uri === known) return { result: { attrs: { tags } } }
+      throw new Error('attrs unavailable')
+    }
+    if (action === 'ls') return [{ uri: part, isDir: false }]
+    if (action === 'read') return '正文'
+  })
+  const context = createProjectContext({ imports, viking })
+  const { resources } = await context.search(scope, { query: '资料', company: false })
+  expect(resources.map(r => [r.uri, r.nature, r.tags])).toEqual([
+    // 会议/逐字稿 has no record and its tags could not be read: where it is filed is not enough to call it an original.
+    [known, 'AI加工', tags], [part, '原始', ['kind=资料']], [source, '未标注', []], [unknown, '未标注', []],
+  ])
+  expect(resources[0].provenance).toEqual({ source: 'storage' })
+  expect(viking.mock.calls.filter(([, action]) => action === 'attrs').map(([, , { uri }]) => uri)).toEqual([part, source, unknown])
+  expect(imports.results).toHaveBeenCalledTimes(1)
+  for (const uri of [file, part]) {
+    expect(await context.read(scope, { uri })).toEqual({ uri, nature: '原始', tags: ['kind=资料'], content: '正文' })
+  }
+  expect(await context.read(scope, { uri: known })).toEqual({ uri: known, nature: 'AI加工', tags, content: '正文' })
+  expect(await context.read(scope, { uri: unknown })).toEqual({ uri: unknown, nature: '未标注', tags: [], content: '正文' })
+})
+
+test('search reads attributes for at most eight hits at a time', async () => {
+  let active = 0, peak = 0
+  const uris = Array.from({ length: 19 }, (_, i) => root + '/资料/' + i)
+  const context = createProjectContext({ viking: async (_, action) => {
+    if (action === 'find') return { resources: uris.map(uri => ({ uri })) }
+    peak = Math.max(peak, ++active)
+    await new Promise(resolve => setImmediate(resolve))
+    active--
+    return { attrs: { tags: ['性质=原始'] } }
+  } })
+  const { resources } = await context.search({ project, config: {} }, { query: '资料', company: false, limit: 19 })
+  expect(peak).toBe(8)
+  expect(resources.map(r => [r.uri, r.tags, r.nature])).toEqual(uris.map(uri => [uri, ['性质=原始'], '原始']))
 })
 
 test('browse and read stay inside this project and company content', async () => {
@@ -174,7 +227,7 @@ test('browse and read stay inside this project and company content', async () =>
   expect((await context.browse(scope, { uri: `${COMPANY_ROOT}/方法` })).uri).toBe(`${COMPANY_ROOT}/方法`)
   await expect(context.browse(scope, { uri: 'viking://resources/客户/别的/项目' })).rejects.toMatchObject({ statusCode: 403 })
   await expect(context.read(scope, { uri: `${root}/../../别的/项目/x.md` })).rejects.toMatchObject({ statusCode: 403 })
-  expect(await context.read(scope, { uri: `${root}/知识库/a/a.md` })).toEqual({ uri: `${root}/知识库/a/a.md`, content: '正文' })
+  expect(await context.read(scope, { uri: `${root}/知识库/a/a.md` })).toEqual({ uri: `${root}/知识库/a/a.md`, content: '正文', tags: [], nature: '原始' })
 })
 
 test('a project with nothing stored yet browses as empty, while a missing sub-folder is still an error', async () => {
@@ -294,6 +347,32 @@ test('removeNote reaches a filed entry but not the folder holding it', async () 
   await expect(context.removeNote(scope, `${root}/沉淀/别的/2026-11-06_某卡点`)).rejects.toMatchObject({ statusCode: 403 })
 })
 
+test('setAside takes an entry out of the project, out of every searched tree, with its shares', async () => {
+  const calls = [], withdrawn = []
+  const context = createProjectContext({ viking: async (_config, action, input) => { calls.push([action, input]); return {} }, addMarkdown: async () => ({ root_uri: 'x' }),
+    promotions: { withdraw: async (_scope, uri) => withdrawn.push(uri) } })
+  const scope = { config: {}, project: { id: 'p', name: '项目', client: '客户' } }
+  const root = 'viking://resources/客户/客户/项目'
+  const { uri } = await context.setAside(scope, `${root}/沉淀/进展/2026-12-14_北山切回`, 'say-m1')
+  expect(uri).toBe('viking://resources/.已撤回/p/say-m1_2026-12-14_北山切回')
+  for (const searched of [root, COMPANY_ROOT]) expect(uri.startsWith(searched)).toBe(false)
+  expect(calls.find(([action]) => action === 'mv')[1]).toEqual({ fromUri: `${root}/沉淀/进展/2026-12-14_北山切回`, toUri: uri })
+  expect(withdrawn).toEqual([`${root}/沉淀/进展/2026-12-14_北山切回`])
+  expect(calls.some(([action]) => action === 'rm')).toBe(false)
+  await expect(context.setAside(scope, `${root}/沉淀/进展`, 'say-m1')).rejects.toMatchObject({ statusCode: 403 })
+})
+
+test('setAside done once already, its answer lost: done, not an error', async () => {
+  const at = 'viking://resources/客户/客户/项目/沉淀/进展/2026-12-14_北山切回'
+  const context = createProjectContext({ addMarkdown: async () => ({ root_uri: 'x' }), viking: async (_config, action, input) => {
+    if (action === 'mv') throw Object.assign(new Error('timeout'), { retryable: true })
+    if (action === 'ls' && input.uri === at) throw new Error('RESOURCE_NOT_FOUND')
+    return { isDir: true }
+  } })
+  const scope = { config: {}, project: { id: 'p', name: '项目', client: '客户' } }
+  expect(await context.setAside(scope, at, 'say-m1')).toEqual({ uri: 'viking://resources/.已撤回/p/say-m1_2026-12-14_北山切回', from: at })
+})
+
 test('reading an entry by its own address returns its text, part by part, instead of failing on a folder', async () => {
   const calls = []
   const viking = async (_config, action, payload) => {
@@ -304,7 +383,7 @@ test('reading an entry by its own address returns its text, part by part, instea
   }
   const context = createProjectContext({ viking })
   const scope = { project, config: {}, principal: { kind: 'user', id: 'u', role: 'member' } }
-  expect(await context.read(scope, { uri: `${root}/沉淀/2026-11-11_投放SOP` })).toEqual({ uri: `${root}/沉淀/2026-11-11_投放SOP`, content: ['一', '二'].join(String.fromCharCode(10, 10)) })
+  expect(await context.read(scope, { uri: `${root}/沉淀/2026-11-11_投放SOP` })).toEqual({ uri: `${root}/沉淀/2026-11-11_投放SOP`, tags: [], nature: '未标注', content: ['一', '二'].join(String.fromCharCode(10, 10)) })
   // A file is still read as it is, and so is a slice of anything.
   expect((await context.read(scope, { uri: `${root}/沉淀/2026-11-11_投放SOP/第1段.md` })).content).toBe('一')
   expect((await context.read(scope, { uri: `${root}/沉淀/2026-11-11_投放SOP`, offset: 0, limit: 10 })).content).toBe('原样')
@@ -373,6 +452,7 @@ test('a person manages what they pushed: lists it, deletes it with its original 
 
   expect((await context.myNotes(li)).entries.map(e => [e.title, e.mine])).toEqual(expect.arrayContaining([['投放日报', true], ['旧纪要', true]]))
   expect((await context.myNotes(li)).entries).toHaveLength(2)
+  expect((await context.myNotes(li)).entries.find(e => e.uri === old)).toMatchObject({ nature: 'AI加工', tags: ['type=原料', '来源人=李四'] })
   expect((await context.myNotes(zhao)).entries.map(e => e.title)).toEqual(['达人名单'])
   // Whoever owns the space sees all of it, marked with whose it is.
   expect(await context.myNotes(boss)).toMatchObject({ all: true, entries: expect.arrayContaining([expect.objectContaining({ title: '达人名单', mine: false, author: '赵敏' })]) })
@@ -435,6 +515,9 @@ test('the project page lists dated entries under 沉淀/ wherever they are filed
   const { entries, truncated } = await context.noteIndex(scope)
   expect(truncated).toBe(false)
   expect(entries.map(e => [e.title, e.directory, e.date])).toEqual([['含今天报502', '卡点/投放', '2026-11-08'], ['逐字稿', '', '2026-11-06'], ['项目脉络', '', '2026-11-06']])
+  expect(entries.map(e => [e.nature, e.tags])).toEqual([
+    ['未标注', []], ['AI加工', ['type=原料']], ['AI加工', ['type=状态', 'kind=项目脉络']],
+  ])
   expect(entries.map(e => e.kind)).toEqual(['', '原料', '项目脉络'])
   expect(await context.noteCount(scope)).toBe(3)
   expect((await createProjectContext({ viking, imports: { results: async () => { throw new Error('db down') } } }).noteIndex(scope)).entries).toHaveLength(3)
@@ -471,7 +554,7 @@ test('the page shows where each entry is shared, and a department or company spa
   const context = createProjectContext({ viking, promotions })
   const department = await context.noteIndex({ config: {}, project: space })
   expect(department.entries[0]).toMatchObject({ title: '发布后核镜像', shares: [{ target: 'company', departmentName: null }] })
-  expect(department.sharedIn).toEqual([{ uri: fromHotel, title: '含今天报502', date: '2026-11-07', from: '北山酒店', requestedBy: '李四', sharedAt: '2026-11-08T02:00:00Z' }])
+  expect(department.sharedIn).toEqual([{ tags: [], nature: '未标注', uri: fromHotel, title: '含今天报502', date: '2026-11-07', from: '北山酒店', requestedBy: '李四', sharedAt: '2026-11-08T02:00:00Z' }])
   expect(await context.noteContent({ config: {}, project: space }, fromHotel)).toMatchObject({ title: '含今天报502', from: '北山酒店', content: '[2026-11-07_含今天报502/正文.md]', tags: ['来源人=李四'] })
   await expect(context.noteContent({ config: {}, project: space }, fromWeekly)).rejects.toMatchObject({ statusCode: 403 })
 
@@ -621,16 +704,16 @@ test('a system files what it pushes where it says inside the project; people kee
   const system = { project, config: {}, principal: { kind: 'system', id: 'k1', name: '群聊入库' } }
   const input = { title: '11-18 群聊记录', content: '正文', type: '原料', author: '谁都行' }
   await context.import(system, input)
-  await context.import(system, { ...input, directory: ' 群聊 / 青禾科技小红书 ' })
+  await context.import(system, { ...input, directory: ' 群聊 / 青禾科技社交平台 ' })
   await context.import(system, { ...input, directory: '沉淀/经验' })
-  expect(added.map(item => item.parent)).toEqual([`${root}/系统/群聊入库`, `${root}/群聊/青禾科技小红书`, `${root}/沉淀/经验`])
+  expect(added.map(item => item.parent)).toEqual([`${root}/系统/群聊入库`, `${root}/群聊/青禾科技社交平台`, `${root}/沉淀/经验`])
   expect(added.every(item => item.tags.includes('来源人=群聊入库'))).toBe(true)
   for (const bad of ['', '/群聊', '群聊/', '../别的项目', '群聊/../..', '.隐藏', '受限', '受限/合同', 'a/b/c/d/e/f/g', '群聊/a\\b', '群聊/a:b', 'x'.repeat(81), 7]) {
     await expect(context.import(system, { ...input, directory: bad }), String(bad)).rejects.toMatchObject({ statusCode: 400 })
   }
   // A person's directory is still one of the 沉淀 categories.
   const person = { project, config: {}, principal: { kind: 'user', id: 'u1', name: '王小明' } }
-  await expect(context.import(person, { ...input, type: '案例', directory: '群聊/青禾科技小红书' })).rejects.toMatchObject({ statusCode: 400 })
+  await expect(context.import(person, { ...input, type: '案例', directory: '群聊/青禾科技社交平台' })).rejects.toMatchObject({ statusCode: 400 })
   expect(added).toHaveLength(3)
 })
 
@@ -704,7 +787,8 @@ test('editable imported notes keep ownership, tags, revisions and survive same-t
   await expect(context.noteContent(scope, saved.uri)).rejects.toMatchObject({ statusCode: 404, code: 'NOTE_MOVED' })
   expect((await context.noteContent(scope, renamed.uri)).content).toBe('# 改名\n\n新正文\n\n再补一句')
   const mine = (await context.myNotes(scope)).entries.find(entry => entry.uri === renamed.uri)
-  expect(mine).toMatchObject({ title: '改名', kind: '会议纪要', author: '王小明', mine: true })
+  expect(mine.tags).toContain('性质=AI加工')
+  expect(mine).toMatchObject({ title: '改名', nature: 'AI加工', kind: '会议纪要', author: '王小明', mine: true })
   expect((await context.myNotes(scope)).entries.map(entry => entry.uri)).not.toContain(saved.uri)
   // And again from where it is now: the record went with it.
   const again = await context.updateNote(scope, renamed.uri, { content: '没有标题的正文', rev: renamed.rev })
@@ -1310,4 +1394,44 @@ test('moving a dated note retains ownership and references, refuses collisions a
   expect((await context.updateNote(scope, target, { rev: note.rev, content: '改后的正文' })).content).toContain('改后的正文')
   await storeDone(store)
   expect(await context.removeOwnNote(scope, target)).toMatchObject({ uri: target, deleted: true })
+})
+
+test('a listing marks which dated entries an AI put together, from import records alone', async () => {
+  const scope = { project, config: {} }
+  const notes = root + '/沉淀', ai = notes + '/2026-12-10_周会纪要', raw = notes + '/2026-12-10_周会逐字稿', old = notes + '/2026-10-01_没有记录'
+  const imports = { results: vi.fn(async () => [
+    { uri: ai, tags: ['kind=会议纪要', '性质=AI加工'], requestId: 'r-ai' },
+    { uri: raw, file: { id: 'f1' }, tags: ['kind=逐字稿'], requestId: 'r-raw' },
+  ]) }
+  const viking = vi.fn(async (_config, action) => {
+    if (action === 'ls') return [{ uri: notes + '/经验', isDir: true }, { uri: ai, isDir: true }, { uri: raw, isDir: true }, { uri: old, isDir: true }]
+    if (action === 'read') return ''
+  })
+  const context = createProjectContext({ imports, viking })
+  const listed = await context.browse(scope, { uri: notes })
+  expect(listed.entries.map(e => [e.uri, e.nature])).toEqual([[notes + '/经验', undefined], [ai, 'AI加工'], [raw, '原始'], [old, '未标注']])
+  expect(viking.mock.calls.some(([, action]) => action === 'attrs')).toBe(false)
+  // A folder with no dated entries asks for no records.
+  imports.results.mockClear()
+  viking.mockImplementation(async (_config, action) => action === 'ls' ? [{ uri: root + '/知识库', isDir: true }] : '')
+  expect((await context.browse(scope, {})).entries).toEqual([{ uri: root + '/知识库', isDir: true, abstract: '' }])
+  expect(imports.results).not.toHaveBeenCalled()
+})
+
+test('a search that is told not to ask for tags asks the store for none, and one that waits gives up after three seconds', async () => {
+  const hit = root + '/知识库/某文档'
+  const viking = vi.fn(async (_config, action) => {
+    if (action === 'find') return { resources: [{ uri: hit }] }
+    if (action === 'attrs') return new Promise(() => {})
+  })
+  const context = createProjectContext({ imports: { results: async () => [] }, viking })
+  const quick = await context.search({ project, config: {} }, { query: 'x', company: false, attrs: false })
+  expect(quick.resources.map(r => [r.uri, r.nature])).toEqual([[hit, '未标注']])
+  expect(viking.mock.calls.some(([, action]) => action === 'attrs')).toBe(false)
+  vi.useFakeTimers()
+  try {
+    const slow = context.search({ project, config: {} }, { query: 'x', company: false })
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect((await slow).resources.map(r => [r.uri, r.nature])).toEqual([[hit, '未标注']])
+  } finally { vi.useRealTimers() }
 })

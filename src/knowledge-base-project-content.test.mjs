@@ -9,7 +9,7 @@ it('pure OV add uses only the selected root and saves its mapping after a guarde
   const content = createProjectContentWriter({ addMarkdown, saveMapping, verifyContent: async () => { order.push('verify') } })
   const result = await content({ kind: 'ov-add', title: '材料', content: '正文' }, source, { authorizationGuard: async () => { order.push('guard') }, onCreated: async () => { order.push('created') } })
   expect(order).toEqual(['guard', 'write', 'created', 'guard', 'mapping', 'verify', 'guard'])
-  expect(addMarkdown.mock.calls[0][1]).toMatchObject({ parent: source.targetUri, content: '正文' })
+  expect(addMarkdown.mock.calls[0][1]).toMatchObject({ parent: source.targetUri, content: '正文', tags: ['性质=AI加工'] })
   expect(saveMapping.mock.calls[0][0]).toBe('source-b')
   expect(saveMapping.mock.calls[0][2]).toBe(result.openviking.resourceUri)
   expect(result.openviking).toMatchObject({ state: 'ready', targetUri: source.targetUri })

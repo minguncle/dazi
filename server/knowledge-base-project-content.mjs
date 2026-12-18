@@ -12,7 +12,7 @@ export function createProjectContentWriter({ addMarkdown = addMarkdownResource, 
     if (input.kind !== 'ov-add') throw statusless(appError('VIKING_WRITE_UNSUPPORTED'))
     await config.authorizationGuard?.()
     const result = await addMarkdown(config, {
-      content: input.content, fileName: input.title, parent: source.targetUri,
+      tags: ['性质=AI加工'], content: input.content, fileName: input.title, parent: source.targetUri,
       targetUri: `${source.targetUri}/project-upload-${randomUUID()}`,
     })
     const uri = result.root_uri ?? result.uri

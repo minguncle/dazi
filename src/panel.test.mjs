@@ -809,7 +809,7 @@ test('the search box looks across a whole space the person may open: this space 
   const li = await signIn('zyp_li'), zhao = await signIn('zyp_zhao')
   const found = await call('POST', '/api/search', { token: li, body: { project: 'p1', q: `复盘${'x'.repeat(300)}` } })
   expect(found.data).toEqual({ results: [{ uri: 'viking://p1/沉淀/2026-11-17_投放复盘', origin: '本项目', score: 0.8, abstract: '长'.repeat(300) }], warnings: ['公司通用检索暂不可用'] })
-  expect(seen.at(-1)).toEqual(['search', 'p1', 'li', { query: `复盘${'x'.repeat(198)}`, limit: 30, company: false, tools: false }])
+  expect(seen.at(-1)).toEqual(['search', 'p1', 'li', { query: `复盘${'x'.repeat(198)}`, limit: 30, company: false, tools: false, attrs: false }])
   const before = seen.length
   expect((await call('POST', '/api/search', { token: li, body: { project: 'pz', q: '复盘' } })).status).toBe(404)
   expect((await call('POST', '/api/search', { token: zhao, body: { project: 'ps', q: '复盘' } })).status).toBe(404)
@@ -1784,7 +1784,7 @@ test('发件人能看到处理中说明，长说明可展开，已结项后隐�
   window.renderDetail()
   expect(document.querySelector('.msg-progress')?.textContent).toContain(note)
 
-  const longNote = `${note}，另外抖音预算口径已经按新版本重算，等达人报价确认后再补上第三版的细节和文件，小红书那边的排期也会跟着顺延一天，周四上午前统一发出来。`
+  const longNote = `${note}，另外抖音预算口径已经按新版本重算，等达人报价确认后再补上第三版的细节和文件，社交平台那边的排期也会跟着顺延一天，周四上午前统一发出来。`
   window.state.sent = [{ ...base, workingNote: longNote }]
   window.renderDetail()
   const progress = document.querySelector('.msg-progress')
@@ -2724,6 +2724,36 @@ test('a refresh asked earlier that answers after a later one does not put back w
   await earlier
   expect(page.listText()).toContain('后来的消息')
   expect(page.panel.state.inbox.map(m => m.body)).toContain('后来的消息')
+  expect(page.errors).toEqual([])
+})
+
+// 12-11: someone added to 示例周会 at 10:16 still did not see it in the knowledge base at 10:38, because the open page
+// read its projects once, when it opened. The phone reloads its project list whenever the server says something changed.
+test('an open page shows a project it was added to, a role changed and a project it left, without a reload', async t => {
+  const f = await openPanelFixture({ people: OPEN_PEOPLE }, t.onTestFinished)
+  const weekly = await f.kb.create({ name: '示例周会', client: '' })
+  const newbie = await f.webSignIn('newbie')
+  const page = await openPanelPage(t, f, newbie.session)
+  const names = () => page.panel.state.projects.map(p => p.name)
+  expect(names()).not.toContain('示例周会')
+  // Nothing about its projects changes: the page does not ask for them again.
+  const before = page.meCalls.length
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  expect(page.meCalls.length).toBe(before)
+  // The long wait it is in tells it, and the knowledge base on screen shows the project.
+  page.$('tab-files').click()
+  const { stamp } = (await f.call(newbie.session, 'GET', 'changes')).data
+  await f.identity.setMember(weekly.id, 'u-new', 'member', 'u-old')
+  const told = (await f.call(newbie.session, 'GET', `changes?since=${encodeURIComponent(stamp)}`)).data
+  expect(told.changed).toBe(true)
+  expect(told.membership).toBe((await f.call(newbie.session, 'GET', 'me')).data.membership)
+  await vi.waitFor(() => expect(names()).toContain('示例周会'), { timeout: 4000 })
+  await vi.waitFor(() => expect(page.$('files').textContent).toContain('示例周会'), { timeout: 4000 })
+  await f.identity.setMember(weekly.id, 'u-new', 'owner', 'u-old')
+  await vi.waitFor(() => expect(page.panel.state.projects.find(p => p.name === '示例周会')?.role).toBe('owner'), { timeout: 4000 })
+  await f.identity.removeMember(weekly.id, 'u-new')
+  await vi.waitFor(() => expect(names()).not.toContain('示例周会'), { timeout: 4000 })
+  await vi.waitFor(() => expect(page.$('files').textContent).not.toContain('示例周会'), { timeout: 4000 })
   expect(page.errors).toEqual([])
 })
 
@@ -4526,6 +4556,30 @@ test('a space with topics lists everything under 沉淀 at its first level: topi
   expect(level.slice(divider + 1).map(label => label.replace(/\d+$/, ''))).toEqual(['经验', '卡点', '原文件'])
   expect(document.querySelectorAll('#tree .kb-row.is-auto')).toHaveLength(3)
   expect(requested).toHaveLength(1)
+})
+
+test('the knowledge tree marks what an AI put together, quietly: entries, the folder count and the reader', async t => {
+  const { window, document } = await livePanel(t)
+  const root = 'viking://resources/客户/示例/项目', meet = root + '/会议'
+  const listings = {
+    '': { uri: root, abstract: '', entries: [{ uri: meet, isDir: true }, { uri: root + '/2026-12-10_方案', isDir: true, nature: 'AI加工' }, { uri: root + '/2026-12-09_brief', isDir: true, nature: '原始' }, { uri: root + '/2026-12-01_老条目', isDir: true, nature: '未标注' }] },
+    [meet]: { uri: meet, abstract: '', entries: [{ uri: meet + '/2026-12-10_纪要', isDir: true, nature: 'AI加工' }, { uri: meet + '/2026-12-10_逐字稿', isDir: true, nature: '原始' }] },
+  }
+  window.fetch = async url => Response.json(listings[new URL(String(url), 'http://x').searchParams.get('uri') || ''])
+  window.state.projects = [{ id: 'p1', name: '项目', role: 'owner' }]
+  window.state.mode = 'tree'
+  window.restoreKbOpen()
+  await window.loadKbDir('p1')
+  await window.loadKbDir('p1', meet)
+  window.renderKbExplorer()
+  const row = title => [...document.querySelectorAll('#tree .kb-row')].find(b => b.querySelector('.kb-row-title')?.textContent === title)
+  // Only what an AI wrote carries the mark; an original and an entry nobody labelled do not.
+  expect(row('方案').querySelector('.kb-ai')?.textContent).toBe('AI')
+  expect(row('brief').querySelector('.kb-ai')).toBeNull()
+  expect(row('老条目').querySelector('.kb-ai')).toBeNull()
+  // A folder says how many inside, after its count, in the same grey.
+  expect(row('会议').querySelector('.kb-ai')).toBeNull()
+  expect(row('会议').querySelector('.kb-row-meta').textContent).toBe('2 · AI 1')
 })
 
 test('finding an AI folder pushed past the first page of 资料 shows enough pages to have it in view', async t => {

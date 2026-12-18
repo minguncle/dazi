@@ -239,6 +239,7 @@ For a direct Node deployment, install the locked packages using `npm ci --regist
 | `MYSQL_USER` | unset | yes | MySQL application user. Compose defaults to dazi. |
 | `MYSQL_PASSWORD` | unset | yes | Password for the application user. |
 | `MYSQL_DATABASE` | `dazi` | no | Database created by Compose. |
+| `DAZI_CAPTURE` | unset | no | Set `excerpt` to share selected verbatim work conversation paragraphs with the team instead of rewritten notes. Enable only after informing participants. |
 | `DAZI_CONFIG` | unset | no | Optional flat JSON or dotenv configuration file. |
 | `HOST` | `127.0.0.1` | no | HTTP listen address. Compose sets 0.0.0.0. |
 | `PORT` | `8787` | no | HTTP listen port. |

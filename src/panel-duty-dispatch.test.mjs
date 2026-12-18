@@ -691,3 +691,46 @@ test('老客户端没有 confirmWide：不问，照旧标「没交出去」并�
   expect(recordRow(page, '周报模板在哪').querySelector('.duty-tag').textContent).toBe('没交出去')
   expect(page.errors).toEqual([])
 })
+
+test('桌面端通知系统休眠时立刻停轮询，即使服务端已断连，收到真唤醒通知后也立即恢复取事', async t => {
+  const { f, sessions } = await world(t)
+  const shell = fakeShell()
+  const page = await openPage(t, f, sessions.lin, { shell })
+  await startDuty(page)
+  await vi.waitFor(() => expect(page.sent('GET', 'duty/dispatch/events').length).toBeGreaterThanOrEqual(1), { timeout: 8000 })
+
+  // 桌面端通知进入睡眠：立刻中止当前轮询，不再发取事请求
+  page.window.dispatchEvent(new page.window.CustomEvent('dazi-system-power', { detail: { sleeping: true, reason: 'sleep' } }))
+  await new Promise(resolve => setTimeout(resolve, 120))
+  const countWhileSleeping = page.sent('GET', 'duty/dispatch/events').length
+  await new Promise(resolve => setTimeout(resolve, 1300))
+  expect(page.sent('GET', 'duty/dispatch/events').length).toBe(countWhileSleeping)
+
+  // 模拟睡眠期间服务端状态已变为 broken：收到原生亮屏唤醒通知后，应立刻重启轮询去恢复值守
+  page.panel.state.duty = { ...page.panel.state.duty, state: 'broken' }
+  page.window.dispatchEvent(new page.window.CustomEvent('dazi-system-power', { detail: { sleeping: false, reason: 'screen-wake' } }))
+  await vi.waitFor(() => expect(page.sent('GET', 'duty/dispatch/events').length).toBeGreaterThan(countWhileSleeping), { timeout: 8000 })
+  expect(page.errors).toEqual([])
+})
+
+test('老客户端无原生电源事件时，检测到超过 90 秒的时钟跳跃（暗唤醒）立刻暂停取事，不给服务端假续命', async t => {
+  const { f, sessions } = await world(t)
+  const shell = fakeShell()
+  const page = await openPage(t, f, sessions.lin, { shell })
+  await startDuty(page)
+  await vi.waitFor(() => expect(page.sent('GET', 'duty/dispatch/events').length).toBeGreaterThanOrEqual(1), { timeout: 8000 })
+
+  // 模拟电脑睡眠 15 分钟后发生短时 DarkWake：Date.now() 向前跳跃 15 分钟
+  const realNow = page.window.Date.now.bind(page.window.Date)
+  let offset = 0
+  page.window.Date.now = () => realNow() + offset
+  offset = 15 * 60_000
+  const beforeJump = page.sent('GET', 'duty/dispatch/events').length
+  await new Promise(resolve => setTimeout(resolve, 1500))
+  // 捕获到时钟跳跃后立刻进入暗唤醒观察窗并停掉轮询，不再继续发请求
+  expect(page.sent('GET', 'duty/dispatch/events').length).toBeLessThanOrEqual(beforeJump + 1)
+  const settledCount = page.sent('GET', 'duty/dispatch/events').length
+  await new Promise(resolve => setTimeout(resolve, 1300))
+  expect(page.sent('GET', 'duty/dispatch/events').length).toBe(settledCount)
+  expect(page.errors).toEqual([])
+})

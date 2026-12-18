@@ -193,6 +193,8 @@ test('the generic Skill carries no credential and starts with the login instruct
   // The package says its language, which its auto-update keeps.
   expect(JSON.parse(await zip.file('dazi/config.json').async('string'))).toEqual({ schemaVersion: 2, platformApiBaseUrl: 'https://dazi.test/api/ov-platform', locale: 'zh-CN' })
   const skill = await zip.file('dazi/SKILL.md').async('string')
+  expect(skill).toContain('--tag 性质=原始')
+  expect(skill).toContain('来自他人 AI 整理，未核对原文')
   expect(skill).toMatch(/^---\nname: dazi\n/)
   expect(skill).toContain('用搭子账号登录')
   expect(skill).toContain('dazi.py login')
@@ -311,4 +313,21 @@ test('the generic Skill comes in the downloader\'s language: their own setting, 
   expect(await get('?lang=zh-CN', { Cookie: cookie })).toMatchObject({ language: 'en', file: 'Dazi-Skill.zip' })
   // A token nobody has is nobody: the link decides.
   expect(await get('?lang=zh-CN', { Authorization: 'Bearer zyu_nobody' })).toMatchObject({ language: 'zh-CN' })
+})
+
+test.each(['en', 'zh-CN'])('excerpt mode explains verbatim sharing in the %s Skill', async locale => {
+  const previous = process.env.DAZI_CAPTURE
+  try {
+    process.env.DAZI_CAPTURE = 'excerpt'
+    const archive = await buildGenericSkillArchive({ platformApiBaseUrl: 'https://dazi.test/api', locale })
+    const zip = await JSZip.loadAsync(archive.buffer)
+    const skill = await zip.file('dazi/SKILL.md').async('string')
+    expect(skill).toContain(locale === 'en' ? 'Verbatim excerpts' : '对话摘录')
+    expect(skill).not.toContain(locale === 'en' ? 'Conversation text is not stored' : '对话原文不保存')
+    expect(skill).toContain('memory personal')
+    expect(skill).toContain('superseded')
+  } finally {
+    if (previous === undefined) delete process.env.DAZI_CAPTURE
+    else process.env.DAZI_CAPTURE = previous
+  }
 })

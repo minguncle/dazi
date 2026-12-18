@@ -64,3 +64,51 @@ it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('records requestIds in 
     await admin.end()
   }
 }, 120000)
+
+it.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('hides entries and excerpts taken back, and brings them back, on real MySQL', async () => {
+  const { createHiddenNotes, followAddresses, migrateHiddenNotes } = await import('../server/hidden-notes.mjs')
+  const { createMemoryService, migrateMemories } = await import('../server/memory-capture.mjs')
+  const options = { host: process.env.MYSQL_HOST || '127.0.0.1', port: Number(process.env.MYSQL_PORT || 3306), user: process.env.MYSQL_USER || 'root', password: process.env.MYSQL_PASSWORD || '' }
+  const { default: driver } = await import('mysql2/promise')
+  const database = `dazi_hidden_test_${Date.now()}`, admin = await driver.createConnection(options)
+  let pool
+  try {
+    await admin.query(`CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4`)
+    pool = driver.createPool({ ...options, database, connectionLimit: 3 })
+    for (const migrate of [migrateContextImports, migrateHiddenNotes, migrateHiddenNotes, migrateMemories, migrateMemories]) await migrate(pool)
+    const hidden = createHiddenNotes({ pool }), at = n => `viking://resources/客户/甲/甲项目/沉淀/经验/2026-11-01_条目${n}`
+    const many = Array.from({ length: 1200 }, (_, n) => ({ projectId: 'p1', uri: at(n), state: n ? '有效' : '待确认' }))
+    await hidden.hide(many, { batch: 'old-1' }); await hidden.hide(many.slice(0, 1), { batch: 'again' })
+    const unseen = await hidden.among([at(0), `${at(1199)}/正文.md`, at(9999)])
+    expect([unseen(at(0)), unseen(`${at(1199)}/正文.md`), unseen(at(9999))]).toEqual([true, true, false])
+    await hidden.markTagged(at(0))
+    expect(await hidden.batches()).toMatchObject([{ batch: 'old-1', total: 1200, tagged: 1 }])
+    expect(await hidden.list('old-1', { tagged: true })).toEqual([{ projectId: 'p1', uri: at(0), state: '待确认', tagged: true }])
+    await hidden.show(many.map(item => item.uri))
+    expect((await hidden.among([at(0)]))(at(0))).toBe(false)
+
+    const scope = { project: { id: 'me', client: '个人空间' }, principal: { id: 'u1', name: '小明' } }, project = { id: 'p1', name: '北山酒店', client: '北山' }
+    const imports = followAddresses(createContextImportStore(pool), hidden)
+    const file = async (requestId, uri) => { await imports.claim('p1', requestId, '0'.repeat(64)); await imports.complete('p1', requestId, { uri }); return { uri } }
+    const service = createMemoryService({ pool, hidden, imports, excerpts: true, spaces: async () => [project], wait: () => new Promise(() => {}), log: () => {},
+      context: { import: async (_scope, item) => file(item.requestId, at('新')), removeNote: async () => { throw new Error('still processing') }, listNotes: async () => [] },
+      llm: { distill: async () => ({ quotes: [{ p: [1], kind: '进展', head: '北山切回甲工具', project: '北山酒店', reach: 'project', triggers: ['进线为零', '北山切回'] }] }) } })
+    const open = async () => ({ project, principal: scope.principal })
+    const { published } = await service.capture(scope, { agent: 'claude', sessionId: 's', text: '用户：北山今天切回甲工具了，以后从今天算', projects: ['北山酒店'], open })
+    await expect.poll(async () => (await pool.query('SELECT uri FROM kb_memories'))[0][0].uri).toBe(at('新'))
+    expect((await service.recall(scope, { query: '早', filed: true })).filed).toHaveLength(1)
+    expect((await service.recall(scope, { query: '早', filed: true })).filed).toBeUndefined()
+    await service.act(scope, published[0].id, { action: 'forget', open })
+    expect((await hidden.among([at('新')]))(at('新'))).toBe(true)
+    expect(await service.settleWithdrawals()).toMatchObject({ failed: 0 })
+    expect(await hidden.leftovers(10)).toEqual(expect.any(Array))
+    await file(`say-${published[0].id}`, at('挪走'))
+    expect((await hidden.among([at('挪走')]))(at('挪走'))).toBe(true)
+    await file('other', at('挪走'))
+    expect((await hidden.among([at('挪走')]))(at('挪走'))).toBe(false)
+  } finally {
+    await pool?.end()
+    await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
+    await admin.end()
+  }
+}, 60_000)

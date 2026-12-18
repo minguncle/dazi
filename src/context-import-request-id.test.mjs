@@ -160,6 +160,30 @@ test('without a requestId store a requestId is refused, and imports without one 
   expect((await context.import(scope, plain)).replayed).toBeUndefined()
 })
 
+test('internal retries recognize pre-nature records, including an unconfirmed import', async () => {
+  const { context, imports, addMarkdown } = fixture()
+  const user = { ...scope, principal: { kind: 'user', id: '1' } }
+  const first = await context.import(user, valid)
+  const tags = first.tags.filter(tag => !tag.startsWith('性质='))
+  await imports.complete(project.id, valid.requestId, { ...first, tags, unconfirmed: true })
+  expect(await context.import(user, valid, undefined, { nature: 'AI加工' })).toMatchObject({ uri: first.uri, tags, replayed: true })
+  expect(addMarkdown).toHaveBeenCalledTimes(1)
+})
+
+test('changing only the internal nature replaces the stored version under the same request id', async () => {
+  const { context, addMarkdown, imports } = fixture()
+  const user = { ...scope, principal: { kind: 'user', id: '1' } }
+  const push = nature => context.import(user, valid, undefined, { nature })
+  const first = await push('AI加工')
+  const second = await push('原始')
+  expect(first.tags).toContain('性质=AI加工')
+  expect(second).toMatchObject({ replaced: first.uri, replayed: false })
+  expect(second.tags.filter(tag => tag.startsWith('性质='))).toEqual(['性质=原始'])
+  expect((await imports.results(project.id))[0].tags).toEqual(second.tags)
+  expect(await push('原始')).toEqual({ ...second, by: user.principal.id, replayed: true })
+  expect(addMarkdown).toHaveBeenCalledTimes(2)
+})
+
 test('a write whose answer never came back says so, and the next push finds it instead of writing a second copy', async () => {
   const lost = Object.assign(new Error('已提交给 OpenViking，但没等到处理结果'), { code: 'OV_IMPORT_UNCONFIRMED', rootUri: `${root}/沉淀/2026-11-06_逐字稿` })
   const addMarkdown = vi.fn().mockRejectedValueOnce(lost).mockImplementation(async (_config, input) => ({ root_uri: `${input.parent}/${input.fileName}` }))
@@ -172,6 +196,7 @@ test('a write whose answer never came back says so, and the next push finds it i
   viking.mockResolvedValue([{ uri: `${lost.rootUri}/x.md` }])
   const again = await context.import(scope, valid)
   expect(again).toMatchObject({ uri: lost.rootUri, replayed: true, requestId: valid.requestId })
+  expect(again.tags).toContain('性质=原始')
   expect(again.unconfirmed).toBeUndefined()
   expect(addMarkdown).toHaveBeenCalledTimes(1)
   // Settled for good: a third push replays without asking again.

@@ -1,3 +1,4 @@
+import { captureMode } from './conversation-excerpts.mjs'
 import JSZip from 'jszip'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -20,7 +21,7 @@ const DSH_PLUGIN_FILES = ['package.json', 'cordis.patch.yml', 'index.mjs']
 const I18N_FILES = ['dazi_i18n.py', 'locales/zh-CN.json', 'locales/en.json']
 const validProjectId = value => value === 'general' || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
 
-export const GENERIC_VERSION = '1.38.0'
+export const GENERIC_VERSION = '1.39.0'
 
 /** The language of a package: any zh or en tag; anything else is English. */
 export const skillPackageLocale = value => normalizeLocale(value) ?? DEFAULT_LOCALE
@@ -70,14 +71,24 @@ export function fillSkillTemplate(template, values) {
 }
 
 /** SKILL.md of `kind` ('project' or 'generic') in `locale`: the front matter, then the body. */
-async function skillDocument(kind, locale, { skillName, name = '' }) {
+function captureRules(text, locale, mode) {
+  if (mode !== 'excerpt') return text
+  return text.split('\n').map(line => {
+    if (/^   - (?:项目和团队的经验|Project and team experience)/.test(line)) return t(locale, 'skill.capture.share')
+    if (/^- [*][*](?:对话原文不保存|Conversation text is not stored)/.test(line)) return t(locale, 'skill.capture.text')
+    if (/^- [*][*](?:项目的只有项目成员能看|Project things only project members)/.test(line)) return t(locale, 'skill.capture.access')
+    return line
+  }).join('\n')
+}
+
+async function skillDocument(kind, locale, { skillName, name = '', mode }) {
   const words = WORDS[kind]
   const [template, generic] = await Promise.all([asset(`skill/${locale}/project.md`), kind === 'generic' ? asset(`skill/${locale}/generic.md`) : ''])
   if (/\{\{/.test(generic)) throw new Error('Skill template: generic.md must hold no placeholder')
   const body = fillSkillTemplate(template.replace(/\r\n/g, '\n'), {
     TITLE: kind === 'generic' ? t(locale, words.title) : t(locale, words.title, { name: JSON.stringify(name) }),
     // The generic rules come right after the title, before the shared part, three blank lines after them as always.
-    GENERIC_RULES: kind === 'generic' ? generic.replace(/\r\n/g, '\n').trimEnd() + '\n\n\n\n' : '',
+    GENERIC_RULES: kind === 'generic' ? captureRules(generic, locale, mode).replace(/\r\n/g, '\n').trimEnd() + '\n\n\n\n' : '',
     IDENTITY: t(locale, words.identity),
     CREDENTIAL: t(locale, words.credential),
   })
@@ -135,9 +146,9 @@ export async function buildProjectSkillArchive(input) {
 const GENERIC_KEPT = 8
 const genericPackages = new Map()
 
-async function makeGenericSkill(base, locale) {
+async function makeGenericSkill(base, locale, mode) {
   const skillName = 'dazi'
-  const [document, addScripts] = await Promise.all([skillDocument('generic', locale, { skillName }), scripts()])
+  const [document, addScripts] = await Promise.all([skillDocument('generic', locale, { skillName, mode }), scripts()])
   const zip = new JSZip(), root = zip.folder(skillName)
   root.file('SKILL.md', document)
   root.file('agents/openai.yaml', openaiYaml('generic', locale, { skillName }))
@@ -150,11 +161,12 @@ async function makeGenericSkill(base, locale) {
 /** A Skill with no credential at all: people sign in with `dazi.py login`. `locale`: any zh or en tag, else English. */
 export async function buildGenericSkillArchive({ platformApiBaseUrl, locale } = {}) {
   const base = platformBase(platformApiBaseUrl), language = skillPackageLocale(locale)
-  const key = `generic|${GENERIC_VERSION}|${language}|${base}`
+  const mode = captureMode()
+  const key = `generic|${mode}|${GENERIC_VERSION}|${language}|${base}`
   let made = genericPackages.get(key)
   if (!made) {
     if (genericPackages.size >= GENERIC_KEPT) genericPackages.delete(genericPackages.keys().next().value)
-    made = makeGenericSkill(base, language)
+    made = makeGenericSkill(base, language, mode)
     genericPackages.set(key, made)
     made.catch(() => { if (genericPackages.get(key) === made) genericPackages.delete(key) })
   }

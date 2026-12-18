@@ -191,7 +191,7 @@ const reactionsVersion = async () => reactionVersion ??= createHash('sha256').up
  * `identity` finds tokens and users; `policy.accessible(user)` lists what a person can open; `scopeFor(project, principal)`
  * builds the scope the context layer works in; `context` and `messages` are the same services the Skill uses.
  */
-export function registerPanelRoutes(app, { messageForward = null, newsSeen = null, agentPrefs = null, store, identity, identityRoutes = null, parents = null, policy, scopeFor, context, messages, groups, goals, duty = null, decisions = null, taskThreads = null, agents, publicBase, locate, diagnostics, events, conflicts, login = null, webSessions = null, accountOf = null, panelAppUrl = null, fileStore = null, objectStore = null, fileMeta = null, uploadDir = join(tmpdir(), 'dazi-panel-uploads'), log = console.error, changesWaitMs = 25000, changesStepMs = 2000, apps = null, appCallbacks = null }) {
+export function registerPanelRoutes(app, { strongPokes = null, messageForward = null, newsSeen = null, agentPrefs = null, store, identity, identityRoutes = null, parents = null, policy, scopeFor, context, messages, groups, goals, duty = null, decisions = null, taskThreads = null, agents, publicBase, locate, diagnostics, events, conflicts, login = null, webSessions = null, accountOf = null, panelAppUrl = null, fileStore = null, objectStore = null, fileMeta = null, uploadDir = join(tmpdir(), 'dazi-panel-uploads'), log = console.error, changesWaitMs = 25000, changesStepMs = 2000, apps = null, appCallbacks = null }) {
   // The gateway lets a module's own Skill namespace through untouched and leaves its guarding to the module; the panel
   // lives there under a project id no project has, so adding it needs no change to the gateway. These routes must be
   // registered before the project Skill routes, whose guard would otherwise ask every request here for a credential.
@@ -208,7 +208,7 @@ export function registerPanelRoutes(app, { messageForward = null, newsSeen = nul
     // (docs/i18n.md): those words come in the language of the request.
     const locale = localeOf(res.req)
     const code = isAppError(error) ? publicCode(error) : ['MESSAGE_LIGHT_LIMIT', 'NOTE_CHANGED', 'NOTE_LOCKED', 'FACT_CONFLICT_CLOSED', 'CLIENT_UPGRADE_REQUIRED', 'UPLOAD_INCOMPLETE', 'PANEL_SIGN_IN_NEEDED'].includes(error?.code) ? error.code : null
-    res.status(status).json({ error: error?.statusCode ? errorMessage(error, locale) : t(locale, 'api.error.SERVER_ERROR'), ...(error?.offset !== undefined ? { offset: error.offset } : {}), ...(Array.isArray(error?.missing) ? { missing: error.missing } : {}), ...(code ? { code } : {}), ...(code === 'FORWARD_ATTACHMENTS_UNAVAILABLE' ? { details: error.details } : {}) })
+    res.status(status).json({ error: error?.statusCode ? errorMessage(error, locale) : t(locale, 'api.error.SERVER_ERROR'), ...(error?.offset !== undefined ? { offset: error.offset } : {}), ...(Array.isArray(error?.missing) ? { missing: error.missing } : {}), ...(code ? { code } : {}), ...(code === 'STRONG_POKE_COOLDOWN' ? { retryAfterMs: error.retryAfterMs, cooldownUntil: error.cooldownUntil } : {}), ...(code === 'FORWARD_ATTACHMENTS_UNAVAILABLE' ? { details: error.details } : {}) })
   }
   const gzipAsync = promisify(gzip)
   async function sendJson(req, res, value) {
@@ -382,6 +382,22 @@ export function registerPanelRoutes(app, { messageForward = null, newsSeen = nul
     if (found.some(r => r.project.client === PERSONAL_CLIENT) || !identityRoutes?.ensurePersonalSpace) return found
     return (await identityRoutes.ensurePersonalSpace(user)) ? reach(user) : found
   }
+  /** The project list as the panel shows it (/me hands it out), and a short version of it the open page can compare. */
+  const projectList = rows => rows.map(r => ({ id: r.project.id, name: r.project.name, role: r.role, personal: r.project.client === PERSONAL_CLIENT, ...placementFields(r) }))
+  const membershipOf = list => createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0, 12)
+  // The last version worked out for each person: a lookup that fails once keeps it, so the stamp does not flip and
+  // every open page does not reload for nothing.
+  const lastMembership = new Map()
+  const membershipNow = async user => {
+    try {
+      const version = membershipOf(projectList(await reach(user)))
+      lastMembership.set(user.id, version)
+      return version
+    } catch (error) {
+      noteOnce('membership version', error)
+      return lastMembership.get(user.id) ?? ''
+    }
+  }
   /** This person's own space: where what they upload from the panel is kept. */
   const ownSpace = async user => {
     const found = (await reachWithSpace(user)).find(r => r.project.client === PERSONAL_CLIENT)
@@ -529,7 +545,7 @@ export function registerPanelRoutes(app, { messageForward = null, newsSeen = nul
     const login = accountOf ? (await accountOf(user.id).catch(() => null))?.login ?? null : null
     // `locale`: the person's language setting (auto, zh-CN or en). A page sent before it knew who was looking (a session
     // of the tab's own) turns to that language when it is one of the two.
-    return { user: { id: user.id, name: user.name, isAdmin: Boolean(user.isAdmin), ...(login ? { login } : {}) },  ...(agentPrefs ? { agentPrefs: await agentPrefs.get(principalOf(user)) } : {}), ...(agent ? { agent, onboarding } : {}), projects: (await reachWithSpace(user)).map(r => ({ id: r.project.id, name: personalSpaceLabel(r.project, localeOf(req), user.name), role: r.role, personal: r.project.client === PERSONAL_CLIENT, ...placementFields(r) })), locale: userSetting(user) }
+    return { user: { id: user.id, name: user.name, isAdmin: Boolean(user.isAdmin), ...(login ? { login } : {}) },  ...(agentPrefs ? { agentPrefs: await agentPrefs.get(principalOf(user)) } : {}), ...(agent ? { agent, onboarding } : {}), ...((rows) => ({ projects: rows.map(r => ({ id: r.project.id, name: personalSpaceLabel(r.project, localeOf(req), user.name), role: r.role, personal: r.project.client === PERSONAL_CLIENT, ...placementFields(r) })), membership: membershipOf(projectList(rows)) }))(await reachWithSpace(user)), locale: userSetting(user) }
   }))
   // The language setting from the panel's settings (docs/i18n.md): kept with the account, and in this browser's
   // dazi_lang cookie so the next page it opens is in that language from the start.
@@ -725,14 +741,20 @@ export function registerPanelRoutes(app, { messageForward = null, newsSeen = nul
     // The stamp is handed back as it was given. It was once cut to 200 characters here: with a hundred messages it
     // grew past that, never matched again, and the page reloaded everything twice a second (11-18).
     const given = String(req.query.since ?? ''), since = given.length <= 2000 ? given : ''
-    const principal = principalOf(await viewer(req))
+    const user = await viewer(req), principal = principalOf(user)
+    // Being added to a project, taken out of one or given another role changes the list the page shows: worked out
+    // once per wait (it reads several tables), so an open page, the desktop client's and the phone's catch up within
+    // one wait without a reload. The phone already reloads its project list whenever `changed` is true.
+    const membership = await membershipNow(user)
     let gone = false
     res.on('close', () => { gone = true })
     const until = Date.now() + changesWaitMs
     for (;;) {
       let stamp = await messages.stamp(principal)
       if (decisions) { try { stamp += '.' + await decisions.stamp(principal) } catch {} }
-      if (stamp !== since || gone || Date.now() + changesStepMs > until) return { stamp, changed: stamp !== since, panel: await panelNews() }
+      if (strongPokes) { try { stamp += '.' + await strongPokes.stamp(principal) } catch {} }
+      if (membership) stamp += '.m' + membership
+      if (stamp !== since || gone || Date.now() + changesStepMs > until) return { stamp, changed: stamp !== since, membership, panel: await panelNews() }
       await new Promise(resolve => setTimeout(resolve, changesStepMs))
     }
   }))
@@ -778,6 +800,13 @@ export function registerPanelRoutes(app, { messageForward = null, newsSeen = nul
   app.post(`${base}/api/messages/:id/outcome-seen`, route(async req => messages.seen(principalOf(await viewer(req)), req.params.id)))
   // The light touches a group has, between two people: a face on a message, a pat. Neither reminds anyone.
   app.post(`${base}/api/messages/pat`, route(async req => messages.pat(principalOf(await viewer(req)), { to: req.body?.to }, via(req))))
+  // 强力拍一拍（催他干活）：仅开放给面板本人触发，不暴露给 AI Skill CLI。
+  if (strongPokes) {
+    app.get(`${base}/api/strong-pokes`, route(async req => strongPokes.list(principalOf(await viewer(req)))))
+    app.post(`${base}/api/strong-pokes`, route(async req => strongPokes.trigger(principalOf(await inPerson(req, 'auth.inPerson.nudge')), req.body || {}, { via: 'human' })))
+    app.post(`${base}/api/strong-pokes/:id/status`, route(async req => strongPokes.reportStatus(principalOf(await viewer(req)), req.params.id, req.body || {})))
+    app.post(`${base}/api/strong-pokes/:id/respond`, route(async req => strongPokes.respond(principalOf(await inPerson(req, 'auth.inPerson.nudge')), req.params.id, req.body || {}, { via: 'human' })))
+  }
   // A press of a callback button on an app's card (a one-to-one message or a group's): the person, here, only.
   // Only the person presses: a session a personal token opened (an agent holds that token) is sent to sign in.
   // An app that does not answer is not a fault of this server: told as "not now" (503), and kept out of the error log.
@@ -1064,7 +1093,7 @@ export function registerPanelRoutes(app, { messageForward = null, newsSeen = nul
             if (!searchPromise) {
               searchPromise = Promise.resolve().then(async () => {
                 const sc = await scopeFor(r.project, principalOf(user, r.role, Boolean(r.inherited)))
-                return context.search(sc, { query: q, limit: 15, company: false, tools: false })
+                return context.search(sc, { query: q, limit: 15, company: false, tools: false, attrs: false })
               })
               kbSearchInflight.set(inflightKey, searchPromise)
               searchPromise.finally(() => {
@@ -1245,9 +1274,9 @@ export function registerPanelRoutes(app, { messageForward = null, newsSeen = nul
   app.get(`${base}/api/global-search`, handleGlobalSearch)
   app.post(`${base}/api/search`, route(async req => {
     const scope = await scopeOf(await viewer(req), req.body?.project)
-    const found = await context.search(scope, { query: String(req.body?.q ?? '').slice(0, 200), limit: 30, company: false, tools: false })
+    const found = await context.search(scope, { query: String(req.body?.q ?? '').slice(0, 200), limit: 30, company: false, tools: false, attrs: false })
     return {
-      results: found.resources.map(({ uri, origin, from, abstract, score }) => ({ uri, origin, ...(from ? { from } : {}), score, abstract: String(abstract ?? '').slice(0, 300) })),
+      results: found.resources.map(({ uri, origin, from, abstract, score, nature }) => ({ uri, origin, ...(from ? { from } : {}), score, ...(nature ? { nature } : {}), abstract: String(abstract ?? '').slice(0, 300) })),
       warnings: found.warnings ?? [],
     }
   }))
@@ -1258,12 +1287,12 @@ export function registerPanelRoutes(app, { messageForward = null, newsSeen = nul
     const note = await context.noteContent(scope, uri).catch(() => null)
     // A long file is shown from its start; the whole of it is one download or one Agent command away.
     const editableText = note?.editable ? String(note.content ?? '') : text.slice(0, 200_000)
-    return { uri: read.uri, content: editableText, truncated: note?.editable ? Boolean(note.truncated) : Boolean(read.truncated) || text.length > 200_000, editable: Boolean(note?.editable), rev: note?.editable ? note.rev : createHash('sha256').update(text).digest('hex').slice(0, 16), editBlocked: note?.editBlocked ?? t(localeOf(req), 'panelapi.note.editBlocked'), ...(note?.original ? { original: note.original } : {}) }
+    return { uri: read.uri, content: editableText, ...(read.nature ? { nature: read.nature } : {}), truncated: note?.editable ? Boolean(note.truncated) : Boolean(read.truncated) || text.length > 200_000, editable: Boolean(note?.editable), rev: note?.editable ? note.rev : createHash('sha256').update(text).digest('hex').slice(0, 16), editBlocked: note?.editBlocked ?? t(localeOf(req), 'panelapi.note.editBlocked'), ...(note?.original ? { original: note.original } : {}) }
   }))
   app.get(`${base}/api/files/read`, route(async req => {
     const scope = await scopeOf(await viewer(req), req.query.project)
     const note = await context.noteContent(scope, String(req.query.uri ?? ''))
-    return { uri: note.uri, title: note.title, content: note.content, truncated: Boolean(note.truncated), tags: note.tags ?? [], editable: Boolean(note.editable), rev: note.rev, editBlocked: note.editBlocked ?? '', ...(note.original ? { original: note.original } : {}) }
+    return { uri: note.uri, title: note.title, content: note.content, truncated: Boolean(note.truncated), tags: note.tags ?? [], ...(note.nature ? { nature: note.nature } : {}), editable: Boolean(note.editable), rev: note.rev, editBlocked: note.editBlocked ?? '', ...(note.original ? { original: note.original } : {}) }
   }))
   app.post(`${base}/api/files/update`, route(async req => context.updateNote(await scopeOf(await viewer(req), req.body?.project), req.body?.uri, req.body)))
   app.post(`${base}/api/files/delete`, route(async req => context.removeOwnNote(await scopeOf(await viewer(req), req.body?.project), req.body?.uri)))

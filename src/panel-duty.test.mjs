@@ -1090,7 +1090,8 @@ test('同事那边：对方值守中时私信顶栏和通讯录有「AI 值守�
   await chen.panel.openGroup(group.id)
   if (chen.$('group-lanes').hidden) chen.all('[aria-controls="group-lanes"]')[0]?.click()
   await vi.waitFor(() => expect(chen.$('group-lanes').textContent).toContain('收到了'))
-  expect(chen.$('message-detail').textContent).not.toContain('收到了')
+  expect(chen.doc.querySelector('#message-detail .lane-human-bridge')?.textContent).toContain('收到了')
+  expect(chen.doc.querySelector('#message-detail .lane-fold-item')).toBeNull()
   expect(chen.$('chat-duty-tag').hidden).toBe(true)
   // 群里：代回的那条带「AI 代回」，不再另说「由某某的 Agent 发出」；本人说的那条没有。
   const groupTagged = chen.all('#group-lanes .msg-item').filter(item => item.querySelector('.duty-tag'))
@@ -1114,7 +1115,10 @@ test('同事那边：对方值守中时私信顶栏和通讯录有「AI 值守�
   await lin.panel.openGroup(group.id)
   if (lin.$('group-lanes').hidden) lin.all('[aria-controls="group-lanes"]')[0]?.click()
   await vi.waitFor(() => expect(lin.$('group-lanes').textContent).toContain('收到了'))
-  expect(lin.$('message-detail').textContent).not.toContain('收到了')
+  expect(lin.doc.querySelector('#message-detail .lane-human-bridge')?.textContent).toContain('收到了')
+  await vi.waitFor(() => expect(lin.doc.querySelector('.group-ai-all')).not.toBeNull())
+  lin.doc.querySelector('.group-ai-all').click()
+  await vi.waitFor(() => expect(lin.all('#message-detail .msg-item.mine .duty-tag')).toHaveLength(1))
   expect(lin.all('#group-lanes .msg-item.mine .duty-tag').map(tag => tag.textContent)).toEqual(['AI 代回'])
   // 值守断了：同事那边的「AI 值守中」撤掉，说过的话上的「AI 代回」还在。
   await duty.quietFor(12)

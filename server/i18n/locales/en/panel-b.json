@@ -604,5 +604,8 @@
   "panel.b.lanes.replyTo": "Reply to {name} in the group",
   "panel.b.lanes.replyHere": "Reply in the group",
   "panel.b.lanes.replyAndFinish": "Reply and mark as done",
-  "panel.b.lanes.markDone": "Mark as done"
+  "panel.b.lanes.markDone": "Mark as done",
+  "panel.b.lanes.original": "AI messages",
+  "panel.b.lanes.hideOriginal": "Hide AI messages",
+  "panel.b.lanes.quiet": "Other AI threads ({count})"
 }

@@ -881,7 +881,11 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false,
  * `identity.listUsers({ q })` finds people; `share(scope, uri, person)` lets the recipient read an attached entry and
  * answers what it is ({ uri, title, project, fileId?, fileName? }); `openFile(fileId)` hands back an original.
  */
-export function createMessages({ delivery = null, store, identity, share, openFile, keptFile, org, groups: groupService, appEvents = null, onDutySettled = null }) {
+export function createMessages({ delivery = null, store, identity, share, openFile, keptFile, org, groups: groupService, appEvents = null, onDutySettled = null, onStrongPokeAutoResolve = null }) {
+  const autoResolveStrongPoke = async (messageId, targetId = null) => {
+    if (!onStrongPokeAutoResolve || !messageId) return
+    await onStrongPokeAutoResolve({ sourceType: 'dm', messageId, ...(targetId ? { targetId } : {}) })
+  }
   // The principal as it came, with the language it reads in (locale, seenLocale): what is said back to it, and the
   // system's own words in its messages, are in that language (readerLocale).
   const mine = principal => {
@@ -1304,6 +1308,7 @@ export function createMessages({ delivery = null, store, identity, share, openFi
         ...(!replyTo && !dutyReplyToId ? { quotedForDuty: true } : {}),
       } : null
       const saved = await write(db => save(db, { toId: person.id, toName: person.name, attachments: [...attachments, ...kept], taskId, marks }))
+      if (replyTo && !toSelf) await autoResolveStrongPoke(replyTo, me.id)
       let openTasks
       if ((asked === null || asked === 'message') && !toSelf) {
         const pending = await answered(await store.list(me.id, { box: 'inbox', peer: person.id, limit: OPEN_SCAN }), store, me.id)
@@ -1543,6 +1548,7 @@ export function createMessages({ delivery = null, store, identity, share, openFi
         const checked = await store.get(row.id)
         if (checked?.outcome === 'done' || checked?.outcome === 'declined') throw appError('MESSAGE_TASK_REPORTED', 409)
       }
+      await autoResolveStrongPoke(row.id)
       const fresh = await store.get(row.id)
       return view(fresh, me.id, readerLocale(me))
     },
@@ -1731,6 +1737,7 @@ export function createMessages({ delivery = null, store, identity, share, openFi
         return view(fresh, me.id, readerLocale(me))
       }
       await notifyDutySettled(me, row.id, 'reported')
+      await autoResolveStrongPoke(row.id, me.id)
       return view({ ...row, readAt: row.readAt ?? new Date(), outcome, outcomeAgent, outcomeNote: text, outcomeAttachments: results, outcomeAt: new Date() }, me.id, readerLocale(me))
     },
     /**
@@ -1826,6 +1833,7 @@ export function createMessages({ delivery = null, store, identity, share, openFi
         } else {
           if (other && row.fromId !== row.toId) await markAnsweredDeleted(row, store)
           await store.purge(row.id)
+          await autoResolveStrongPoke(row.id)
         }
       } else await store.hide(row.id, side)
       return { id: row.id, deleted: true, ...(recalled ? { recalled: true } : {}) }
@@ -2069,6 +2077,42 @@ export function createMessages({ delivery = null, store, identity, share, openFi
         marks: { forward },
       })
       return view(row, me.id)
+    },
+    async getStrongPokeSource(principal, id) {
+      const me = mine(principal)
+      const row = await store.get(String(id ?? '').trim())
+      if (!row || row.fromId !== me.id) return null
+      const recalled = Boolean(row.fromDeletedAt && row.toDeletedAt)
+      const toSelf = row.fromId === row.toId
+      const toApp = /^app:/.test(String(row.toId ?? ''))
+      let repliedAfter = false
+      if (!recalled && !toSelf && !toApp && !row.outcome && typeof store.between === 'function') {
+        const later = await store.between(row.fromId, row.toId, row.createdAt)
+        repliedAfter = later.some(m =>
+          m.id !== row.id
+          && m.fromId === row.toId
+          && !m.marks?.pat
+          && !m.fromDeletedAt
+          && !m.toDeletedAt
+          && +new Date(m.createdAt) >= +new Date(row.createdAt)
+        )
+      }
+      const settled = Boolean(row.outcome || repliedAfter)
+      return {
+        id: row.id,
+        fromId: row.fromId,
+        fromName: row.fromName,
+        toId: row.toId,
+        toName: row.toName,
+        toSelf,
+        toApp,
+        kind: row.taskId ? 'task' : 'message',
+        taskId: row.taskId ?? null,
+        createdAt: row.createdAt,
+        body: String(row.body ?? ''),
+        recalled,
+        settled,
+      }
     },
     /** Changes whenever anything changes in this person's messages; the panel waits on it to refresh at once. */
     async stamp(principal) { const direct=String(await store.stamp(mine(principal).id)); return groupService ? direct+'.'+await groupService.stamp(principal) : direct },

@@ -36,9 +36,9 @@ function world({ mode = 'on', space = project, withGroups = true, stepMs } = {})
   })
   w.push = w.pushWith(mode)
   /** A conflict as the write-time check leaves it: 张三 wrote something new that contradicts what 李四 wrote. */
-  w.conflict = (extra = {}) => w.store.create({ projectId: w.project.id, question: '北山私信现在用的是示例会话还是来鼓？', object: '北山私信接待工具',
+  w.conflict = (extra = {}) => w.store.create({ projectId: w.project.id, question: '北山私信现在用的是示例会话还是乙工具？', object: '北山私信接待工具',
     newUri: `${notes}/2026-11-19_北山私信已全部换成示例会话`, newTitle: '北山私信已全部换成示例会话', newQuote: '北山私信已全部换成示例会话 AI 客服', newTime: '现状', newAuthorId: zhang.id, newAuthorName: zhang.name,
-    existingUri: `${notes}/2026-11-16_聚光主账号归属纪要`, existingTitle: '聚光主账号归属纪要', existingQuote: '聚光主账号归属不明，暂时切不回', existingTime: '现状', existingStored: '2026-11-16',
+    existingUri: `${notes}/2026-11-16_推广主账号归属纪要`, existingTitle: '推广主账号归属纪要', existingQuote: '推广主账号归属不明，暂时切不回', existingTime: '现状', existingStored: '2026-11-16',
     existingAuthorId: li.id, existingAuthorName: li.name, existingIsClaim: true, ...extra })
   w.group = async me => (await w.groups.list(me, { all: true })).groups.find(group => group.project?.id === w.project.id)
   /** What the group says, read without marking anything as read. */
@@ -60,20 +60,20 @@ describe('putting a conflict to the project group', () => {
     expect(rest).toEqual([])
     expect(message).toMatchObject({ from: '搭子', fromId: 'dazi', system: true, kind: 'message', conflict: { id: row.id, event: 'opened' }, mentions: [{ id: zhang.id, name: '张三' }, { id: li.id, name: '李四' }] })
     expect(message.body).toBe([
-      '【口径对不上】北山私信现在用的是示例会话还是来鼓？',
+      '【口径对不上】北山私信现在用的是示例会话还是乙工具？',
       '新的：张三 11-19《北山私信已全部换成示例会话》——「北山私信已全部换成示例会话 AI 客服」',
-      '原来的：李四 11-16《聚光主账号归属纪要》——「聚光主账号归属不明，暂时切不回」',
+      '原来的：李四 11-16《推广主账号归属纪要》——「推广主账号归属不明，暂时切不回」',
       // The people named are a list, joined the reader's way (system-events.mjs list()).
-      `请张三、李四确认哪个是现行说法：在面板里这条消息下直接选，或跟自己的 Agent 说「处理口径冲突 ${row.id.slice(0, 8)}」。定了以后，不对的那条口径会标成已过期。`,
+      `请张三、李四确认哪个是现行说法：在面板里这条消息下直接选，或跟自己的 Agent 说「处理口径冲突 ${row.id.slice(0, 8)}」。定了以后，被判不对的原话会在检索里注明，条目里的其他内容照常可用。`,
     ].join('\n'))
     // The same record, read by someone who reads English: what 搭子 said is kept as an event and said in their words.
     const [english] = await w.said({ ...passer, locale: 'en' })
     expect(english).toMatchObject({ id: message.id, from: 'Dazi', conflict: { id: row.id, event: 'opened' } })
     expect(english.body).toBe([
-      '[Conflicting statements] 北山私信现在用的是示例会话还是来鼓？',
+      '[Conflicting statements] 北山私信现在用的是示例会话还是乙工具？',
       'New: 张三 11-19 “北山私信已全部换成示例会话” — “北山私信已全部换成示例会话 AI 客服”',
-      'Earlier: 李四 11-16 “聚光主账号归属纪要” — “聚光主账号归属不明，暂时切不回”',
-      `张三 and 李四, please confirm which statement holds now: choose right under this message in the panel, or tell your Agent “handle fact conflict ${row.id.slice(0, 8)}”. Once it's settled, the one that's wrong will be marked as expired.`,
+      'Earlier: 李四 11-16 “推广主账号归属纪要” — “推广主账号归属不明，暂时切不回”',
+      `张三 and 李四, please confirm which statement holds now: choose right under this message in the panel, or tell your Agent “handle fact conflict ${row.id.slice(0, 8)}”. Once it's settled, search will flag the superseded quote. The rest of the entry remains usable.`,
     ].join('\n'))
     // Only the two who were named are reminded; the owner and everyone else are left alone.
     expect(await w.reminded(zhang)).toEqual(['opened']); expect(await w.reminded(li)).toEqual(['opened'])
@@ -97,7 +97,7 @@ describe('putting a conflict to the project group', () => {
   it('marks what the weekly sweep found as such', async () => {
     const w = world(); await w.conflict({ source: 'scan' })
     await w.push.tick()
-    expect((await w.said())[0].body.split('\n')[0]).toBe('【巡检发现口径对不上】北山私信现在用的是示例会话还是来鼓？')
+    expect((await w.said())[0].body.split('\n')[0]).toBe('【巡检发现口径对不上】北山私信现在用的是示例会话还是乙工具？')
   })
 
   it('asks the owner along when one side cannot be reached, and never an administrator in the owner\'s place', async () => {
@@ -204,7 +204,7 @@ describe('reminding', () => {
     const [opened, nudge, ...rest] = await w.said()
     expect(rest).toEqual([])
     expect(nudge).toMatchObject({ system: true, replyToId: opened.id, conflict: { id: row.id, event: 'nudge' }, mentions: [{ id: zhang.id, name: '张三' }] })
-    expect(nudge.body).toBe(`【还没定】北山私信现在用的是示例会话还是来鼓？\n请张三确认：在面板里这条消息下直接选，或跟自己的 Agent 说「处理口径冲突 ${row.id.slice(0, 8)}」。`)
+    expect(nudge.body).toBe(`【还没定】北山私信现在用的是示例会话还是乙工具？\n请张三确认：在面板里这条消息下直接选，或跟自己的 Agent 说「处理口径冲突 ${row.id.slice(0, 8)}」。`)
     expect(await w.reminded(zhang)).toEqual(['opened', 'nudge']); expect(await w.reminded(li)).toEqual(['opened'])
   })
 
@@ -245,7 +245,7 @@ describe('closing', () => {
     const said = await w.said(), closing = said.at(-1)
     expect(said.map(m => m.conflict.event)).toEqual(['opened', 'nudge', 'settled'])
     expect(closing).toMatchObject({ system: true, replyToId: said[0].id, mentions: [{ id: li.id, name: '李四' }] })
-    expect(closing.body).toBe('【已定】北山私信现在用的是示例会话还是来鼓？\n张三确认：原来的对。新的《北山私信已全部换成示例会话》已标成已过期。')
+    expect(closing.body).toBe('【已定】北山私信现在用的是示例会话还是乙工具？\n张三确认：原来的对。新写的《北山私信已全部换成示例会话》里引用的那句已被取代。被判不对的原话会在检索里注明，条目里的其他内容照常可用。')
     // 张三 decided it himself; 李四 hears how it ended and nothing else is left to remind anyone of.
     expect(await w.reminded(zhang)).toEqual([]); expect(await w.reminded(li)).toEqual(['settled'])
     expect((await w.store.get(row.id)).closedAt).toEqual(new Date(w.clock))
@@ -254,15 +254,15 @@ describe('closing', () => {
   it('says what became of each entry for every way a conflict can end', async () => {
     const closing = async (extra, person, pick, input) => {
       const w = world(), row = await w.conflict(extra)
-      await w.push.tick(); await w.answer(row, person, pick, input); await w.store.markEffects(row.id); await w.push.tick()
+      await w.push.tick(); await w.answer(row, person, pick, input); await w.store.markEffects(row.id, { resultUri: pick === 'other' ? 'viking://resources/口径更正' : undefined }); await w.push.tick()
       return (await w.said()).at(-1).body.split('\n')[1]
     }
-    expect(await closing({}, li, 'new')).toBe('李四确认：新的对。原来的《聚光主账号归属纪要》已标成已过期。')
+    expect(await closing({}, li, 'new')).toBe('李四确认：新的对。原来《推广主账号归属纪要》里引用的那句已被取代。被判不对的原话会在检索里注明，条目里的其他内容照常可用。')
     // Minutes are a record of their day: they are never retired, on either side.
-    expect(await closing({ existingIsClaim: false }, li, 'new')).toBe('李四确认：新的对。原来的《聚光主账号归属纪要》是当时的记录，保持原样。')
-    expect(await closing({ newIsClaim: false }, zhang, 'existing')).toBe('张三确认：原来的对。新的《北山私信已全部换成示例会话》是当时的记录，保持原样。')
-    expect(await closing({}, wang, 'other', { statement: '双十一后切回示例会话，现在仍是来鼓' })).toBe('王五确认：两条都不对，正确的说法是：「双十一后切回示例会话，现在仍是来鼓」。已按这句写成新条目。')
-    expect(await closing({}, li, 'not_conflict', { note: '一条说私信，一条说聚光账号' })).toBe('李四确认：这两条不算冲突（一条说私信，一条说聚光账号），都保持原样。')
+    expect(await closing({ existingIsClaim: false }, li, 'new')).toBe('李四确认：新的对。原来《推广主账号归属纪要》里引用的那句已被取代。被判不对的原话会在检索里注明，条目里的其他内容照常可用。')
+    expect(await closing({ newIsClaim: false }, zhang, 'existing')).toBe('张三确认：原来的对。新写的《北山私信已全部换成示例会话》里引用的那句已被取代。被判不对的原话会在检索里注明，条目里的其他内容照常可用。')
+    expect(await closing({}, wang, 'other', { statement: '双十一后切回示例会话，现在仍是乙工具' })).toBe('王五确认：两句都不对，正确的说法是：「双十一后切回示例会话，现在仍是乙工具」。已按这句写成新条目。被判不对的原话会在检索里注明，条目里的其他内容照常可用。')
+    expect(await closing({}, li, 'not_conflict', { note: '一条说私信，一条说推广账号' })).toBe('李四确认：这两条不算冲突（一条说私信，一条说推广账号），都保持原样。')
   })
 
   it('closes a conflict whose entries could not be marked after every retry, rather than leaving the group waiting', async () => {
@@ -281,7 +281,7 @@ describe('closing', () => {
     const said = await w.said()
     expect(said.map(m => m.conflict.event)).toEqual(['opened', 'withdrawn'])
     expect(said[1]).toMatchObject({ replyToId: said[0].id, mentions: [] })
-    expect(said[1].body).toBe('【已撤销】北山私信现在用的是示例会话还是来鼓？\n新的那条已经被修改或删除，这张冲突单不用再答。')
+    expect(said[1].body).toBe('【已撤销】北山私信现在用的是示例会话还是乙工具？\n新的那条已经被修改或删除，这张冲突单不用再答。')
     expect(await w.reminded(zhang)).toEqual([]); expect(await w.reminded(li)).toEqual([])
   })
 

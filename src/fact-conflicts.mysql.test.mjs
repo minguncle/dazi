@@ -48,6 +48,12 @@ describe.skipIf(process.env.RUN_KB_PROJECT_DB_TEST !== 'true')('fact conflicts i
     expect(await store.listOpen('pair')).toHaveLength(1)
   })
 
+  it('forgets what was quoted of an entry taken back', async () => {
+    const made = await store.create(row('forget'))
+    await store.forget('forget', made.existingUri)
+    expect(await store.get(made.id)).toMatchObject({ status: 'withdrawn', existingQuote: '（这段已由本人撤回）', newQuote: made.newQuote })
+  })
+
   it('settles once when both sides answer at the same moment', async () => {
     const made = await store.create(row('race'))
     const answers = await Promise.allSettled([

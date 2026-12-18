@@ -4,6 +4,7 @@
   "MYSQL_USER": {"default": "", "required": true, "description": "MySQL application user. Compose defaults to dazi."},
   "MYSQL_PASSWORD": {"default": "", "required": true, "description": "Password for the application user."},
   "MYSQL_DATABASE": {"default": "dazi", "required": false, "description": "Database created by Compose."},
+  "DAZI_CAPTURE": {"default": "", "required": false, "description": "Set excerpt to share selected conversation excerpts instead of rewritten notes."},
   "DAZI_CONFIG": {"default": "", "required": false, "description": "Optional flat JSON or dotenv configuration file."},
   "HOST": {"default": "127.0.0.1", "required": false, "description": "HTTP listen address. Compose sets 0.0.0.0."},
   "PORT": {"default": "8787", "required": false, "description": "HTTP listen port."},

@@ -47,12 +47,10 @@ export const nudgeEvent = (row, names) => systemEvent('facts.event.nudged', { qu
 export const escalateEvent = (row, names) => systemEvent('facts.event.escalated', { question: row.question, names: list(names, 'names'), how: how(row.id) })
 export function closeEvent(row) {
   if (row.status === 'withdrawn') return systemEvent('facts.event.withdrawn', { question: row.question })
-  const fresh = row.newIsClaim === undefined || Boolean(row.newIsClaim)
-  const retired = (title, isClaim) => words(isClaim ? 'facts.retired.expired' : 'facts.retired.kept', { title: clip(title, 60) })
   const outcome = {
-    new: () => words('facts.outcome.new', { retired: retired(row.existingTitle, row.existingIsClaim) }),
-    existing: () => words('facts.outcome.existing', { retired: retired(row.newTitle, fresh) }),
-    other: () => words('facts.outcome.other', { statement: clip(row.resolutionNote, 200) }),
+    new: () => words('facts.outcome.new', { title: clip(row.existingTitle, 60) }),
+    existing: () => words('facts.outcome.existing', { title: clip(row.newTitle, 60) }),
+    other: () => words('facts.outcome.other', { statement: clip(row.resolutionNote, 200), saved: words(row.resultUri ? 'facts.saved.yes' : 'facts.saved.no') }),
     not_conflict: () => row.resolutionNote ? words('facts.outcome.notConflictWhy', { note: clip(row.resolutionNote, 200) }) : words('facts.outcome.notConflict'),
   }[row.resolution]?.() ?? ''
   const by = row.resolvedFromAgent ? words('facts.settled.agentAuthor', { name: row.resolvedByName }) : row.resolvedByName || words('facts.settled.owner')

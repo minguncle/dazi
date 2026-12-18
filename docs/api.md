@@ -873,3 +873,13 @@ endpoints above.
 - 语言设置：`GET/PUT /auth/preferences`（登录后存账号，未登录存浏览器 Cookie）、面板 `GET/PUT {panel}/api/preferences`；`/auth/me`、面板 `/api/me` 和设备登录批准后的回答都带 `locale`。
 - 接口分组：健康检查、登录与账号、设备登录、项目与成员、记忆与检索、消息与任务（含卡片格式）、群与目标、投票、值守（试验功能，默认关，首脑的接口要带 `X-Dazi-Duty-Key`）、文件上传下载（小文件一次传，大文件按服务端存储走分片中转或直传对象存储）、插件、应用与 Webhook 机器人、面板、桌面客户端下载、管理接口。每条都写了方法、路径、用途和要什么身份，例子里的数据都是虚构的。
 - 本文只列主要接口，不是全量参考；和代码不一致时以代码为准。
+
+## Project briefs, excerpts and nudges
+
+Under the Skill context API, `GET brief` returns the project brief and its version. `POST brief` accepts `content`, `confirmed: true` and, for edits, `basedOn`. Writers can create the first brief. Subsequent edits require the project owner and the latest version. A stale version returns `409 BRIEF_CHANGED`.
+
+The `nature` of a note is `原始` (original), `AI加工` (AI-edited) or `未标注` (unknown). Check original sources before quoting summaries. A caller cannot mark submitted text as original. Resolving a fact conflict flags a specific quote. Owners can replay a resolved conflict with `POST conflicts/:id/reapply` to restore entries expired under the previous rules.
+
+With `DAZI_CAPTURE=excerpt`, capture can include `earlier` for context. Recall with `filed: true` to see recently shared excerpts. Use `POST memories/:id` with action `forget` to withdraw an excerpt or `personal` to move it to private space. An excerpt is verbatim and cannot be edited.
+
+The panel's `GET strong-pokes` lists incoming and outgoing nudges. A person can `POST strong-pokes` for an outstanding direct or group message. Clients report delivery to `POST strong-pokes/:id/status`. A recipient can respond at `POST strong-pokes/:id/respond` with `reply`, `handoff_ai` or `open`. A cooldown returns HTTP 429 with `retryAfterMs`.

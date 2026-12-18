@@ -38,6 +38,10 @@ const closedSummary = locale => t(locale, 'duty.summary.closed')
 // line's (dazi.py DUTY_AGENTS): Codex, Antigravity and the like too, not Claude alone.
 export const DUTY_LEAD_AGENTS = DUTY_LEADS
 export const DUTY_DISPATCH_AGENT = 'dispatch'
+// A dispatch duty already notified as broken must poll continuously across this window before clearing broken_since,
+// so a brief macOS DarkWake / Power Nap burst (typically 2–26s every 10–17 min) cannot trigger false recovery loops.
+export const DUTY_DISPATCH_RECOVERY_CONFIRM_MS = 25_000
+export const DUTY_DISPATCH_RECOVERY_GAP_MS = 90_000
 // What a computer is told once the dispatch duty was turned on from another one (dispatchEvents, state 'taken_over').
 export const dutyTakenOver = locale => t(locale, 'duty.dispatch.takenOver')
 export const isDispatch = row => row?.agent === DUTY_DISPATCH_AGENT
@@ -856,6 +860,21 @@ export function createDuty({
     return { duty: viewDuty(await store.byId(row.id)) }
   }
 
+  const dispatchRecoveryProbes = new Map()
+  function confirmDispatchRecovery(dutyId, at) {
+    const prior = dispatchRecoveryProbes.get(dutyId)
+    if (!prior || at - prior.lastAt > DUTY_DISPATCH_RECOVERY_GAP_MS) {
+      dispatchRecoveryProbes.set(dutyId, { firstAt: at, lastAt: at, count: 1 })
+      return false
+    }
+    prior.lastAt = at
+    prior.count += 1
+    if (prior.count >= 2 && at - prior.firstAt >= DUTY_DISPATCH_RECOVERY_CONFIRM_MS) {
+      dispatchRecoveryProbes.delete(dutyId)
+      return true
+    }
+    return false
+  }
   async function dispatchEvents(me, { since, wait = 25, device = null } = {}) {
     await must(me)
     if (device !== null && device !== undefined && (typeof device !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(device))) throw appError('DUTY_INVALID', 400, null, { key: 'duty.invalid.device' })
@@ -879,8 +898,19 @@ export function createDuty({
       // Turned on since from another computer: this one takes nothing more, and is no heartbeat either.
       const owner = await db.deviceOf(current.id)
       if (owner !== null && owner !== (device ?? null)) return 'taken_over'
-      await db.heartbeat(current, new Date(now()))
-      if (current.broken_since) await store.setBroken(current.id, null, connection)
+      const at = now()
+      // Already notified as broken: require sustained polling before recording heartbeat and clearing broken_since,
+      // so a single sleep-time DarkWake burst cannot flip broken -> recovered -> broken all night.
+      if (current.broken_since && current.broken_notified_at) {
+        if (confirmDispatchRecovery(current.id, at)) {
+          await db.heartbeat(current, new Date(at))
+          await store.setBroken(current.id, null, connection)
+        }
+      } else {
+        dispatchRecoveryProbes.delete(current.id)
+        await db.heartbeat(current, new Date(at))
+        if (current.broken_since) await store.setBroken(current.id, null, connection)
+      }
       return true
     })
     if (on === 'taken_over') return { ...off, dutyId: row.id, state: 'taken_over', message: dutyTakenOver(readerLocale(me)) }
@@ -1077,6 +1107,7 @@ export function createDuty({
 
   // The summary is kept with the duty (and its goal) as words, in its person's language when it was turned off.
   async function closeWithSummary(id, reason, added = '', expectedGoalId = null, locale = DEFAULT_LOCALE, check = null, expectedKeyHash = null) {
+    dispatchRecoveryProbes.delete(id)
     if (items) return items.stop(id, reason, added, expectedGoalId, locale, null, check)
     const summary = added ? t(locale, 'duty.summary.closedNote', { note: added }) : closedSummary(locale)
     const closed = await store.close(id, { ended_at: new Date(now()), end_reason: reason, summary, stop_notice_pending: reason === 'agent' ? 0 : null }, null, expectedGoalId, expectedKeyHash)

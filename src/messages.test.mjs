@@ -1033,3 +1033,21 @@ test('在跟（本人标记）：本人答应以后做的私聊记成他亲手�
     expect(await store.get(otherId)).toMatchObject({ outcome: 'done' })
   } else throw new Error('派活私聊没建出任务')
 })
+
+test('私信重试只发送一次，同编号改正文或类型会被拒绝，历史翻页无重复', async () => {
+  const { messages, scope } = setup()
+  const sender = scope('li', '李四'), me = sender.principal
+  const input = { to: 'zhao', body: '请确认', requestId: 'retry-one' }
+  const sent = await messages.send(sender, input)
+  expect(await messages.send(sender, input)).toMatchObject({ id: sent.id, repeated: true })
+  for (const change of [{ body: '另一件事' }, { kind: 'task' }]) {
+    await expect(messages.send(sender, { ...input, ...change })).rejects.toMatchObject({ statusCode: 409 })
+  }
+  const other = await messages.send(scope('zhao', '赵六'), { to: 'li', body: '收到' })
+  const first = await messages.peerMessages(me, { peerId: 'zhao', limit: 1 })
+  expect(first.hasMore).toBe(true)
+  const last = first.messages[0]
+  const second = await messages.peerMessages(me, { peerId: 'zhao', before: +new Date(last.sentAt) + '_' + last.id })
+  expect(second.hasMore).toBe(false)
+  expect([last, ...second.messages].map(m => m.id).sort()).toEqual([sent.id, other.id].sort())
+})

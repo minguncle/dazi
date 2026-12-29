@@ -145,7 +145,9 @@
   "cli.help.sendFile": "附带一个本地文件（最大 500 MB，超过 20 MB 自动分片、断了会续传），可重复；只传原件给对方，不解析、不存成搭子条目，对方用 message <编号> --save 下载",
   "cli.help.card": "卡片 JSON 文件；格式见项目文档 docs/api.md「Cards」，不能和正文同时使用",
   "cli.help.separate": "多人派活仍分别发送，收件人互不可见",
-  "cli.help.sendRequestId": "重试同一次共享派活时使用相同编号",
+  "cli.help.sendRequestId": "重试同一条消息或共享派活时使用相同编号",
+  "cli.help.groupAnnouncement": "查看群公告",
+  "cli.lanes.need": "点名时用 20 字以内说明要对方做什么",
   "cli.help.groups": "列出我的群",
   "cli.help.goalTarget": "群编号，或 self",
   "cli.help.goalHours": "目标时长，1 到 168 小时，默认 24 小时",
@@ -1074,5 +1076,11 @@
   "hooks.memory.limited": "服务端只给最新 {count} 条，其余要等搭子服务端升级后才列得出",
   "cli.batch.nature": "第 {index} 条 nature 只能填 AI加工",
   "cli.help.importKind": "文档类型按别名归并，未知写法保留，不改变 --type。会议纪要默认归原料。",
-  "mcp.agent.contextImport.kind": "文档类型按别名归并，未知写法保留，不改变 type。会议纪要默认归原料。"
+  "mcp.agent.contextImport.kind": "文档类型按别名归并，未知写法保留，不改变 type。会议纪要默认归原料。",
+  "hooks.memory.force": "允许新增标题相近的不同规则",
+  "hooks.memory.addFields": "memory add 不带编号，需要 --kind、--title 和 --body。场景规则还需 --triggers，常驻规则用 --tier always。",
+  "hooks.memory.idRequired": "需要记忆编号，用 memories 查看。",
+  "cli.help.nudge": "催一下原消息",
+  "cli.help.nudgeTo": "收件人姓名或编号",
+  "cli.help.nudgeQuote": "加急必须用 --quote 带上本人明确要求加急的原话"
 }

@@ -867,5 +867,6 @@
   "panel.c.kb.source.ai": "AI 加工",
   "panel.c.kb.source.hint": "AI 写过、整理过的都算 AI 加工",
   "panel.c.kb.source.kind": "类型",
-  "panel.c.kb.source.group": "类型分组"
+  "panel.c.kb.source.group": "类型分组",
+  "panel.c.poke.reminder": "{name} 提醒你查看一条消息"
 }

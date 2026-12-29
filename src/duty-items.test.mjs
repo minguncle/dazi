@@ -236,7 +236,7 @@ describe('值守事项', () => {
     expect(escalated.item).toMatchObject({ state: 'escalated', ask: '定哪天', suggest: '明天' })
     expect(f.notifier.escalated).toHaveBeenCalledTimes(1)
     expect(f.log).toHaveBeenCalledTimes(1)
-    expect(await f.dmStore.get(source.id)).toMatchObject({ workingNote: intro + '收到，已转告本人。' })
+    expect(await f.dmStore.get(source.id)).toMatchObject({ workingNote: '已转给本人，等待确认' })
     await expect(f.act(id, 'reply', { text: '不可发' })).rejects.toMatchObject({ code: 'DUTY_ALREADY_HANDLED' })
     expect((await f.duty.get(me)).counts.escalated).toBe(1)
     await f.act(id, 'answer', { text: '明天' })
@@ -246,9 +246,9 @@ describe('值守事项', () => {
     const race = await Promise.allSettled([f.act(id, 'reply', { text: '明天' }), f.act(id, 'reply', { text: '明天' })])
     expect(race.filter(r => r.status === 'fulfilled')).toHaveLength(1)
     expect(race.find(r => r.status === 'rejected').reason).toMatchObject({ statusCode: 409, code: 'DUTY_ALREADY_HANDLED' })
-    expect(await f.dmStore.get(source.id)).toMatchObject({ outcome: 'done', outcomeNote: '明天' })
+    expect(await f.dmStore.get(source.id)).toMatchObject({ outcome: 'done', outcomeNote: intro + '明天' })
     const sent = await f.messages.sent(me)
-    expect(sent.map(m => m.body).sort()).toEqual([intro + '收到，已转告本人。', '明天'].sort())
+    expect(sent.map(m => m.body).sort()).toEqual([intro + '明天'].sort())
     for (const m of sent) expect(m).toMatchObject({ toId: peer.id, replyToId: source.id, fromAgent: 'claude', marks: { duty: { id: f.started.duty.id, item: id, agent: 'claude' } } })
   })
 
@@ -563,8 +563,8 @@ describe('评审第一轮回归', () => {
     expect(await f.list(peer)).toEqual([])
     // 真人那条 + 一句「收到，已转告本人」+ 一条代回：周新本人回来看，他的 AI 一句没接
     const said = [...await f.messages.sent(me), ...await f.messages.sent(peer)]
-    expect(said.length - before).toBe(3)
-    expect(said.filter(m => m.marks?.duty).map(m => m.body).sort()).toEqual([intro + '收到，已转告本人。', '我这边代回：十点'].sort())
+    expect(said.length - before).toBe(2)
+    expect(said.filter(m => m.marks?.duty).map(m => m.body).sort()).toEqual([intro + '我这边代回：十点'].sort())
     // 群里也一样：周新在群里点小明，小明的值守回在原消息下（是回复周新的话），周新的值守不接
     const asked = (await f.say('真人在群里问：方案定了吗', { mentions: [me.id] })).message
     const [event] = (await f.wait()).events.filter(e => e.type === 'duty')
@@ -811,7 +811,7 @@ describe('第二轮复审回归', () => {
     expect(heldItems(result)).toEqual([])
     const follows = (await f.list(me, { state: 'escalated' })).filter(item => item.follows)
     expect(follows.map(item => [item.preview, item.ask, item.follows]).sort()).toEqual([['在吗', DUTY_FOLLOW_ASK, head.itemId], ['急，等你回', DUTY_FOLLOW_ASK, head.itemId]].sort())
-    expect((await f.messages.sent(me)).map(m => m.body)).toEqual([intro + ACKED])
+    expect((await f.messages.sent(me)).map(m => m.body)).toEqual([])
     expect(f.notifier.escalated).toHaveBeenCalledTimes(1)
     // 补发和提醒都只认头那件：并进去的不会各发一次
     vi.setSystemTime(Date.now() + 31 * 60_000)
@@ -852,7 +852,7 @@ describe('第二轮复审回归', () => {
     await f.act(a.itemId, 'escalate', { ask: '周会改不改' })
     vi.setSystemTime(Date.now() + 60_000)
     expect((await f.act(b.itemId, 'escalate', { ask: '报销找谁' })).item).toMatchObject({ state: 'escalated', ask: '报销找谁', follows: null })
-    expect((await f.messages.sent(me)).map(m => m.body)).toEqual([intro + ACKED])
+    expect((await f.messages.sent(me)).map(m => m.body)).toEqual([])
     expect((await f.ledger.item(b.itemId, me.id)).ack_message_id ?? null).toBeNull()
     expect(f.notifier.escalated).toHaveBeenCalledTimes(2)
     // 两件都答复、都去说完；9 分钟时再转一件不说，11 分钟时再转一件才说
@@ -860,12 +860,12 @@ describe('第二轮复审回归', () => {
       await f.act(id, 'answer', { text: '照旧' })
       await f.act(id, 'reply', { text: '本人说照旧' })
     }
-    for (const [minutes, said] of [[8, 1], [11, 2]]) {
+    for (const minutes of [8, 11]) {
       vi.setSystemTime(Date.parse('2026-11-30T01:00:00Z') + minutes * 60_000)
       await f.dm('又一件')
       const [next] = dutyEvents(await f.wait())
       await f.act(next.itemId, 'escalate', { ask: '这件呢' })
-      expect((await f.messages.sent(me)).filter(m => m.body.endsWith(ACKED))).toHaveLength(said)
+      expect((await f.messages.sent(me)).filter(m => m.body.endsWith(ACKED))).toHaveLength(0)
       await f.act(next.itemId, 'answer', { text: '照旧' })
       await f.act(next.itemId, 'reply', { text: '本人说照旧' })
     }
@@ -883,7 +883,7 @@ describe('第二轮复审回归', () => {
     await f.act(a.itemId, 'escalate', { ask: '要你定' })
     await expect(f.act(b.itemId, 'reply', { text: '第四次' })).rejects.toMatchObject({ statusCode: 429, code: 'DUTY_SPEECH_LIMIT' })
     expect(await f.ledger.item(b.itemId, me.id)).toMatchObject({ state: 'escalated', ask: DUTY_FOLLOW_ASK, follows: a.itemId })
-    expect((await f.messages.sent(me)).filter(m => m.body.endsWith(ACKED))).toHaveLength(1)
+    expect((await f.messages.sent(me)).filter(m => m.body.endsWith(ACKED))).toHaveLength(0)
     expect(f.notifier.escalated).toHaveBeenCalledTimes(1)
   })
 
@@ -925,9 +925,12 @@ describe('第二轮复审回归', () => {
     await f.duty.items.act(me, event.itemId, 'escalate', { ...two, ask: '这么长的要不要回' }, { key: taken.leadKey })
     await f.act(event.itemId, 'answer', { text: '回个收到' })
     expect((await read(event.itemId, taken.leadKey)).data.item).toMatchObject({ state: 'escalated', ownerAnswer: '回个收到', ask: '这么长的要不要回', text: long })
-    // 原消息撤回：空、gone，事项了结，ask 也清掉
+    // A pending personal decision keeps the original until the duty item is released.
     const original = (await f.messages.sent(peer)).find(m => m.body === long)
-    await f.messages.remove(peer, original.id)
+    await expect(f.messages.remove(peer, original.id, { mode: 'recall' })).rejects.toMatchObject({ statusCode: 409 })
+    await f.duty.items.act(me, event.itemId, 'skip', { ...two, why: '不用回' }, { key: taken.leadKey })
+    await f.duty.tick()
+    expect(await f.messages.remove(peer, original.id, { mode: 'recall' })).toMatchObject({ recalled: true })
     expect((await read(event.itemId, taken.leadKey)).data.item).toMatchObject({ text: '', gone: true, context: [], state: 'skipped', ask: null, preview: '' })
   })
 
@@ -1316,7 +1319,7 @@ describe('第三轮复审回归', () => {
     expect(heldItems(quiet)).toEqual([])
     expect(await f.list(me, { state: 'escalated' })).toMatchObject([{ preview: '在吗', follows: null, ask: DUTY_RELEASED_ASK }])
     await expect(f.act(head.itemId, 'reply', { text: '晚了' })).rejects.toMatchObject({ code: 'DUTY_ALREADY_HANDLED' })
-    expect((await f.messages.sent(me)).map(m => m.body)).toEqual([intro + ACKED])
+    expect((await f.messages.sent(me)).map(m => m.body)).toEqual([])
     await noneStuck(f)
   })
 
@@ -1380,7 +1383,7 @@ describe('第三轮复审回归', () => {
 const titleOf = notice => notice.body.split('\n')[0].replace(/（[^）]*）$/, '')
 const DECLINED_SAID = '这件事要本人处理，已转告他。'
 describe('终审回归', () => {
-  it('终审 P0-2 私信：同一个同事 10 分钟内的第二件任务转本人、第三件不做：固定回话不再说，原任务照样标处理中、不处理；对外只有第一句', async () => {
+  it('终审 P0-2 私信：同一个同事 10 分钟内的第二件任务转本人、第三件不做：转本人只标处理中，拒绝时首次对外回复', async () => {
     const f = await fixture()
     await f.dm('任务一：发版定哪天', peer, { kind: 'task' })
     const [first] = dutyEvents(await f.wait())
@@ -1394,12 +1397,12 @@ describe('终审回归', () => {
     expect((await f.act(of(three), 'decline', { reason: '要凭证' })).item).toMatchObject({ state: 'declined' })
     // 原任务：二在处理中，三不处理
     const task2 = await f.dmStore.get(two.id), task3 = await f.dmStore.get(three.id)
-    expect(task2).toMatchObject({ outcome: null, workingNote: ACKED })
+    expect(task2).toMatchObject({ outcome: null, workingNote: '已转给本人，等待确认' })
     expect(task2.workingAt).toBeInstanceOf(Date)
-    expect(task3).toMatchObject({ outcome: 'declined', outcomeNote: DECLINED_SAID })
-    // 事项上没有回执消息；对外只有任务一那一句
-    for (const message of [two, three]) expect((await f.ledger.item(of(message), me.id)).ack_message_id ?? null).toBeNull()
-    expect((await f.messages.sent(me)).map(m => m.body)).toEqual([intro + ACKED])
+    expect(task3).toMatchObject({ outcome: 'declined', outcomeNote: intro + DECLINED_SAID })
+    // 只有被拒绝的任务有回执消息
+    expect((await f.ledger.item(of(two), me.id)).ack_message_id ?? null).toBeNull()
+    expect((await f.messages.sent(me)).map(m => m.body)).toEqual([intro + DECLINED_SAID])
     expect(f.notifier.escalated).toHaveBeenCalledTimes(2)
     expect(f.notifier.declined).toHaveBeenCalledTimes(1)
   })
@@ -1420,7 +1423,7 @@ describe('终审回归', () => {
     expect((await f.groups.open(me, f.group.id, three.id, false, false)).task.mine).toBe('declined')
     const said = (await f.groups.detail(peer, f.group.id, { limit: 200 }, 'human')).messages.filter(m => m.marks?.duty)
     expect(said.map(m => m.body)).toEqual([intro + ACKED])
-    for (const message of [two, three]) expect((await f.ledger.item(of(message), me.id)).ack_message_id ?? null).toBeNull()
+    expect((await f.ledger.item(of(two), me.id)).ack_message_id ?? null).toBeNull()
     expect(f.notifier.escalated).toHaveBeenCalledTimes(2)
     expect(f.notifier.declined).toHaveBeenCalledTimes(1)
   })
@@ -1692,7 +1695,7 @@ describe('复审后的值守交错与关后处理', () => {
     const at = new Date()
     vi.setSystemTime(Date.now() + 60_000)
     await f.duty.items.capture({ source: 'dm', task: true, id: task.id, to: me.id, from: peer.id, name: peer.name, body: task.body, at })
-    expect(await f.dmStore.get(task.id)).toMatchObject({ workingAt: at, workingNote: ACKED, outcome: null })
+    expect(await f.dmStore.get(task.id)).toMatchObject({ workingAt: at, workingNote: '已转给本人，等待确认', outcome: null })
     expect(await f.messages.sent(me)).toEqual([])
     expect(dutyEvents(await f.wait())).toEqual([])
     expect(f.notifier.escalated).not.toHaveBeenCalled()
@@ -1928,9 +1931,7 @@ describe('值守事项：英文', () => {
     expect(commands(dutyEventRule('en'))).toEqual(commands(dutyEventRule('zh-CN')))
     for (const why of ['dm', 'task', 'mention', 'reply', 'watch', 'urgent', 'answer']) expect(commands(t('en', `duty.how.${why}`))).toEqual(commands(t('zh-CN', `duty.how.${why}`)))
     expect(await actEn(event.itemId, 'escalate', { ask: 'Which day?' })).toMatchObject({ item: { state: 'escalated', ask: 'Which day?' } })
-    expect((await f.messages.sent(me)).map(m => m.body)).toEqual([
-      "I'm 小林's AI. They're away right now, so I'm covering for them; anything they need to decide, I'll pass on to them.\nGot it. I've passed this on to them.",
-    ])
+    expect(await f.messages.sent(me)).toEqual([])
     const again = await actEn(event.itemId, 'reply', { text: 'x' }).catch(error => error)
     expect([again.code, errorMessage(again, 'en')]).toEqual(['DUTY_ALREADY_HANDLED', 'This item has already been passed to the person.'])
     // The same colleague goes on: it is put with the first one. Its ask is kept as the system wrote it, and read in each reader's language.

@@ -158,5 +158,6 @@
   "duty.switch.background": "Switched to background duty",
   "duty.error.DUTY_DISPATCH_TAKEN_OVER": "This dispatch has been taken over. Refresh to see the current duty mode.",
   "duty.ask.credential": "The proposed reply may contain credentials. Please handle this yourself.",
-  "duty.ask.requestedCredential": "Someone is asking for credentials. Please handle this yourself."
+  "duty.ask.requestedCredential": "Someone is asking for credentials. Please handle this yourself.",
+  "duty.reply.handed": "Forwarded for personal review"
 }

@@ -145,7 +145,9 @@
   "cli.help.sendFile": "Attach a local file (up to 500 MB; over 20 MB it goes in parts and resumes after a break); can be repeated. Only the original goes to them: it is not read and not kept as a Dazi entry, and they download it with message <id> --save",
   "cli.help.card": "A card JSON file; its format is in the project's docs/api.md (\"Cards\"); not together with a message text",
   "cli.help.separate": "Work for several people still goes to each separately, and they do not see each other",
-  "cli.help.sendRequestId": "Use the same ID when retrying the same shared hand-out",
+  "cli.help.sendRequestId": "Reuse the same ID when retrying a message or shared task",
+  "cli.help.groupAnnouncement": "Show the group announcement",
+  "cli.lanes.need": "Describe the action requested from the named person in up to 20 characters",
   "cli.help.groups": "List my groups",
   "cli.help.goalTarget": "Group ID, or self",
   "cli.help.goalHours": "How long the goal runs: 1 to 168 hours; 24 hours by default",
@@ -1074,5 +1076,11 @@
   "hooks.memory.limited": "Only the latest {count} entries are available. Upgrade the server to see the rest.",
   "cli.batch.nature": "Item {index}: nature must be AI加工 if supplied.",
   "cli.help.importKind": "Aliases are normalized. Unknown kinds are preserved. This does not change --type. Use 原料 for meeting minutes by default.",
-  "mcp.agent.contextImport.kind": "Aliases are normalized. Unknown kinds are preserved. This does not change type. Use 原料 for meeting minutes by default."
+  "mcp.agent.contextImport.kind": "Aliases are normalized. Unknown kinds are preserved. This does not change type. Use 原料 for meeting minutes by default.",
+  "hooks.memory.force": "Allow a different rule with a similar title",
+  "hooks.memory.addFields": "Use memory add without an ID and specify --kind, --title and --body. Provide --triggers for scene rules or set --tier always.",
+  "hooks.memory.idRequired": "Specify a memory ID. Use memories to list IDs.",
+  "cli.help.nudge": "Nudge recipients of an earlier message",
+  "cli.help.nudgeTo": "Recipient names or IDs",
+  "cli.help.nudgeQuote": "For --urgent, use --quote to include the sender’s explicit request for urgency."
 }

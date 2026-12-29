@@ -1,9 +1,9 @@
 import { appError } from './i18n/index.mjs'
 /**
- * 强力拍一拍（催他干活）：介于轻拍/灵动岛与线下拍肩膀之间的桌面强触达催办机制。
+ * 加急（催他干活）：介于轻拍/灵动岛与线下拍肩膀之间的桌面强触达催办机制。
  *
  * 硬口径：
- * 1. 默认只由本人触发，严禁 AI 擅自强弹他人桌面（仅在面板真人会话开放，且拒绝带 fromAgent 的调用）。
+ * 1. 普通档随消息提醒送达。加急要本人操作，或由 AI 带本人原话代发。
  * 2. 单事与全局统一 15 秒技能冷却 CD（发起人维度）。
  * 3. 对方响应（快捷回复 / 交给 AI / 进原对话）或原消息撤回、结清时，本轮催办态自动结清。
  * 4. 接收方离线时暂存待弹；超过 24 小时未送达自动降级为普通未读（expired），避免隔天惊吓。
@@ -19,6 +19,13 @@ export const STRONG_POKE_LIMITS = {
   reply: 500,
   maxTargets: 30,
   outgoingWindowMs: 7 * 24 * 60 * 60_000,
+}
+
+const QUOTE_MAX = 1000
+const AI_URGENT_DAILY_LIMIT = 5
+const nudgeTier = value => {
+  if (!['normal', 'urgent'].includes(value)) throw invalid('tier')
+  return value
 }
 
 const ACTIVE_STATES = new Set(['pending', 'delivered', 'protected', 'snoozed'])
@@ -50,7 +57,7 @@ function stripAiBackground(body) {
   return (idx < 0 ? lines : lines.slice(0, idx)).join('\n').replace(/\s+/g, ' ').trim()
 }
 
-function rowToView(row) {
+function rowToView(row, { own = false } = {}) {
   return {
     id: row.id,
     sourceType: row.sourceType,
@@ -62,6 +69,9 @@ function rowToView(row) {
     senderName: row.senderName,
     targetId: row.targetId,
     targetName: row.targetName,
+    tier: row.tier || 'urgent',
+    ...(row.agentQuote ? { aiProxy: true, ...(own ? { agentQuote: row.agentQuote } : {}), proxyLabel: `由${row.senderName}的 AI 代发` } : {}),
+    ...(row.dutyReply ? { dutyReply: row.dutyReply } : {}),
     note: row.note || '',
     summary: row.summary || '',
     sourceSentAt: iso(row.sourceSentAt),
@@ -103,6 +113,18 @@ export async function migrateStrongPokes(pool) {
     INDEX idx_sp_sender_updated (sender_id, updated_at),
     INDEX idx_sp_target_updated (target_id, updated_at)
   ) CHARACTER SET utf8mb4`)
+  const [columns] = await pool.query('SHOW COLUMNS FROM kb_strong_pokes')
+  const existing = new Set(columns.map(col => col.Field))
+  for (const [name, definition] of [
+    ['tier', "VARCHAR(8) NOT NULL DEFAULT 'urgent'"],
+    ['agent_quote', 'VARCHAR(1000) NULL'],
+    ['duty_reply', 'VARCHAR(500) NULL'],
+  ]) {
+    if (!existing.has(name)) {
+      try { await pool.query(`ALTER TABLE kb_strong_pokes ADD COLUMN ${name} ${definition}`) }
+      catch (error) { if (error.code !== 'ER_DUP_FIELDNAME') throw error }
+    }
+  }
 }
 
 export function createMemoryStrongPokeStore() {
@@ -112,7 +134,21 @@ export function createMemoryStrongPokeStore() {
     const ms = Math.max(+new Date(at), +new Date(row.updatedAt) + 1)
     row.updatedAt = new Date(ms)
   }
-  return {
+  let tail = Promise.resolve()
+  const api = {
+    async locked(_senderId, work) {
+      const result = tail.then(() => work(api))
+      tail = result.catch(() => {})
+      return result
+    },
+    async markDutyReply(sourceType, messageId, targetId, reply, at, id, connection) {
+      for (const row of rows.values()) {
+        if ((!id || row.id === id) && row.sourceType === sourceType && row.messageId === messageId && row.targetId === targetId && row.state !== 'cancelled') {
+          row.dutyReply = reply
+          bump(row, at)
+        }
+      }
+    },
     async latestSenderCreatedAt(senderId) {
       let latest = null
       for (const row of rows.values()) {
@@ -130,7 +166,8 @@ export function createMemoryStrongPokeStore() {
             existing.sourceType === item.sourceType
             && existing.messageId === item.messageId
             && existing.targetId === item.targetId
-            && ACTIVE_STATES.has(existing.state)
+            && existing.senderId === item.senderId
+            && (ACTIVE_STATES.has(existing.state) || existing.state === 'expired')
           ) {
             existing.state = 'cancelled'
             existing.resolvedAt = new Date(item.createdAt)
@@ -144,9 +181,9 @@ export function createMemoryStrongPokeStore() {
     async get(id) {
       return copy(rows.get(id) ?? null)
     },
-    async listIncoming(targetId) {
+    async listIncoming(targetId, { includeExpired = false } = {}) {
       return [...rows.values()]
-        .filter(r => r.targetId === targetId && ACTIVE_STATES.has(r.state))
+        .filter(r => r.targetId === targetId && (ACTIVE_STATES.has(r.state) || (includeExpired && r.state === 'expired')))
         .sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt))
         .map(copy)
     },
@@ -160,7 +197,7 @@ export function createMemoryStrongPokeStore() {
     async updateStatus(id, targetId, patch, now) {
       const row = rows.get(id)
       if (!row || row.targetId !== targetId) return null
-      if (TERMINAL_STATES.has(row.state)) return copy(row)
+      if (TERMINAL_STATES.has(row.state) && !(row.state === 'expired' && patch.state === 'opened')) return copy(row)
       row.state = patch.state
       row.snoozeUntil = patch.snoozeUntil ?? null
       row.snoozeLabel = patch.snoozeLabel ?? null
@@ -173,7 +210,7 @@ export function createMemoryStrongPokeStore() {
       const cutoffMs = +new Date(cutoff)
       let changed = 0
       for (const row of rows.values()) {
-        if (row.targetId === targetId && row.state === 'pending' && +new Date(row.createdAt) < cutoffMs) {
+        if (row.targetId === targetId && row.state === 'pending' && row.tier !== 'normal' && +new Date(row.createdAt) < cutoffMs) {
           row.state = 'expired'
           row.resolvedAt = new Date(now)
           bump(row, now)
@@ -189,7 +226,7 @@ export function createMemoryStrongPokeStore() {
           row.sourceType === sourceType
           && row.messageId === messageId
           && (!targetId || row.targetId === targetId)
-          && ACTIVE_STATES.has(row.state)
+          && (ACTIVE_STATES.has(row.state) || row.state === 'expired')
         ) {
           row.state = 'cancelled'
           row.resolvedAt = new Date(now)
@@ -212,6 +249,7 @@ export function createMemoryStrongPokeStore() {
       return `${count}:${maxUpdated}`
     },
   }
+  return api
 }
 
 function sqlRowToObj(r) {
@@ -226,6 +264,9 @@ function sqlRowToObj(r) {
     senderName: r.sender_name,
     targetId: r.target_id,
     targetName: r.target_name,
+    tier: r.tier,
+    agentQuote: r.agent_quote,
+    dutyReply: r.duty_reply,
     note: r.note,
     summary: r.summary,
     sourceSentAt: r.source_sent_at,
@@ -241,6 +282,32 @@ function sqlRowToObj(r) {
 
 export function createStrongPokeStore(pool) {
   return {
+    async locked(senderId, work) {
+      const conn = await pool.getConnection()
+      // A named lock also serializes the first send, when there is no sender row to lock.
+      const key = `zy-nudge:${senderId}`.slice(0, 64)
+      let locked = false
+      try {
+        const [[row]] = await conn.query('SELECT GET_LOCK(?, 5) AS acquired', [key])
+        if (row.acquired !== 1) throw appError('STRONG_POKE_BUSY', 503)
+        locked = true
+        await conn.beginTransaction()
+        const result = await work(createStrongPokeStore(conn))
+        await conn.commit()
+        return result
+      } catch (error) {
+        if (locked) await conn.rollback()
+        throw error
+      } finally {
+        try { if (locked) await conn.query('SELECT RELEASE_LOCK(?)', [key]) }
+        finally { conn.release() }
+      }
+    },
+    async markDutyReply(sourceType, messageId, targetId, reply, at, id, connection) {
+      await (connection?.query ? connection : pool).query(`UPDATE kb_strong_pokes SET duty_reply=?, updated_at=GREATEST(?, updated_at + INTERVAL 1000 MICROSECOND)
+        WHERE source_type=? AND message_id=? AND target_id=? AND state<>'cancelled'${id ? ' AND id=?' : ''}`,
+      [reply, at, sourceType, messageId, targetId, ...(id ? [id] : [])])
+    },
     async latestSenderCreatedAt(senderId) {
       const [rows] = await pool.query(
         'SELECT created_at FROM kb_strong_pokes WHERE sender_id=? ORDER BY created_at DESC LIMIT 1',
@@ -253,22 +320,22 @@ export function createStrongPokeStore(pool) {
       const now = new Date(items[0].createdAt)
       for (const item of items) {
         await pool.query(
-          "UPDATE kb_strong_pokes SET state='cancelled', resolved_at=?, updated_at=? WHERE source_type=? AND message_id=? AND target_id=? AND state IN ('pending','delivered','protected','snoozed')",
-          [now, now, item.sourceType, item.messageId, item.targetId],
+          "UPDATE kb_strong_pokes SET state='cancelled', resolved_at=?, updated_at=? WHERE source_type=? AND message_id=? AND target_id=? AND sender_id=? AND state IN ('pending','delivered','protected','snoozed','expired')",
+          [now, now, item.sourceType, item.messageId, item.targetId, item.senderId],
         )
         await pool.query(
           `INSERT INTO kb_strong_pokes (
             id, source_type, message_id, group_id, group_name, task_seq,
             sender_id, sender_name, target_id, target_name,
             note, summary, source_sent_at, state, snooze_until, snooze_label, reply_text,
-            created_at, updated_at, resolved_at
-          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            created_at, updated_at, resolved_at, tier, agent_quote
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           [
             item.id, item.sourceType, item.messageId, item.groupId, item.groupName, item.taskSeq,
             item.senderId, item.senderName, item.targetId, item.targetName,
             item.note, item.summary, item.sourceSentAt ? new Date(item.sourceSentAt) : null,
             item.state, item.snoozeUntil ? new Date(item.snoozeUntil) : null, item.snoozeLabel, item.replyText,
-            new Date(item.createdAt), new Date(item.updatedAt), item.resolvedAt ? new Date(item.resolvedAt) : null,
+            new Date(item.createdAt), new Date(item.updatedAt), item.resolvedAt ? new Date(item.resolvedAt) : null, item.tier || 'urgent', item.agentQuote || null,
           ],
         )
       }
@@ -278,10 +345,11 @@ export function createStrongPokeStore(pool) {
       const [rows] = await pool.query('SELECT * FROM kb_strong_pokes WHERE id=?', [id])
       return rows[0] ? sqlRowToObj(rows[0]) : null
     },
-    async listIncoming(targetId) {
+    async listIncoming(targetId, { includeExpired = false } = {}) {
+      const states = [...ACTIVE_STATES, ...(includeExpired ? ['expired'] : [])]
       const [rows] = await pool.query(
-        "SELECT * FROM kb_strong_pokes WHERE target_id=? AND state IN ('pending','delivered','protected','snoozed') ORDER BY created_at ASC",
-        [targetId],
+        'SELECT * FROM kb_strong_pokes WHERE target_id=? AND state IN (?) ORDER BY created_at ASC',
+        [targetId, states],
       )
       return rows.map(sqlRowToObj)
     },
@@ -299,7 +367,7 @@ export function createStrongPokeStore(pool) {
         `UPDATE kb_strong_pokes
          SET state=?, snooze_until=?, snooze_label=?, reply_text=COALESCE(?, reply_text),
              resolved_at=CASE WHEN ? THEN ? ELSE resolved_at END, updated_at=?
-         WHERE id=? AND target_id=? AND state IN ('pending','delivered','protected','snoozed')`,
+         WHERE id=? AND target_id=? AND (state IN ('pending','delivered','protected','snoozed') OR (state='expired' AND ?='opened'))`,
         [
           patch.state,
           patch.snoozeUntil ? new Date(patch.snoozeUntil) : null,
@@ -310,6 +378,7 @@ export function createStrongPokeStore(pool) {
           at,
           id,
           targetId,
+          patch.state,
         ],
       )
       if (!res?.affectedRows) {
@@ -321,7 +390,7 @@ export function createStrongPokeStore(pool) {
     async expireOldPending(targetId, cutoff, now) {
       const at = new Date(now)
       const [res] = await pool.query(
-        "UPDATE kb_strong_pokes SET state='expired', resolved_at=?, updated_at=? WHERE target_id=? AND state='pending' AND created_at<?",
+        "UPDATE kb_strong_pokes SET state='expired', resolved_at=?, updated_at=? WHERE target_id=? AND state='pending' AND tier<>'normal' AND created_at<?",
         [at, at, targetId, new Date(cutoff)],
       )
       return res?.affectedRows ?? 0
@@ -329,8 +398,8 @@ export function createStrongPokeStore(pool) {
     async cancelByMessage(sourceType, messageId, targetId, now) {
       const at = new Date(now)
       const sql = targetId
-        ? "UPDATE kb_strong_pokes SET state='cancelled', resolved_at=?, updated_at=? WHERE source_type=? AND message_id=? AND target_id=? AND state IN ('pending','delivered','protected','snoozed')"
-        : "UPDATE kb_strong_pokes SET state='cancelled', resolved_at=?, updated_at=? WHERE source_type=? AND message_id=? AND state IN ('pending','delivered','protected','snoozed')"
+        ? "UPDATE kb_strong_pokes SET state='cancelled', resolved_at=?, updated_at=? WHERE source_type=? AND message_id=? AND target_id=? AND state IN ('pending','delivered','protected','snoozed','expired')"
+        : "UPDATE kb_strong_pokes SET state='cancelled', resolved_at=?, updated_at=? WHERE source_type=? AND message_id=? AND state IN ('pending','delivered','protected','snoozed','expired')"
       const params = targetId ? [at, at, sourceType, messageId, targetId] : [at, at, sourceType, messageId]
       const [res] = await pool.query(sql, params)
       return res?.affectedRows ?? 0
@@ -351,6 +420,7 @@ export function createStrongPokes({
   store,
   messages,
   groups = null,
+  onNudge = null,
   now = () => new Date(),
   cooldownMs = STRONG_POKE_COOLDOWN_MS,
   expireMs = STRONG_POKE_EXPIRE_MS,
@@ -363,24 +433,12 @@ export function createStrongPokes({
   }
   const resolvingReplyKeys = new Set()
 
-  return {
-    /**
-     * 发起强力拍一拍。
-     * 硬规则：只允许真人调用（via === 'human' 且不得携带 fromAgent），统一 15 秒技能冷却 CD。
-     */
-    async trigger(principal, input = {}, { via = 'human' } = {}) {
-      const me = requireMe(principal)
-      if (via !== 'human' || input?.fromAgent) {
-        throw forbidden()
-      }
-      const sourceType = input?.sourceType === 'group' ? 'group' : input?.sourceType === 'dm' ? 'dm' : ''
-      if (!sourceType) throw invalid('source')
-      const messageId = cleanText(input?.messageId, 64, 'messageId', true)
-      const note = cleanText(input?.note ?? '', STRONG_POKE_LIMITS.note, 'note', false)
-
+  async function send(me, targets, { tier, agentQuote = null, note = '' }) {
+    if (!targets.length || targets.length > STRONG_POKE_LIMITS.maxTargets) throw invalid('targetCount')
+    const result = await store.locked(me.id, async db => {
       const at = now()
       const atMs = +at
-      const lastAt = await store.latestSenderCreatedAt(me.id)
+      const lastAt = await db.latestSenderCreatedAt(me.id)
       if (lastAt) {
         const elapsed = atMs - +new Date(lastAt)
         if (elapsed < cooldownMs) {
@@ -393,29 +451,120 @@ export function createStrongPokes({
         }
       }
 
+      if (agentQuote) {
+        const day = Math.floor((atMs + 8 * 3600_000) / 86_400_000) * 86_400_000 - 8 * 3600_000
+        const sent = await db.listOutgoing(me.id, new Date(day))
+        for (const target of targets) {
+          if (sent.filter(row => row.targetId === target.id && row.agentQuote).length >= AI_URGENT_DAILY_LIMIT) {
+            throw appError('NUDGE_AI_DAILY_LIMIT', 429)
+          }
+        }
+      }
+      const items = targets.map(t => ({
+        id: randomUUID(), sourceType: t.sourceType, messageId: t.messageId, groupId: t.groupId,
+        groupName: t.groupName, taskSeq: t.taskSeq, senderId: me.id, senderName: me.name || me.id,
+        targetId: t.id, targetName: t.name, note, summary: t.summary, tier, agentQuote,
+        sourceSentAt: t.sourceSentAt ? new Date(t.sourceSentAt) : at,
+        state: 'pending', snoozeUntil: null, snoozeLabel: null, replyText: null,
+        createdAt: at, updatedAt: at, resolvedAt: null,
+      }))
+      await db.insertMany(items)
+      return { pokes: items.map(row => rowToView(row, { own: true })), cooldownMs, cooldownUntil: atMs + cooldownMs, serverNow: atMs }
+    })
+    if (onNudge) {
+      const delivered = await Promise.allSettled(result.pokes.map((poke, index) => onNudge(poke, targets[index].originalBody)))
+      for (const [index, outcome] of delivered.entries()) {
+        if (outcome.status === 'rejected') console.error('催办值守事项写入失败', result.pokes[index].id, outcome.reason?.code || outcome.reason?.name)
+      }
+    }
+    return result
+  }
+
+  async function activeFor(me) {
+    const at = now()
+    await store.expireOldPending(me.id, new Date(+at - expireMs), at)
+    return visibleIncoming(me, await store.listIncoming(me.id, { includeExpired: true }))
+  }
+
+  async function visibleIncoming(me, rows) {
+    if (!groups?.membership) return rows
+    const groupIds = [...new Set(rows.map(row => row.groupId).filter(Boolean))]
+    const access = new Map(await Promise.all(groupIds.map(async id => [
+      id, await groups.membership(me, id).catch(() => null),
+    ])))
+    return rows.filter(row => !row.groupId || access.get(row.groupId))
+  }
+
+  return {
+    // Called by the lane and decision services after they validate the source and claim their own throttle.
+    sendResolved(principal, targets, tier) {
+      return send(requireMe(principal), targets.map(target => ({
+        ...target, summary: cut(stripAiBackground(target.body), STRONG_POKE_LIMITS.summary), originalBody: target.body,
+      })), { tier: nudgeTier(tier) })
+    },
+    async lookup(id) {
+      const row = await store.get(id)
+      return row && rowToView(row)
+    },
+    async reminders(principal) {
+      const me = requireMe(principal)
+      return (await activeFor(me)).filter(row => row.tier === 'normal' || row.state === 'expired')
+        .map(row => rowToView({ ...row, tier: 'normal' }))
+    },
+    async active(principal) {
+      return (await activeFor(requireMe(principal))).map(row => rowToView(row.state === 'expired' ? { ...row, tier: 'normal' } : row))
+    },
+    async dutyReported({ id, sourceType, messageId, targetId, reply }, connection) {
+      return store.markDutyReply(sourceType, messageId, targetId, cut(reply, STRONG_POKE_LIMITS.reply), now(), id, connection)
+    },
+    async trigger(principal, input = {}, { via = 'human' } = {}) {
+      const me = requireMe(principal)
+      if (!['human', 'agent'].includes(via) || input.fromAgent || (via === 'agent' && input.tier == null)) throw forbidden()
+      const tier = nudgeTier(input.tier ?? (via === 'agent' ? 'normal' : 'urgent'))
+      const agentQuote = via === 'agent' && tier === 'urgent'
+        ? cleanText(input.quote, QUOTE_MAX, '本人要求加急的原话', true) : null
+      let messageId = cleanText(input.messageId, 64, '消息 ID', true)
+      const note = cleanText(input.note, STRONG_POKE_LIMITS.note, '催办附言')
+      if (input.to !== undefined && !Array.isArray(input.to)) throw invalid('targetNames')
+      if (input.targetIds !== undefined && !Array.isArray(input.targetIds)) throw invalid('targetIds')
+      const names = Array.isArray(input.to) ? [...new Set(input.to.map(name => cleanText(name, 128, '同事姓名', true)))] : []
+      let sourceType = input.sourceType
+      let resolvedGroup = input.groupId
+      if (via === 'agent' && !sourceType) {
+        const groupSource = await groups?.locateForForward(me, messageId)
+        resolvedGroup = groupSource?.groupId
+        sourceType = resolvedGroup ? 'group' : 'dm'
+        if (groupSource) messageId = groupSource.messageId
+      }
+      if (!['dm', 'group'].includes(sourceType)) throw invalid('sourceType')
+
       let targets = []
       let groupId = null
       let groupName = null
       let taskSeq = null
       let summary = ''
+      let originalBody = ''
       let sourceSentAt = null
 
       if (sourceType === 'dm') {
         if (!messages?.getStrongPokeSource) throw appError('STRONG_POKE_UNAVAILABLE', 503)
         const src = await messages.getStrongPokeSource(me, messageId)
         if (!src) throw appError('MESSAGE_NOT_FOUND', 404)
+        messageId = src.id
         if (src.fromId !== me.id) throw forbidden()
         if (src.recalled) throw invalid('recalled')
         if (src.settled) throw invalid('done')
         if (src.toSelf || src.toApp || !src.toId || src.toId === me.id) {
           throw invalid('peer')
         }
+        if (names.some(name => name !== src.toId && name !== src.toName)) throw invalid('originalRecipient')
+        originalBody = src.body
         targets = [{ id: src.toId, name: src.toName || src.toId }]
         summary = cut(stripAiBackground(src.body) || '待处理的私聊消息', STRONG_POKE_LIMITS.summary)
         sourceSentAt = src.createdAt
       } else {
         if (!groups?.getStrongPokeSource) throw appError('STRONG_POKE_UNAVAILABLE', 503)
-        const gid = cleanText(input?.groupId, 64, 'groupId', true)
+        const gid = cleanText(resolvedGroup, 64, 'groupId', true)
         const src = await groups.getStrongPokeSource(me, gid, messageId)
         if (!src) throw appError('MESSAGE_NOT_FOUND', 404)
         if (src.fromId !== me.id) throw forbidden()
@@ -424,21 +573,30 @@ export function createStrongPokes({
 
         const memberById = new Map((src.members || []).map(m => [m.id, m.name]))
         const repliedSet = new Set(src.repliedUserIds || [])
-        const requestedIds = Array.isArray(input?.targetIds)
+        if (via === 'agent' && Array.isArray(input.targetIds)) throw invalid('byName')
+        const fromNames = names.map(name => {
+          const matches = (src.members || []).filter(member => member.id === name || member.name === name)
+          if (matches.length !== 1) throw invalid('uniqueMember', { name })
+          return matches[0].id
+        })
+        const requestedIds = names.length ? fromNames : Array.isArray(input?.targetIds)
           ? [...new Set(input.targetIds.map(x => String(x ?? '').trim()).filter(Boolean))]
-          : (src.defaultTargetIds || [])
+          : (src.defaultTargetIds?.length || input.tier == null ? src.defaultTargetIds || [] : src.allUnreadTargetIds || [])
 
         if (!requestedIds.length) throw invalid('empty')
         if (requestedIds.length > STRONG_POKE_LIMITS.maxTargets) {
           throw invalid('targets', { max: STRONG_POKE_LIMITS.maxTargets })
         }
         for (const uid of requestedIds) {
-          if (uid === me.id) continue
-          if (!memberById.has(uid)) continue
-          if (repliedSet.has(uid)) continue
+          if (uid === me.id || !memberById.has(uid)) {
+            if (input.tier == null) continue
+            throw invalid('invalidMember')
+          }
+          if (input.tier == null && via === 'human' && repliedSet.has(uid)) continue
           targets.push({ id: uid, name: memberById.get(uid) || uid })
         }
         if (!targets.length) throw invalid('gone')
+        originalBody = src.body
         groupId = src.groupId
         groupName = src.groupName
         taskSeq = src.seq ?? null
@@ -446,43 +604,15 @@ export function createStrongPokes({
         sourceSentAt = src.createdAt
       }
 
-      const items = targets.map(t => ({
-        id: randomUUID(),
-        sourceType,
-        messageId,
-        groupId,
-        groupName,
-        taskSeq,
-        senderId: me.id,
-        senderName: me.name || me.id,
-        targetId: t.id,
-        targetName: t.name,
-        note,
-        summary,
-        sourceSentAt: sourceSentAt ? new Date(sourceSentAt) : at,
-        state: 'pending',
-        snoozeUntil: null,
-        snoozeLabel: null,
-        replyText: null,
-        createdAt: at,
-        updatedAt: at,
-        resolvedAt: null,
-      }))
+      return send(me, targets.map(target => ({ ...target, sourceType, messageId, groupId, groupName, taskSeq, summary, sourceSentAt, originalBody })), { tier, agentQuote, note })
 
-      await store.insertMany(items)
-      return {
-        pokes: items.map(rowToView),
-        cooldownMs,
-        cooldownUntil: atMs + cooldownMs,
-        serverNow: atMs,
-      }
     },
 
     /**
      * 拉取当前用户的待处理强拍（接收方）与近期发出回执（发起方）及冷却态。
      * 同时把离线超过 24 小时未送达的 pending 记录自动降级为 expired。
      */
-    async list(principal) {
+    async list(principal, { includeNormal = false } = {}) {
       const me = requireMe(principal)
       const at = now()
       const atMs = +at
@@ -495,9 +625,11 @@ export function createStrongPokes({
       const cooldownUntil = lastAt && (atMs - +new Date(lastAt)) < cooldownMs
         ? +new Date(lastAt) + cooldownMs
         : 0
+      const visible = await visibleIncoming(me, incoming)
       return {
-        incoming: incoming.map(rowToView),
-        outgoing: outgoing.map(rowToView),
+        incoming: visible.filter(row => row.tier !== 'normal').map(rowToView),
+        ...(includeNormal ? { reminders: visible.filter(row => row.tier === 'normal').map(rowToView) } : {}),
+        outgoing: outgoing.map(row => rowToView(row, { own: true })),
         cooldownUntil,
         cooldownMs,
         serverNow: atMs,
@@ -534,7 +666,7 @@ export function createStrongPokes({
           snoozeUntil = null
         } else {
           const mins = Math.floor(Number(input?.snoozeMinutes) || 0)
-          if (![15, 60].includes(mins)) throw invalid('delay')
+          if (![10, 15, 60].includes(mins)) throw invalid('delay')
           snoozeUntil = new Date(+at + mins * 60_000)
           snoozeLabel = cleanText(input?.snoozeLabel || (mins === 15 ? '15 分钟后' : '1 小时后'), 40, 'snoozeLabel', false)
         }
@@ -556,7 +688,7 @@ export function createStrongPokes({
       }
       const existing = await store.get(pokeId)
       if (!existing || existing.targetId !== me.id) throw missing()
-      if (TERMINAL_STATES.has(existing.state)) {
+      if (TERMINAL_STATES.has(existing.state) && !(existing.state === 'expired' && action === 'open')) {
         return { poke: rowToView(existing), alreadyResolved: true }
       }
 

@@ -211,5 +211,10 @@
   "groups.node.closed": "这件事已经收尾",
   "groups.node.changed": "交付已更新，请刷新查看",
   "groups.error.GROUP_LINE_NOT_CLAIMED": "你还没在跟这件事",
-  "groups.roster.changed": "群成员已变更"
+  "groups.roster.changed": "群成员已变更",
+  "groups.announcement.version": "请提供公告版本，首次发布传 null",
+  "groups.announcement.stale": "公告已更新，请复制草稿后重新打开，核对最新内容",
+  "groups.event.announcementPosted": "{name} 发布了群公告",
+  "groups.event.announcementUpdated": "{name} 更新了群公告",
+  "groups.turn.closed": "这件事已经办完了，在群里回一句就会重新开始"
 }

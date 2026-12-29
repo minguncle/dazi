@@ -4210,7 +4210,7 @@ class ContextClient:
         return self.call('delete', 'POST', {'uri': uri})
 
     def send_message(self, to, body=None, attach=(), agent=None, from_agent=None, files=(), kind=None, departments=(), shared=False, request_id=None, card=None, from_session=None, reply_to=None):
-        payload = {**({'shared': True, 'requestId': request_id or os.urandom(16).hex()} if shared else {}), **({'to': to} if to else {}), 'attach': list(attach),
+        payload = {**({'shared': True} if shared else {}), **({'requestId': request_id or os.urandom(16).hex()} if shared or request_id else {}), **({'to': to} if to else {}), 'attach': list(attach),
                    **({'files': list(files)} if files else {}), **({'agent': agent} if agent else {}), **({'fromAgent': from_agent} if from_agent else {}),
                    **({'kind': kind} if kind else {}), **({'departments': list(departments)} if departments else {})}
         payload.update(outgoing_origin(from_agent, from_session))
@@ -5335,6 +5335,8 @@ def group_command(client, args):
             raise ValueError(t('cli.group.notUnique', choices=choices) if choices else t('cli.group.notFound'))
         gid = matches[0]['id']
     base = 'groups/' + quote(gid, safe='')
+    if cmd == 'group-announcement':
+        return client.call(base + '/announcement')
     if cmd == 'group-edit':
         if args.name is None and args.purpose is None:
             raise ValueError(t('cli.group.editNeeded'))
@@ -5479,6 +5481,8 @@ def group_command(client, args):
         body['waiting'] = waiting
     if wait_ref is not None:
         body['waitRef'] = wait_ref
+    if getattr(args, 'need', None):
+        body['need'] = args.need
     for marker in ('deliver', 'stuck'):
         if getattr(args, marker, False):
             body[marker] = True
@@ -6322,8 +6326,10 @@ def main(argv=None):
     answer.add_argument('--not-conflict')
     answer.add_argument('--reapply', action='store_true', help=t('cli.help.brief.reapply'))
     co.add_argument('--note', help=t('cli.help.conflictNote'))
-    for cmd in ('group', 'group-send', 'group-reply', 'group-react', 'group-pat', 'group-new', 'group-edit', 'group-add', 'group-remove', 'group-leave', 'group-dissolve', 'group-transfer', 'group-pin', 'group-unpin'):
-        if cmd == 'group-dissolve':
+    for cmd in ('group', 'group-announcement', 'group-send', 'group-reply', 'group-react', 'group-pat', 'group-new', 'group-edit', 'group-add', 'group-remove', 'group-leave', 'group-dissolve', 'group-transfer', 'group-pin', 'group-unpin'):
+        if cmd == 'group-announcement':
+            gp = sub.add_parser(cmd, help=t('cli.help.groupAnnouncement'))
+        elif cmd == 'group-dissolve':
             help_text = t('cli.help.groupDissolve')
             gp = sub.add_parser(cmd, help=help_text, description=help_text)
             gp.add_argument('--confirm', metavar=t('cli.help.metavar.groupName'))
@@ -6387,6 +6393,8 @@ def main(argv=None):
                 ending.add_argument('--' + state)
         if cmd in ('group-send', 'group-reply'):
             marker = gp.add_mutually_exclusive_group()
+            if cmd == 'group-send':
+                marker.add_argument('--need', help=t('cli.lanes.need'))
             marker.add_argument('--deliver', action='store_true', help=t('cli.lanes.deliver'))
             marker.add_argument('--stuck', action='store_true', help=t('cli.lanes.stuck'))
             gp.add_argument('--waiting', help=t('cli.lanes.waitHelp'))
@@ -6397,6 +6405,11 @@ def main(argv=None):
     ib = sub.add_parser('inbox', help=t('cli.help.inbox')); ib.add_argument('--all', action='store_true', help=t('cli.help.inboxAll')); ib.add_argument('--sent', action='store_true', help=t('cli.help.inboxSent')); ib.add_argument('--brief', action='store_true', help=t('cli.help.inboxBrief'))
     ib.add_argument('--with', dest='peer', metavar=t('cli.help.metavar.name'), help=t('cli.help.inboxWith')); ib.add_argument('--find', metavar=t('cli.help.metavar.keyword'), help=t('cli.help.inboxFind')); ib.add_argument('--limit', type=int, metavar=t('cli.help.metavar.count'), help=t('cli.help.inboxLimit'))
     rc = sub.add_parser('react', help=t('cli.help.react')); rc.add_argument('message_id'); rc.add_argument('emoji', help=t('cli.help.emoji')); rc.add_argument('--off', action='store_true', help=t('cli.help.reactOff'))
+    nudge = sub.add_parser('nudge', help=t('cli.help.nudge'))
+    nudge.add_argument('message_id')
+    nudge.add_argument('--urgent', action='store_true')
+    nudge.add_argument('--to', nargs='+', help=t('cli.help.nudgeTo'))
+    nudge.add_argument('--quote', help=t('cli.help.nudgeQuote'))
     pt = sub.add_parser('pat', help=t('cli.help.pat')); pt.add_argument('to', help=t('cli.help.patTo'))
     mg = sub.add_parser('message', help=t('cli.help.message')); mg.add_argument('message_id'); mg.add_argument('--save', metavar=t('cli.help.metavar.dir'), help=t('cli.help.messageSave'))
     mg.add_argument('--waiting', help=t('cli.lanes.waitHelp'))
@@ -6493,6 +6506,8 @@ def main(argv=None):
     i.add_argument('--note', help=t('cli.help.importNote'))
     argv, reply_text = _duty_reply_text(list(argv) if argv is not None else sys.argv[1:])
     args = parser.parse_args(argv)
+    if args.command == 'nudge' and args.urgent and not (args.quote or '').strip():
+        parser.error(t('cli.help.nudgeQuote'))
     if reply_text is not None:
         args.text = reply_text
     if args.command == 'duty-item-check':
@@ -6639,7 +6654,7 @@ def main(argv=None):
             # Said before anything is asked of the service. The other duty commands are open to any client: looking
             # and stopping are the owner's, and the four that settle an item are checked by the service, by session.
             raise ValueError(DUTY_AGENT_REFUSAL)
-        if not project and (args.command.startswith('group') or args.command.startswith('goal') or args.command.startswith('decision') or args.command in (*TASK_THREAD_WRITES, 'decide', 'decisions', 'send', 'scheduled', 'scheduled-edit', 'scheduled-cancel', 'inbox', 'message', 'react', 'pat', 'tasks', 'task', 'agent', 'agents', 'agent-prefs', 'directory', 'request-access', 'report', 'reports') or args.command == 'conflict' or (args.command == 'conflicts' and not args.here and not args.shadow and not args.sweep and not args.sweep_now)):
+        if not project and (args.command.startswith('group') or args.command.startswith('goal') or args.command.startswith('decision') or args.command in (*TASK_THREAD_WRITES, 'decide', 'decisions', 'send', 'scheduled', 'scheduled-edit', 'scheduled-cancel', 'inbox', 'message', 'react', 'pat', 'nudge', 'tasks', 'task', 'agent', 'agents', 'agent-prefs', 'directory', 'request-access', 'report', 'reports') or args.command == 'conflict' or (args.command == 'conflicts' and not args.here and not args.shadow and not args.sweep and not args.sweep_now)):
             # Messages are between people, not projects: they go out from the personal space, which is always writable,
             # so a default project that is read-only (a company-wide one) never blocks one. --project still wins.
             try:
@@ -6778,6 +6793,12 @@ def main(argv=None):
             if target == 'user' and not args.user:
                 raise ValueError(t('cli.main.shareUserNeeded'))
             result = client.promote(args.uri, target, args.department, args.note, args.user if target == 'user' else None)
+        elif args.command == 'nudge':
+            result = client.call('messages/nudge', 'POST', {
+                'messageId': args.message_id, 'tier': 'urgent' if args.urgent else 'normal',
+                **({'to': args.to} if args.to else {}),
+                **({'quote': args.quote} if args.urgent else {}),
+            })
         elif args.command in ('react', 'pat'):
             # Light touches: no reminder goes out, and the server keeps an agent to a handful a day per person.
             sender = sending_agent()
@@ -6953,7 +6974,7 @@ def main(argv=None):
         if warning:
             result.setdefault('watchWarning', warning)
     opened = args.command == 'message' and not duty_download and not args.working_off and not args.reopen and not args.delete and not args.close and not args.dismiss and args.done is None and args.declined is None and args.working is None
-    if opened or args.command == 'group' or (args.command == 'inbox' and not args.sent):
+    if opened or args.command in ('group', 'group-announcement') or (args.command == 'inbox' and not args.sent):
         result = colleague_note(result)
     if args.command in ('decision', 'decisions', 'decide', 'decision-close', 'decision-nudge'):
         result = decision_note(result)

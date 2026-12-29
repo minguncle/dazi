@@ -1,3 +1,5 @@
+import { registerUserEventRoutes } from './orca-events.mjs'
+import { recordPresence } from './person-presence.mjs'
 import { replyQuery } from './message-origins.mjs'
 import { registerTaskThreadRoutes } from './task-threads.mjs'
 import { registerGroupRoutes } from './groups.mjs'
@@ -35,7 +37,7 @@ export function registerProjectSkillDownloadRoutes(app,{access,store,platformApi
   }))
   app.post('/api/kb-projects/:projectId/skill/rotate',route(async(req,res)=>{bodyFields(req.body||{},[]);const project=await store.rotate(req.params.projectId);res.json({rotated:true,credentialEpoch:project.credentialEpoch})}))
 }
-export function registerProjectSkillRoutes(app,{brief=null,messageForward=null,agentPrefs=null,replyRoutes=null,access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,scheduledMessages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,taskThreads=null,factConflicts,diagnostics,events,identity,parents}) {
+export function registerProjectSkillRoutes(app,{eventHub,presence,strongPokes,brief=null,messageForward=null,agentPrefs=null,replyRoutes=null,access,resources,operations,writeContent,contextRepository,context,upload,fileStore=null,objectStore=null,memory,shares,messages,scheduledMessages,locate,directory,factSweep,panelLink,agents,groups,goals,duty=null,decisions=null,taskThreads=null,factConflicts,diagnostics,events,identity,parents}) {
   const base='/api/kb-projects/:projectId/skill-api'
   // Words in the request's language (docs/i18n.md): an appError a module threw is said in it, an older error keeps its words.
   const fail=(res,error)=>{
@@ -68,6 +70,7 @@ export function registerProjectSkillRoutes(app,{brief=null,messageForward=null,a
   const read=handler=>route(async req=>{const scope=await scopeFor(req);const result=await handler(req,scope);await access.assertCurrent(scope);return result})
   app.get(`${base}/libraries`,read((_req,s)=>access.publicScope(s)))
   // 统一上下文查询（context-api.mjs）：本项目目录 + 公司通用；taxonomy 不依赖 OV
+  if (eventHub) registerUserEventRoutes(app, base, { scopeFor, access, fail, eventHub })
   registerGroupRoutes(app,base+'/context',groups,async req=>(await scopeFor(req)).principal,'agent',goals)
   if (replyRoutes) app.get(`${base}/context/reply-routes`, read(async (req, s) => ({ routes: await replyRoutes(s.principal, replyQuery(req.query)) })))
   if (agentPrefs) {
@@ -236,8 +239,17 @@ export function registerProjectSkillRoutes(app,{brief=null,messageForward=null,a
       // POST carries the prompt, which can be far longer than a URL; it sits before /:id so "recall" is not read as an id.
       // A client that can pass shares on asks for them; each is handed out once, so an older client never swallows one.
       app.post(`${base}/context/memories/recall`,read(async(req,s)=>{
+        void recordPresence(presence, s.principal, { ...req.body, agent: req.body?.agent || req.get('X-Dazi-Agent') }).catch(() => {})
         // skillVersion lets an installed Skill notice a newer one and update itself.
-        const recalled={...await memory.recall(s,{query:String(req.body?.query??'').slice(0,4000),sessionId:req.body?.sessionId,backlog:req.body?.backlog===true,filed:req.body?.filed===true}),skillVersion:GENERIC_VERSION}
+        const recalled={...await memory.recall(s,{
+          query:String(req.body?.query??'').slice(0,4000),
+          sessionId:req.body?.sessionId,
+          backlog:req.body?.backlog===true,
+          filed:req.body?.filed===true,
+          hasLocalRules:req.body?.hasLocalRules===true,
+          maxAlways:Number.isInteger(req.body?.maxAlways)?req.body.maxAlways:undefined,
+          maxMatched:Number.isInteger(req.body?.maxMatched)?req.body.maxMatched:undefined,
+        }),skillVersion:GENERIC_VERSION}
         if(s.principal?.kind!=='user')return recalled
         // Which client this person is working in right now is what the address book shows of them.
         if(agents&&req.body?.agent)agents.seen(s.principal.id,req.body.agent).catch(()=>{})
@@ -259,6 +271,7 @@ export function registerProjectSkillRoutes(app,{brief=null,messageForward=null,a
       }))
       app.get(`${base}/context/memories/stats`,read((_req,s)=>memory.stats(s)))
       app.get(`${base}/context/memories`,read((req,s)=>memory.list(s,{status:req.query.status,limit:req.query.limit,offset:req.query.offset})))
+      app.post(`${base}/context/memories`,read((req,s)=>{access.requireWrite?.(s);return memory.add(s,{...bodyFields(req.body||{},['kind','title','body','tier','triggers','force']),agent:req.get('X-Dazi-Agent')})}))
       app.get(`${base}/context/memories/:id`,read((req,s)=>memory.get(s,req.params.id)))
       app.post(`${base}/context/memories/:id`,read((req,s)=>{access.requireWrite?.(s);return memory.act(s,req.params.id,{...bodyFields(req.body||{},['action','title','body','tier','triggers','project']),open:openSpace(req)})}))
     }
@@ -328,6 +341,10 @@ export function registerProjectSkillRoutes(app,{brief=null,messageForward=null,a
       app.post(`${base}/context/messages/:id/read`,read((req,s)=>messages.open(s.principal,req.params.id)))
       app.post(`${base}/context/messages/:id/close`,read((req,s)=>messages.close(s.principal,req.params.id)))
       // From here it is the agent acting: its face on a message, its pat. The service keeps both rare.
+      if (strongPokes) app.post(`${base}/context/messages/nudge`, read((req,s) => {
+        const { messageId, tier, to, quote } = bodyFields(req.body || {}, ['messageId', 'tier', 'to', 'quote'])
+        return strongPokes.trigger(s.principal, { messageId, tier: tier ?? 'normal', to, quote }, { via: 'agent' })
+      }))
       app.post(`${base}/context/messages/pat`,read((req,s)=>messages.pat(s.principal,{to:req.body?.to,fromAgent:req.body?.fromAgent},'agent')))
       if (messageForward) {
         app.post(`${base}/context/messages/forward/preview`, read((req, s) => {

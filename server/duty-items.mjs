@@ -1,3 +1,6 @@
+export const DUTY_STUCK_MS = 30 * 60_000
+export const DUTY_ANSWER_RESEND_MS = 24 * 60 * 60_000
+export const DUTY_STUCK_ASK = 'AI 已领取但超过 30 分钟未回复，需要本人查看'
 import { ownerPromisesLater, replyPromisesLater } from './duty-promise.mjs'
 import { credentialLike } from './duty-notify.mjs'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
@@ -316,11 +319,25 @@ export function createSqlDutyItems(pool, dedicated) {
         await c.query('UPDATE kb_duty_routes SET agent=?,session=?,routed_at=?,key_hash=? WHERE item_id=? AND item_id<>duty_id',
           [agent, session, at, keyHash, id])
       },
-      // The first session to come with the item's key takes it: only while none has, and only under that key.
-      async bindSession(id, session, keyHash) {
-        const [updated] = await c.query('UPDATE kb_duty_routes SET session=? WHERE item_id=? AND item_id<>duty_id AND session IS NULL AND key_hash=?',
-          [session, id, keyHash])
+      // The first session to come with the item's key takes it: only while none has, and only under that key. From then on
+      // routed_at is when it was taken, not when the key was handed out: what waited in the client's queue is not held
+      // against the session (stuck).
+      async bindSession(id, session, keyHash, at) {
+        const [updated] = await c.query('UPDATE kb_duty_routes SET session=?,routed_at=? WHERE item_id=? AND item_id<>duty_id AND session IS NULL AND key_hash=?',
+          [session, at, id, keyHash])
         return updated.affectedRows > 0
+      },
+      // Held by a session since `before` or longer and not settled: taken, or answered by the person (no longer ago than
+      // answeredSince) and routed since then to be said. This duty's items only, by INDEX(duty_id,state) or its routes by INDEX(duty_id,routed_at); the rest of
+      // each by primary key.
+      async stuck(id, before, answeredSince) {
+        return rows(selectRouted + ` WHERE i.duty_id=? AND i.state IN ('claimed','escalated') AND i.preview IS NOT NULL
+          AND r.session IS NOT NULL AND r.routed_at<=? AND (i.state='claimed' OR i.owner_answered_at<=r.routed_at AND i.owner_answered_at>=?)`, [id, before, answeredSince])
+      },
+      // Lets go of the session an item was routed to. voidKey: its key is worth nothing from now on, as if never routed;
+      // otherwise it reads as routed and not taken (duty-unclaimed), until the dispatcher routes it again under a new key.
+      async releaseRoute(id, voidKey) {
+        await c.query(`UPDATE kb_duty_routes SET session=NULL${voidKey ? ',routed_at=NULL,key_hash=NULL' : ''} WHERE item_id=? AND item_id<>duty_id`, [id])
       },
       async dispatchItems(id, uid, since) {
         return rows(selectRouted + ` WHERE i.duty_id=? AND i.user_id=? AND (
@@ -406,6 +423,23 @@ export function createSqlDutyItems(pool, dedicated) {
   }
   return {
     ...access(pool),
+    // Private messages still carrying the mark of an item that has ended since then, however it ended and whether its duty
+    // is on or long off. One cleared is not found again. Two reads, not a join: the two tables' collations differ, and a
+    // join would lose the messages' primary key.
+    async finishedDirect(since) {
+      // With the duty off no agent is on it any more, answered or not: that ends the mark as well.
+      const [ended] = await pool.query(`SELECT i.id,i.user_id,i.source_id FROM kb_duty_items i JOIN kb_duty_sessions s ON s.id=i.duty_id
+        WHERE i.source='dm' AND ((i.resolved_at>=? AND i.state NOT IN (?)) OR (s.state='off' AND s.ended_at>=?))`, [since, unfinished, since])
+      const left = []
+      for (let at = 0; at < ended.length; at += 500) {
+        const part = ended.slice(at, at + 500)
+        const [marked] = await pool.query(`SELECT id,JSON_UNQUOTE(JSON_EXTRACT(marks_json,'$.dutyWorking')) item FROM kb_messages
+          WHERE id IN (?) AND working_at IS NOT NULL AND outcome IS NULL AND handed_at IS NULL AND JSON_EXTRACT(marks_json,'$.dutyWorking') IS NOT NULL`, [part.map(r => r.source_id)])
+        const item = new Map(marked.map(r => [r.id, r.item]))
+        left.push(...part.filter(r => item.get(r.source_id) === r.id))
+      }
+      return left
+    },
     // Only entries named in this item's original. Direct project membership and active accounts are
     // checked in the same query that reads the text. In a group, also require its own project.
     async materials(row, ids) {
@@ -578,11 +612,23 @@ export function createMemoryDutyItems(sessions) {
       const route = routes.get(id)
       if (route && route.item_id !== route.duty_id) Object.assign(route, { agent, session, routed_at: new Date(at), key_hash: keyHash })
     },
-    async bindSession(id, session, keyHash) {
+    async bindSession(id, session, keyHash, at) {
       const route = routes.get(id)
       if (!route || route.item_id === route.duty_id || route.session != null || route.key_hash !== keyHash) return false
-      route.session = session
+      Object.assign(route, { session, routed_at: new Date(at) })
       return true
+    },
+    async stuck(id, before, answeredSince) {
+      return byDuty(id).flatMap(row => {
+        const route = routes.get(row.id)
+        if (!route || route.item_id === route.duty_id || cleared(row) || route.session == null || !route.routed_at || +route.routed_at > +before) return []
+        return row.state === 'claimed' || row.state === 'escalated' && row.owner_answered_at && +row.owner_answered_at <= +route.routed_at && +row.owner_answered_at >= +answeredSince
+          ? [{ ...row, ...route }] : []
+      })
+    },
+    async releaseRoute(id, voidKey) {
+      const route = routes.get(id)
+      if (route && route.item_id !== route.duty_id) Object.assign(route, { session: null }, voidKey ? { routed_at: null, key_hash: null } : {})
     },
     async dispatchItems(id, uid, since) {
       return byDuty(id).flatMap(row => {
@@ -609,6 +655,17 @@ export function createMemoryDutyItems(sessions) {
     async waiting(id) { return byDuty(id).filter(r => r.delivery_event).slice(0, 50).map(r => ({ ...r })) },
     async holding(id) { return byDuty(id).filter(r => r.state === 'claimed' || (r.state === 'escalated' && r.owner_answered_at)).map(r => ({ ...r })) },
     async ready(id) { return byDuty(id).some(r => r.delivery_event) },
+    async finishedDirect(since) {
+      const found = []
+      for (const r of all) {
+        if (r.source !== 'dm') continue
+        const duty = await sessions.byId(r.duty_id)
+        if ((!unfinished.includes(r.state) && +r.resolved_at >= +since) || (duty?.state === 'off' && +new Date(duty.ended_at) >= +since)) {
+          found.push({ id: r.id, user_id: r.user_id, source_id: r.source_id })
+        }
+      }
+      return found
+    },
     async change(r, patch, delivery_event) {
       if (find(r.id).state !== r.state) throw handled(find(r.id))
       Object.assign(find(r.id), patch, { delivery_event })
@@ -703,10 +760,10 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
       const watch = typeof duty.watch_groups_json === 'string' ? JSON.parse(duty.watch_groups_json) : duty.watch_groups_json
       if (msg.tasks?.includes(owner) && await msg.seatOwns?.(owner)) continue
       // A task handed over in a private conversation is a task as one in a group is.
-      const why = msg.source === 'dm' ? msg.task ? 'task' : 'dm' : msg.tasks?.includes(owner) ? 'task' : msg.mentions?.includes(owner) ? 'mention'
+      const why = msg.nudge ? (owner === msg.to ? (msg.source === 'dm' ? 'dm' : 'mention') : null) : msg.source === 'dm' ? msg.task ? 'task' : 'dm' : msg.tasks?.includes(owner) ? 'task' : msg.mentions?.includes(owner) ? 'mention'
         : msg.parentOwner === owner ? 'reply' : watch?.includes(msg.groupId) ? 'watch' : null
       if (!why || (msg.side && why === 'watch')) continue
-      thread ??= msg.source === 'dm' ? msg.from : await msg.thread()
+      thread ??= msg.nudge ? `nudge:${msg.id}` : msg.source === 'dm' ? msg.from : await msg.thread()
       await ledger.locked(duty.id, async (db, row, c) => {
         if (row?.state !== 'on') return
         if (selfDuty && msg.parent) {
@@ -732,13 +789,13 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
         const dispatch = isDispatch(row)
         if (dispatch) {
           meta.thread_key = why === 'task' ? `task:${msg.source === 'dm' ? msg.taskId ?? msg.id : msg.id}`
-            : msg.source === 'dm' ? await dmThreadKey(db, item, msg) : `group:${msg.groupId}:${thread}`
+            : msg.source === 'dm' ? (msg.nudge ? thread : await dmThreadKey(db, item, msg)) : `group:${msg.groupId}:${thread}`
         }
-        if (held && why === 'task') {
+        if (held && (why === 'task' || item.source === 'dm')) {
           // The task's line is said for the person, in their language (nobody asked: as the person is kept).
           const locale = readerLocale(await Promise.resolve().then(() => personOf?.(owner)).catch(() => null))
           const inserted = await db.insert(item, meta, () => deliver({ kind: 'user', id: owner }, item, {
-            state: 'escalated', body: null, note: ack(locale), mark: { id: row.id, item: item.id, agent: row.agent },
+            state: 'escalated', body: null, note: item.source === 'dm' ? t(locale, 'duty.reply.handed') : ack(locale), mark: { id: row.id, item: item.id, agent: row.agent },
           }, c))
           if (inserted && item.source === 'group') groupTaskUpdated = true
         } else await db.insert(item, meta)
@@ -953,6 +1010,26 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     })
   }
 
+  // The minute check (duty.mjs tick): what an item session took and never settled within DUTY_STUCK_MS. One the person has
+  // not decided is handed to them, and the session's key is void at once: were it to wake up later, what it had in mind
+  // must not go out beside the person's own answer. One they have decided is not put to them again: it is let go, and the
+  // dispatcher routes it to another session. Under the duty's lock, as a reply is: whichever comes second finds it settled.
+  async function releaseStuck(duty) {
+    if (!isDispatch(duty)) return 0
+    const before = new Date(now() - DUTY_STUCK_MS), answeredSince = new Date(now() - DUTY_ANSWER_RESEND_MS)
+    if (!(await ledger.stuck(duty.id, before, answeredSince)).length) return 0
+    return ledger.locked(duty.id, async (db, fresh) => {
+      if (fresh?.state !== 'on') return 0
+      const found = await db.stuck(fresh.id, before, answeredSince)
+      for (const r of found) {
+        const answered = r.state === 'escalated'
+        if (!answered) await db.change(r, { state: 'escalated', ask: DUTY_STUCK_ASK, escalated_at: new Date(now()) }, null)
+        await db.releaseRoute(r.id, !answered)
+      }
+      return found.length
+    })
+  }
+
   async function route(me, id, input) {
     await must(me)
     fields(input, ['agent', 'session', 'device', 'dispatchEpoch'])
@@ -1000,7 +1077,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
   // does with its duty key; the agent and session it names must match the routing as well.
   // For the desktop client, before it starts a session on the page's word: whether this key is the one handed out for
   // this person's item, the item is not settled, and their dispatch duty is on. Reads only: binds nothing, changes
-  // nothing, is no heartbeat. { ok: true, threadKey, messageId, agent, session } or { ok: false, reason: 'dispatch_off' | 'bad_key' | 'settled' }.
+  // nothing, is no heartbeat. { ok: true, threadKey, messageId, agent, session, state, answered } or { ok: false, reason: 'dispatch_off' | 'bad_key' | 'settled' }.
   async function check(me, id, itemKey) {
     // Duties not open to this person (switched off, or out of the pilot): nothing of theirs is on.
     if (!await availableFor(me)) return { ok: false, reason: 'dispatch_off' }
@@ -1011,8 +1088,10 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     if (!assignment?.routed_at || !dutyKeyMatches(assignment.key_hash, itemKey)) return { ok: false, reason: 'bad_key' }
     if (!unfinished.includes(row.state)) return { ok: false, reason: 'settled' }
     // What the client goes by from here on, as the service itself has it, never as the page said it: the item's thread,
-    // its original message, the client it was routed to, and the session that took it (null while none has).
-    return { ok: true, threadKey: assignment.thread_key, messageId: row.source_id, agent: assignment.agent, session: assignment.session ?? null }
+    // its original message, the client it was routed to, and the session that took it (null while none has). state and
+    // answered: escalated and not answered waits for the person, so its session is not to be asked to get on with it.
+    return { ok: true, threadKey: assignment.thread_key, messageId: row.source_id, agent: assignment.agent, session: assignment.session ?? null,
+      state: row.state, answered: Boolean(row.owner_answered_at) }
   }
 
   // Routed without a session, the first session that comes with the key and the agent routed takes it (bound under the
@@ -1027,7 +1106,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
       assignment.agent !== agent || !dutyKeyMatches(assignment.key_hash, itemKey) || session.includes(itemKey)) throw refused()
     if (assignment.session == null) {
       if (!unfinished.includes(row.state)) throw refused()
-      const bind = async () => { if (!await db.bindSession(id, session, assignment.key_hash)) throw refused() }
+      const bind = async () => { if (!await db.bindSession(id, session, assignment.key_hash, new Date(now()))) throw refused() }
       if (defer) return { ...assignment, session, bind }
       await bind()
       return { ...assignment, session }
@@ -1132,7 +1211,7 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
       // with skip): theirs, not the leader's speech.
       const decided = ['reply', 'skip'].includes(action) && r.state === 'escalated' && Boolean(r.owner_answered_at)
       if (r.state !== 'claimed' && !decided) throw handled(r)
-      let limited = false, body, follows = null, held = false, reached = false
+      let limited = false, body, follows = null, held = false, reached = false, quiet = false
       const patch = {}
       if (action === 'skip') Object.assign(patch, { state: 'skipped', note: words(input.why, true), resolved_at: at })
       else {
@@ -1176,7 +1255,8 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
           Object.assign(patch, follows ? { state: 'escalated', ask: DUTY_FOLLOW_ASK, suggest: null, escalated_at: at, follows }
             : { state: 'escalated', ask: limited ? DUTY_LIMIT_ASK : words(input.ask),
               suggest: words(input.suggest, true), escalated_at: at, ...(input.urgent ? { urgent: true } : {}), ...(held ? { capped_at: at } : {}) })
-          body = follows || held ? null : ack(locale)
+          quiet = r.source === 'dm' && !input.credential
+          body = follows || held || quiet ? null : ack(locale)
         } else if (action === 'decline') {
           Object.assign(patch, { state: 'declined', note: words(input.reason), resolved_at: at, ...(held ? { capped_at: at } : {}) })
           body = held ? null : refusal(locale)
@@ -1195,11 +1275,11 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
           const message = await deliver(me, r, { body, mark, state: patch.state }, c)
           if (patch.state === 'replied') patch.reply_message_id = message.id
           else Object.assign(patch, { ack_message_id: message.id, ack_at: at })
-        } else if (r.why === 'task' && ['escalated', 'declined'].includes(patch.state) && !r.ack_message_id) {
+        } else if ((r.why === 'task' || (quiet && patch.state === 'escalated')) && ['escalated', 'declined'].includes(patch.state) && !r.ack_message_id) {
           // Nothing is said (a fixed sentence held back by its limits, or the hour the limit holds): the task the
           // original hands the person still goes with the item's state, working or declined, as it would with the
           // sentence, in this same transaction. Only the sentence is not added.
-          await deliver(me, r, { body: null, note: patch.state === 'declined' ? refusal(locale) : ack(locale), mark, state: patch.state }, c)
+          await deliver(me, r, { body: null, note: patch.state === 'declined' ? refusal(locale) : quiet ? t(locale, 'duty.reply.handed') : ack(locale), mark, state: patch.state }, c)
         }
       }
       await db.change(r, patch, null)
@@ -1363,5 +1443,5 @@ export function createDutyItemService({ ledger, sessions, must, availableFor, en
     await db.close(id, { end_reason: reason, ended_at: endedAt, summary, stop_notice_pending: reason === 'agent' ? n.pending : null })
     return { summary, closed: true, counts: n, endedAt }
   }
-  return { capture, settledElsewhere, statusHolding, leadFor, proves, wait, dispatchEvents, route, check, list, detail, messageAttachments, act, stop, stillVisible, ready: id => ledger.ready(id), counts: id => ledger.counts(id) }
+  return { capture, settledElsewhere, statusHolding, leadFor, proves, wait, dispatchEvents, releaseStuck, route, check, list, detail, messageAttachments, act, stop, stillVisible, ready: id => ledger.ready(id), counts: id => ledger.counts(id) }
 }

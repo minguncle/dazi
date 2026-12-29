@@ -1,0 +1,16 @@
+/* 本人参与标识（12-21）：灰点＝本人在场，琥珀＝本人还没看，主题色＝已请过目，绿＝本人已认可 */
+.msg-meta .presence-tag{display:inline-flex;align-items:center;gap:5px;min-height:20px;padding:0 7px;border-radius:7px;font-size:12px;font-weight:600;white-space:nowrap}
+.presence-tag::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.msg-meta .presence-tag.present{padding:0 2px;color:var(--ink-3);font-weight:500}
+.presence-tag.present::before{opacity:.65}
+.presence-tag.alone{background:var(--amber-soft);color:var(--amber)}
+.presence-tag.asked{background:var(--selected);color:var(--accent)}
+.presence-tag.approved{background:rgba(22,163,74,.12);color:var(--emerald)}
+.presence-tag.approved::before{content:"✓";background:none;width:auto;height:auto}
+.presence-actions,.presence-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.presence-actions{margin-top:5px}
+.presence-actions button,.presence-bar button{display:inline-flex;align-items:center;gap:4px;padding:4px 9px;min-height:26px;font-size:12px;font-weight:500;border:1px solid var(--hairline-strong);border-radius:8px;background:var(--stage);color:var(--ink-2);cursor:pointer}
+.presence-actions button:hover,.presence-bar button:hover{background:var(--hover);color:var(--ink)}
+.presence-actions .presence-action:first-child,.presence-bar button:last-child{background:var(--cta-bg);border-color:var(--cta-bg);color:var(--cta-fg)}
+.presence-bar{margin:6px 16px;padding:6px 10px;border-radius:12px;background:var(--amber-soft);color:var(--ink);font-size:13px}
+.presence-bar span{flex:1 1 230px}

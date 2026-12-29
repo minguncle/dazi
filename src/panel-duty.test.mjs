@@ -907,6 +907,7 @@ test('规则和设置：锁定的两段只读，保存只发改过的段，恢�
   await say('lin', 'groups', { name: '搭子开发', memberIds: [PEOPLE.xu.id] })
   await onDuty(f, PEOPLE.lin)
   const page = await openPage(t, f, sessions.lin)
+  await vi.waitFor(() => expect(page.panel.state.groups.some(g => g.id === tea.id)).toBe(true), { timeout: 8000 })
   await openDutySettings(page, 'rules')
   const rule = key => page.doc.querySelector(`textarea[data-duty-rule="${key}"]`)
   const extra = () => page.doc.querySelector('textarea[aria-label="补充说明"]')
@@ -1068,7 +1069,7 @@ test('同事那边：对方值守中时私信顶栏和通讯录有「AI 值守�
   await duty.handle('素材清单发群里了', 'reply', { text: '收到了' })
   await inGroup('lin', group.id, '这条是本人在群里说的')
 
-  // 陈屿看和林晓的私信：名字后面「AI 值守中」，副标题说明；两条代回带「AI 代回」，本人自己回的那条没有。
+  // 陈屿看和林晓的私信：名字后面「AI 值守中」，副标题说明；直接答复带「AI 代回」，本人自己回的那条没有。
   const chen = await openPage(t, f, sessions.chen)
   await chen.panel.openConversation(PEOPLE.lin.id)
   await vi.waitFor(() => expect(chen.$('message-detail').textContent).toContain('在资料索引里'))
@@ -1077,14 +1078,14 @@ test('同事那边：对方值守中时私信顶栏和通讯录有「AI 值守�
   expect(chen.$('chat-duty-tag').textContent).toBe('AI 值守中')
   expect(chen.$('chat-sub').textContent).toBe('对方的 AI 在代为值守，拿不准的会转给本人')
   const tagged = page => page.all('#message-detail .msg-item').filter(item => item.querySelector('.msg-meta .duty-tag')).map(item => item.querySelector('.msg-surface, .msg-body, .bubble')?.textContent ?? item.textContent)
-  expect(tagged(chen)).toHaveLength(2)
+  expect(tagged(chen)).toHaveLength(1)
   expect(tagged(chen)[0]).toContain('在资料索引里')
-  expect(tagged(chen)[1]).toContain('收到，已转告本人。')
-  expect(chen.all('#message-detail .msg-meta .duty-tag').map(tag => [tag.textContent, tag.className])).toEqual([['AI 代回', 'duty-tag ai'], ['AI 代回', 'duty-tag ai']])
+  expect(chen.$('message-detail').textContent).not.toContain('收到，已转告本人。')
+  expect(chen.all('#message-detail .msg-meta .duty-tag').map(tag => [tag.textContent, tag.className])).toEqual([['AI 代回', 'duty-tag ai']])
   expect(chen.all('#message-detail .msg-item').find(item => item.textContent.includes('这条是本人自己回的')).querySelector('.duty-tag')).toBeNull()
   // 私信里代回的也只带「AI 代回」，不再另说「由林晓的 Claude 发出」（别的 AI 代发的私信才这样说）。
   const dutyMetas = page => page.all('#message-detail .msg-item').filter(item => item.querySelector('.msg-meta .duty-tag')).map(item => item.querySelector('.msg-meta').textContent)
-  expect(dutyMetas(chen)).toHaveLength(2)
+  expect(dutyMetas(chen)).toHaveLength(1)
   for (const said of dutyMetas(chen)) expect(said).not.toContain('的 Claude 发')
   // 和没在值守的人的私信、群、自己：顶栏没有这个标签。
   await chen.panel.openGroup(group.id)
@@ -1109,8 +1110,8 @@ test('同事那边：对方值守中时私信顶栏和通讯录有「AI 值守�
   await lin.panel.openConversation(PEOPLE.chen.id)
   await vi.waitFor(() => expect(lin.$('message-detail').textContent).toContain('在资料索引里'))
   expect(lin.$('chat-duty-tag').hidden).toBe(true)
-  expect(lin.all('#message-detail .msg-item.mine .msg-meta .duty-tag').map(tag => tag.textContent)).toEqual(['AI 代回', 'AI 代回'])
-  expect(dutyMetas(lin)).toHaveLength(2)
+  expect(lin.all('#message-detail .msg-item.mine .msg-meta .duty-tag').map(tag => tag.textContent)).toEqual(['AI 代回'])
+  expect(dutyMetas(lin)).toHaveLength(1)
   for (const said of dutyMetas(lin)) expect(said).not.toContain('由我的 Claude 发出')
   await lin.panel.openGroup(group.id)
   if (lin.$('group-lanes').hidden) lin.all('[aria-controls="group-lanes"]')[0]?.click()
@@ -1128,7 +1129,7 @@ test('同事那边：对方值守中时私信顶栏和通讯录有「AI 值守�
   await chen.panel.loadMessages()
   expect(chen.$('chat-duty-tag').hidden).toBe(true)
   expect(chen.$('chat-sub').textContent).not.toContain('代为值守')
-  expect(chen.all('#message-detail .msg-meta .duty-tag')).toHaveLength(2)
+  expect(chen.all('#message-detail .msg-meta .duty-tag')).toHaveLength(1)
   expect([chen.errors, lin.errors]).toEqual([[], []])
 })
 

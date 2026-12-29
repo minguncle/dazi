@@ -1,6 +1,8 @@
+import { createPersonPresence, migratePersonPresence } from './person-presence.mjs'
 import { createMessageForward } from './message-forward.mjs'
 import { companyProjectNames } from './knowledge-base-project-store.mjs'
 import { createMessageOrigins, createReplyRoutes, migrateMessageOrigins } from './message-origins.mjs'
+import { createUserEventHub } from './orca-events.mjs'
 import { createAgentPrefs, createAgentPrefsStore, migrateAgentPrefs } from './agent-prefs.mjs'
 import express from 'express'
 import { resolveListenAddress } from './listen-config.mjs'
@@ -51,6 +53,7 @@ import { ensureFirstAdmin } from './local-auth.mjs'
 import { createOrgStore, migrateOrg } from './org-store.mjs'
 import { createShareNotices, migrateShareNotices } from './share-notices.mjs'
 import { createGroupStore, migrateGroups, createGroups } from './groups.mjs'
+import { createMysqlTurnStore, createTurnLedger, migrateTurnLedger } from './turn-ledger.mjs'
 import { createGroupGoals } from './group-goals.mjs'
 import { createDuty, createDutyStore, dutySwitch } from './duty.mjs'
 import { createSqlDutyItems, migrateDutyRoutes } from './duty-items.mjs'
@@ -302,6 +305,7 @@ if (objectStore) console.info(JSON.stringify({ event: 'object-store.on', bucket:
 await migrateMessages(pool)
 await migrateMessageOrigins(pool)
 await migrateAgentPrefs(pool)
+await migratePersonPresence(pool)
 await migrateScheduledMessages(pool)
 await migrateStrongPokes(pool)
 // Group uploads and membership are shared by both HTTP instances.
@@ -312,6 +316,9 @@ await migrateStrongPokes(pool)
 const groupsRuntime = runtimeEnvironment
 const groupsSetting = process.env.DAZI_GROUPS_ENABLED || { test: 'true', production: 'true' }[groupsRuntime] || 'false'
 const groupsEnabled = groupsSetting === 'true' || groupsSetting === 'pilot'
+// 「轮到谁」账本：record 边发消息边记，面板的「等你」一叠牌读它。其他值不建表、不记，面板也就不出牌。
+const turnLedgerSetting = process.env.DAZI_TURN_LEDGER || { test: 'record', production: 'record' }[groupsRuntime] || 'off'
+const turnLedger = groupsEnabled && turnLedgerSetting === 'record' ? createTurnLedger(createMysqlTurnStore(pool)) : null
 const groupPilots = new Map()
 const pilotUsers = pilotUserIds(process.env.DAZI_PILOT_USERS)
 async function groupPilot(person) {
@@ -324,6 +331,7 @@ async function groupPilot(person) {
 }
 if (groupsEnabled) {
   await migrateGroups(pool)
+  if (turnLedger) await migrateTurnLedger(pool)
   await migrateTaskThreads(pool)
   await migrateDutyRoutes(pool)
 }
@@ -377,7 +385,14 @@ const dutySetting = dutySwitch(process.env.DAZI_DUTY_ENABLED, { goals: goalsEnab
 const dutyEnabled = dutySetting !== 'off'
 const onDutyMessage = dutyEnabled ? (msg, c) => dutyService.items.capture(msg, c) : null
 const origins = createMessageOrigins(pool)
-const groupMessageStore = createMessageStore(pool, onDutyMessage, { origins })
+const presence = createPersonPresence(pool)
+let userEventHub = null
+const onUserEvent = (userId, event) => userEventHub?.emitSafe(userId, event)
+const notifyReview = async (owner, id, requester, group) => {
+  const locale = localeForUser(await identityStore.getUser(owner.id).catch(() => null))
+  return notifyPersonal(owner, t(locale, 'messages.reviewRequest', { name: requester.name, group: group?.name || '' }), 'review:' + id + ':' + requester.id)
+}
+const groupMessageStore = createMessageStore(pool, onDutyMessage, { origins, presence })
 // 值守 is made after the groups and the goals it is built on, which both tell it things: set once it exists.
 let dutyService = null
 let strongPokes = null
@@ -395,17 +410,19 @@ const notifyPersonal = async (person, body, requestId, options = {}) => {
   })
 }
 const groups = groupsEnabled ? createGroups({
-  origins,
+  origins, presence, notifyReview,
   onStrongPokeAutoResolve,
+  sendNudge: (...args) => strongPokes.sendResolved(...args),
   goalsEnabled,
   rosterTtlMs:30_000, accessTtlMs:15_000,
-  store:createGroupStore(pool,connectDedicated),identity:identityStore,accessible:groupProjects,projectRosters:groupProjectRosters,
+  turns:turnLedger,
+  store:createGroupStore(pool,connectDedicated,{ledger:turnLedger}),identity:identityStore,accessible:groupProjects,projectRosters:groupProjectRosters,
   projectById,
   // An administrator who opens a project's group joins the project as its owner (groups.mjs create).
   joinProject:(me,project)=>identityStore.setMember(project.id,me.id,'owner',`user:${me.id}`),
   ...(groupsSetting === 'pilot' ? { allowed: groupPilot } : {}),
   cards:(people,options)=>agentProfiles.cards(people,options),
-  onDutyMessage,
+  onDutyMessage, onUserEvent,
   appMentions:{listening:(...args)=>appCallbacks.mentionTargets(...args),mentioned:(...args)=>appCallbacks.mention(...args),inGroup:(...args)=>apps.inGroup(...args)},
   onDuty: ids => dutyService ? dutyService.onDutyFor(ids) : new Map(),
   readEntry:async(me,uri)=>projectContext.read(await groupEntryScope(me,uri,false),{uri}),
@@ -442,6 +459,8 @@ const duty = dutyService = createDuty({
   replyRoutes: (...args) => replyRoutes(...args),
   store: dutyStore, notifier: dutyNotifier, groups, goals, enabled: dutyEnabled,
   itemStore: createSqlDutyItems(pool, connectDedicated), messages: () => messages,
+  lookupNudge: id => strongPokes?.lookup(id),
+  onNudgeReply: (info, connection) => strongPokes?.dutyReported(info, connection),
   ...(dutySetting === 'pilot' ? { allowed: groupPilot } : {}),
   personOf: dutyPerson,
 })
@@ -461,11 +480,11 @@ const appCallbacks = createAppCallbacks({ apps, store: createAppCallbackStore(po
   stillOwed: event => event.type === 'message.reply' ? messages.appReplyLive(event.messageId, event.appId)
     : event.type === 'message.mention' ? (groups ? groups.appMentionLive(event.messageId, event.appId) : false) : true })
 const agentPrefs = createAgentPrefs({ store: createAgentPrefsStore(pool), duty })
-const messages = createMessages({ groups, appEvents: appCallbacks, delivery: agentPrefs.read,
+const messages = createMessages({ groups, notifyReview, onUserEvent, appEvents: appCallbacks, delivery: agentPrefs.read,
   onDutySettled: (me, id, reason) => dutyService?.items.settledElsewhere(me, id, reason),
   onStrongPokeAutoResolve,
   store: groupMessageStore, identity: identityStore, org: orgStore,
-  share: (scope, uri, person) => projectContext.attachFor(scope, uri, person),
+  share: (scope, uri, person, permit) => projectContext.attachFor(scope, uri, person, permit),
   // projectContext is created just below; this runs per message.
   keptFile: (scope, id) => projectContext.keptFile(scope, id),
   openFile: async fileId => {
@@ -479,11 +498,14 @@ strongPokes = createStrongPokes({
   store: createStrongPokeStore(pool),
   messages,
   groups,
+  onNudge: duty.captureNudge,
 })
 const taskThreads = groupsEnabled ? createTaskThreads({
   store: createTaskThreadStore(pool, connectDedicated), groups, messages, identity: identityStore,
 }) : null
 const replyRoutes = createReplyRoutes({ origins, messages, groups })
+userEventHub = createUserEventHub({ origins, messageStore: groupMessageStore, messages, groups, replyRoutes, panelStore, apps })
+
 const scheduledMessages = createScheduledMessages({
   store: createScheduledStore(pool), messages, identity: identityStore,
   notify: notifyPersonal,
@@ -497,6 +519,8 @@ const decisionsEnabled = decisionsSetting === 'true' || decisionsSetting === 'pi
 if (decisionsEnabled) await migrateDecisions(pool)
 const decisions = decisionsEnabled ? createDecisions({
   store: createDecisionStore(pool), messages, messageStore: groupMessageStore, groups, identity: identityStore,
+  sendNudge: (...args) => strongPokes.sendResolved(...args),
+  settleNudge: onStrongPokeAutoResolve,
   enabled: decisionsEnabled, keptFile: (scope, id) => projectContext.keptFile(scope, id), ...(decisionsSetting === 'pilot' ? { allowed: groupPilot } : {}),
 }) : null
 // Decisions whose time is up end within a minute, on the instance that does the background work.
@@ -897,10 +921,10 @@ registerProjectSkillRoutes(app, {
   agentPrefs,
   brief: createProjectBrief({ context: projectContext, imports: contextImports }),
   parents: projectParents,
-  memory, goals, decisions,
+  memory, goals, decisions, eventHub: userEventHub, presence,
   duty,
   shares: promotions,
-  groups, messages, messageForward, scheduledMessages, taskThreads,
+  groups, messages, messageForward, strongPokes, scheduledMessages, taskThreads,
   factConflicts, factSweep,
   panelLink: panel.noticeLink,
   agents: agentProfiles,
@@ -926,4 +950,5 @@ httpServer = app.listen(port, host, () => {
 httpServer.requestTimeout = 30 * 60_000
 
 // Taking back, made to hold: what is still in a project after it was taken back moves out, leftover marks come off.
+scheduleBackground(() => drain.every(300_000, () => memory.settleMirrors().catch(error => console.error(`Mirror sweep failed: ${error.message}`))))
 if (captureMode() === 'excerpt') scheduleBackground(() => drain.every(300_000, () => memory.settleWithdrawals().catch(error => console.error(`Withdrawal sweep failed: ${error.message}`))))

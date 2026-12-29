@@ -211,5 +211,10 @@
   "groups.node.closed": "This thread is closed.",
   "groups.node.changed": "This delivery changed. Refresh to review it.",
   "groups.error.GROUP_LINE_NOT_CLAIMED": "You are not following this thread.",
-  "groups.roster.changed": "The group membership changed."
+  "groups.roster.changed": "The group membership changed.",
+  "groups.announcement.version": "Provide the announcement version or null for the first post.",
+  "groups.announcement.stale": "The announcement changed. Copy your draft and reopen to review the latest version.",
+  "groups.event.announcementPosted": "{name} posted a group announcement",
+  "groups.event.announcementUpdated": "{name} updated the group announcement",
+  "groups.turn.closed": "This item is complete. Reply in the group to reopen it."
 }

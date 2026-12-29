@@ -661,11 +661,19 @@ function normalizeSettings(row) {
  */
 export function createDuty({
   store, groups = null, goals = null, enabled = false, allowed = async () => true, now = () => Date.now(),
-  itemStore = null, messages = () => null, notifier = null, replyRoutes = null,
+  itemStore = null, messages = () => null, notifier = null, replyRoutes = null, lookupNudge = null, onNudgeReply = null,
   commandUsage = dutyCommandUsage, log = line => console.info(line),
   personOf = async id => ({ kind: 'user', id, name: id }),
 } = {}) {
   const viewDuty = row => dutyView(row, Boolean(itemStore))
+  const nudgeOf = async (me, row) => {
+    if (!row.thread_id?.startsWith('nudge:')) return null
+    const candidate = await lookupNudge?.(row.source_id)
+    return candidate?.targetId === me.id ? candidate : null
+  }
+  const nudgedRow = (row, poke) => ({ ...row, source_id: poke.messageId, nudge: poke })
+  const nudgeOriginal = (found, poke) => poke && found && !found.gone
+    ? { ...found, body: `${poke.senderName}在催：${found.body ?? poke.summary}` } : found
   const dispatchAgentOf = async row => (await itemStore?.dispatchAgentOf?.(row.id)) ?? 'claude'
   const viewDispatchDuty = async row => itemStore && isDispatch(row)
     ? { ...viewDuty(row), dispatchAgent: await dispatchAgentOf(row), ...(row.state === 'on' ? { dispatchEpoch: dispatchEpochOf(row) } : {}) }
@@ -674,7 +682,17 @@ export function createDuty({
     rules: async me => agentRules(me, normalizeSettings(await store.settings(me.id))), original: originals, context: contextOf, ownGoal,
     promised: (me, item) => item.source === 'dm' ? messages()?.followFromDuty?.(me, item.messageId, item.ownerAnswer)
       : groups?.followFromDuty?.(me, item.groupId, item.messageId),
-    deliver: (me, row, input, c) => (row.source === 'dm' ? messages() : groups).dutyReply(me, row, input, c, items.capture),
+    deliver: async (me, row, input, c) => {
+      const poke = await nudgeOf(me, row)
+      if (poke && (input.body == null || input.state !== 'replied')) return null
+      const delivered = await (row.source === 'dm' ? messages() : groups)
+        .dutyReply(me, poke ? nudgedRow(row, poke) : row,
+          poke ? { ...input, mark: { ...input.mark, nudge: true } } : input, c, items.capture)
+      if (poke && delivered) await onNudgeReply?.({
+        id: poke.id, sourceType: row.source, messageId: poke.messageId, targetId: me.id, reply: input.body,
+      }, c)
+      return delivered
+    },
   })
   // The language a duty's own words are said in: its person's, from the request when there is one (`me`), otherwise
   // as the person is kept (the minute check, a goal that ended by itself).
@@ -687,12 +705,19 @@ export function createDuty({
   // private ones are looked at in one read, a group's in one go per group (one transaction); a group the person can no
   // longer open says they left it. So a wait, or a page of the list, looks at its originals in 1 + (groups) reads.
   async function originals(me, rows) {
+    if (lookupNudge) {
+      const remapped = await Promise.all(rows.map(async row => {
+        const poke = await nudgeOf(me, row)
+        return poke ? nudgedRow(row, poke) : row
+      }))
+      rows = remapped
+    }
     const seen = new Map()
     const byGroup = new Map()
     const direct = rows.filter(row => row.source === 'dm')
     if (direct.length) {
       const found = await messages().dutyOriginals(me, direct)
-      for (const row of direct) seen.set(row.id, found.get(row.id) ?? { gone: 'recalled' })
+      for (const row of direct) seen.set(row.id, nudgeOriginal(found.get(row.id), row.nudge) ?? { gone: 'recalled' })
     }
     for (const row of rows) {
       if (row.source !== 'dm') byGroup.set(row.group_id, [...byGroup.get(row.group_id) || [], row])
@@ -704,7 +729,7 @@ export function createDuty({
       } catch (error) {
         if (![403, 404].includes(error.statusCode)) throw error
       }
-      for (const row of list) seen.set(row.id, found ? found.get(row.source_id) ?? { gone: 'recalled' } : { gone: 'left' })
+      for (const row of list) seen.set(row.id, found ? nudgeOriginal(found.get(row.source_id), row.nudge) ?? { gone: 'recalled' } : { gone: 'left' })
     }
     return seen
   }
@@ -712,9 +737,12 @@ export function createDuty({
   // One item's original with the messages before it: in the same private conversation, or up its reply chain in a
   // group. Read the way the originals are, so what is gone for the person reads as gone here too.
   async function contextOf(me, row, limit) {
-    if (row.source === 'dm') return messages().dutyContext(me, row, limit)
+    const poke = await nudgeOf(me, row)
+    if (poke) row = nudgedRow(row, poke)
     try {
-      return await groups.dutyContext(me, row.group_id, row.source_id, limit)
+      const found = row.source === 'dm' ? await messages().dutyContext(me, row, limit)
+        : await groups.dutyContext(me, row.group_id, row.source_id, limit)
+      return { ...found, original: nudgeOriginal(found.original, poke) }
     } catch (error) {
       if (![403, 404].includes(error.statusCode)) throw error
       return { original: { gone: 'left' }, before: [] }
@@ -1306,9 +1334,20 @@ export function createDuty({
   }
 
   // The minute check, on the leading instance: every duty that has not ended is brought up to date, and a duty that is
-  // on has its goal renewed once less than a day is left of it. Renewing happens here and nowhere else.
+  // on has its goal renewed once less than a day is left of it. Renewing happens here and nowhere else. What an item
+  // session took and never settled is let go here too (duty-items.mjs releaseStuck).
+  // 私聊转给本人时原消息挂着「处理中」。事项结束的路有好几条（代回、略过、本人自己回了、值守关了），一条条去收总会漏，
+  // 所以每分钟把刚结束的统一收一遍：只收这件事项自己挂的，收过的再收一次没有影响。往回看七天，发版或停机漏掉的也补得上。
+  async function clearEndedMarks() {
+    const inbox = messages()
+    if (!itemStore?.finishedDirect || !inbox?.dutyItemEnded) return
+    try {
+      for (const r of await itemStore.finishedDirect(new Date(now() - 7 * 86_400_000))) await inbox.dutyItemEnded(r.user_id, r.source_id, r.id)
+    } catch (error) { log(`[duty] 处理中标记没收完：${error?.code || error?.message || error}`) }
+  }
   async function tick() {
     if (!enabled || !goals?.available?.()) return 0
+    await clearEndedMarks()
     let count = 0
     for (const open of await store.open()) {
       try {
@@ -1316,6 +1355,7 @@ export function createDuty({
         if (row?.state === 'on' && lead?.running && +new Date(lead.expiresAt) - now() < DUTY_RENEW_BELOW_MS) {
           await goals.renew(row.group_id, row.goal_id, DUTY_GOAL_HOURS)
         }
+        if (row?.state === 'on') await items?.releaseStuck(row)
         count++
       } catch (error) {
         log(`[duty] 定时检查没做完：${error?.code || 'ERROR'}`)
@@ -1374,7 +1414,16 @@ export function createDuty({
     return { ok: true }
   }
 
-  return { items, following, settleFollowing, availableFor, deliveryStatus, get, checkLead, request, start, stop, ...(items ? { dispatchStart, dispatchStop, dispatchEvents } : {}), settings, saveSettings, resetSettings, onDutyFor, goalClosed, tick }
+  function captureNudge(poke, body) {
+    return items?.capture({
+      source: poke.sourceType, id: poke.id, from: poke.senderId, name: poke.senderName,
+      to: poke.targetId, members: [poke.targetId], mentions: [poke.targetId], groupId: poke.groupId,
+      groupName: poke.groupName, seq: poke.taskSeq, at: new Date(poke.createdAt),
+      agent: 'nudge', nudge: true, body: `${poke.senderName}在催：${body}`,
+    })
+  }
+
+  return { items, captureNudge, following, settleFollowing, availableFor, deliveryStatus, get, checkLead, request, start, stop, ...(items ? { dispatchStart, dispatchStop, dispatchEvents } : {}), settings, saveSettings, resetSettings, onDutyFor, goalClosed, tick }
 }
 
 // The header a duty's leader proves itself with: the key duty/start handed it.

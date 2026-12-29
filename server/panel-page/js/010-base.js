@@ -174,6 +174,7 @@
     reportReqIds: new Map(),
     reportAttachOpenKey: null,
     submittingKeys: new Set(),
+    peerHistoryLoaded: new Set(), dmHistory: new Map(),
     prunedDmIds: new Set(),
     dialogSubmitting: false,
     editingGroupId: null,
@@ -416,6 +417,7 @@
     trash: ['M4 7h16', 'M10 11v6', 'M14 11v6', 'M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12', 'M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3'],
     refresh: ['M21 4v6h-6', 'M20.5 15a9 9 0 1 1-2.1-8.4L21 10'],
     vote: ['M4 13.5h16V20H4z', 'M8 9.2l2.6 2.6L16.2 6.2'],
+    announcement: ['M3 9h5l11-5v16L8 15H3z', 'M8 9v6', 'M5 15l1.5 5h3L8 15', 'M21 10v4'],
     conflict: ['M12 3v18', 'M5 8h14', 'M7 8l-2.5 5.5a3 3 0 0 0 5 0L7 8z', 'M17 8l-2.5 5.5a3 3 0 0 0 5 0L17 8z'],
   }
   function icon(name, px = 16) {

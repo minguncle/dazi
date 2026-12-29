@@ -2395,6 +2395,15 @@ def show(memory, needle):
 
 def memory_command(args):
     memory = Memory()
+    if args.action == 'add':
+        if args.id or not (args.kind and args.title and args.body):
+            raise ValueError(t('hooks.memory.addFields'))
+        body = {key: getattr(args, key) for key in ('kind', 'title', 'body', 'tier', 'triggers') if getattr(args, key) is not None}
+        if args.force:
+            body['force'] = True
+        return memory.client.call('memories', 'POST', body)
+    if not args.id:
+        raise ValueError(t('hooks.memory.idRequired'))
     if args.action == 'show':
         return show(memory, args.id)
     if args.action == 'accept':
@@ -2455,8 +2464,10 @@ def main(argv):
     watch = sub.add_parser('doubao-watch', help=argparse.SUPPRESS)
     watch.add_argument('--once', action='store_true')
     item = sub.add_parser('memory')
-    item.add_argument('action', choices=['show', 'forget', 'personal', 'update', 'accept', 'dismiss'])
-    item.add_argument('id')
+    item.add_argument('action', choices=['show', 'forget', 'restore', 'personal', 'update', 'accept', 'dismiss', 'add'])
+    item.add_argument('id', nargs='?')
+    item.add_argument('--kind', choices=['偏好', '边界', '经验'])
+    item.add_argument('--force', action='store_true', help=t('hooks.memory.force'))
     item.add_argument('--project')
     item.add_argument('--title')
     item.add_argument('--body')

@@ -1,3 +1,4 @@
+import { appError as localizedError } from './i18n/index.mjs'
 const PERSONAL_RULES = `一、个人规则（scope=personal，只进本人的个人空间，以后每次对话都会影响 Agent）
 - 偏好：用户本人的习惯和要求，以后还适用（kind=偏好）
 - 边界：用户定下的不能做的事、红线；用户说系统以后不准怎样（比如不要开放某个入口、不要加某种限制、某样东西不能删），就算这轮 AI 已经照做了也算（kind=边界）
@@ -144,7 +145,8 @@ export async function migrateMemories(pool) {
   // An empty tier means not classified yet; backfillTiers fills it in.
   for (const column of ["tier VARCHAR(8) NOT NULL DEFAULT ''", "triggers VARCHAR(255) NOT NULL DEFAULT ''", "directory VARCHAR(32) NOT NULL DEFAULT ''", "share VARCHAR(16) NOT NULL DEFAULT ''",
     // form='excerpt': cut from a conversation word for word. uri: where it is once it is in. told_at: when its author was told.
-    "form VARCHAR(8) NOT NULL DEFAULT ''", "nature VARCHAR(8) NOT NULL DEFAULT ''", "uri VARCHAR(700) NOT NULL DEFAULT ''", "told_at DATETIME(3) NULL"]) {
+    "form VARCHAR(8) NOT NULL DEFAULT ''", "nature VARCHAR(8) NOT NULL DEFAULT ''", "uri VARCHAR(700) NOT NULL DEFAULT ''", "told_at DATETIME(3) NULL",
+    "last_hit_at DATETIME(3) NULL", "pinned TINYINT(1) NOT NULL DEFAULT 0"]) {
     await pool.query(`ALTER TABLE kb_memories ADD COLUMN ${column}`).catch(error => { if (error?.code !== 'ER_DUP_FIELDNAME') throw error })
   }
 }
@@ -282,9 +284,20 @@ export function createMemoryLlm({ baseUrl, apiKey, model, fallbacks = [], fetchF
 
 const clip = (value, limit) => [...String(value ?? '').trim()].slice(0, limit).join('')
 
-/** Triggers are stored joined; a comma inside one word would split it, so it is dropped. */
+const GENERIC_TRIGGERS = new Set(['代码', '文件', '修改', '问题', '任务', '内容', '处理', '工作', '工具', '系统', '检查', '方案', '文档', '项目', '消息'])
+const SAFETY_EXEMPT_RE = /禁止|严禁|绝不|不准|红线|生产|外发|花钱|付费|删除|强推|force|隔离副本|worktree|盲审|密钥|脱敏|授权/i
+const DORMANT_WATERLINE = 40
+const DORMANT_ZERO_HIT_MS = 30 * 86400_000
+const DORMANT_IDLE_MS = 60 * 86400_000
+
+/** Triggers are stored joined; a comma inside one word would split it, so it is dropped.
+ * Single-char words and standalone generic words are pruned when more specific words exist. */
 function joinTriggers(value) {
-  const words = (Array.isArray(value) ? value : []).map(word => clip(String(word).replaceAll(',', ' ').replaceAll('，', ' '), 16)).filter(Boolean)
+  const raw = (Array.isArray(value) ? value : [])
+    .map(word => clip(String(word).replaceAll(',', ' ').replaceAll('，', ' '), 16).trim())
+    .filter(Boolean)
+  const filtered = raw.filter(w => [...w].length >= 2 && !GENERIC_TRIGGERS.has(w))
+  const words = filtered.length ? filtered : (raw.length ? [[...raw].sort((a, b) => [...b].length - [...a].length)[0]] : [])
   let joined = ''
   for (const word of words.slice(0, 8)) if (`${joined},${word}`.length <= 255) joined = joined ? `${joined},${word}` : word
   return joined
@@ -385,9 +398,11 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
     return Promise.resolve().then(() => context.import(scope, {
       title: memory.title, content: `# ${memory.title}\n\n${memory.body}\n\n${t(locale, 'memory.mirror.id', { id: memory.id })}`, type: KINDS[memory.kind], kind: memory.kind,
       author: scope.principal.name || t(locale, 'memory.author.self'), tags: [`日期=${day}`], requestId: entryId(memory), confirmConflicts: true, directory: memory.directory || memory.kind,
-    }, undefined, { nature: 'AI加工' })).catch(error => {
+    }, undefined, { nature: 'AI加工' })).then(() => true).catch(async error => {
       log(`Memory mirror failed: ${error.message}`)
-      return alerts?.report('memory-mirror', 'memory.alert.mirror', error.message)
+      try { await alerts?.report('memory-mirror', 'memory.alert.mirror', error.message) }
+      catch (failure) { log(`Memory mirror alert failed: ${failure.message}`) }
+      return false
     })
   }
   /**
@@ -443,8 +458,19 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
     const wanted = comparable(before.title)
     let failure, removed = 0
     try {
+      if (!wanted) return
       const entries = await context.listNotes(scope)
-      for (const entry of entries.filter(e => comparable(e.uri.split('/').pop()).endsWith(wanted))) { await context.removeNote(scope, entry.uri); removed += 1 }
+      const [live] = await pool.query("SELECT id FROM kb_memories WHERE space_id=? AND title=? AND project=? AND status IN ('active','published') LIMIT 1", [before.space_id, before.title, before.project])
+      if (live.length) return
+      for (const { uri } of entries) {
+        const name = uri.split('/').pop()
+        // .md may be part of the title. Keep the full-title check for personal rules.
+        if (![name, name.replace(/\.md$/i, '')].some(value => scope.project?.client === PERSONAL_CLIENT
+          ? comparable(value.replace(/^\d{4}-\d{2}-\d{2}_/, '')) === wanted
+          : comparable(value).endsWith(wanted))) continue
+        await context.removeNote(scope, uri)
+        removed++
+      }
     } catch (error) { failure = error }
     if (removed && !failure) return
     if (attempt < UNMIRROR_RETRIES.length) {
@@ -576,7 +602,144 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
     }
     return out
   }
+  const refreshMirror = (scope, next, previous) => mirror(scope, next).then(ok => {
+    // Punctuation alone changed: removal cannot tell the old copy from the new one.
+    if (ok && previous && comparable(previous.title) !== comparable(next.title)) return unmirror(scope, previous)
+  })
+  const seenMirrors = new Map(), partialMirrors = new Map(), mirrorIds = new Map(), mirrorRetries = new Map()
+  let sweeping = false
+  async function settleMirrors() {
+    const counts = { spaces: 0, read: 0, removed: 0, failed: 0, waiting: 0 }
+    if (!asSystem || sweeping) return counts
+    sweeping = true
+    try {
+      // Newest first: whoever changed rules lately has the most left behind, and a restart begins the round again.
+      const [spaces] = await pool.query("SELECT space_id, MAX(updated_at) AS latest FROM kb_memories WHERE scope='personal' AND form='' AND status IN ('forgotten','active') GROUP BY space_id ORDER BY latest DESC, space_id")
+      const due = spaces.filter(({ space_id: space, latest }) => {
+        const stamp = +new Date(latest), retry = mirrorRetries.get(space)
+        return seenMirrors.get(space) !== stamp && !(retry?.stamp === stamp && retry.until > now().getTime())
+      })
+      // The two newest, then the oldest still waiting: spaces that keep changing must not keep the rest out for good.
+      const order = due.length > 3 ? [due[0], due[1], due.at(-1), ...due.slice(2, -1)] : due
+      for (const { space_id: space, latest } of order) {
+        if (counts.spaces >= 3 || counts.removed >= 40) break
+        const stamp = +new Date(latest)
+        const retry = mirrorRetries.get(space)
+        let scope
+        try { scope = await asSystem(space) } catch { continue }
+        if (scope?.project?.client !== PERSONAL_CLIENT || scope.project.id !== space) continue
+        counts.spaces++
+        const start = counts.removed
+        const progress = partialMirrors.get(space)
+        const pass = progress?.stamp === stamp ? progress : { stamp, done: new Set(), retry: new Set() }
+        let complete = true, listingFailed = false
+        try {
+          const [active] = await pool.query("SELECT title FROM kb_memories WHERE space_id=? AND scope='personal' AND form='' AND status='active'", [space])
+          const titles = new Set(active.map(r => comparable(r.title)))
+          const entries = [], present = new Map()
+          const ids = mirrorIds.get(space) ?? new Map()
+          mirrorIds.set(space, ids)
+          const listed = await context.listNotes(scope)
+          const live = new Set(listed.map(item => item.uri))
+          for (const uri of ids.keys()) if (!live.has(uri)) ids.delete(uri)
+          for (const { uri, isDir } of listed) {
+            const at = uri.indexOf('/沉淀/')
+            if (at < 0) continue
+            const path = uri.slice(at + '/沉淀/'.length).split('/')
+            if (path.length > 2 || (path.length === 2 && !Object.hasOwn(KINDS, path[0]))) continue
+            const name = path.at(-1)
+            if (!/^\d{4}-\d{2}-\d{2}_/.test(name) || (!isDir && !/\.md$/i.test(name))) continue
+            const title = name.slice(11)
+            const keys = [...new Set([title, title.replace(/\.md$/i, '')].flatMap(value =>
+              [comparable(value), comparable(value.replace(/_\d+$/, ''))]))]
+            for (const key of keys) {
+              if (!present.has(key)) present.set(key, [])
+              present.get(key).push(uri)
+            }
+            entries.push({ uri, keys })
+          }
+          // null means no UUID. undefined means the read must wait for the next tick.
+          const mirrorId = async uri => {
+            if (ids.has(uri)) return ids.get(uri)
+            if (counts.read >= 40) return undefined
+            counts.read++
+            const { content, truncated } = await context.read(scope, { uri })
+            if (truncated || typeof content !== 'string') throw new Error('Incomplete mirror content')
+            const id = content.match(/(?:^|\n)编号：([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\s*$/i)?.[1] ?? null
+            ids.set(uri, id)
+            return id
+          }
+          // A pass may span several ticks. Retry missing replacements and failures on the next pass.
+          for (const { uri, keys } of entries) {
+            // Only a unique active title is safe to skip. Its namesakes may belong to withdrawn rules.
+            const matches = keys.filter(key => titles.has(key))
+            if (matches.length && matches.every(key => present.get(key).length === 1)) continue
+            if (pass.done.has(uri) || pass.retry.has(uri)) continue
+            if (counts.removed >= 40) { complete = false; break }
+            let deferred = false
+            try {
+              const id = await mirrorId(uri)
+              if (id === undefined) { deferred = true; continue }
+              if (!id) continue
+              const [[rule]] = await pool.query('SELECT * FROM kb_memories WHERE id=? AND space_id=?', [id, space])
+              if (rule?.scope !== 'personal' || rule.form) continue
+              const current = comparable(rule.title)
+              if (rule.status === 'active') {
+                if (keys.includes(current)) continue
+                let confirmed = false
+                for (const replacement of present.get(current) ?? []) {
+                  const found = await mirrorId(replacement)
+                  if (found === undefined) { deferred = true; break }
+                  if (found === rule.id) { confirmed = true; break }
+                }
+                if (deferred) continue
+                if (!confirmed) {
+                  pass.retry.add(uri)
+                  counts.waiting++
+                  continue
+                }
+              } else if (rule.status !== 'forgotten') continue
+              await context.removeNote(scope, uri)
+              ids.delete(uri)
+              counts.removed++
+            } catch (error) {
+              pass.retry.add(uri)
+              counts.failed++
+              log(`Mirror cleanup failed in ${space}: ${error.message}`)
+            } finally {
+              if (deferred) complete = false
+              else if (!pass.retry.has(uri)) pass.done.add(uri)
+            }
+          }
+        } catch (error) {
+          listingFailed = true
+          counts.failed++
+          log(`Mirror listing failed in ${space}: ${error.message}`)
+        }
+        if (!complete) partialMirrors.set(space, pass)
+        else {
+          partialMirrors.delete(space)
+          if (!listingFailed && !pass.retry.size) {
+            mirrorRetries.delete(space)
+            seenMirrors.set(space, stamp)
+          } else {
+            const state = retry?.stamp === stamp ? retry : { stamp, failures: 0, until: 0, delay: 0 }
+            if (++state.failures === 3) {
+              state.failures = 0
+              state.delay = Math.min(24 * 3_600_000, state.delay * 2 || 3_600_000)
+              state.until = now().getTime() + state.delay
+              log(`Mirror cleanup in ${space}: retry in ${state.delay / 3_600_000}h after 3 incomplete passes (${listingFailed ? 'listing unavailable' : pass.retry.size + ' copies'})`)
+            }
+            mirrorRetries.set(space, state)
+          }
+        }
+        if (counts.removed > start) log(`Mirror cleanup in ${space}: removed ${counts.removed - start}`)
+      }
+      return counts
+    } finally { sweeping = false }
+  }
   return {
+    settleMirrors,
     spaces,
     async capture(scope, { agent, sessionId, text, earlier: before = '', projects = [], mode = 'turn', open } = {}) {
       const space = spaceOf(scope)
@@ -659,12 +822,13 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
         const status = shared ? (direct ? 'published' : 'pending') : 'active'
         const memory = { ...item, id: earlier?.id ?? id(), status }
         // A correction that moves the entry elsewhere leaves no copy behind where it was.
-        if (earlier?.status === 'active' && status !== 'active') void unmirror(scope, earlier)
+        const previous = earlier?.status === 'active' ? { ...earlier } : null
         if (earlier?.status === 'published' && !(status === 'published' && earlier.project === memory.project) && open) void unpublish(earlier, open)
         if (earlier) await pool.query('UPDATE kb_memories SET scope=?, project=?, kind=?, title=?, body=?, tier=?, triggers=?, directory=?, share=?, status=?, source_agent=?, source_session=?, updated_at=? WHERE id=?', [memory.scope, memory.project, memory.kind, memory.title, memory.body, memory.tier, memory.triggers, memory.directory, memory.share, status, ...source, at, earlier.id])
         else await pool.query('INSERT INTO kb_memories (id,space_id,scope,project,kind,title,body,tier,triggers,directory,share,status,source_agent,source_session,hits,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)', [memory.id, space, memory.scope, memory.project, memory.kind, memory.title, memory.body, memory.tier, memory.triggers, memory.directory, memory.share, status, ...source, at, at])
         const brief = { id: memory.id, scope: memory.scope, project: memory.project, kind: memory.kind, title: memory.title, body: memory.body, directory: memory.directory }
-        if (status === 'active') { saved.push(brief); void mirror(scope, memory) }
+        if (previous && status !== 'active') void unmirror(scope, previous)
+        if (status === 'active') { saved.push(brief); void refreshMirror(scope, memory, previous) }
         else if (status === 'published') { published.push(brief); void publish(scope, memory, open) }
         else suggestions.push(brief)
       }
@@ -676,7 +840,7 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
      * hits counts only rules matched to a task: always-on rules go out every turn, so counting them says nothing.
      * A suggestion is asked about only in the conversation it came from; in any other it is an unrelated interruption.
      */
-    async recall(scope, { query, sessionId, backlog = false, filed = false } = {}) {
+    async recall(scope, { query, sessionId, backlog = false, filed = false, hasLocalRules = false, maxAlways, maxMatched } = {}) {
       const space = spaceOf(scope)
       const rows = await workingRows(space)
       const active = rows.filter(r => r.status === 'active' && RECALL_KINDS.includes(r.kind))
@@ -693,17 +857,63 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
       // Spacing differs between people ("Go 测试" / "Go测试"), so neither side keeps any.
       const squeeze = text => text.normalize('NFC').toLowerCase().replace(/\s+/g, '')
       const prompt = squeeze(String(query))
-      const isScene = r => r.tier === 'scene'
-      const matches = r => String(r.triggers ?? '').split(',').some(word => squeeze(word) && prompt.includes(squeeze(word)))
-      const always = active.filter(r => !isScene(r)).slice(0, MAX_ALWAYS)
-      const matched = active.filter(r => isScene(r) && matches(r)).slice(0, MAX_MATCHED)
+      const nowMs = now().getTime()
+      const alwaysCap = Number.isInteger(maxAlways) && maxAlways > 0 ? Math.min(maxAlways, MAX_ALWAYS) : MAX_ALWAYS
+      const matchedCap = Number.isInteger(maxMatched) && maxMatched > 0 ? Math.min(maxMatched, MAX_MATCHED) : MAX_MATCHED
+
+      // Dynamic dormancy view (keeps status='active' so panel/dedup/search stay intact; <=40 rules unaffected for colleagues).
+      const isDormant = r => {
+        if (active.length <= DORMANT_WATERLINE) return false
+        if (r.kind === '边界' || r.tier === 'always' || Number(r.pinned) === 1) return false
+        if (SAFETY_EXEMPT_RE.test(`${r.title ?? ''}\n${r.body ?? ''}`)) return false
+        const updatedMs = new Date(r.updated_at).getTime()
+        const createdMs = r.created_at == null ? updatedMs : new Date(r.created_at).getTime()
+        const lastHitMs = r.last_hit_at == null ? updatedMs : new Date(r.last_hit_at).getTime()
+        const idleMs = nowMs - Math.max(createdMs, updatedMs, lastHitMs)
+        const hits = Number(r.hits || 0)
+        if (hits === 0) return idleMs > DORMANT_ZERO_HIT_MS
+        // Older rules can have hit counts but no recorded last hit.
+        return idleMs > DORMANT_IDLE_MS && (r.last_hit_at != null || hits < 3)
+      }
+      const visible = active.filter(r => !(hasLocalRules && String(r.title ?? '').startsWith('[无本机规则兜底]')))
+      // Strict always-on: only tier==='always' goes out by default; unclassified tier==='' only falls back when fresh (<24h) and always pool is small.
+      const explicitAlways = visible.filter(r => r.tier === 'always')
+      const freshUnclassified = explicitAlways.length < 8
+        ? visible.filter(r => !r.tier && (nowMs - new Date(r.created_at || r.updated_at).getTime()) < 86400_000)
+        : []
+      const always = [...explicitAlways, ...freshUnclassified]
+        .sort((a, b) => (Number(b.pinned || 0) - Number(a.pinned || 0))
+          || ((b.kind === '边界' ? 1 : 0) - (a.kind === '边界' ? 1 : 0))
+          || (new Date(b.updated_at) - new Date(a.updated_at)))
+        .slice(0, alwaysCap)
+      const alwaysIds = new Set(always.map(r => r.id))
+
+      // Specificity scoring for scene rules so narrow business terms beat broad high-hit words before MAX_MATCHED cap.
+      const sceneCandidates = visible.filter(r => !alwaysIds.has(r.id) && !isDormant(r))
+      const scored = []
+      for (const r of sceneCandidates) {
+        const rawHits = String(r.triggers ?? '').split(',').map(squeeze).filter(w => w && prompt.includes(w))
+        if (!rawHits.length) continue
+        rawHits.sort((a, b) => b.length - a.length)
+        const hitWords = []
+        for (const w of rawHits) if (!hitWords.some(longer => longer.includes(w))) hitWords.push(w)
+        const maxWordLen = [...hitWords[0]].length
+        const damp = Math.min(12, Math.round(3 * Math.log10(Number(r.hits || 0) + 1)))
+        const score = 10 * maxWordLen + 4 * hitWords.length + (r.kind === '边界' ? 15 : 0) - damp
+        scored.push({ r, score })
+      }
+      scored.sort((a, b) => (b.score - a.score) || (new Date(b.r.updated_at) - new Date(a.r.updated_at)))
+      const matched = scored.slice(0, matchedCap).map(x => x.r)
       const shown = new Set(matched.map(r => r.id))
-      if (matched.length) await pool.query('UPDATE kb_memories SET hits=hits+1 WHERE id IN (?)', [matched.map(r => r.id)])
+      if (matched.length) {
+        await pool.query('UPDATE kb_memories SET hits=hits+1, last_hit_at=? WHERE id IN (?)', [now(), matched.map(r => r.id)])
+          .catch(() => pool.query('UPDATE kb_memories SET hits=hits+1 WHERE id IN (?)', [matched.map(r => r.id)]))
+      }
       const sentOut = filed && excerpts ? await justFiled(space) : []
       return {
         ...(sentOut.length ? { filed: sentOut } : {}),
         memories: [...always, ...matched].map(row),
-        index: active.filter(r => isScene(r) && !shown.has(r.id)).slice(0, MAX_INDEX).map(r => r.title),
+        index: sceneCandidates.filter(r => !shown.has(r.id)).slice(0, MAX_INDEX).map(r => r.title),
         ...(stale.length ? { backlog: stale } : {}), suggestions,
       }
     },
@@ -763,9 +973,10 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
       const conflicts = (result.conflicts ?? []).map(c => ({ ids: Array.isArray(c?.ids) ? c.ids.map(String).filter(x => byId.has(x)) : [], question: clip(c?.question, 120) }))
         .filter(c => c.ids.length >= 2 && c.question).slice(0, 10)
       for (const { keep, drop, title, body, tier, triggers } of merges) {
+        const previous = { ...keep }
         const at = now()
         await pool.query('UPDATE kb_memories SET title=?, body=?, tier=?, triggers=?, updated_at=? WHERE id=?', [title, body, tier, triggers, at, keep.id])
-        void mirror(scope, { ...row(keep), title, body, tier, triggers })
+        void refreshMirror(scope, { ...row(keep), title, body, tier, triggers }, previous)
         for (const gone of drop) {
           await pool.query('UPDATE kb_memories SET status=?, updated_at=? WHERE id=?', ['forgotten', at, gone.id])
           void unmirror(scope, gone)
@@ -834,6 +1045,27 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
       if (!memory) throw appError('MEMORY_NOT_FOUND', 404)
       return { memory: row(memory) }
     },
+    /**
+     * Writes one personal rule as given, with no model in between: for a rule the person asked for that the conversation
+     * capture did not pick up, and for a client without hooks. Before this the Skill told agents to import a document
+     * into the personal space, which search finds but which is no rule: never always-on, not in `memories`, not reached
+     * by update, forget or the weekly tidy (12-21). Same checks as capture: no second rule under the same or a near title.
+     */
+    async add(scope, { kind, title, body, tier, triggers, force, agent } = {}) {
+      const space = spaceOf(scope)
+      if (!RECALL_KINDS.includes(kind)) throw localizedError('MESSAGE_INVALID', 400, null, { key: 'messages.memory.kind' })
+      const name = clip(title, 60).replace(/[/\\\u0000-\u001f]/g, ' ').trim(), text = clip(body, 2000)
+      if (!name || !text) throw localizedError('MESSAGE_INVALID', 400, null, { key: 'messages.memory.title' })
+      const level = tierOf(tier), words = level === 'always' ? '' : joinTriggers(Array.isArray(triggers) ? triggers : String(triggers ?? '').split(/[,，]/).map(word => word.trim()))
+      if (level === 'scene' && !words) throw localizedError('MESSAGE_INVALID', 400, null, { key: 'messages.memory.triggers' })
+      const rules = (await listRows(space, ['active'], { limit: ROW_CEILING })).filter(r => r.scope === 'personal')
+      const same = rules.find(r => r.title === name) ?? (force === true ? null : rules.find(r => nearTitle(r.title, name)))
+      if (same) throw localizedError('MESSAGE_CONFLICT', 409, null, { key: 'messages.memory.duplicate' })
+      const at = now(), memory = { id: id(), scope: 'personal', project: '', kind, title: name, body: text, tier: level, triggers: words, directory: directoryOf(kind, ''), share: '', status: 'active' }
+      await pool.query('INSERT INTO kb_memories (id,space_id,scope,project,kind,title,body,tier,triggers,directory,share,status,source_agent,source_session,hits,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)', [memory.id, space, memory.scope, memory.project, memory.kind, memory.title, memory.body, memory.tier, memory.triggers, memory.directory, memory.share, memory.status, clip(agent, 32) || 'manual', 'memory-add', at, at])
+      void mirror(scope, memory)
+      return { id: memory.id, status: 'active', kind, title: name, tier: level, triggers: words }
+    },
     async act(scope, memoryId, { action, title, body, tier, triggers, project, open } = {}) {
       const space = spaceOf(scope)
       const [[memory]] = await pool.query('SELECT * FROM kb_memories WHERE id=? AND space_id=?', [memoryId, space])
@@ -857,6 +1089,7 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
         return { id: memory.id, status: 'published', title: memory.title, project: home }
       }
       if (action === 'update') {
+        const previous = { ...memory }
         const nextTitle = clip(title ?? memory.title, 60), nextBody = clip(body ?? memory.body, 2000)
         if (!nextTitle || !nextBody) throw appError('REQUEST_INVALID', 400, null, { key: 'memory.invalid.titleBody' })
         const nextTier = tier === undefined ? memory.tier : tierOf(tier)
@@ -864,9 +1097,21 @@ export function createMemoryService({ asSystem = null, imports = null, pool, llm
         await pool.query('UPDATE kb_memories SET title=?, body=?, tier=?, triggers=?, updated_at=? WHERE id=?', [nextTitle, nextBody, nextTier, nextTriggers, at, memory.id])
         // Each copy is rewritten where it lives: a rule in the personal space, team knowledge in its project.
         const next = { ...memory, title: nextTitle, body: nextBody }
-        if (memory.status === 'active') void mirror(scope, next)
+        if (memory.status === 'active') void refreshMirror(scope, next, previous)
         if (memory.status === 'published' && open) await publish(scope, next, open)
         return { id: memory.id, status: memory.status, title: nextTitle }
+      }
+      // Restores a forgotten memory. Only a
+      // personal rule: what went to colleagues was taken out of its project and is said again in a conversation instead.
+      if (action === 'restore') {
+        if (memory.form || memory.scope !== 'personal') throw localizedError('MESSAGE_CONFLICT', 409, null, { key: 'messages.memory.personal' })
+        if (memory.status === 'active') return { id: memory.id, status: 'active', title: memory.title }
+        if (memory.status !== 'forgotten') throw localizedError('MESSAGE_CONFLICT', 409, null, { key: 'messages.memory.forgotten' })
+        const [same] = await pool.query("SELECT id FROM kb_memories WHERE space_id=? AND title=? AND project=? AND status IN ('active','published') LIMIT 1", [space, memory.title, memory.project])
+        if (same.length) throw localizedError('MESSAGE_CONFLICT', 409, null, { key: 'messages.memory.exists' })
+        await pool.query('UPDATE kb_memories SET status=?, updated_at=? WHERE id=?', ['active', at, memory.id])
+        void mirror(scope, memory)
+        return { id: memory.id, status: 'active', title: memory.title }
       }
       const status = { forget: 'forgotten', accept: 'accepted', dismiss: 'dismissed' }[action]
       if (!status) throw appError('REQUEST_INVALID', 400, null, { key: 'memory.invalid.action' })

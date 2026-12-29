@@ -429,7 +429,7 @@ describe('分发式值守（服务端）', () => {
     const key = (await f.duty.items.route(me, e.itemId, { agent: 'claude' })).itemKey
     const doneKey = (await f.duty.items.route(me, done.itemId, one)).itemKey
     // 通过时回服务端自己记的四样：归并键、来源消息、派给的那家、认领的会话（还没人认领是 null）；发件人、正文、预览都不给。
-    const granted = { ok: true, threadKey: e.threadKey, messageId: e.messageId, agent: 'claude', session: null }
+    const granted = { ok: true, state: 'claimed', answered: false, threadKey: e.threadKey, messageId: e.messageId, agent: 'claude', session: null }
     expect(e.threadKey).toBe('dm:' + e.itemId)
     for (let n = 0; n < 3; n++) expect(await check(e.itemId, key)).toEqual(granted)
     expect(await check(e.itemId, '0'.repeat(64))).toEqual({ ok: false, reason: 'bad_key' })
@@ -459,7 +459,7 @@ describe('分发式值守（服务端）', () => {
     await f.dm('走接口核实')
     const [e] = await f.fresh()
     const key = (await f.duty.items.route(me, e.itemId, { agent: 'codex' })).itemKey
-    expect(await call('POST', `/agent/duty/items/${e.itemId}/check`, {}, { 'X-Dazi-Duty-Item-Key': key })).toEqual({ status: 200, data: { ok: true, threadKey: e.threadKey, messageId: e.messageId, agent: 'codex', session: null } })
+    expect(await call('POST', `/agent/duty/items/${e.itemId}/check`, {}, { 'X-Dazi-Duty-Item-Key': key })).toEqual({ status: 200, data: { ok: true, state: 'claimed', answered: false, threadKey: e.threadKey, messageId: e.messageId, agent: 'codex', session: null } })
     expect(await call('POST', `/agent/duty/items/${e.itemId}/check`, {})).toEqual({ status: 200, data: { ok: false, reason: 'bad_key' } })
     expect((await call('POST', `/signed/duty/items/${e.itemId}/check`, {}, { 'X-Dazi-Duty-Item-Key': key })).status).toBe(404)
   })

@@ -157,6 +157,12 @@ export function createMessageForward({
           if (isTransientError(error)) {
             throw appError('FORWARD_CHECK_UNAVAILABLE', 503, null, { key: 'messages.forward.entryOffline' })
           }
+          // A minute goes out only by its own share: here it is one more attachment that cannot go along, which the
+          // person leaves out like any other. The message itself may still be forwarded without it.
+          if (error?.code === 'RECORDING_SHARE_ONLY') {
+            items.push({ key, kind: 'kb', uri, title: fallbackTitle, status: 'no_permission', willShare: false, code: error.code, reason: error.message })
+            continue
+          }
           const status = error?.statusCode === 403 ? 'no_permission' : 'invalid'
           checked = {
             ok: false,
@@ -434,6 +440,7 @@ export function createMessageForward({
                   }
                   sharedWith.push(person.id)
                 } catch (error) {
+                  if (error?.code === 'RECORDING_SHARE_ONLY') throw error
                   if (isTransientError(error)) {
                     throw appError('FORWARD_CHECK_UNAVAILABLE', 503, null, { key: 'messages.forward.shareOffline' })
                   }

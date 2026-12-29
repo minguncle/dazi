@@ -1,3 +1,6 @@
+import { desktopStep } from './desktop-handoff.mjs'
+import { withMessageContext } from './message-context.mjs'
+import { presenceMarks, dutyPresence, presenceView, changePresence } from './person-presence.mjs'
 import { classifyNode, isLaneAI, laneNodeSql, nodeLabels } from './lane-node.mjs'
 import { messageOrigin } from './message-origins.mjs'
 import { randomUUID, createHash } from 'node:crypto'
@@ -12,6 +15,7 @@ const defaultProjectGroupName = name => [...String(isReservedName(name) ? t(DEFA
 import { touchGoalSeat } from './group-goals.mjs'
 import { ownerPromisesLater } from './duty-promise.mjs'
 import { createGroupDiscussion, groupDiscussionForbidden } from './task-thread-bridges.mjs'
+import { dismissEvents, eventsBetween, lineEvents } from './turn-ledger-events.mjs'
 
 // Refusals (docs/i18n.md, "Errors"): a code clients act on and words of their own (groups.json), put into the
 // reader's language when a route answers; the message itself is English, for logs. Most are GROUP_INVALID, each with a
@@ -624,6 +628,8 @@ const groupResourceSql = `(JSON_LENGTH(m.attachments_json) > 0 OR ${groupLinkSql
 const groupResourceColumns = 'm.id,m.group_id,m.seq,m.kind,m.from_id,m.from_name,m.created_at,m.body,m.attachments_json,m.reply_to_id'
 const searchableGroupMessage = m => !m.recalled_at && !presenceEvent(m)
 const containsGroupText = (value, needle) => String(value ?? '').toLowerCase().includes(needle)
+// 本群搜索按发送人也算命中。搭子自己发的不算，否则搜「搭子」全是系统消息（全局搜索也是这么做的）。
+const sentByName = (m, needle, name = m.from_name) => m.from_id !== SYSTEM.id && containsGroupText(name, needle)
 
 const namesPerson = (m, uid) => {
   const marks = marksOf(m)
@@ -702,7 +708,7 @@ function groupResources(m, needle = '', snapshots = []) {
     for (const a of source.items) {
       const image = a?.type === 'image' || isImageAttachment(a)
       if (!image && !isFileAttachment(a)) continue
-      if (needle && ![a.fileName, a.title].some(value => containsGroupText(value, needle))) continue
+      if (needle && ![a.fileName, a.title].some(value => containsGroupText(value, needle)) && !sentByName(m, needle, source.from)) continue
       items.push({
         type: image ? 'image' : 'file', title: a.fileName || a.title || a.fileId || '附件',
         ...(a.fileId ? { fileId: a.fileId } : {}), ...(a.uri ? { url: a.uri } : {}), ...(a.mime ? { mime: a.mime } : {}),
@@ -712,7 +718,7 @@ function groupResources(m, needle = '', snapshots = []) {
     }
   }
   for (const url of groupResourceLinks(String(m.body ?? ''))) {
-    if (containsGroupText(url, needle)) items.push({ type: 'link', title: url, url, ...context })
+    if (containsGroupText(url, needle) || sentByName(m, needle)) items.push({ type: 'link', title: url, url, ...context })
   }
   return items
 }
@@ -1061,6 +1067,145 @@ function docGroupRemind(d, uid, meName = '', locale = DEFAULT_LOCALE) {
   })
 }
 
+// 对应 laneThings 的「等你回」。自动已读只改变通知，不能用未读通知筛选候选。
+const REPLY_WINDOW = 7 * 86400000
+const replyAi = (m, marks = marksOf(m)) => m.from_id !== 'system' && !isSystemOrProgram(m, marks) &&
+  !marks.humanNotice && Boolean(sideLane(m) || m.from_agent || marks.by === 'agent' || marks.duty)
+const replyHuman = (m, marks = marksOf(m)) => m.from_id !== SYSTEM.id && m.from_id !== 'system' &&
+  !marks.app && !marks.bot && !m.from_agent && marks.by !== 'agent' && !marks.duty && (!sideLane(m) || marks.own === 'answer')
+
+function replyAsks(messages, uid, since) {
+  // 和 laneThings 一样，按发言顺序配对。只在当时有唯一点名时认单独的 @ 回复，
+  // 后来的问题不能让已回的事重新挂起。原话题反复点名时仍需引用或明确处理。
+  const asks = [], pending = new Map(), answered = new Set(), seen = new Map()
+  const recent = messages.filter(m => !m.recalled_at && m.mentions_json?.length && +new Date(m.created_at) >= since)
+    .sort((a, b) => a.seq - b.seq)
+  for (const m of recent) {
+    const marks = marksOf(m)
+    if (marks.call || marks.goalEvent || marks.all || m.kind === 'task') continue
+    const named = new Set(m.mentions_json.filter(p => p.id && !p.agents?.length).map(p => p.id))
+    named.delete('all')
+    named.delete(m.from_id)
+    if (m.from_id === uid && !m.reply_to_id && m.kind === 'message' && !marks.decision && replyHuman(m)) {
+      for (const sender of named) {
+        const only = pending.get(sender)
+        if (!only) continue
+        answered.add(only)
+        pending.delete(sender)
+      }
+    }
+    if (!named.has(uid) || named.size > 3 || !replyAi(m) || /@所有人/.test(m.body)) continue
+    const threads = seen.get(m.from_id) ?? new Set()
+    const tid = marks.thread || `root:${m.reply_to_id || m.id}`
+    // null 表示有歧义，保留提醒。只有确定回复了唯一一条才移出 pending。
+    pending.set(m.from_id, pending.has(m.from_id) || threads.has(tid) ? null : m.id)
+    threads.add(tid)
+    seen.set(m.from_id, threads)
+    if (marks.acks?.some(x => x.id === uid && x.by === 'human') ||
+        marks.reactions?.some(x => x.id === uid && x.by !== 'agent')) continue
+    asks.push(m)
+  }
+  return asks.filter(m => !answered.has(m.id))
+}
+
+function replyForMe(asks, messages, uid, nowMs, closed, dismissed) {
+  if (!asks.length) return 0
+  const byId = new Map(messages.map(m => [m.id, m]))
+  const pending = new Map()
+  for (const m of asks) {
+    if (!byId.has(m.id) || byId.get(m.id).recalled_at) continue
+    const tid = laneThreadIdOf(m, byId)
+    pending.set(tid, Math.max(pending.get(tid) || 0, Number(m.seq)))
+  }
+  const threads = new Map(), answered = new Set()
+  for (const m of messages) {
+    if (m.recalled_at || marksOf(m).goalEvent) continue
+    const tid = laneThreadIdOf(m, byId)
+    if (!pending.has(tid)) continue
+    if (!threads.has(tid)) threads.set(tid, [])
+    threads.get(tid).push(m)
+    const marks = marksOf(m)
+    if (m.reply_to_id && m.from_id === byId.get(m.reply_to_id)?.from_id && !m.from_agent &&
+        !marks.duty && marks.by !== 'agent' && (marks.by === 'human' || marks.own === 'answer')) answered.add(m.reply_to_id)
+  }
+  let count = 0
+  for (const [tid, rows] of threads) {
+    const root = byId.get(tid.slice(tid.indexOf(':') + 1))
+    if (root?.recalled_at || root?.kind === 'task') continue
+    const dis = dismissed[tid]
+    if (dis && rows.every(m => Number(m.seq) <= dis.seq && +new Date(m.created_at) <= dis.at)) continue
+    if (rows.some(m => m.kind === 'task' || (marksOf(m).call && !marksOf(m).callDone && !answered.has(m.id)) ||
+        (m.from_id === uid && Number(m.seq) > pending.get(tid) && replyHuman(m)))) continue
+    // 交付分线、正在等 AI 接手的事都有自己的状态。普通 AI 线按首句的发话席位认人工收尾。
+    rows.sort((a, b) => a.seq - b.seq)
+    const ai = rows.filter(m => replyAi(m) && !replyHuman(m) && !marksOf(m).call && !marksOf(m).own)
+    if (ai.some(m => !marksOf(m).pat && (marksOf(m).card || m.attachments_json.length))) continue
+    const pickup = rows.findLast(m => !replyAi(m) && m.from_id !== SYSTEM.id && m.mentions_json.some(p => p.agents?.length))
+    if (pickup && nowMs - +new Date(pickup.created_at) <= 30 * 60000 &&
+        !rows.some(m => replyAi(m) && (Number(m.seq) > Number(pickup.seq) || +new Date(m.created_at) > +new Date(pickup.created_at)))) continue
+    const seed = ai.find(m => !marksOf(m).duty)
+    if (seed && closed.some(r => {
+      const [owner, agent] = r.line_key.split('|')
+      return r.thread_id === tid && owner === seed.from_id && (!agent || !seed.from_agent || agent === seed.from_agent)
+    })) continue
+    count++
+  }
+  return count
+}
+
+// 先用 (group_id,created_at) 限到七天内的点名和本人单独 @ 回的话。只查有候选的事，
+// 从根消息起查，避免漏掉七天以前的派活、席位提问和交付。群数不影响查询次数。
+async function listReplyCounts(pool, groupIds, uid) {
+  const counts = new Map()
+  if (!groupIds.length) return counts
+  const nowMs = Date.now(), since = nowMs - REPLY_WINDOW
+  const [recent] = await pool.query(`SELECT id,group_id,seq,from_id,from_agent,kind,reply_to_id,created_at,mentions_json,marks_json,
+      IF(LOCATE('@所有人',body),'@所有人','') AS body
+    FROM kb_group_messages WHERE group_id IN (?) AND created_at>=? AND recalled_at IS NULL
+      AND (JSON_CONTAINS(mentions_json, JSON_OBJECT('id', ?))
+        OR (from_id=? AND reply_to_id IS NULL AND JSON_LENGTH(mentions_json)>0))`, [groupIds, new Date(since), uid, uid])
+  const byGroup = rows => Map.groupBy(rows, m => m.group_id)
+  const asksBy = new Map(), threads = new Set(), legacy = new Set()
+  const recentById = new Map(recent.map(m => [m.id, m]))
+  for (const [gid, list] of byGroup(recent)) {
+    const asks = replyAsks(list, uid, since)
+    if (!asks.length) continue
+    asksBy.set(gid, asks)
+    for (const m of asks) {
+      if (!marksOf(m).thread && m.reply_to_id) legacy.add(gid)
+      threads.add(laneThreadIdOf(m, recentById))
+    }
+  }
+  if (!asksBy.size) return counts
+  const gids = [...asksBy.keys()], tids = [...threads], roots = tids.map(t => t.slice(t.indexOf(':') + 1))
+  // 旧消息没有 thread 时由 laneThreadIdOf 沿回复链还原。新消息只取候选串及根。
+  const [context, flags] = await Promise.all([
+    pool.query(`SELECT m.id,m.group_id,m.seq,m.from_id,m.from_agent,m.kind,m.reply_to_id,m.created_at,m.recalled_at,
+        m.mentions_json,m.marks_json,m.attachments_json
+      FROM kb_group_messages m
+      LEFT JOIN (SELECT group_id,MIN(seq) AS first_seq FROM kb_group_messages WHERE id IN (?) GROUP BY group_id) roots
+        ON roots.group_id=m.group_id
+      WHERE m.group_id IN (?) AND ((m.seq>=COALESCE(roots.first_seq,0) AND
+        (m.id IN (?) OR JSON_UNQUOTE(JSON_EXTRACT(m.marks_json,'$.thread')) IN (?)
+          OR JSON_UNQUOTE(JSON_EXTRACT(m.marks_json,'$.discussionTask')) IN (?)
+          OR (m.reply_to_id IS NOT NULL AND JSON_EXTRACT(m.marks_json,'$.thread') IS NULL)))
+        ${legacy.size ? 'OR m.group_id IN (?)' : ''})`,
+    [roots, gids, roots, tids, roots, ...(legacy.size ? [[...legacy]] : [])]).then(r => r[0]),
+    pool.query(`SELECT group_id,thread_id,line_key,NULL AS scope,through_seq,acked_at AS through_at
+      FROM kb_group_line_acks WHERE group_id IN (?) AND item_id=?
+      UNION ALL SELECT group_id,thread_id,NULL,scope,through_seq,through_at
+      FROM kb_group_lane_dismissals WHERE group_id IN (?) AND scope IN ('*',?)`,
+    [gids, LINE_CLOSED_ITEM, gids, uid]).then(r => r[0]),
+  ])
+  const flagsBy = byGroup(flags)
+  for (const [gid, list] of byGroup(context)) {
+    const marks = flagsBy.get(gid) || []
+    counts.set(gid, replyForMe(asksBy.get(gid), list, uid, nowMs,
+      marks.filter(r => r.line_key), mergeLaneDismissalRows(marks.filter(r => r.scope))))
+  }
+  return counts
+}
+
 // The latest message a group's list row shows, and its line: one kept as an event is said in the reader's language.
 const lastShown = d => d.messages.reduce((last, m) => !m.recalled_at && !quietMessage(m) && (!last || m.seq > last.seq) ? m : last, null)
 const snippetOf = (locale, event, body) => markdownToPlain(readBody(locale, event, body ?? ''), 100)
@@ -1145,7 +1290,7 @@ function seatAsks(d, me, { agent, kind, at, parent }) {
   return (goal.lead_user_id === me.id && goal.lead_agent === agent) ||
     d.seats.some(s => s.goal_id === goal.id && s.user_id === me.id && (s.agent || '') === agent && s.state === 'standby')
 }
-export function createMemoryGroupStore() {
+export function createMemoryGroupStore({ ledger = null } = {}) {
   const resourceCountCache = new Map()
   const data = new Map()
   const uploads = new Map()
@@ -1237,6 +1382,7 @@ export function createMemoryGroupStore() {
             }
           }
         }
+        await ledger?.write(null, d.group.id, () => eventsBetween(saved ?? { messages: [], states: [] }, d, laneThreadIdOf))
         data.set(d.group.id, structuredClone(d))
         for (const m of added) {
           if (m.kind !== 'task') continue
@@ -1264,7 +1410,7 @@ export function createMemoryGroupStore() {
           if (kind === 'file') {
             return parseAttachments(m.attachments_json).length > 0 || /https?:\/\//i.test(m.body) || statesWithFiles.has(m.id)
           }
-          if (!containsGroupText(m.body, needle)) return false
+          if (!containsGroupText(m.body, needle) && !sentByName(m, needle)) return false
           if (kind === 'task') return m.kind === 'task'
           if (kind !== 'mine') return true
           return namesPerson(m, uid) || (mentions.has(m.id) && keepsPersonalNotice(m, uid))
@@ -1322,7 +1468,8 @@ export function createMemoryGroupStore() {
         return [id, count]
       }))
     },
-    async summaries(uid, projects, all, meName = '', locale = DEFAULT_LOCALE) {
+    async summaries(uid, projects, all, meName = '', locale = DEFAULT_LOCALE, { includeReplies = true } = {}) {
+      const nowMs = Date.now()
       return visible(uid, projects).filter(d => all || !d.group.settled_at && !d.group.archived_at).map(d => {
         const stats = activity(d, uid, unreadCount(d, uid, prefOf(d, uid)?.last_read_seq ?? 0),
           d.messages.filter(m => callUnseen(m, uid)).length, locale, meName)
@@ -1330,6 +1477,9 @@ export function createMemoryGroupStore() {
         return {
           ...d.group,
           ...stats,
+          replyForMe: includeReplies ? replyForMe(replyAsks(d.messages, uid, nowMs - REPLY_WINDOW), d.messages, uid, nowMs,
+            [...(lineAcks.get(d.group.id)?.values() ?? [])].filter(r => r.item_id === LINE_CLOSED_ITEM),
+            mergeLaneDismissalRows([...(laneDismissals.get(d.group.id)?.values() ?? [])].filter(r => r.scope === '*' || r.scope === uid))) : 0,
           // The last line when it is kept as an event (Dazi's records, a pat, …): the list says it in the reader's words.
           lastEvent: last ? marksOf(last).event ?? null : null,
           lastCard: last ? marksOf(last).card ?? null : null,
@@ -1631,6 +1781,7 @@ export function createMemoryGroupStore() {
         .sort((x, y) => x.started_at - y.started_at || (x.user_id < y.user_id ? -1 : x.user_id > y.user_id ? 1 : 0)).map(row => ({ ...row }))
     },
     async putLineAck(gid, threadId, lineKey, itemId, record) {
+      if (itemId === LINE_CLOSED_ITEM) await ledger?.write(null, gid, () => lineEvents(threadId, lineKey, record))
       let bag = lineAcks.get(gid)
       const key = `${threadId}\0${lineKey}\0${itemId}`
       if (!record) { bag?.delete(key); return }
@@ -1672,6 +1823,7 @@ export function createMemoryGroupStore() {
       return { star: star ? { ...star } : null, own: own ? { ...own } : null }
     },
     async putLaneDismissal(gid, scope, threadId, record) {
+      await ledger?.write(null, gid, () => dismissEvents(threadId, scope, record))
       let bag = laneDismissals.get(gid)
       if (!bag) {
         if (!record) return
@@ -1706,6 +1858,7 @@ export function createMemoryGroupStore() {
       if (Number(row.undo_until || 0) < nowMs) return false
       if (row.op_id !== opId) return false
       bag.delete(key)
+      await ledger?.write(null, gid, () => dismissEvents(threadId, scope, null, byId))
       return true
     },
     async picture(id) {
@@ -1926,8 +2079,10 @@ async function loadTransaction(c, d, previous) {
     } else {
       if (needle) {
         // Literal substring, including % and _. Binary comparison after folding matches the memory store.
-        conditions.push('LOCATE(CAST(? AS BINARY), CAST(LOWER(m.body) AS BINARY)) > 0')
-        args.push(needle)
+        // 发送人（sentByName）和正文写在同一个条件里：一条消息只出一次，扫的还是这个群的这一段，不多一次查询。
+        const holds = column => `LOCATE(CAST(? AS BINARY), CAST(LOWER(${column}) AS BINARY)) > 0`
+        conditions.push(`((m.from_id<>'${SYSTEM.id}' AND ${holds('m.from_name')}) OR ${holds('m.body')})`)
+        args.push(needle, needle)
       }
       if (kind === 'task') conditions.push("m.kind='task'")
       if (kind === 'mine') {
@@ -2056,7 +2211,7 @@ function optionsOf(value) {
   if (new Set(list).size !== list.length) throw err('groups.lanes.optionDuplicate')
   return list
 }
-export function createGroupStore(pool, dedicated) {
+export function createGroupStore(pool, dedicated, { ledger = null } = {}) {
   const resourceCountCache = new Map()
   const resourceVersions = async (connection, ids) => {
     const [rows] = await connection.query('SELECT id,rev FROM kb_groups WHERE id IN (?)', [ids])
@@ -2133,6 +2288,7 @@ export function createGroupStore(pool, dedicated) {
         await sync(c, 'group', [previous.group], [d.group])
         for (const key of ['members', 'messages', 'states', 'notices', 'goals', 'seats']) await sync(c, key, previous[key], d[key])
         await syncWaits(c, previous.states, d.states)
+        await ledger?.write(c, d.group.id, () => eventsBetween(previous, d, laneThreadIdOf))
         for (const record of afterWrite) await record()
         if (!connection) await c.commit()
         return result
@@ -2283,7 +2439,7 @@ export function createGroupStore(pool, dedicated) {
       }
       return counts
     },
-    async summaries(uid, projects, all, meName = '', locale = DEFAULT_LOCALE) {
+    async summaries(uid, projects, all, meName = '', locale = DEFAULT_LOCALE, { includeReplies = true } = {}) {
       // The sidebar needs counts for the whole group, without fetching or locking its message history.
       const args = [uid, uid, uid, uid]
       const visible = ["(g.kind='topic' AND m.user_id IS NOT NULL AND m.left_at IS NULL)"]
@@ -2327,7 +2483,7 @@ export function createGroupStore(pool, dedicated) {
         }
         return map
       }
-      const [callRows, mentionRows, openTaskRows] = await Promise.all([
+      const [callRows, mentionRows, openTaskRows, repliesBy] = await Promise.all([
         callGids.length ? pool.query(`SELECT id, group_id, seq, from_id, from_name, body, attachments_json, created_at, recalled_at, marks_json
           FROM kb_group_messages WHERE group_id IN (?) AND from_id=? AND ${callUnseenSql()}`, [callGids, uid]).then(r => r[0]) : [],
         mentionGids.length ? pool.query(`SELECT m.id, m.group_id, m.seq, m.from_id, m.from_name, m.kind, m.body, m.attachments_json, m.created_at, m.recalled_at, m.marks_json
@@ -2337,6 +2493,7 @@ export function createGroupStore(pool, dedicated) {
         taskGids.length ? pool.query(`SELECT DISTINCT m.id, m.group_id, m.seq, m.from_id, m.from_name, m.kind, m.body, m.attachments_json, m.created_at, m.recalled_at, m.marks_json
           FROM kb_group_task_states s JOIN kb_group_messages m ON m.id=s.message_id
           WHERE s.user_id=? AND s.agent='' AND s.state IN ('unread','read','working') AND s.group_id IN (?) AND m.recalled_at IS NULL`, [uid, taskGids]).then(r => r[0]) : [],
+        includeReplies ? listReplyCounts(pool, rows.map(r => r.id), uid) : new Map(),
       ])
       let branchMsgRows = [], branchStateRows = []
       if (openTaskRows.length) {
@@ -2383,6 +2540,7 @@ export function createGroupStore(pool, dedicated) {
         return {
           ...row, lastEvent: marks.event ?? null, lastCard: marks.card ?? null,
           lastSnippet: row.lastSnippet, lastMarks: marks,
+          replyForMe: repliesBy.get(row.id) || 0,
           ...(remind ? { remind } : {}),
         }
       })
@@ -2846,6 +3004,7 @@ export function createGroupStore(pool, dedicated) {
       return rows
     },
     async putLineAck(gid, threadId, lineKey, itemId, record, connection = pool) {
+      if (itemId === LINE_CLOSED_ITEM) await ledger?.write(connection, gid, () => lineEvents(threadId, lineKey, record))
       if (!record) {
         await connection.execute('DELETE FROM kb_group_line_acks WHERE group_id=? AND thread_id=? AND line_key=? AND item_id=?', [gid, threadId, lineKey, itemId])
         return
@@ -2892,6 +3051,7 @@ export function createGroupStore(pool, dedicated) {
       }
     },
     async putLaneDismissal(gid, scope, threadId, record, connection = pool) {
+      await ledger?.write(connection, gid, () => dismissEvents(threadId, scope, record))
       if (!record) {
         await connection.execute(
           'DELETE FROM kb_group_lane_dismissals WHERE group_id=? AND thread_id=? AND scope=?',
@@ -2914,7 +3074,9 @@ export function createGroupStore(pool, dedicated) {
         'DELETE FROM kb_group_lane_dismissals WHERE group_id=? AND thread_id=? AND scope=? AND by_id=? AND op_id=? AND undo_until>=?',
         [gid, threadId, scope, byId, opId, nowMs]
       )
-      return Number(res.affectedRows || 0) > 0
+      const undone = Number(res.affectedRows || 0) > 0
+      if (undone) await ledger?.write(connection, gid, () => dismissEvents(threadId, scope, null, byId))
+      return undone
     },
     async picture(id) {
       const [[row]] = await pool.query('SELECT mime,image FROM kb_group_avatars WHERE group_id=?', [id])
@@ -2945,7 +3107,7 @@ const lineAckView = rows => {
   const out = Object.create(null)
   for (const r of rows) {
     const line = (out[r.thread_id] ??= Object.create(null))[r.line_key] ??= { seq: 0, at: 0, byId: '', closed: null, items: Object.create(null) }
-    if (r.item_id === LINE_CLOSED_ITEM) line.closed = { byId: r.user_id, at: Number(r.acked_at) || 0 }
+    if (r.item_id === LINE_CLOSED_ITEM) line.closed = { byId: r.user_id, at: Number(r.acked_at) || 0, seq: Number(r.through_seq) || 0 }
     else if (r.item_id.startsWith(LINE_SEEN_PREFIX)) (line.seen ??= Object.create(null))[r.item_id.slice(LINE_SEEN_PREFIX.length)] = { seq: Number(r.through_seq) || 0, at: Number(r.acked_at) || 0 }
     else if (r.item_id.startsWith(LINE_CLAIMED_PREFIX)) (line.claims ??= Object.create(null))[r.item_id.slice(LINE_CLAIMED_PREFIX.length)] = { seq: Number(r.through_seq) || 0, at: Number(r.acked_at) || 0 }
     else if (r.item_id.startsWith(LINE_RELEASED_PREFIX)) (line.released ??= Object.create(null))[r.item_id.slice(LINE_RELEASED_PREFIX.length)] = { seq: Number(r.through_seq) || 0, at: Number(r.acked_at) || 0 }
@@ -3107,8 +3269,11 @@ function messageView(d, m, me, includeSeatJoined = false) {
     ...(m.reply_to_id ? {replyToId:m.reply_to_id} : {}), mentions: m.mentions_json,
     attachments: m.recalled_at ? [] : publicFiles(m.attachments_json), sentAt: m.created_at, recalled: Boolean(m.recalled_at),
   }
+  if (!m.recalled_at) Object.assign(view, presenceView(marks, m.body))
   view.marks = { node: classifyNode(m).node, ...(marks.duty ? { duty: marks.duty } : {}),
     ...(marks.deliver ? { deliver: true } : {}), ...(marks.stuck ? { stuck: true } : {}) }
+  if (marks.need) view.need = marks.need
+  if (marks.noWait) view.noWait = true
   if (marks.returnTo) view.returnTo = marks.returnTo
   if (marks.reportMeta) view.reportMeta = { state: marks.reportMeta.state }
   if (marks.legacyLine) view.legacyLine = marks.legacyLine
@@ -3242,8 +3407,11 @@ function markRead(d, me, seq, canWork, shown = []) {
 }
 
 export function createGroups({
-  origins = null,
+  origins = null, presence, notifyReview,
   onStrongPokeAutoResolve = null,
+  sendNudge = null,
+  // 「轮到谁」账本（turn-ledger.mjs），没开就是 null：详情和列表里不带 turns，面板不出牌。
+  turns = null,
   store, identity, accessible = async () => [], projectMembers, projectRosters, cards = async () => new Map(),
   projectById = null, shareRetryDelaysMs = [5, 10, 20, 40, 60].map(m => m * 60_000),
   shareRetryBudgetMs = 20_000,
@@ -3254,7 +3422,7 @@ export function createGroups({
   aiStreakLimit = GROUP_AI_STREAK_LIMIT,
   joinProject = null,
   // Whose AI is on duty for them now, by user id (duty.mjs): said with the people of a group. One lookup for all of them.
-  onDuty = null, onDutyMessage = null,
+  onDuty = null, onDutyMessage = null, onUserEvent = null,
   // Apps someone in the group names with @ (third batch): listening(groupId, appIds) answers each as { id, name } or
   // refuses one that is not in the group or cannot hear; mentioned(event) hands the message to one app; inGroup(appId,
   // groupId) says whether it is still there. Only a message that names an app goes to it.
@@ -3604,8 +3772,8 @@ export function createGroups({
     if (me?.kind !== 'user') throw missing()
     const env = await environment(me)
     return store.readGroup(id, async d => {
-      await access(d, me, env, false)
-      return fn(d)
+      const permissions = await access(d, me, env, false)
+      return fn(d, permissions)
     })
   }
   async function withGroup(me, id, fn, env, withMembers = true, connection, discussion = false) {
@@ -3623,6 +3791,37 @@ export function createGroups({
         }
       }
       if (onDutyMessage) await captureMessages(d, a, after, connection, result?.message)
+      if (onUserEvent && d.group.last_seq > after && !d.group.archived_at && !isDutyGroup(d.group, d.group.created_by)) {
+        const activeMembers = new Set((a.members || []).map(p => p.id).filter(Boolean))
+        for (const m of d.messages.filter(m => m.seq > after && !m.recalled_at)) {
+          if (m.from_id === SYSTEM.id || marksOf(m).goalEvent || /^(app|bot):/.test(m.from_id)) continue
+          const assignments = d.states.filter(s => s.message_id === m.id)
+          const mentions = new Set((m.mentions_json || []).map(p => p.id).filter(Boolean))
+          const assignees = new Set(assignments.map(s => s.user_id).filter(Boolean))
+          const parent = m.reply_to_id ? d.messages.find(p => p.id === m.reply_to_id) : null
+          const targets = new Set([...mentions, ...assignees, ...(parent?.from_id ? [parent.from_id] : [])])
+          targets.delete(m.from_id)
+          for (const uid of targets) {
+            if (!activeMembers.has(uid)) continue
+            try {
+              onUserEvent(uid, {
+                type: 'group.mention',
+                messageId: m.id,
+                groupId: d.group.id,
+                groupName: d.group.name,
+                fromId: m.from_id,
+                fromName: m.from_name,
+                body: m.body ?? '',
+                sentAt: m.created_at,
+                replyToId: m.reply_to_id ?? null,
+                isTask: assignees.has(uid),
+                isMention: mentions.has(uid),
+                muted: Boolean(prefOf(d, uid)?.muted),
+              })
+            } catch { /* best effort */ }
+          }
+        }
+      }
       return result
     }, connection)
   }
@@ -3662,6 +3861,7 @@ export function createGroups({
       ...(metaOf(g).avatar ? { avatar: metaOf(g).avatar } : {}),
       canPin: canPin(g, role),
       pins: pinViews(g, locale),
+      ...(metaOf(g).announcement ? { announcementPreview: [...metaOf(g).announcement.body].slice(0, 90).join('') } : {}),
       // The group this person's own duty runs in: the panel keeps it out of the list of conversations.
       ...(isDutyGroup(g, uid) ? { duty: true } : {}),
       ...activity,
@@ -4067,7 +4267,7 @@ export function createGroups({
         out.push(await fileMeta(item.fileId))
       } else {
         const uri = string(item.uri, 2048, true)
-        const entry = await readEntry(me, uri)
+        const entry = await readEntry(me, uri, { sharing: true })
         out.push({ uri: entry.uri ?? uri, title: entry.title ?? uri.split('/').at(-1) })
       }
     }
@@ -4316,6 +4516,28 @@ export function createGroups({
       await hook({ id: mid, groupId: d.group.id, outcome: outcome, summary: syncSummary, byId: me.id, at: settledAt, people: settledPeople }, d.connection)
     }
   }
+  // 牌上要的：账本里和我有关的事，配上那条消息是谁说的、说了什么、能不能由我收尾。
+  async function turnBoard(d, me) {
+    const board = await turns.board(d.connection, d.group.id, me.id)
+    const rootOf = t => t.threadId.slice(t.threadId.indexOf(':') + 1)
+    const all = [...board.mine, ...board.waiting, ...board.done]
+    const wanted = [...new Set(all.flatMap(t => [t.messageId, rootOf(t)]))].filter(id => !d.messages.some(m => m.id === id))
+    if (wanted.length) await d.load({ ids: wanted })
+    const byId = new Map(d.messages.map(m => [m.id, m]))
+    const out = {}
+    for (const [key, rows] of Object.entries(board)) {
+      out[key] = []
+      for (const t of rows) {
+        const m = byId.get(t.messageId), root = byId.get(rootOf(t))
+        if (!m || m.recalled_at) continue
+        const deliver = classifyNode(m).node === 'deliver'
+        out[key].push({ ...t, seq: Number(m.seq), kind: m.kind, from: m.from_name, fromId: m.from_id, fromAgent: m.from_agent || '',
+          body: String(marksOf(m).say || m.body || '').slice(0, 600), files: publicFiles(m.attachments_json ?? []).length, deliver,
+          canClose: key === 'mine' && t.need === 'look' && deliver && Boolean(root) && !marksOf(root).laneEnd && await laneReviewer(d, m) === me.id })
+      }
+    }
+    return out
+  }
   async function laneReviewer(d, first) {
     let cur = first
     const seen = new Set()
@@ -4329,7 +4551,7 @@ export function createGroups({
     return null
   }
   async function send(d, a, me, input, preview, prepared, via, by = via || (input.fromAgent ? 'agent' : 'human')) {
-    fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'mentionApps', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'fromSession', 'fromCwd', 'urgent', 'say', 'forPeople', 'humanNotice', 'deliver', 'stuck', 'waiting', 'waitRef', 'options', 'verdict'])
+    fields(input, ['kind', 'body', 'card', 'mentions', 'mentionAgents', 'mentionApps', 'assignees', 'replyToId', 'attachments', 'requestId', 'fromAgent', 'fromSession', 'fromCwd', 'urgent', 'say', 'forPeople', 'humanNotice', 'deliver', 'stuck', 'waiting', 'waitRef', 'options', 'verdict', 'need', 'noWait'])
     if (!a.canPost) throw forbidden()
     const request = string(input.requestId, 128, true)
     const opening = d.group.created_by === me.id && d.group.origin_request_id === request && d.group.origin_message_id
@@ -4355,6 +4577,13 @@ export function createGroups({
     if (verdict && !input.replyToId) throw err('groups.delivery.reply')
     if ([input.deliver, input.stuck].some(v => v !== undefined && typeof v !== 'boolean') ||
         (input.deliver && input.stuck) || ((input.deliver || input.stuck) && (by !== 'agent' || (input.kind && input.kind !== 'message')))) throw err('groups.node.marker')
+    // AI 点真人时写清要对方做什么。只给点名真人的 AI 普通消息用，和交付、卡住、知会二选一。
+    if (input.need !== undefined && typeof input.need !== 'string') throw err('groups.node.marker')
+    const need = String(input.need ?? '').replace(SAY_SPACE, ' ').trim()
+    if (input.need !== undefined && !need) throw err('groups.node.marker')
+    if ([...need].length > SAY_LIMIT) throw err('groups.node.marker')
+    if (need && (by !== 'agent' || (input.kind && input.kind !== 'message') || input.deliver || input.stuck || input.forPeople || input.humanNotice ||
+        !(Array.isArray(input.mentions) && input.mentions.some(id => id !== 'all' && id !== me.id)))) throw err('groups.node.marker')
     const options = optionsOf(input.options)
     const kind = input.kind ?? 'message'
     if (input.body !== undefined && input.body !== null && input.card !== undefined && input.card !== null) throw err('groups.invalid.bodyOrCard')
@@ -4420,7 +4649,7 @@ export function createGroups({
     if (agent && kind === 'message' && at.includes(me.id)) await d.load({ goal: true })
     const asks = seatAsks(d, me, { agent, kind, at, parent })
     if (input.humanNotice && by !== 'human' && (kind !== 'message' || input.replyToId || input.waiting != null || input.waitRef != null || options || mentionAgents.length || asks || card)) throw err('groups.notice.invalid')
-    if (options && !asks) throw err('groups.lanes.optionsDecision')
+    if (options && !asks && !need) throw err('groups.lanes.optionsDecision')
     if (preview) return { members: a.members }
     const humanNotice = Boolean(input.humanNotice) && by !== 'human' && spendForPeople(d, me, agent)
     const forPeople = Boolean(input.forPeople || (input.humanNotice && !humanNotice)) && by !== 'human'
@@ -4437,7 +4666,7 @@ export function createGroups({
       }),
       attachments_json: await finishSharing(me, a.members, prepared),
       marks_json: { ...(at.includes('all') ? { all: true, directMentions: named.map(p => p.id) } : {}), ...(input.urgent ? { urgent: true } : {}), ...(speech ? { goalSpeech: speech } : {}), ...(asks ? { call: true } : {}), ...(card ? { card } : {}),
-        ...(input.deliver ? { deliver: true } : {}), ...(input.stuck ? { stuck: true } : {}),
+        ...(need ? { need } : {}), ...(input.noWait === true && via === 'human' ? { noWait: true } : {}), ...(input.deliver ? { deliver: true } : {}), ...(input.stuck ? { stuck: true } : {}),
         ...(mentionApps.length ? { apps: mentionApps.map(({ id, name }) => ({ id, name })) } : {}),
         ...(wait ? { wait } : {}), ...(options ? { options } : {}), ...(verdict ? { verdict } : {}),
       }
@@ -4477,7 +4706,11 @@ export function createGroups({
     }
     const includeSeatJoined = assignees.some(p => p.agent)
     if (includeSeatJoined) await d.load({ goal: true })
-    if (!preview && via !== 'human') await origins?.add(me.id, m.id, messageOrigin(agent, input.fromSession, input.fromCwd), d.connection)
+    if (!preview && via !== 'human') {
+      const origin = messageOrigin(agent ?? input.fromAgent, input.fromSession, input.fromCwd)
+      Object.assign(m.marks_json, await presenceMarks(presence, me.id, agent, origin?.session, parent?.created_at, m.created_at, d.connection))
+      await origins?.add(me.id, m.id, origin, d.connection)
+    }
     const out = { message: messageView(d, m, me, includeSeatJoined) }
     // What the apps named are handed once the message is written (api.send, after the transaction): this message only.
     if (mentionApps.length) out[APP_MENTIONS] = { apps: mentionApps, groupId: d.group.id, groupName: d.group.name, messageId: m.id, user: { id: me.id, name: me.name },
@@ -4835,6 +5068,7 @@ export function createGroups({
       await syncProjectGroups(env)
       const rows = await store.summaries(me.id, [...env.keys()], all, me.name, readerLocale(me))
       const topicFaces = await store.faces(rows.filter(row => !row.project_id).map(row => row.id))
+      const turnsOf = turns && me.kind === 'user' ? await turns.counts(me.id) : null
       const groups = [], locale = readerLocale(me)
       for (const row of rows) {
         const project = env.get(row.project_id)?.project
@@ -4851,8 +5085,10 @@ export function createGroups({
           unread: Number(row.unread),
           calls: Number(row.calls ?? 0),
           mentions: Number(row.mentions),
+          replyForMe: Number(row.replyForMe ?? 0),
           openForMe: Number(row.openForMe),
           openTotal: Number(row.openTotal),
+          ...(turnsOf ? { turns: (row.archived_at || role === 'viewer') ? 0 : (turnsOf.get(row.id) || 0) } : {}),
           lastAt: row.lastAt ?? row.created_at,
           // The latest line: in this reader's language when it is kept as an event, as it was written otherwise.
           lastSnippet: laneSnippet({
@@ -5211,8 +5447,15 @@ export function createGroups({
           .sort((a, b) => a.seq - b.seq)
           .map(m => messageView(d, m, me))
         const group = await summary(d, a, me)
+        const board = turns && !historical && !only ? await turnBoard(d, me) : null
+        if (board) group.turns = a.canPost ? board.mine.length : 0
         return {
           group,
+          announcement: metaOf(d.group).announcement ?? null,
+          // How far this person had read, for the panel to tell the mentions they have not seen yet. Kept out of `group`,
+          // which is the same as in the group list.
+          readSeq: Number(prefOf(d, me.id)?.last_read_seq ?? 0),
+          ...(board ? { turns: board } : {}),
           // The person's seat questions still waiting on them, wherever they are in the history: the panel lists them above
           // the input box (one line each) and jumps to the message itself, so an older one is not left behind a red dot.
           seatCalls: d.messages.filter(m => callWaiting(m, me.id)).sort((x, y) => x.seq - y.seq).map(m => messageView(d, m, me)),
@@ -5227,6 +5470,9 @@ export function createGroups({
           deliveryEvals: store.listDeliveryEvals ? deliveryEvalView(await store.listDeliveryEvals(d.group.id, Date.now() - DELIVERY_EVAL_TTL_MS, d.connection)) : {},
           lineAcks: store.listLineAcks ? lineAckView(await store.listLineAcks(d.group.id, d.connection)) : {},
           laneDismissed,
+          privateNudges: Object.fromEntries(Object.entries(metaOf(d.group).privateNudges || {})
+            .filter(([, nudge]) => nudge.senderId === me.id && Date.now() - nudge.at < NUDGE_GAP_MS)
+            .map(([key, nudge]) => [key, nudge.at])),
           laneViews: await store.laneViews?.(id, me.id, d.connection),
           laneNodesComplete: withLanes,
           ...(withLanes ? { laneSnapshotRev: Number(d.group.rev), ...(laneSnapshot ? { laneSnapshot } : {}) } : {}),
@@ -5254,20 +5500,50 @@ export function createGroups({
       return result
     },
     async handoff(me, groupId, messageId, input) {
-      fields(input, ['agent'])
-      if (!Object.hasOwn(AGENT_NAMES, input.agent)) throw err('groups.invalid.mentionAgents')
+      fields(input, ['agent', 'desktop'])
+      if (typeof input.agent !== 'string' || !Object.hasOwn(AGENT_NAMES, input.agent)) throw err('groups.invalid.mentionAgents')
       return withGroup(me, groupId, async d => {
         await d.load({ ids: [messageId], noticesOf: messageId })
         const message = msgOf(d, messageId)
         const marks = marksOf(message)
+        const step = desktopStep(marks.desktopHandoffs?.[me.id], input.agent, input.desktop)
+        if (step || marks.desktopHandoffs?.[me.id]) {
+          const owners = { ...marks.desktopHandoffs }
+          if (step) owners[me.id] = step
+          else delete owners[me.id]
+          marks.desktopHandoffs = owners
+          message.marks_json = { ...marks }
+          if (step && step.phase !== 'commit') {
+            d.group.rev++
+            return { desktop: step }
+          }
+        }
         message.marks_json = { ...marks, handoffs: { ...marks.handoffs, [me.id]: input.agent } }
-        notice(d, message, me.id, 'mention')
+        notice(d, message, me.id, 'mention', null, true)
         const notices = d.notices.filter(row => row.user_id === me.id && row.message_id === messageId && row.kind !== 'outcome')
         for (const row of notices) Object.assign(row, { announced_at: null, held_at: null, held_by: null, read_at: null })
         d.group.rev++
-        return { message: messageView(d, message, me) }
+        const view = messageView(d, message, me)
+        if (step) return { desktop: step }
+        if (onUserEvent) {
+          try {
+            onUserEvent(me.id, {
+              type: 'message.handoff',
+              messageId: message.id,
+              groupId: d.group.id,
+              groupName: d.group.name,
+              fromId: message.from_id,
+              fromName: message.from_name,
+              body: message.body ?? '',
+              toAgent: input.agent,
+              sentAt: message.created_at,
+            })
+          } catch { /* best effort */ }
+        }
+        return { message: view }
       })
     },
+
     async historyTasks(me, id, q = {}) {
       const status = String(q.status ?? 'settled').trim() || 'settled'
       if (!['settled', 'all', 'open'].includes(status)) throw err('groups.invalid.historyStatus')
@@ -5515,7 +5791,7 @@ export function createGroups({
         }
         const report = assignment && state !== 'escalated' && !promised
         const m = append(d, me, { kind: report ? 'report' : 'message', body, from_agent: mark.agent,
-          reply_to_id: parent.id, marks_json: { duty: mark } }, { by: 'agent' })
+          reply_to_id: parent.id, marks_json: { duty: mark, presence: dutyPresence(item) } }, { by: 'agent' })
         if (report) notice(d, m, parent.from_id, 'outcome', me.id)
         if (assignment) settle(d)
         return messageView(d, m, me)
@@ -5695,6 +5971,21 @@ export function createGroups({
         return { message: messageView(d, m, me) }
       }, undefined, false)
     },
+    async participation(me, id, mid, action, on) {
+      const result = await withGroup(me, id, async d => {
+        await d.load({ ids: [mid] })
+        const m = msgOf(d, mid)
+        const marks = changePresence({ ...marksOf(m) }, m.body, m.from_id, me, action, on)
+        if (marks) {
+          m.marks_json = marks
+          d.group.rev++
+        }
+        return { message: messageView(d, m, me), ask: Boolean(marks && action === 'review-ask'), group: d.group.name }
+      })
+      const { message } = result
+      if (result.ask) await notifyReview?.({ id: message.fromId, name: message.from }, mid, me, { id, name: result.group })
+      return { message }
+    },
     react(me, id, mid, input = {}, via) {
       return withGroup(me, id, async (d, a) => {
         if (!a.canPost) throw forbidden()
@@ -5726,6 +6017,34 @@ export function createGroups({
         d.group.rev++
         return { message: messageView(d, m, me) }
       }, undefined, false)
+    },
+    // 公告独立于群说明和置顶。群列表只带摘要，打开时取最新正文。
+    announcement(me, id, via = 'human') {
+      return readGroup(me, id, (d, a) => ({
+        announcement: metaOf(d.group).announcement ?? null,
+        canEdit: via === 'human' && a.canPost && canPin(d.group, a.role),
+      }))
+    },
+    publishAnnouncement(me, id, input) {
+      return withGroup(me, id, (d, a) => {
+        if (!a.canPost || !canPin(d.group, a.role)) {
+          throw forbidden()
+        }
+        fields(input, ['body', 'version'])
+        if (input.version !== null && typeof input.version !== 'string') throw err('groups.announcement.version')
+        const body = string(input.body, 5000, true)
+        const meta = metaOf(d.group)
+        const previous = meta.announcement
+        if (previous?.body === body) return { announcement: previous }
+        if (input.version !== (previous?.version ?? null)) throw conflict('groups.announcement.stale')
+        const announcement = { body, version: randomUUID(), by: { id: me.id, name: me.name }, at: now().toISOString() }
+        d.group.meta_json = { ...meta, announcement }
+        const settled = d.group.settled_at
+        const event = systemEvent(previous ? 'groups.event.announcementUpdated' : 'groups.event.announcementPosted', { name: me.name })
+        append(d, SYSTEM, { kind: 'message', body: renderEvent(readerLocale(me), event), marks_json: { event } })
+        d.group.settled_at = settled
+        return { announcement }
+      })
     },
     /**
      * Keeps a message at the top of the group for everyone, or takes it down again. For whoever runs the group; at most
@@ -5836,12 +6155,12 @@ export function createGroups({
     nudge(me, id, input = {}, via) {
       return withGroup(me, id, async (d, a) => {
         if (!a.canPost) throw forbidden()
-        fields(input, ['userId', 'body', 'threadId', 'lineKey', 'stopMessageId', 'since', 'requestId'])
+        fields(input, ['userId', 'body', 'threadId', 'lineKey', 'stopMessageId', 'since', 'requestId', 'tier'])
         if (me.inPerson === false) throw appError('PANEL_SIGN_IN_NEEDED', 403)
         if (via !== 'human') throw forbidden()
         const request = string(input.requestId, 128, true)
         const [target] = requiredMembers(a, [input.userId], 1)
-        const body = string(input.body, 200, true)
+        const body = input.tier === undefined ? string(input.body, 200, true) : null
         const threadId = string(input.threadId, 80, true)
         const lineKey = string(input.lineKey, 170, true)
         if (!/^(?:task|root):/.test(threadId)) throw err('groups.line.invalid')
@@ -5897,6 +6216,19 @@ export function createGroups({
         const key = threadId + '>' + target.id
         if (nudges[key]) throw tooOften('groups.line.cooldown')
         d.group.meta_json = { ...metaOf(d.group), nudges: { ...nudges, [key]: at } }
+        if (input.tier !== undefined) {
+          if (!sendNudge) throw unavailable()
+          const origin = stop?.from_id === me.id ? stop : threadMsgs.filter(m => m.from_id === me.id && !marksOf(m).nudge).at(-1) ?? rootMsg
+          const result = await sendNudge(me, [{
+            ...target, sourceType: 'group', messageId: origin.id, groupId: d.group.id,
+            groupName: d.group.name, taskSeq: Number(origin.seq), body: origin.body, sourceSentAt: origin.created_at,
+          }], input.tier)
+          const privateNudges = Object.fromEntries(Object.entries(metaOf(d.group).privateNudges || {})
+            .filter(([, nudge]) => at - nudge.at < NUDGE_GAP_MS))
+          d.group.meta_json.privateNudges = { ...privateNudges, [key]: { senderId: me.id, at } }
+          d.group.rev++
+          return result
+        }
         // 催一下不是活：做完的群照旧是做完的。
         const settled = d.group.settled_at
         const since = Number.isSafeInteger(input.since) && input.since > 0 ? Math.min(input.since, at) : (stop ? +new Date(stop.created_at) || at : at)
@@ -5941,6 +6273,21 @@ export function createGroups({
         d.group.rev++
         return { laneViews: views, rev: Number(d.group.rev) }
       }, undefined, false)
+    },
+    // 本人在牌上点「知道了」（away），或在「已办」里重新打开（back）。
+    async turn(me, id, input, via) {
+      if (via !== 'human') throw forbidden()
+      if (me.inPerson === false) throw appError('PANEL_SIGN_IN_NEEDED', 403)
+      fields(input, ['threadId', 'messageId', 'need', 'action'])
+      const { threadId, messageId, need, action } = input
+      if (!turns) throw appError('GROUP_UNAVAILABLE', 503)
+      if (!LANE_THREAD_ID_RE.test(threadId) || typeof messageId !== 'string' || !['look', 'unblock'].includes(need) || !['away', 'back'].includes(action)) throw err('groups.line.invalid')
+      return withGroup(me, id, async d => {
+        const changed = await turns.act(d.connection, d.group.id, { type: action === 'away' ? 'putAway' : 'tookBack', threadId, messageId, need, at: now(), actor: { id: me.id, name: me.name } })
+        if (!changed && action === 'back') throw conflict('groups.turn.closed')
+        if (changed) d.group.rev++
+        return { changed }
+      })
     },
     async laneAction(me, id, input, via) {
       if (via !== 'human' || me.inPerson === false) throw forbidden()
@@ -6481,6 +6828,7 @@ export function createGroups({
                 from_agent: agent,
                 marks_json: { reviewer: m.from_id, ...(input.stuck ? { stuck: true } : {}), reportMeta: { state }, ...(event ? { event } : {}) },
               }, { by: via === 'human' ? 'human' : 'agent' })
+              if (agent) Object.assign(report.marks_json, await presenceMarks(presence, me.id, agent, null, m.created_at, report.created_at, d.connection))
               notice(d, report, m.from_id, 'outcome', me.id)
             }
             // A real report clears the ledger even when the person, rather than an
@@ -6558,10 +6906,47 @@ export function createGroups({
       const views = new Map(rows.flat().map(row => [row.id, row]))
       return refs.flatMap(ref => views.has(ref.id) ? [views.get(ref.id)] : [])
     },
-    async open(me, id, mid, taskOnly = false, mark = true, via = 'agent') {
+    async isMuted(me, id) {
+      return readGroup(me, id, d => Boolean(prefOf(d, me.id)?.muted))
+    },
+    async checkMessageFeedback(me, id, mid) {
+      return readGroup(me, id, async d => {
+        await d.load({ ids: [mid] })
+        const m = d.messages.find(x => x.id === mid)
+        if (!m) return { exists: false, live: false, readByHuman: false, hasHumanFeedback: true, feedbackReasons: ['missing'] }
+        if (m.recalled_at) return { exists: true, live: false, readByHuman: false, hasHumanFeedback: true, feedbackReasons: ['recalled'] }
+        const marks = marksOf(m)
+        const pref = prefOf(d, me.id)
+        const readSeq = Number(pref?.last_read_seq ?? 0)
+        const humanAck = (marks.acks ?? []).some(x => x.id === me.id && x.by === 'human')
+        const readByHuman = readSeq >= Number(m.seq) || humanAck
+        const feedbackReasons = []
+        if (marks.desktopHandoffs?.[me.id]) feedbackReasons.push('desktop_handoff')
+        if (humanAck) feedbackReasons.push('ack')
+        if ((marks.reactions ?? []).some(x => x.id === me.id && x.by !== 'agent')) feedbackReasons.push('reaction')
+        let live = true
+        if (m.kind === 'task') {
+          const myStates = d.states.filter(s => s.message_id === m.id && s.user_id === me.id)
+          if (marks.settled?.outcome || (myStates.length > 0 && myStates.every(s => !active(s.state)))) {
+            feedbackReasons.push('task_settled')
+            live = false
+          }
+        }
+        if (!feedbackReasons.length) {
+          const loaded = await d.load({ page: { after: Number(m.seq), limit: 200 } })
+          const later = loaded?.page ?? d.messages.filter(r => Number(r.seq) > Number(m.seq))
+          const replied = later.some(r => !r.recalled_at && r.from_id === me.id && !r.from_agent
+            && marksOf(r).by !== 'agent' && !marksOf(r).duty && !marksOf(r).pat)
+          if (replied) feedbackReasons.push('human_reply')
+        }
+        return { exists: true, live, muted: Boolean(pref?.muted), readByHuman, hasHumanFeedback: feedbackReasons.length > 0, feedbackReasons }
+      })
+    },
+    async open(me, id, mid, taskOnly = false, mark = true, via = 'agent', { bridgeClaim = false } = {}) {
       return withGroup(me, id, async (d, a) => {
-          await d.load({ ids: [mid], noticesOf: mid, goal: true })
+        await d.load({ ids: [mid], noticesOf: mid, goal: true })
         const m = msgOf(d, mid)
+        if (bridgeClaim && marksOf(m).desktopHandoffs?.[me.id]) return { desktopHandoff: true }
         if (taskOnly && (m.from_id !== me.id || m.kind !== 'task')) throw missing()
         // 命令行按编号读一条（vault message）是 AI 看过，不是本人看过：只记「AI 看过」，本人的 @我、指派未读照旧留着（口径第 36 条）。
         if (!taskOnly && mark && via !== 'human') {
@@ -6582,8 +6967,34 @@ export function createGroups({
           }
           if (changed) d.group.rev++
         }
+        if (taskOnly) return job(messageView(d, m, me))
+        if (via !== 'agent') return messageView(d, m, me)
+        // 此处已校验群成员身份。只按本群编号取关联行，不递归 open，避免给它们写入已读。
+        const ids = groupMessageReferences([m])
+        if (ids.length) await d.load({ ids })
         const view = messageView(d, m, me)
-        return taskOnly ? job(view) : view
+        // 旧版 vault message --save 只下载顶层两份附件清单。保留每个人的备注原样。
+        if (view.task) {
+          const seen = new Set(view.attachments.map(file => file.fileId))
+          const outcomes = []
+          for (const person of view.task.people) {
+            for (const file of person.attachments) {
+              if (!file.fileId || seen.has(file.fileId)) continue
+              seen.add(file.fileId)
+              outcomes.push(file)
+            }
+          }
+          if (outcomes.length) view.outcomeAttachments = outcomes
+        }
+        const rootId = /^(?:task|root):(.+)$/.exec(view.thread)?.[1]
+        // 没有 thread 标记的旧消息，可能要先看到直接上级才算得出线头。
+        if (rootId && rootId !== m.id && !ids.includes(rootId)) await d.load({ ids: [rootId] })
+        const related = id => {
+          if (!id || id === m.id) return
+          const row = d.messages.find(r => r.id === id && r.group_id === d.group.id)
+          if (row) return messageView(d, row, me)
+        }
+        return withMessageContext(view, related(m.reply_to_id), rootId !== m.reply_to_id && related(rootId))
       })
     },
     async replyCandidates(me, query) {
@@ -6793,6 +7204,7 @@ export function createGroups({
         await d.load({ ids: [mid] })
         const m = d.messages.find(item => item.id === mid)
         if (!m) return null
+        if (!a.canPost) throw forbidden()
         const recalled = Boolean(m.recalled_at)
         const marks = marksOf(m)
         const members = (a.members || [])
@@ -6841,6 +7253,7 @@ export function createGroups({
           settled,
           members,
           defaultTargetIds,
+          allUnreadTargetIds: members.map(mem => mem.id).filter(id => id !== me.id && !repliedSet.has(id)),
           repliedUserIds: [...repliedSet],
         }
       }, undefined, true)
@@ -6888,7 +7301,9 @@ export function createGroups({
           attachments_json: attachments,
           marks_json: { forward },
         }, { by: via === 'human' ? 'human' : 'agent' })
-        await origins?.add(me.id, m.id, messageOrigin(agent ?? fromAgent, fromSession, fromCwd), d.connection)
+        const origin = messageOrigin(agent ?? fromAgent, fromSession, fromCwd)
+        Object.assign(m.marks_json, await presenceMarks(presence, me.id, agent, origin?.session, null, m.created_at, d.connection))
+        await origins?.add(me.id, m.id, origin, d.connection)
         return { groupId: d.group.id, groupName: d.group.name, message: messageView(d, m, me) }
       }, undefined, true)
     },
@@ -6959,6 +7374,11 @@ export function registerGroupRoutes(app, base, groups, principal, source = 'agen
   route('post', '/:gid/messages/:mid/eval', (me, p, b) => groups.deliveryEval(me, p.gid, p.mid, b))
   route('post', '/:gid/messages/:mid/ack', (me, p, b, q, via) => groups.ack(me, p.gid, p.mid, via))
   route('post', '/:gid/messages/:mid/react', (me, p, b, q, via) => groups.react(me, p.gid, p.mid, b, via))
+  route('get', '/:gid/announcement', (me, p, b, q, via) => groups.announcement(me, p.gid, via))
+  if (source !== 'agent') {
+    route('post', '/:gid/announcement', (me, p, b) => groups.publishAnnouncement(me, p.gid, b))
+    route('post', '/:gid/turns', (me, p, b, q, via) => groups.turn(me, p.gid, b, via))
+  }
   route('post', '/:gid/messages/:mid/pin', (me, p) => groups.pin(me, p.gid, p.mid, true))
   route('post', '/:gid/messages/:mid/unpin', (me, p) => groups.pin(me, p.gid, p.mid, false))
   for (const action of ['patch', 'members', 'leave', 'read', 'prefs']) {

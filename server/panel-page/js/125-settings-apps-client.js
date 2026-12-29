@@ -887,7 +887,7 @@
     if (!token) return
     let data
     try {
-      data = await api('strong-pokes')
+      data = await api('strong-pokes?normal=1')
     } catch (err) {
       if (err instanceof Expired) throw err
       if (err?.status === 404 || err?.status === 503) return
@@ -898,6 +898,16 @@
     if (Number(data.serverNow) > 0) state.strongPokeClockOffset = Number(data.serverNow) - Date.now()
     if (Number(data.cooldownMs) > 0) state.strongPokeCooldownMs = Number(data.cooldownMs)
     state.strongPokeCooldownUntil = Number(data.cooldownUntil) || 0
+    const reminders = Array.isArray(data.reminders) ? data.reminders : []
+    const previous = state.nudgeReminders || new Set()
+    state.nudgeReminders = new Set(reminders.map(p => p.id))
+    for (const poke of reminders) {
+      if (previous.has(poke.id)) continue
+      const open = guard(() => executeStrongPokeAction({ kind: 'open', id: poke.id, poke }))
+      const title = t('panel.c.poke.reminder', { name: poke.senderName })
+      toast(title, '', { duration: 8000, actions: [{ label: t('common.action.open'), onAction: open }] })
+      if (document.hidden) sendSystemNote(title, '', { tag: 'dazi-nudge-' + poke.id, open })
+    }
     const prevOutJson = JSON.stringify(state.strongPokesOutgoing || [])
     state.strongPokesIncoming = Array.isArray(data.incoming) ? data.incoming : []
     state.strongPokesOutgoing = Array.isArray(data.outgoing) ? data.outgoing : []

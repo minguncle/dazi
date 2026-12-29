@@ -567,7 +567,7 @@ describe('normalizeItems', () => {
     expect(normalizeItems({ items: [{ kind: '未知', title: 'x', body: 'y' }, { kind: '偏好', title: '', body: 'y' }, { action: 'forget' }] }, [])).toEqual([])
     expect(normalizeItems({ items: [{ kind: '偏好', scope: 'personal', title: 'a/b', body: 'y' }] }, [])[0].title).toBe('a b')
     expect(normalizeItems(null, [])).toEqual([])
-    expect(normalizeItems({ items: [{ kind: '偏好', scope: 'personal', title: 'a', body: 'y', tier: '乱写', triggers: ['甲,乙', '  ', 3] }] }, [])[0]).toMatchObject({ tier: 'scene', triggers: '甲 乙,3' })
+    expect(normalizeItems({ items: [{ kind: '偏好', scope: 'personal', title: 'a', body: 'y', tier: '乱写', triggers: ['甲,乙', '  ', 3] }] }, [])[0]).toMatchObject({ tier: 'scene', triggers: '甲 乙' })
     expect(normalizeItems({ items: [{ kind: '偏好', scope: 'personal', title: 'a', body: 'y', tier: 'always', triggers: ['甲'] }] }, [])[0]).toMatchObject({ tier: 'always', triggers: '' })
   })
 })

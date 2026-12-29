@@ -4,6 +4,7 @@
     const mergeOne = x => x.id === updated.id
       ? { ...x, ...updated, ...(x.toSelf ? { mine: x.mine, toSelf: true } : {}) }
       : x
+    noteDmChange(updated.id, mergeOne)
     state.inbox = state.inbox.map(mergeOne)
     state.sent = state.sent.map(mergeOne)
   }
@@ -245,7 +246,7 @@
           unhandled ? el('span', { class: 'state-dot' }) : null,
           el('strong', { class: 'msg-author', text: m.toSelf ? t('panel.a.dm.handoffFrom', { agent: AGENT_SHORT[m.fromAgent] || m.fromAgent || t('panel.a.dm.otherClient') }) : sender.shown }),
           fromApp ? el('span', { class: 'sender-tag', text: t(machineKind === 'bot' ? 'panel.a.dm.bot' : 'panel.a.contact.app') }) : null,
-          dutyReplyTag(m),
+          participationTag(m),
           el('span', { text: when(m.sentAt) }),
           statusParts.length ? el('span', {
             class: `msg-status${m.outcome === 'done' ? ' ok' : isClosedSelfTask ? ' cancelled' : ''}${isAiWorkingOnMine(m) && !m.handed ? ' is-ai-working' : ''}`,
@@ -411,6 +412,7 @@
           el('div', { class: 'msg-col' },
             meta,
             surface,
+            participationActions(m),
             renderAttachList(m.id, [...(m.attachments || []).filter(a => !inlineImageIds(m.forward ? parseMessageLayers(m.forward.originalBody).humanBody : humanBody).has(a?.fileId) && !cardImageIds(m.forward ? m.forward.originalCard : m.card).has(a?.fileId)), ...(m.toSelf ? (m.outcomeAttachments || []) : [])], actKey),
             dmInPills,
             renderDecisionLink(m),
@@ -608,7 +610,7 @@
         }))
 
       const meta = el('div', { class: 'msg-meta' },
-        dutyReplyTag(m),
+        participationTag(m),
         el('span', { text: when(m.sentAt) }),
         el('span', { class: `msg-status${m.outcome === 'done' || m.state === 'replied' ? ' ok' : isClosedOutTask ? ' cancelled' : ''}`, text: [dmSentBy(m), isTask ? t('panel.a.list.task') : '', stLabel].filter(Boolean).join(' · ') }),
         metaTools)
@@ -655,6 +657,7 @@
         el('div', { class: 'msg-col' },
           meta,
           surface,
+          participationActions(m),
           progress,
           m.forward ? null : renderAiAppendixBlock(aiContext, outActKey),
           renderAttachList(m.id, (m.attachments || []).filter(a => !inlineImageIds(m.forward ? parseMessageLayers(m.forward.originalBody).humanBody : humanBody).has(a?.fileId) && !cardImageIds(m.forward ? m.forward.originalCard : m.card).has(a?.fileId)), outActKey),

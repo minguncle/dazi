@@ -867,5 +867,6 @@
   "panel.c.kb.source.ai": "AI-processed",
   "panel.c.kb.source.hint": "Select AI-processed if AI wrote or edited the content.",
   "panel.c.kb.source.kind": "Type",
-  "panel.c.kb.source.group": "Type group"
+  "panel.c.kb.source.group": "Type group",
+  "panel.c.poke.reminder": "{name} reminded you about a message"
 }

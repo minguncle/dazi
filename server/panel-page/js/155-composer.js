@@ -703,21 +703,21 @@
       closePops()
       syncComposerExtras()
 
+      const outgoing = {
+        // To one's own agent: the server takes 'self' as it takes 自己 (SELF_WORDS).
+        to: isSelf ? 'self' : contact.realName,
+        body: bodyText,
+        kind: isSelf ? 'task' : subKind,
+        ...(subQuote?.replyId && !isSelf ? { replyToId: subQuote.replyId } : {}),
+        ...(targetAgent ? { agent: targetAgent } : {}),
+        ...(entries.length ? { attach: entries.map(e => e.uri) } : {}),
+        ...(files.length ? { files: files.map(f => f.fileId) } : {}),
+      }
+      draft.pendingReq = resolveRequestId(draft.pendingReq, JSON.stringify(outgoing))
       let sent
       try {
-        sent = await api('messages', {
-          method: 'POST',
-          body: {
-            // To one's own agent: the server takes 'self' as it takes 自己 (SELF_WORDS).
-            to: isSelf ? 'self' : contact.realName,
-            body: bodyText,
-            kind: isSelf ? 'task' : subKind,
-            ...(subQuote?.replyId && !isSelf ? { replyToId: subQuote.replyId } : {}),
-            ...(targetAgent ? { agent: targetAgent } : {}),
-            ...(entries.length ? { attach: entries.map(e => e.uri) } : {}),
-            ...(files.length ? { files: files.map(f => f.fileId) } : {}),
-          },
-        })
+        sent = await api('messages', { method: 'POST', body: { ...outgoing, requestId: draft.pendingReq.requestId } })
+        draft.pendingReq = null
       } catch (err) {
         draft.sending = false
         syncComposerExtras()

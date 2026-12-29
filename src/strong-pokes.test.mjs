@@ -268,3 +268,16 @@ describe('strong-pokes 服务端核心规则', () => {
     expect(html).not.toContain('animSpin360')
   })
 })
+
+it('AI 催办加急要带本人原话，不能替别人催办', async () => {
+  const { messages, strongPokes } = makeHarness({ at: Date.now() })
+  const me = as('chen')
+  const m = await messages.send({ principal: me }, { to: '王小明', body: '请确认' })
+  const input = { messageId: m.id, tier: 'urgent' }
+  await expect(strongPokes.trigger(me, input, { via: 'agent' })).rejects.toMatchObject({ statusCode: 400 })
+  const urgent = { ...input, quote: '这件事请加急' }
+  await expect(strongPokes.trigger(as('wang'), urgent, { via: 'agent' })).rejects.toMatchObject({ statusCode: 404, code: 'MESSAGE_NOT_FOUND' })
+  const result = await strongPokes.trigger(me, urgent, { via: 'agent' })
+  expect(result.pokes).toHaveLength(1)
+  expect(result.pokes[0]).toMatchObject({ tier: 'urgent', aiProxy: true })
+})

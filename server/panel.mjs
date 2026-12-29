@@ -152,6 +152,8 @@ export function panelReleases(data) {
     ? [{ id: 'before-2026-12-09', date: '2026-12-02', level: 'silent', items: data.notes.map(text => ({ text })) }] : []
   return rows.filter(row => row?.id && ['feature', 'fix', 'silent'].includes(row.level)).map(row => ({
     id: newsText(row.id, 96), level: row.level,
+    ...(['spotlight', 'urgent'].includes(row.announce) ? { announce: row.announce } : {}),
+    ...(row.capability ? { capability: newsText(row.capability, 40) } : {}),
     ...(row.at ? { at: newsText(row.at, 16) } : { date: newsText(row.date, 10) }),
     items: (Array.isArray(row.items) ? row.items : []).map(item => ({
       text: newsWords(item?.text, 80), where: newsWords(item?.where, 40), open: newsText(item?.open, 80),
@@ -204,6 +206,7 @@ export function registerPanelRoutes(app, { strongPokes = null, messageForward = 
   app.use(base, express.json({ limit: '256kb' }))
   const fail = (res, error) => {
     const status = [400, 401, 403, 404, 409, 413, 415, 416, 422, 429, 503].includes(error?.statusCode) ? error.statusCode : 500
+    if (error?.code === 'RECORDING_SHARE_ONLY') return res.status(403).json({ error: error.message, code: error.code, uri: error.uri })
     if (status === 500) log(`panel: ${error?.message ?? error}`)
     // The code goes along where the panel treats one kind of refusal differently (a touch made too often, a conflict
     // someone else has settled in the meantime), and always with an error that has its words in the dictionaries
@@ -340,6 +343,15 @@ export function registerPanelRoutes(app, { strongPokes = null, messageForward = 
     next()
   })
   if (newsSeen) {
+    app.post(`${base}/api/settings/news-spotlight`, route(async req => {
+      const user = await viewer(req)
+      const capability = req.body?.capability
+      if (!capability || capability !== newsText(capability, 40)) throw appError('INVALID_REQUEST', 400)
+      // Reserved keys keep capability receipts separate from the existing release cursor.
+      const account = 'spotlight:' + hash(user.id)
+      const receipt = 'capability:' + hash(JSON.stringify([user.id, capability]))
+      return { status: await newsSeen.claimSpotlight(account, receipt) }
+    }))
     app.get(`${base}/api/settings/news-seen`, route(async req => ({ seen: await newsSeen.get((await viewer(req)).id) })))
     app.put(`${base}/api/settings/news-seen`, route(async req => {
       const user = await viewer(req)
@@ -798,9 +810,18 @@ export function registerPanelRoutes(app, { strongPokes = null, messageForward = 
   }))
   app.post(`${base}/api/messages/:id/handoff`, route(async req => {
     const user = await viewer(req)
-    return messages.handoff(principalOf(user), req.params.id, req.body?.agent, { prompt: req.body?.prompt, ready: () => refuseWithoutAssistant(user) })
+    return messages.handoff(principalOf(user), req.params.id, req.body?.agent, { desktop: req.body?.desktop, prompt: req.body?.prompt, ready: () => refuseWithoutAssistant(user) })
   }))
   // Only opening from a personal sign-in records a human read receipt.
+  app.get(`${base}/api/message-reviews`, route(async req =>
+    messages.pendingReviews(principalOf(await viewer(req)), String(req.query.peer || ''))))
+  for (const action of ['endorse', 'review-ask']) {
+    const participant = async req => principalOf(action === 'endorse' ? await inPerson(req, 'auth.inPerson.nudge') : await viewer(req))
+    app.post(`${base}/api/messages/:id/${action}`, route(async req =>
+      messages.participation(await participant(req), req.params.id, action, req.body?.on)))
+    if (groups) app.post(`${base}/api/groups/:gid/messages/:mid/${action}`, route(async req =>
+      groups.participation(await participant(req), req.params.gid, req.params.mid, action, req.body?.on)))
+  }
   app.post(`${base}/api/messages/:id/read`, route(async req => messages.open(principalOf(await viewer(req)), req.params.id, via(req))))
   app.post(`${base}/api/messages/:id/close`, route(async req => messages.close(principalOf(await viewer(req)), req.params.id)))
   app.post(`${base}/api/messages/:id/outcome-seen`, route(async req => messages.seen(principalOf(await viewer(req)), req.params.id)))
@@ -808,7 +829,7 @@ export function registerPanelRoutes(app, { strongPokes = null, messageForward = 
   app.post(`${base}/api/messages/pat`, route(async req => messages.pat(principalOf(await viewer(req)), { to: req.body?.to }, via(req))))
   // 强力拍一拍（催他干活）：仅开放给面板本人触发，不暴露给 AI Skill CLI。
   if (strongPokes) {
-    app.get(`${base}/api/strong-pokes`, route(async req => strongPokes.list(principalOf(await viewer(req)))))
+    app.get(`${base}/api/strong-pokes`, route(async req => strongPokes.list(principalOf(await viewer(req)), { includeNormal: req.query.normal === '1' })))
     app.post(`${base}/api/strong-pokes`, route(async req => strongPokes.trigger(principalOf(await inPerson(req, 'auth.inPerson.nudge')), req.body || {}, { via: 'human' })))
     app.post(`${base}/api/strong-pokes/:id/status`, route(async req => strongPokes.reportStatus(principalOf(await viewer(req)), req.params.id, req.body || {})))
     app.post(`${base}/api/strong-pokes/:id/respond`, route(async req => strongPokes.respond(principalOf(await inPerson(req, 'auth.inPerson.nudge')), req.params.id, req.body || {}, { via: 'human' })))
@@ -942,11 +963,12 @@ export function registerPanelRoutes(app, { strongPokes = null, messageForward = 
   app.get(`${base}/api/messages/peer/:peerId`, route(async req => {
     const user = await viewer(req), me = principalOf(user)
     const peerId = String(req.params.peerId ?? '').trim().slice(0, 128)
-    const limit = Math.min(20, Math.max(5, Math.floor(Number(req.query.limit)) || 20))
+    const limit = Math.min(50, Math.max(5, Math.floor(Number(req.query.limit)) || 20))
     const checkId = String(req.query.check ?? '').trim()
-    const items = messages.peerMessages ? await messages.peerMessages(me, { peerId, limit }) : []
+    const page = messages.peerMessages ? await messages.peerMessages(me, { peerId, limit, before: req.query.before }) : { messages: [], hasMore: false }
+    const items = page.messages
     const checked = checkId && messages.visibleByIds ? ((await messages.visibleByIds(me, [checkId]))[0] ?? null) : undefined
-    return { messages: items, ...(checkId ? { checked } : {}) }
+    return { messages: items, hasMore: page.hasMore, ...(checkId ? { checked } : {}) }
   }))
   const kbSearchInflight = new Map()
   const handleGlobalSearch = route(async req => {

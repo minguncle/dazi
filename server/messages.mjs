@@ -1,3 +1,7 @@
+import { appError as localizedError } from './i18n/index.mjs'
+import { desktopStep } from './desktop-handoff.mjs'
+import { withMessageContext } from './message-context.mjs'
+import { presenceMarks, dutyPresence, presenceView, changePresence } from './person-presence.mjs'
 import { messageOrigin } from './message-origins.mjs'
 /**
  * Messages between colleagues: a note, a handover, a hello, with entries of Dazi attached. A message sits in the
@@ -38,6 +42,8 @@ export const AGENTS = ['claude', 'codex', 'dsh', 'antigravity', 'workbuddy', 'do
 export const HOLD_MS = 30 * 60 * 1000
 // How many messages one listing gives at most, and how far back it looks for what still needs someone.
 const LIST_MAX = 100, OPEN_SCAN = 200
+// 私聊按人翻历史，一页最多几条（和群聊主窗一页 50 条一样）。
+const PEER_PAGE_MAX = 50
 // A plain message answers a task only in the sitting the task was read in; later than this it is its own subject.
 // Said back to a task, these only say it arrived, not that anything was done.
 const ACK = /^(?:.?|\d+|收到了?|已收到|好的?|好嘞|好滴|行|可以|嗯+|哦+|了解|明白|知道了|ok(?:ay)?|got it|roger|棒|赞|谢谢|感谢|辛苦了?)[\s。.!！~～]*$/iu
@@ -115,22 +121,31 @@ function captured(row, locale) {
 }
 const memoryRecallLocks = new WeakMap()
 
-export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage, origins } = {}) {
+// The bar over a conversation counts what the person's AI said alone lately, not everything since the start.
+const REVIEW_WINDOW_MS = 7 * 86400_000
+export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage, origins, presence } = {}) {
   const rows = [], touches = new Map()
   const find = id => rows.find(r => r.id === id)
   return {
     ...createMemoryDiscussionStore(rows, now),
     // quiet: said without asking for anyone's attention (a pat). It is never unread and no agent brings it up.
     // toLocale: the language of the person it is for, for what is handed on to their duty (captured); not kept.
-    async add({ quiet, toLocale, origin, ...row }, connection) {
+    async add({ quiet, toLocale, origin, human, ...row }, connection) {
       if (row.requestId) {
         const existing = rows.find(item => item.fromId === row.fromId && item.requestId === row.requestId)
         if (existing) return { ...existing }
       }
       const at = now()
-      await origins?.add(row.fromId, row.id, origin, connection)
+      if (presence && row.fromAgent && !human && !quiet && !row.marks?.duty && row.fromId !== row.toId) {
+        const since = rows.findLast(r => r.fromId === row.toId && r.toId === row.fromId)?.createdAt
+        row.marks = { ...row.marks, ...await presenceMarks(presence, row.fromId, row.fromAgent, origin?.session, since, at) }
+      }
+      // Looked at again with nothing awaited before the push, as the unique key does it in the database.
+      const won = row.requestId && rows.find(item => item.fromId === row.fromId && item.requestId === row.requestId)
+      if (won) return { ...won }
       rows.push({ toAgent: null, fromAgent: null, taskId: null, marks: {}, ...row, ...EMPTY, createdAt: at, ...(quiet ? { readAt: at, announcedAt: at } : {}) })
       const saved = { ...rows.at(-1) }
+      await origins?.add(row.fromId, row.id, origin, connection)
       await onDutyMessage?.(captured(saved, toLocale), connection)
       return saved
     },
@@ -163,6 +178,13 @@ export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage
            r.fromId === SYSTEM.id || r.fromId === r.toId || /^(app|bot):/.test(r.fromId) ||
            r.marks?.duty || delivery.excludePeople.includes(r.fromId))))
         .filter(r => (!unread || (!r.readAt && !r.outcome)) && (!unannounced || (!r.announcedAt && !r.outcome && (!r.toAgent || r.toAgent === agent)))).sort((a, b) => listTime(b) - listTime(a)).slice(0, limit).map(r => ({ ...r }))
+    },
+    /** 和这一个人之间的消息，新的在前。同一毫秒里的几条再按编号排，翻页的位置才稳。 */
+    async peerPage(userId, { peerId, before, limit }) {
+      const visible = r => peerId === userId ? r.fromId === userId && r.toId === userId && !r.toDeletedAt
+        : (r.fromId === userId && r.toId === peerId && !r.fromDeletedAt) || (r.fromId === peerId && r.toId === userId && !r.toDeletedAt)
+      return rows.filter(r => visible(r) && (!before || +r.createdAt < before.at || (+r.createdAt === before.at && r.id < before.id)))
+        .sort((a, b) => (b.createdAt - a.createdAt) || (a.id < b.id ? 1 : -1)).slice(0, limit).map(r => ({ ...r }))
     },
     async searchDirect(userId, { q, limit = 25 } = {}) {
       const words = String(q ?? '').trim().toLowerCase()
@@ -215,6 +237,10 @@ export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage
         .map(({ peerId, peerName, lastAtDate, snippet, latestRow }) => ({ peerId, peerName, lastAt: lastAtDate, snippet, latestRow }))
     },
     async get(id) { const row = find(id); return row ? { ...row } : null },
+    async reviewCandidates(user, peer) {
+      const since = +now() - REVIEW_WINDOW_MS
+      return rows.filter(r => r.fromId === user && r.toId === peer && !r.fromDeletedAt && +r.createdAt >= since && r.marks?.presence?.kind === 'alone')
+    },
     async getMany(ids) { return rows.filter(row => ids.includes(row.id)).map(row => ({ ...row })) },
     /** What these two said to each other before that message, newest first. */
     async earlier(a, b, message, limit) {
@@ -246,7 +272,7 @@ export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage
     async mark(id, change) {
       const r = find(id)
       if (!r) return
-      const next = change(structuredClone(r.marks ?? {}))
+      const next = change(structuredClone(r.marks ?? {}), r.body)
       if (next) Object.assign(r, { marks: next, marksAt: now() })
     },
     /** Puts another card on a message: the card and the words it reads as change together. */
@@ -292,15 +318,18 @@ export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage
     },
     async hand(userId, id, agent, prompt = '') { const r = find(id); if (r?.toId === userId) Object.assign(r, { toAgent: agent, handoffPrompt: prompt, handedAt: now(), announcedAt: null, workingAt: r.workingAt ?? now() }) },
     async handoffPrompt(userId, id) { const r = find(id); return r?.toId === userId ? String(r.handoffPrompt ?? '') : '' },
-    async working(userId, id, note, by = 'agent') {
+    async working(userId, id, note, by = 'agent', dutyItem = null) {
       const r = find(id)
-      if (r?.toId !== userId || r.outcome || (r.workingAt && !note)) return
+      if (r?.toId !== userId || r.outcome || (r.workingAt && (!note || dutyItem))) return
       const at = now()
+      if (dutyItem || r.marks?.dutyWorking) r.marks = { ...r.marks, dutyWorking: dutyItem }
       Object.assign(r, { workingAt: at, workingNote: note, workingBy: by, marksAt: at })
     },
-    async clearWorking(userId, id) {
+    async clearWorking(userId, id, dutyItem = null, replyId = null) {
       const r = find(id)
       if (r?.toId !== userId || r.outcome || !r.workingAt) return
+      if (dutyItem && (r.marks?.dutyWorking !== dutyItem || r.handedAt)) return
+      if (r.marks?.dutyWorking) r.marks = { ...r.marks, dutyWorking: null, dutyAnswerId: replyId }
       Object.assign(r, { workingAt: null, workingNote: '', workingBy: null, marksAt: now() })
     },
     async receivedByPrefix(userId, prefix) {
@@ -320,6 +349,27 @@ export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage
       if (!r || r.toId !== userId || r.readAt) return null
       if (!r.heldBy || r.heldAt < stale) { Object.assign(r, { heldBy: holder, heldAt: at }); return 'new' }
       return r.heldBy === holder ? 'held' : 'elsewhere'
+    },
+    async claimWork(userId, id, holder, note = '') {
+      const r = find(id)
+      if (!r || r.toId !== userId || r.toDeletedAt) return { claimed: false, holder: null, missing: true }
+      if (r.marks?.desktopHandoff) return { claimed: false, holder: 'desktop' }
+      if (r.outcome || r.dismissedAt) return { claimed: false, holder: r.heldBy || null, outcome: r.outcome || 'dismissed' }
+      if (r.heldBy && r.heldBy !== holder) return { claimed: false, holder: r.heldBy }
+      const at = now()
+      if (r.marks?.dutyWorking) {
+        r.marks = { ...r.marks, dutyWorking: null }
+        r.workingNote = note
+      }
+      Object.assign(r, {
+        heldBy: holder,
+        heldAt: at,
+        workingAt: r.workingAt ?? at,
+        workingBy: r.workingBy ?? 'agent',
+        workingNote: r.workingNote || note,
+        marksAt: at,
+      })
+      return { claimed: true, holder }
     },
     /** How the messages they sent ended, that the sender has not heard yet. */
     async untold(userId, limit = 5) {
@@ -390,7 +440,7 @@ export function createMemoryMessageStore({ now = () => new Date(), onDutyMessage
 const STAMP_FIELDS = ['createdAt', 'readAt', 'outcomeAt', 'handedAt', 'workingAt', 'fromDeletedAt', 'toDeletedAt', 'marksAt', 'outcomeSeenAt']
 
 // inTransaction: `pool` is one connection inside a transaction that is already open (the duty path below).
-export function createMessageStore(pool, onDutyMessage, { inTransaction = false, origins } = {}) {
+export function createMessageStore(pool, onDutyMessage, { inTransaction = false, origins, presence } = {}) {
   const marksIn = text => { try { return JSON.parse(text || '{}') ?? {} } catch { return {} } }
   const view = r => ({ id: r.id, fromId: r.from_id, fromName: r.from_name, toId: r.to_id, toName: r.to_name, body: r.body,
     attachments: (() => { try { return JSON.parse(r.attachments_json || '[]') } catch { return [] } })(), toAgent: r.to_agent ?? null, fromAgent: r.from_agent ?? null, createdAt: r.created_at, announcedAt: r.announced_at, readAt: r.read_at,
@@ -399,10 +449,10 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false,
     fromDeletedAt: r.from_deleted_at ?? null, toDeletedAt: r.to_deleted_at ?? null,
     marks: marksIn(r.marks_json), readBy: r.read_by ?? null, seenAt: r.seen_at ?? null, marksAt: r.marks_at ?? null, outcomeSeenAt: r.outcome_seen_at ?? null, requestId: r.request_id ?? null, dismissedAt: r.dismissed_at ?? null })
   return {
-    ...createSqlDiscussionStore(pool, view, c => createMessageStore(c, onDutyMessage, { inTransaction: true, origins })),
+    ...createSqlDiscussionStore(pool, view, c => createMessageStore(c, onDutyMessage, { inTransaction: true, origins, presence })),
     // quiet: said without asking for anyone's attention (a pat). It is never unread and no agent brings it up.
     // toLocale: the language of the person it is for, for what is handed on to their duty (captured); not kept.
-    async add({ quiet, toLocale, origin, ...row }, onInserted) {
+    async add({ quiet, toLocale, origin, human, ...row }, onInserted) {
       const capture = onDutyMessage && row.fromId !== SYSTEM.id && !/^(?:app|bot):/.test(row.fromId)
       if ((capture || origin && origins) && !inTransaction) {
         const c = await pool.getConnection()
@@ -410,7 +460,7 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false,
           for (let attempt = 0; ; attempt++) {
             await c.beginTransaction()
             try {
-              const saved = await createMessageStore(c, null, { inTransaction: true, origins }).add({ quiet, origin, ...row }, capture ? msg => onDutyMessage(captured(msg, toLocale), c) : undefined)
+              const saved = await createMessageStore(c, null, { inTransaction: true, origins, presence }).add({ quiet, origin, human, ...row }, capture ? msg => onDutyMessage(captured(msg, toLocale), c) : undefined)
               await c.commit()
               return saved
             } catch (error) {
@@ -425,6 +475,10 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false,
       if (row.requestId) {
         const [existing] = await pool.query('SELECT * FROM kb_messages WHERE from_id=? AND request_id=? LIMIT 1', [row.fromId, row.requestId])
         if (existing[0]) return view(existing[0])
+      }
+      if (presence && row.fromAgent && !human && !quiet && !row.marks?.duty && row.fromId !== row.toId) {
+        const [[last]] = await pool.query('SELECT created_at FROM kb_messages WHERE from_id=? AND to_id=? ORDER BY created_at DESC LIMIT 1', [row.toId, row.fromId])
+        row.marks = { ...row.marks, ...await presenceMarks(presence, row.fromId, row.fromAgent, origin?.session, last?.created_at, at, pool) }
       }
       try {
         await pool.query('INSERT INTO kb_messages (id,from_id,from_name,to_id,to_name,body,attachments_json,created_at,request_id,to_agent,from_agent,task_id,marks_json,read_at,announced_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -482,6 +536,16 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false,
       else if (peer) { where.push(box === 'sent' ? '(to_id=? OR to_name LIKE ?)' : '(from_id=? OR from_name LIKE ?)'); args.push(peer, like(peer)) }
       if (q) { where.push('(body LIKE ? OR outcome_note LIKE ?)'); args.push(like(q), like(q)) }
       const [rows] = await pool.query(`SELECT * FROM kb_messages WHERE ${where.join(' AND ')} ORDER BY ${open ? 'COALESCE(reopened_at,created_at)' : 'created_at'} DESC LIMIT ?`, [...args, Number(limit)])
+      return rows.map(view)
+    },
+    async peerPage(userId, { peerId, before, limit }) {
+      const older = before ? ' AND (created_at<? OR (created_at=? AND id<?))' : ''
+      const olderArgs = before ? [new Date(before.at), new Date(before.at), before.id] : []
+      // 自己发出的和对方发来的各取一页再合：两边都能顺着索引 (from_id, created_at) 从新往旧读，不用把整段往来全排一遍。
+      const sides = peerId === userId ? [[userId, userId, 'to_deleted_at']] : [[userId, peerId, 'from_deleted_at'], [peerId, userId, 'to_deleted_at']]
+      const [rows] = await pool.query(`${sides.map(([, , deleted]) => `(SELECT * FROM kb_messages WHERE from_id=? AND to_id=? AND ${deleted} IS NULL${older}
+        ORDER BY created_at DESC,id DESC LIMIT ?)`).join(' UNION ALL ')} ORDER BY created_at DESC,id DESC LIMIT ?`,
+      [...sides.flatMap(([from, to]) => [from, to, ...olderArgs, limit]), limit])
       return rows.map(view)
     },
     async searchDirect(userId, { q, limit = 25 } = {}) {
@@ -643,6 +707,12 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false,
     },
     async get(id) { const [rows] = await pool.query('SELECT * FROM kb_messages WHERE id=?', [id]); return rows[0] ? view(rows[0]) : null },
     // One read for many, by primary key.
+    async reviewCandidates(user, peer) {
+      const [rows] = await pool.query(`SELECT id, body, marks_json FROM kb_messages
+        WHERE from_id=? AND to_id=? AND from_deleted_at IS NULL AND created_at >= ?
+        AND JSON_UNQUOTE(JSON_EXTRACT(marks_json, '$.presence.kind'))='alone' ORDER BY created_at, id`, [user, peer, new Date(Date.now() - REVIEW_WINDOW_MS)])
+      return rows.map(r => ({ id: r.id, body: r.body, marks: marksIn(r.marks_json) }))
+    },
     async getMany(ids) {
       if (!ids.length) return []
       const [rows] = await pool.query('SELECT * FROM kb_messages WHERE id IN (?)', [ids])
@@ -675,8 +745,8 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false,
     // The row is locked while its marks change: two people putting a face on one message at once both keep theirs.
     async mark(id, change) {
       const runOn = async c => {
-        const [rows] = await c.query('SELECT marks_json FROM kb_messages WHERE id=? FOR UPDATE', [id])
-        const next = rows[0] && change(marksIn(rows[0].marks_json))
+        const [rows] = await c.query('SELECT marks_json, body FROM kb_messages WHERE id=? FOR UPDATE', [id])
+        const next = rows[0] && change(marksIn(rows[0].marks_json), rows[0].body)
         if (next) await c.query('UPDATE kb_messages SET marks_json=?, marks_at=? WHERE id=?', [JSON.stringify(next), new Date(), id])
       }
       if (inTransaction || typeof pool.getConnection !== 'function') return runOn(pool)
@@ -769,15 +839,20 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false,
       else await pool.query('DELETE FROM kb_message_handoffs WHERE message_id=? AND user_id=?', [id, userId])
     },
     async handoffPrompt(userId, id) { const [rows] = await pool.query('SELECT prompt FROM kb_message_handoffs WHERE message_id=? AND user_id=?', [id, userId]); return rows[0]?.prompt ?? '' },
-    async working(userId, id, note, by = 'agent') {
+    async working(userId, id, note, by = 'agent', dutyItem = null) {
       const at = new Date()
-      await pool.query(`UPDATE kb_messages SET working_at=?, working_note=?, working_by=?, marks_at=?
+      await pool.query(`UPDATE kb_messages SET working_at=?, working_note=?, working_by=?, marks_at=?,
+        marks_json=IF(? IS NULL, JSON_REMOVE(marks_json,'$.dutyWorking'), JSON_SET(COALESCE(marks_json,'{}'),'$.dutyWorking',?))
         WHERE id=? AND to_id=? AND outcome IS NULL AND (working_at IS NULL OR ?=1)`,
-      [at, note, by, at, id, userId, Boolean(note)])
+      [at, note, by, at, dutyItem, dutyItem, id, userId, Boolean(note && !dutyItem)])
     },
-    async clearWorking(userId, id) {
-      await pool.query(`UPDATE kb_messages SET working_at=NULL, working_note=NULL, working_by=NULL, marks_at=?
-        WHERE id=? AND to_id=? AND outcome IS NULL AND working_at IS NOT NULL`, [new Date(), id, userId])
+    async clearWorking(userId, id, dutyItem = null, replyId = null) {
+      await pool.query(`UPDATE kb_messages SET working_at=NULL, working_note=NULL, working_by=NULL, marks_at=?,
+        marks_json=IF(? IS NULL, JSON_REMOVE(marks_json,'$.dutyWorking'),
+          JSON_SET(JSON_REMOVE(marks_json,'$.dutyWorking'),'$.dutyAnswerId',?))
+        WHERE id=? AND to_id=? AND outcome IS NULL AND working_at IS NOT NULL
+          AND (? IS NULL OR (handed_at IS NULL AND JSON_UNQUOTE(JSON_EXTRACT(marks_json,'$.dutyWorking'))=?))`,
+      [new Date(), replyId, replyId, id, userId, dutyItem, dutyItem])
     },
     // As the memory store's: read by the recipient's index (to_id), at most so many.
     async receivedByPrefix(userId, prefix) {
@@ -805,6 +880,27 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false,
       const [rows] = await pool.query('SELECT held_by FROM kb_messages WHERE id=? AND to_id=? AND read_at IS NULL', [id, userId])
       return rows[0] ? (rows[0].held_by === holder ? 'held' : 'elsewhere') : null
     },
+    async claimWork(userId, id, holder, note = '') {
+      const at = new Date()
+      const [result] = await pool.query(
+        `UPDATE kb_messages
+         SET held_by=?, held_at=?, working_at=COALESCE(working_at,?), working_by=COALESCE(working_by,'agent'),
+             working_note=CASE WHEN JSON_EXTRACT(marks_json,'$.dutyWorking') IS NOT NULL
+               OR working_note='' OR working_note IS NULL THEN ? ELSE working_note END,
+             marks_json=JSON_REMOVE(marks_json,'$.dutyWorking'),
+             marks_at=?
+         WHERE id=? AND to_id=? AND outcome IS NULL AND to_deleted_at IS NULL AND dismissed_at IS NULL
+           AND JSON_EXTRACT(marks_json,'$.desktopHandoff') IS NULL AND (held_by IS NULL OR held_by=?)`,
+        [holder, at, at, note, at, id, userId, holder]
+      )
+      if (result?.affectedRows === 1) return { claimed: true, holder }
+      const [rows] = await pool.query(`SELECT held_by, outcome, dismissed_at, JSON_EXTRACT(marks_json,'$.desktopHandoff') IS NOT NULL AS desktop
+        FROM kb_messages WHERE id=? AND to_id=? AND to_deleted_at IS NULL`, [id, userId])
+      if (!rows[0]) return { claimed: false, holder: null, missing: true }
+      // Never echo a previous bridge holder for a desktop-owned job: it treats the same holder as a safe replay.
+      if (rows[0].desktop) return { claimed: false, holder: 'desktop' }
+      return { claimed: false, holder: rows[0].held_by || null, ...(rows[0].outcome ? { outcome: rows[0].outcome } : rows[0].dismissed_at ? { outcome: 'dismissed' } : {}) }
+    },
     async untold(userId, limit = 5) {
       const [rows] = await pool.query('SELECT * FROM kb_messages WHERE from_id=? AND from_deleted_at IS NULL AND outcome IS NOT NULL AND outcome_told_at IS NULL ORDER BY outcome_at DESC LIMIT ?', [userId, Number(limit)])
       return rows.map(view)
@@ -822,7 +918,7 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false,
         const [locked] = await conn.query('SELECT * FROM kb_messages WHERE id=? FOR UPDATE', [id])
         if (!locked[0]) return { status: 'gone' }
         const cur = view(locked[0])
-        const txStore = createMessageStore(conn, onDutyMessage, { inTransaction: true, origins })
+        const txStore = createMessageStore(conn, onDutyMessage, { inTransaction: true, origins, presence })
         const lockedBetween = async (a, b, since) => {
           const [rs] = await conn.query(
             'SELECT * FROM kb_messages WHERE ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?)) AND created_at>=? ORDER BY created_at ASC, id ASC LOCK IN SHARE MODE',
@@ -877,11 +973,49 @@ export function createMessageStore(pool, onDutyMessage, { inTransaction = false,
   }
 }
 
+// A send retried under the request id it first went with gives back what that one sent, for each person once. The
+// prefix keeps it apart from the ids other writers of messages use (forwards, apps, shares); long ones are hashed to fit.
+function sendRequestKey(requestId, personId) {
+  if (requestId === undefined || requestId === null || requestId === '') return null
+  if (typeof requestId !== 'string' || !requestId.trim()) throw localizedError('MESSAGE_INVALID', 400, null, { key: 'messages.send.id' })
+  if (requestId.trim().length > 120) throw localizedError('MESSAGE_INVALID', 400, null, { key: 'messages.send.idLength' })
+  const raw = `send:${requestId.trim()}:${personId}`
+  return raw.length <= 128 ? raw : `send#${createHash('sha256').update(raw).digest('hex')}`
+}
+// What a send carries, in short: a retry carries the same; other words, another entry or a revised file do not. A file
+// uploaded again for the retry has a new id, so a file counts by its name and size.
+function sendPrint(text, uris, kept, rich) {
+  const files = kept.map(f => `${f.fileName}\u0000${Number(f.fileSize)}`).sort()
+  return createHash('sha256').update(JSON.stringify([text, [...uris].sort(), files, rich ?? null])).digest('hex').slice(0, 32)
+}
+// The same request id for something else is a mistake of the sender's, not a retry: nothing is sent, and they are told.
+function sameSend(previous, print, text, intent) {
+  if (intent) {
+    // Handoff changes toAgent. An older handed-off row has no record of the original target.
+    const original = previous.marks?.sendAgent ?? (previous.handedAt ? undefined : previous.toAgent ?? '')
+    if (Boolean(previous.taskId) !== intent.task || (original !== undefined && original !== intent.agent)) {
+      throw localizedError('MESSAGE_CONFLICT', 409, null, { key: 'messages.send.changedTarget' })
+    }
+  }
+  const was = previous.marks?.sendPrint
+  if (was ? was !== print : String(previous.body ?? '') !== text) throw localizedError('MESSAGE_CONFLICT', 409, null, { key: 'messages.send.changedContent' })
+  return previous
+}
+// The job a request id hands out is named by that id, so sends of it that meet still make one job.
+function sendTaskId(senderId, requestId) {
+  const h = createHash('sha256').update(`send-task:${senderId}:${requestId.trim()}`).digest('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${(8 | (parseInt(h[16], 16) & 3)).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`
+}
+
 /**
  * `identity.listUsers({ q })` finds people; `share(scope, uri, person)` lets the recipient read an attached entry and
  * answers what it is ({ uri, title, project, fileId?, fileName? }); `openFile(fileId)` hands back an original.
  */
-export function createMessages({ delivery = null, store, identity, share, openFile, keptFile, org, groups: groupService, appEvents = null, onDutySettled = null, onStrongPokeAutoResolve = null }) {
+export function createMessages({ notifyReview, delivery = null, store, identity, share, checkShare, openFile, keptFile, org, groups: groupService, appEvents = null, onDutySettled = null, onStrongPokeAutoResolve = null, onUserEvent = null }) {
+  const emitUserEvent = (userId, event) => {
+    if (!onUserEvent || !userId) return
+    try { onUserEvent(userId, event) } catch { /* best effort */ }
+  }
   const autoResolveStrongPoke = async (messageId, targetId = null) => {
     if (!onStrongPokeAutoResolve || !messageId) return
     await onStrongPokeAutoResolve({ sourceType: 'dm', messageId, ...(targetId ? { targetId } : {}) })
@@ -951,15 +1085,27 @@ export function createMessages({ delivery = null, store, identity, share, openFi
    * A job for one's own agent still ends through its report.
    */
   async function answered(rows, db = store, viewerId = null) {
+    const visibleTo = m => !viewerId || (m.toId === viewerId ? !m.toDeletedAt : m.fromId === viewerId ? (!m.fromDeletedAt && !(m.toId === m.fromId && m.toDeletedAt)) : true)
+    // A final duty reply is explicit, even before a human read or for a one-word answer.
+    const direct = rows.filter(r => r.marks?.dutyAnswerId && !r.workingAt && !r.outcome)
+    if (direct.length && db.getMany) {
+      const replies = new Map((await db.getMany(direct.map(r => r.marks.dutyAnswerId))).map(m => [m.id, m]))
+      for (const r of direct) {
+        const m = replies.get(r.marks.dutyAnswerId)
+        if (m?.marks?.replyToId !== r.id || m.fromId !== r.toId || m.toId !== r.fromId) continue
+        r.reply = !visibleTo(m)
+          ? { id: null, at: m.createdAt, text: '', hidden: true }
+          : { id: m.id, at: m.createdAt, text: m.body }
+      }
+    }
     const candidates = rows.filter(r => (r.taskId || r.workingAt || r.marks?.answeredDeleted) &&
-      !r.outcome && r.readAt && r.fromId !== r.toId && !machineId(r.fromId) && !machineId(r.toId))
+      !r.outcome && (r.readAt || r.marks?.dutyAnswerId) && r.fromId !== r.toId && !machineId(r.fromId) && !machineId(r.toId))
     const deletedAnswer = r => r.marks?.answeredDeleted?.at
     for (const r of candidates) {
       const at = deletedAnswer(r)
       if (at && isReplyAfterWorking(r, at)) r.reply = { id: null, at: new Date(at), text: '', hidden: true }
     }
-    const open = db.between ? candidates.filter(r => !r.reply) : []
-    const visibleTo = m => !viewerId || (m.toId === viewerId ? !m.toDeletedAt : m.fromId === viewerId ? (!m.fromDeletedAt && !(m.toId === m.fromId && m.toDeletedAt)) : true)
+    const open = db.between ? candidates.filter(r => r.readAt && !r.reply) : []
     const since = new Map(), time = value => +new Date(value)
     for (const r of open) { const pair = `${r.fromId}\n${r.toId}`; if (!since.has(pair) || time(r.createdAt) < time(since.get(pair))) since.set(pair, r.createdAt) }
     for (const [pair, at] of since) since.set(pair, await db.between(...pair.split('\n'), at))
@@ -973,9 +1119,14 @@ export function createMessages({ delivery = null, store, identity, share, openFi
         .filter(s => time(s.at) >= time(r.readAt)).sort((x, y) => (time(x.at) - time(y.at)) || String(x.id).localeCompare(String(y.id)))
       const reply = said.find(s => {
         if (!isReplyAfterWorking(r, s.at)) return false
+        // A duty reply cannot finish work taken over by someone else.
+        if (!r.taskId && r.workingAt && s.row.marks?.duty && s.row.marks.replyToId === r.id) return false
         if (names(s.text) || names(s.on)) return true
-        if (!s.plain || ACK.test(markdownToPlain(s.text).trim())) return false
-        if (r.workingAt && s.row.marks?.replyToId) return s.row.marks.replyToId === r.id
+        // 点「回复」会在开头带上被回的那段（> 某某：…）；只看自己写的那部分判断是不是只说了「收到」。
+        if (!s.plain || ACK.test(markdownToPlain(String(s.text ?? '').replace(/^(?:[ \t]*>.*(?:\n|$))+/, '')).trim())) return false
+        // 点「回复」指明了回的是哪一条：只算回那一条，不顺带把别的任务记成已回复。
+        const quoted = s.row.marks?.replyToId || s.row.marks?.dutyReplyToId
+        if (quoted) return quoted === r.id
         return !talk.some(m => m.fromId === r.fromId && m.id !== r.id && time(m.createdAt) > time(r.createdAt) && time(m.createdAt) < time(s.at))
       })
       if (reply) {
@@ -1017,6 +1168,7 @@ export function createMessages({ delivery = null, store, identity, share, openFi
   // Dazi as a sender goes by its name (compared by SYSTEM.id; the stored name stays); without one (an app reading back
   // its own message) the body is as it was kept.
   const view = (m, userId, locale = null) => ({ id: m.id, kind: kindOf(m), state: stateOf(m), from: locale && m.fromId === SYSTEM.id ? systemName(locale) : m.fromName, to: m.toName, fromId: m.fromId, toId: m.toId, body: bodyFor(m, locale), attachments: m.attachments ?? [], sentAt: m.createdAt, ...(m.reopenedAt ? { reopenedAt: m.reopenedAt } : {}), read: Boolean(m.readAt), mine: m.fromId === userId,
+    ...presenceView(m.marks, m.body),
     ...(m.marks?.duty ? { marks: { duty: m.marks.duty }, replyToId: m.marks.replyToId } : m.marks?.replyToId ? { replyToId: m.marks.replyToId } : {}),
     ...(m.marks?.thread ? { thread: m.marks.thread } : {}),
     ...(m.marks?.discussionPost ? { discussionPost: true } : {}),
@@ -1074,6 +1226,37 @@ export function createMessages({ delivery = null, store, identity, share, openFi
     const found = await store.handed(userId, id)
     if (found.length > 1) throw appError('MESSAGE_TASK_AMBIGUOUS')
     return found[0] ?? null
+  }
+  function visibleSide(row, userId) {
+    const side = row?.toId === userId ? 'to' : row?.fromId === userId ? 'from' : null
+    return side && !row[side === 'to' ? 'toDeletedAt' : 'fromDeletedAt'] ? side : null
+  }
+  // 引用只认两个当事人间的完整消息编号，不使用 own 的前缀、任务编号回退或 open 的已读副作用。
+  async function directReply(row, userId) {
+    // 回对方时 dutyReplyToId 可能指向上上条。只有没有直接回复编号时，才用它取同方自引。
+    const direct = row.marks?.replyToId
+    const id = direct || row.marks?.dutyReplyToId
+    if (!id || id === row.id) return
+    const ref = await store.get(id)
+    if (!visibleSide(ref, userId)) return
+    if (ref.fromId === row.fromId && ref.toId === row.toId) return ref
+    if (direct && ref.fromId === row.toId && ref.toId === row.fromId) return ref
+  }
+  async function directRoot(row, userId) {
+    const match = /^(root|task):(.+)$/.exec(row.marks?.thread)
+    if (!match) return
+    const [, type, id] = match
+    if (type === 'root') {
+      if (id === row.id || id === row.marks?.replyToId) return
+      const root = await store.get(id)
+      if (visibleSide(root, userId) && ((root.fromId === row.fromId && root.toId === row.toId)
+        || (root.fromId === row.toId && root.toId === row.fromId))) return root
+    } else if (id !== row.taskId) {
+      // 同一任务会按收件人存多份。讨论者可来自不同私聊，只读自己那份，派活人读发给对方那份。
+      const peer = row.fromId === userId ? row.toId : row.fromId
+      const copies = await store.byTask(id, { all: true })
+      return copies.find(r => visibleSide(r, userId) && (r.toId === userId || r.toId === peer))
+    }
   }
   /**
    * The message for one of the two people it is between, unless that person deleted it. The person a job was handed to
@@ -1174,14 +1357,22 @@ export function createMessages({ delivery = null, store, identity, share, openFi
       if (original.taskId && original.outcome && !(reported && ownerReply)) { if (silent) return null; throw appError('MESSAGE_TASK_ENDED', 409) }
       const reply = silent ? null : await db.add({ id: randomUUID(), fromId: me.id, fromName: me.name, toId: original.fromId,
         toName: original.fromName, body, attachments: [], fromAgent: mark.agent,
-        marks: { duty: mark, replyToId: original.id } }, sql ? undefined : connection)
-      if (original.taskId && !reported) {
+        marks: { duty: mark, presence: dutyPresence(item), replyToId: original.id } }, sql ? undefined : connection)
+      if (!item.nudge && original.taskId && !reported) {
         const line = body ?? note ?? ''
         // on until they press 做完了 or 放手; not ended by the AI saying so.
         if (ownerReply && ownerPromisesLater(item.owner_answer)) await db.working(me.id, original.id, [...String(item.owner_answer).trim()].slice(0, 300).join(''), 'human')
         else if (state === 'escalated') await db.working(me.id, original.id, line)
         else await db.outcome(me.id, original.id, state === 'replied' ? 'done' : 'declined', line, [], agentOf(mark.agent) || 'agent')
         await db.read(me.id, original.id, 'agent')
+      }
+      // Handed to the person with nothing said (志强 12-10): an ordinary message, too, shows as being worked on by the
+      // agent until the person has seen it, then by the person.
+      if (!original.taskId && !original.outcome && mark.item) {
+        if (silent && state === 'escalated') await db.working(me.id, original.id, note ?? '', 'agent', mark.item)
+        else if (original.marks?.dutyWorking === mark.item && (state === 'replied' || state === 'declined')) {
+          await db.clearWorking(me.id, original.id, mark.item, reply?.id)
+        }
       }
       if (!reply) return null
       if (sql) await onDutyMessage?.(captured(reply), connection)
@@ -1195,7 +1386,7 @@ export function createMessages({ delivery = null, store, identity, share, openFi
      * message as `marks.event` and put into words for whoever reads it (system-events.mjs). The body kept with it is
      * the words in the sender's language: the caller's `body`, or, without one, made here from the event.
      */
-    async send(scope, { to, body, card, attach, files, agent, fromAgent, kind, departments, shared, requestId, replyToId, fromSession, fromCwd } = {}, { scopeOf, event, via, discussionPeople, connection } = {}) {
+    async send(scope, { to, recipientIds, body, card, attach, files, agent, fromAgent, kind, departments, shared, requestId, replyToId, fromSession, fromCwd } = {}, { scopeOf, event, via, discussionPeople, connection, directRequestId, permit } = {}) {
       const me = mine(scope.principal), lang = readerLocale(me)
       const notice = isEvent(event) ? event : null
       if (notice && (body === undefined || body === null || body === '')) body = renderEvent(lang, notice)
@@ -1211,7 +1402,6 @@ export function createMessages({ delivery = null, store, identity, share, openFi
       const text = rich ? cardText(rich, { locale: lang }) : typeof body === 'string' ? body.trim() : ''
       // What each message carries besides its words: the card, the event.
       const carried = { ...(rich ? { card: rich } : {}), ...(notice ? { event: notice } : {}) }
-      const marked = Object.keys(carried).length ? { marks: carried } : {}
       const uris = uniqueUris(attach, 'attach')
       // Files uploaded for this message: they go with it now, and become entries of the sender's space afterwards.
       const fileIds = [...new Set(Array.isArray(files) ? files.map(String) : files === undefined ? [] : [null])]
@@ -1233,17 +1423,25 @@ export function createMessages({ delivery = null, store, identity, share, openFi
       if (toAgent && !AGENTS.includes(toAgent)) throw appError('MESSAGE_AGENT_INVALID', 400, { agents: joined(lang, AGENTS) })
       const sentFrom = via === 'human' ? null : agentOf(fromAgent) || (via === 'agent' ? 'Agent' : null)
       const wanted = namesOf(to)
-      const isSelf = name => SELF.includes(name.toLowerCase()) || name === me.id || name === me.name
-      const recipient = name => discussionPeople?.find(p => p.id === name) ?? pickUser(me, name)
-      const save = async (db, row, replyTo) => {
-        const record = {
-        id: randomUUID(), fromId: me.id, fromName: me.name, body: text, toAgent, fromAgent: sentFrom, ...row,
-          ...marked, ...(row.marks ? { marks: { ...carried, ...row.marks } } : {}), ...(replyTo ? { marks: { ...carried, replyToId: replyTo } } : {}), ...(discussionPeople ? { marks: { ...carried, thread: `task:${row.taskId}` } } : {}),
-        }
-        return db.add({ ...record, origin: via === 'human' ? null : messageOrigin(sentFrom, fromSession, fromCwd), toLocale: await readsIn({ id: row.toId }, record) })
+      const strictIds = new Set(Array.isArray(recipientIds) ? recipientIds.map(v => String(v ?? '').trim()).filter(Boolean) : [])
+      const isSelf = name => SELF.includes(name.toLowerCase()) || name === me.id || (!strictIds.has(name) && name === me.name)
+      const recipient = name => discussionPeople?.find(p => p.id === name) ?? pickUser(me, name, { strictId: strictIds.has(String(name ?? '').trim()) })
+      const multiple = wanted.length > 1 || groups.length > 0
+      const intent = { task: asked === null ? multiple : asked === 'task', agent: toAgent ?? '' }
+      const proposedIds = new Set()
+      const save = async (db, row) => {
+        const id = randomUUID()
+        proposedIds.add(id)
+        const marks = { ...carried, ...row.marks }
+        if (discussionPeople) marks.thread = 'task:' + row.taskId
+        if (marks.sendPrint) marks.sendAgent = intent.agent
+        const record = { id, fromId: me.id, fromName: me.name, body: text, toAgent, fromAgent: sentFrom, ...row, marks }
+        const saved = await db.add({ ...record, human: via === 'human', origin: via === 'human' ? null : messageOrigin(sentFrom, fromSession, fromCwd), toLocale: await readsIn({ id: row.toId }, record) })
+        if (saved.id !== id && marks.sendPrint) return sameSend(saved, marks.sendPrint, text, intent)
+        return saved
       }
       const write = fn => discussionPeople ? discussionWrite(fn, connection) : fn(store)
-      if (wanted.length > 1 || groups.length) {
+      if (multiple) {
         // Several people, named or by department. Everyone is found before anything is sent, so it goes to all of
         // them or to nobody. A department leaves out the sender and switched-off accounts by itself.
         if (wanted.some(isSelf)) throw appError('MESSAGE_SELF_AMONG_MANY')
@@ -1256,25 +1454,46 @@ export function createMessages({ delivery = null, store, identity, share, openFi
         }
         const reached = groups.length ? await membersOf(me, groups) : { departments: [], people: [] }
         for (const person of reached.people) add(person)
+        for (const uri of uris) await checkShare?.(scopeOf?.(uri) ?? scope, uri)
         if (mayGroup && grouping && people.length > 1) {
           const attachments = [...uris.map(uri => ({uri})), ...fileIds.map(fileId => ({fileId}))]
           return groupService.shared(me,people,text,{requestId,fromAgent:sentFrom,attachments, ...(rich ? { card: rich } : {})}, via ?? (sentFrom ? 'agent' : 'human'))
         }
         if (!people.length) throw appError('MESSAGE_NOBODY_TO_SEND', 400, null, { key: 'messages.invalid.departmentsEmpty' })
         if (people.length > RECIPIENTS_MAX) throw appError('MESSAGE_TOO_MANY_RECIPIENTS', 400, { total: people.length, max: RECIPIENTS_MAX }, { key: 'messages.invalid.recipientsTotal' })
+        // A retry under the same request id: whoever already has theirs is not sent it again.
+        const keys = people.map(person => sendRequestKey(requestId, person.id))
+        const before = keys[0] ? await Promise.all(keys.map(key => store.byRequest(me.id, key))) : []
+        const print = keys[0] ? sendPrint(text, uris, kept, rich) : null
+        for (const previous of before) if (previous) sameSend(previous, print, text, intent)
+        const repeated = before.length > 0 && before.every(Boolean)
         // Sent to several people without saying, it is a job for each of them, as it always was.
-        const taskId = (asked ?? 'task') === 'task' ? randomUUID() : null
-        const sent = await write(async db => {
+        const first = before.find(Boolean)
+        const taskId = first ? first.taskId ?? null : intent.task ? (keys[0] ? sendTaskId(me.id, requestId) : randomUUID()) : null
+        const sent = repeated ? before : await write(async db => {
           const rows = []
-          for (const person of people) {
+          for (const [i, person] of people.entries()) {
+            if (before[i]) { rows.push(before[i]); continue }
             const attachments = []
             for (const uri of uris) attachments.push(await share(scopeOf?.(uri) ?? scope, uri, person))
-            rows.push(await save(db, { toId: person.id, toName: person.name, attachments: [...attachments, ...kept], taskId }))
+            rows.push(await save(db, { toId: person.id, toName: person.name, attachments: [...attachments, ...kept], taskId, ...(keys[i] ? { requestId: keys[i], marks: { sendPrint: print } } : {}) }))
           }
           return rows
         })
+        // Only the request whose generated ID was stored owns the new-message event.
+        if (!repeated) {
+          for (const row of sent) {
+            if (proposedIds.has(row.id) && row.fromId !== row.toId) {
+              emitUserEvent(row.toId, {
+                type: 'message.new', messageId: row.id, fromId: row.fromId, fromName: row.fromName,
+                body: row.body ?? '', attachments: row.attachments ?? [], sentAt: row.createdAt,
+                replyToId: row.marks?.replyToId ?? null, taskId: row.taskId ?? null,
+              })
+            }
+          }
+        }
         return { ...(taskId ? { task: taskId } : {}), kind: taskId ? 'task' : 'message', to: people.map(p => p.name), body: text, sent: sent.map(row => view(row, me.id, lang)),
-          ...fallback, ...(reached.departments.length ? { departments: reached.departments.map(d => d.name) } : {}) }
+          ...fallback, ...(reached.departments.length ? { departments: reached.departments.map(d => d.name) } : {}), ...(sent.every(row => !proposedIds.has(row.id)) ? { repeated: true } : {}) }
       }
       to = wanted[0] ?? ''
       // A reply to an app: words only, kept as a message of the person's and handed to the app's callback address.
@@ -1284,7 +1503,15 @@ export function createMessages({ delivery = null, store, identity, share, openFi
         const target = appEvents ? await appEvents.replyTarget(appTo[1]) : null
         if (!target) throw appError('MESSAGE_APP_NO_REPLIES')
         if (rich || uris.length || toAgent || asked === 'task') throw appError('MESSAGE_APP_TEXT_ONLY')
-        const row = await store.add({ quiet: true, id: randomUUID(), fromId: me.id, fromName: me.name, toId: `app:${target.id}`, toName: target.name, body: text, attachments: kept, fromAgent: sentFrom, marks: { toApp: target } })
+        // A retry under the same request id is answered with the first reply; the app is not called again.
+        const appKey = sendRequestKey(requestId, `app:${target.id}`), print = appKey ? sendPrint(text, [], kept, null) : null
+        const earlier = appKey ? await store.byRequest(me.id, appKey) : null
+        if (earlier) return { ...view(sameSend(earlier, print, text), me.id, lang), repeated: true }
+        const id = randomUUID()
+        const row = await store.add({ quiet: true, id, fromId: me.id, fromName: me.name, toId: `app:${target.id}`, toName: target.name, body: text, attachments: kept, fromAgent: sentFrom,
+          marks: { toApp: target, ...(appKey ? { sendPrint: print } : {}) }, ...(appKey ? { requestId: appKey } : {}) })
+        if (row.id !== id) return { ...view(sameSend(row, print, text), me.id, lang), repeated: true }
+        // Queued for the app before this answers, so a restart does not lose it; the app hears of it at once or later.
         await appEvents.reply({ appId: target.id, messageId: row.id, user: { id: me.id, name: me.name }, text, files: kept.map(appFileOf) })
         return view(row, me.id, lang)
       }
@@ -1292,11 +1519,21 @@ export function createMessages({ delivery = null, store, identity, share, openFi
       const toSelf = SELF.includes(String(to ?? '').trim().toLowerCase()) || String(to ?? '').trim() === me.id || (toAgent && String(to ?? '').trim() === me.name)
       if (toSelf && !toAgent) throw appError('MESSAGE_SELF_NEEDS_AGENT')
       const person = toSelf ? { id: me.id, name: me.name } : await recipient(to)
+      const retryKey = directRequestId ? null : sendRequestKey(requestId, person.id)
+      const print = retryKey ? sendPrint(text, uris, kept, rich) : null
+      if (directRequestId || retryKey) {
+        const previous = await store.byRequest(me.id, directRequestId ?? retryKey)
+        if (previous && retryKey) return { ...view(sameSend(previous, print, text, intent), me.id, lang), repeated: true }
+        if (previous) return view(previous, me.id)
+      }
       const attachments = []
+      if (!toSelf) for (const uri of uris) await checkShare?.(scopeOf?.(uri) ?? scope, uri, permit, person.id)
       // One's own entries need no sharing with oneself; they are attached as they are.
-      for (const uri of uris) attachments.push(toSelf ? { uri, title: decodeURIComponent(uri.replace(/\/+$/, '').split('/').pop()).replace(/^\d{4}-\d{2}-\d{2}_/, '') } : await share(scopeOf?.(uri) ?? scope, uri, person))
+      for (const uri of uris) attachments.push(toSelf ? { uri, title: decodeURIComponent(uri.replace(/\/+$/, '').split('/').pop()).replace(/^\d{4}-\d{2}-\d{2}_/, '') } : await share(scopeOf?.(uri) ?? scope, uri, person, permit))
       // A task for one person is still a task: it has its id, and shows among the jobs the sender handed out.
-      const taskId = asked === 'task' ? randomUUID() : null
+      const taskId = intent.task ? (retryKey ? sendTaskId(me.id, requestId) : randomUUID()) : null
+      // Which message this answers, kept only when it is one this person received from that peer and still keeps; any other
+      // id (none such, someone else's, one they sent or deleted) is dropped and the message goes as an ordinary one, without an error.
       const answering = !toSelf && typeof replyToId === 'string' && replyToId && replyToId.length <= 64 ? await store.get(replyToId) : null
       const replyTo = answering && answering.toId === me.id && answering.fromId === person.id && !answering.toDeletedAt ? answering.id : null
       // For duty grouping, also allow the sender to quote their own earlier message to this peer.
@@ -1307,7 +1544,20 @@ export function createMessages({ delivery = null, store, identity, share, openFi
         ...(dutyReplyToId ? { dutyReplyToId } : {}),
         ...(!replyTo && !dutyReplyToId ? { quotedForDuty: true } : {}),
       } : null
-      const saved = await write(db => save(db, { toId: person.id, toName: person.name, attachments: [...attachments, ...kept], taskId, marks }))
+      const row = await write(db => save(db, { toId: person.id, toName: person.name, attachments: [...attachments, ...kept], taskId, marks: retryKey ? { ...(marks ?? {}), sendPrint: print } : marks,
+        ...(directRequestId || retryKey ? { requestId: directRequestId ?? retryKey } : {}) }))
+      if (retryKey && !proposedIds.has(row.id)) return { ...view(row, me.id, lang), repeated: true }
+      if (!toSelf) {
+        emitUserEvent(person.id, {
+          type: 'message.new', messageId: row.id, fromId: row.fromId, fromName: row.fromName,
+          body: row.body ?? '', attachments: row.attachments ?? [], sentAt: row.createdAt,
+          replyToId: row.marks?.replyToId ?? null, taskId: row.taskId ?? null,
+        })
+        if (!sentFrom) {
+          emitUserEvent(me.id, { type: 'message.activity', kind: 'reply', peerId: person.id, messageId: row.id, sentAt: row.createdAt })
+        }
+      }
+      const saved = row
       if (replyTo && !toSelf) await autoResolveStrongPoke(replyTo, me.id)
       let openTasks
       if ((asked === null || asked === 'message') && !toSelf) {
@@ -1412,21 +1662,20 @@ export function createMessages({ delivery = null, store, identity, share, openFi
         ...(latestRow ? { latestMessage: await viewFor(latestRow, me.id, readerLocale(me)) } : {}),
       })))
     },
-    async peerMessages(principal, { peerId = '', limit = 5 } = {}) {
+    /**
+     * 和一个人（或 'self'）之间的一页消息，新的在前，和收件、发件列表里看得到的是同一批（拍一拍、系统通知也在）。
+     * before 是上一页最后一条的位置「毫秒_编号」，只给比它更早的；hasMore 说再往前还有没有。
+     */
+    async peerMessages(principal, { peerId = '', limit = 5, before = '' } = {}) {
       const me = mine(principal)
       const pid = String(peerId ?? '').trim().slice(0, 128)
-      if (!pid) return []
-      const capped = Math.max(1, Math.min(20, Math.floor(Number(limit)) || 5))
-      const isSelf = pid === 'self' || pid === me.id
-      const listed = await store.list(me.id, { box: 'all', peer: isSelf ? me.id : pid, limit: Math.min(LIST_MAX, capped * 4) })
-      const rows = listed.filter(r => {
-        if (!r || infoMessage(r) || (r.marks?.pat && !String(r.body ?? '').trim())) return false
-        return isSelf
-          ? (r.fromId === me.id && r.toId === me.id)
-          : ((r.fromId === me.id && r.toId === pid) || (r.fromId === pid && r.toId === me.id))
-      }).slice(0, capped)
-      if (rows.length) await answered(rows, store, me.id)
-      return Promise.all(rows.map(r => viewFor(r, me.id, readerLocale(me))))
+      if (!pid) return { messages: [], hasMore: false }
+      const at = /^(\d{1,15})_([\w-]{1,64})$/.exec(String(before ?? ''))
+      if (before && !at) throw localizedError('MESSAGE_INVALID', 400, null, { key: 'messages.peer.cursor' })
+      const capped = Math.max(1, Math.min(PEER_PAGE_MAX, Math.floor(Number(limit)) || 5))
+      const listed = await store.peerPage(me.id, { peerId: pid === 'self' ? me.id : pid, limit: capped + 1, ...(at ? { before: { at: Number(at[1]), id: at[2] } } : {}) })
+      const rows = await answered(listed.slice(0, capped), store, me.id)
+      return { messages: await Promise.all(rows.map(r => viewFor(r, me.id, readerLocale(me)))), hasMore: listed.length > capped }
     },
     async visibleByIds(principal, ids = []) {
       const me = mine(principal)
@@ -1512,7 +1761,7 @@ export function createMessages({ delivery = null, store, identity, share, openFi
      * next word to it, as theirs to act on, and the others stop mentioning it.
      */
     /** ready, when given, is asked once the message is known to be this person's: it may refuse before anything is written. */
-    async handoff(principal, id, agent, { ready, prompt } = {}) {
+    async handoff(principal, id, agent, { ready, prompt, desktop } = {}) {
       const { me, row, side } = await own(principal, id)
       if (side !== 'to') throw appError('MESSAGE_RECIPIENT_ONLY', 403, null, { key: 'messages.recipientOnly.handoff' })
       if (ready) await ready()
@@ -1520,7 +1769,25 @@ export function createMessages({ delivery = null, store, identity, share, openFi
       if (!AGENTS.includes(which)) throw appError('MESSAGE_AGENT_INVALID', 400, { agents: joined(lang, AGENTS) })
       if (prompt !== undefined && (typeof prompt !== 'string' || [...prompt.trim()].length < 1 || [...prompt.trim()].length > 1000)) throw appError('MESSAGE_PROMPT_INVALID', 400, { max: 1000 })
       const handoffPrompt = prompt === undefined ? '' : prompt.trim()
-      await store.hand(me.id, row.id, which, handoffPrompt)
+      if (desktop !== undefined || row.marks?.desktopHandoff) {
+        const step = await discussionWrite(async db => {
+          let next
+          await db.mark(row.id, marks => {
+            next = desktopStep(marks.desktopHandoff, which, desktop)
+            if (next) marks.desktopHandoff = next
+            else delete marks.desktopHandoff
+            return marks
+          })
+          if (next === undefined) throw localizedError('MESSAGE_INVALID', 404, null, { key: 'messages.peer.missing' })
+          if (!next || next.phase === 'commit') await db.hand(me.id, row.id, which, handoffPrompt)
+          return next
+        })
+        if (step) return { desktop: step }
+      } else await store.hand(me.id, row.id, which, handoffPrompt)
+      emitUserEvent(me.id, {
+        type: 'message.handoff', messageId: row.id, fromId: row.fromId, fromName: row.fromName,
+        body: row.body ?? '', attachments: row.attachments ?? [], toAgent: which, handoffPrompt, sentAt: row.createdAt,
+      })
       return view({ ...row, toAgent: which, handoffPrompt, handedAt: new Date() }, me.id, lang)
     },
     /**
@@ -1588,6 +1855,7 @@ export function createMessages({ delivery = null, store, identity, share, openFi
         const by = via === 'human' ? 'human' : 'agent'
         if (!row.readAt || (by === 'human' && !row.seenAt)) await store.read(me.id, row.id, by)
         await store.working(me.id, row.id, text, by)
+        emitUserEvent(me.id, { type: 'message.activity', kind: 'working', messageId: row.id, workingBy: by, note: text })
       }
       const fresh = await store.get(row.id)
       if (!fresh || fresh.toDeletedAt) throw appError('MESSAGE_NOT_FOUND', 404)
@@ -1606,6 +1874,8 @@ export function createMessages({ delivery = null, store, identity, share, openFi
       await store.working(me.id, row.id, [...String(note ?? '').trim()].slice(0, 300).join(''), 'human')
       return { kind: 'dm', messageId: row.id }
     },
+    // The duty item this message was marked for has ended (duty.mjs tick): its own mark goes, anybody else's stays.
+    async dutyItemEnded(userId, id, item) { await store.clearWorking(userId, id, item) },
     // 做完了: reported done by the person (the sender hears of it as of any 已处理); 放手: no longer on it.
     async settleFollowing(principal, id, action) {
       const { row, side } = await own(principal, id)
@@ -1626,9 +1896,36 @@ export function createMessages({ delivery = null, store, identity, share, openFi
       if (side === 'to' && (!row.readAt || (by === 'human' && !row.seenAt))) {
         await store.read(me.id, row.id, by)
         Object.assign(row, await store.get(row.id))
+        if (by === 'human') {
+          emitUserEvent(me.id, { type: 'message.activity', kind: 'read', messageId: row.id, readAt: row.seenAt || row.readAt })
+        }
       }
       await answered([row], store, me.id)
-      return view(row, me.id, readerLocale(me))
+      const message = view(row, me.id, readerLocale(me))
+      if (by === 'human') return message
+      const [ref, root] = await Promise.all([directReply(row, me.id), directRoot(row, me.id)])
+      const reply = ref ? view(ref, me.id) : row.marks?.replyRecalled
+        ? { id: row.marks.replyToId, from: row.toName, fromId: row.toId, sentAt: row.marks.replyRecalled.at, recalled: true }
+        : undefined
+      return withMessageContext(message, reply, root && view(root, me.id))
+    },
+    async pendingReviews(principal, peer) {
+      const rows = await store.reviewCandidates(mine(principal).id, peer)
+      return rows.filter(r => !presenceView(r.marks, r.body).endorsed)
+        .map(r => ({ id: r.id, asked: Boolean(r.marks.reviewAsk) }))
+    },
+    async participation(principal, id, action, on) {
+      const { me, row } = await own(principal, id)
+      let ask = false
+      await store.mark(row.id, (marks, body) => {
+        const next = changePresence(marks, body, row.fromId, me, action, on)
+        ask = Boolean(next && action === 'review-ask')
+        return next
+      })
+      if (ask) await notifyReview?.({ id: row.fromId, name: row.fromName }, row.id, me)
+      const updated = await store.get(row.id)
+      await answered([updated], store, me.id)
+      return view(updated, me.id, readerLocale(me))
     },
     /**
      * Puts one of the few faces on a message, or takes one's own off again. Either of the two people may. Nobody is
@@ -1659,6 +1956,9 @@ export function createMessages({ delivery = null, store, identity, share, openFi
           return { ...marks, reactions: [...list, { emoji, id: me.id, name: me.name, by, at: new Date().toISOString(), ...(agent ? { agent } : {}) }] }
         })
         if (want && by === 'human' && side === 'to' && !row.seenAt) await store.read(me.id, row.id, 'human')
+        if (want && by === 'human' && side === 'to') {
+          emitUserEvent(me.id, { type: 'message.activity', kind: 'react', messageId: row.id, emoji })
+        }
       }
       const [fresh] = await answered([await store.get(row.id)], store, me.id)
       return view(fresh, me.id, readerLocale(me))
@@ -1707,7 +2007,12 @@ export function createMessages({ delivery = null, store, identity, share, openFi
       // What was made goes back with the answer: the sender is given the right to read each entry, as with an attachment.
       // What an earlier answer already carried stays as it was when the answer is changed: it is named again, not sent again.
       const results = [], had = row.outcomeAttachments ?? []
-      for (const uri of uniqueUris(attach, 'attach')) {
+      const uris = uniqueUris(attach, 'attach')
+      if (row.fromId !== row.toId) for (const uri of uris) {
+        const from = scopeOf?.(uri) ?? scope
+        if (from) await checkShare?.(from, uri)
+      }
+      for (const uri of uris) {
         const before = had.find(a => a.uri === uri)
         if (before) { results.push(before); continue }
         const from = scopeOf?.(uri) ?? scope
@@ -1763,14 +2068,14 @@ export function createMessages({ delivery = null, store, identity, share, openFi
           r.readBy === 'agent' &&
           !r.seenAt &&
           !r.outcome &&
-          !r.workingAt &&
           !r.handedAt &&
           !r.reply &&
           Number.isFinite(createdMs) &&
           (Date.now() - createdMs <= 2 * 60 * 1000)
         )
       }
-      const canRecallRow = r => mode !== 'delete' && side === 'from' && (!r.readAt || isAgentPreReadRecallable(r))
+      const canRecallRow = r => mode !== 'delete' && side === 'from' && !r.workingAt && !r.marks?.dutyAnswerId &&
+        (!r.readAt || isAgentPreReadRecallable(r))
       let recalled = canRecallRow(row)
       if (mode === 'recall' && !recalled) {
         throw appError('MESSAGE_RECALL_CONFLICT', 409)
@@ -1788,8 +2093,18 @@ export function createMessages({ delivery = null, store, identity, share, openFi
             : [...rawHistory, targetRow].sort((x, y) => (+new Date(x.createdAt) - +new Date(y.createdAt)) || String(x.id).localeCompare(String(y.id)))
           const candidates = history.filter(t => t.id !== targetRow.id)
           if (!candidates.length) return
-          await answered(candidates, { between: async (_u1, _u2, at) => history.filter(m => +new Date(m.createdAt) >= +new Date(at)) })
+          await answered(candidates, {
+            getMany: async ids => {
+              const wanted = new Set(ids)
+              return history.filter(m => wanted.has(m.id))
+            },
+            between: async (_u1, _u2, at) => history.filter(m => +new Date(m.createdAt) >= +new Date(at)),
+          })
           for (const t of candidates) {
+            // 撤回会物理删除原消息。只留时间和撤回标志，不能从「查不到」推断撤回。
+            if (recalled && !other && !targetRow.toDeletedAt && t.marks?.replyToId === targetRow.id) {
+              await db.mark(t.id, marks => ({ ...marks, replyRecalled: { at: targetRow.createdAt } }))
+            }
             if (t.reply?.id === targetRow.id) {
               await db.mark(t.id, marks => ({ ...marks, answeredDeleted: { at: new Date(t.reply.at).toISOString() } }))
             }
@@ -2034,7 +2349,8 @@ export function createMessages({ delivery = null, store, identity, share, openFi
         createdAt: row.createdAt,
         body: String(row.body ?? ''),
         attachments: Array.isArray(row.attachments) ? row.attachments : [],
-        card: marks.card ?? null,
+        card: row.marks?.card ?? null,
+        ...(marks.forward?.replyQuote ? { replyQuote: marks.forward.replyQuote } : {}),
       }
     },
     async resolveForwardUser(principal, to, { strictId = false } = {}) {
@@ -2080,9 +2396,10 @@ export function createMessages({ delivery = null, store, identity, share, openFi
     },
     async getStrongPokeSource(principal, id) {
       const me = mine(principal)
-      const row = await store.get(String(id ?? '').trim())
+      const key = String(id ?? '').trim().toLowerCase()
+      const row = await store.get(key) ?? (/^[0-9a-f-]{8,35}$/.test(key) ? await store.findByPrefix?.(me.id, key) : null)
       if (!row || row.fromId !== me.id) return null
-      const recalled = Boolean(row.fromDeletedAt && row.toDeletedAt)
+      const recalled = Boolean(row.fromDeletedAt || row.toDeletedAt)
       const toSelf = row.fromId === row.toId
       const toApp = /^app:/.test(String(row.toId ?? ''))
       let repliedAfter = false
@@ -2092,6 +2409,7 @@ export function createMessages({ delivery = null, store, identity, share, openFi
           m.id !== row.id
           && m.fromId === row.toId
           && !m.marks?.pat
+          && !m.marks?.duty
           && !m.fromDeletedAt
           && !m.toDeletedAt
           && +new Date(m.createdAt) >= +new Date(row.createdAt)

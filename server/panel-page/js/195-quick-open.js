@@ -16,6 +16,11 @@
       if (!list.some(row => row.id === m.id)) list.push(m)
     }
     await openConversation(peerId)
+    if (messageId && found.checked && openDmPeer() === peerId) {
+      await loadDmHistoryTo(peerId, found.checked)
+      if (openDmPeer() !== peerId) return
+      renderDetail()
+    }
     if (messageId) requestAnimationFrame(() => flashTimelineNode('msg:' + messageId))
   }
   function queueQuickSearch() {

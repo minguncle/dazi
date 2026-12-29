@@ -158,5 +158,6 @@
   "duty.switch.background": "已改成后台值守",
   "duty.error.DUTY_DISPATCH_TAKEN_OVER": "该派发已由其他会话接管，请刷新查看当前值守模式。",
   "duty.ask.credential": "拟回复内容疑似包含凭证，请本人处理。",
-  "duty.ask.requestedCredential": "同事索要凭证，请本人处理。"
+  "duty.ask.requestedCredential": "同事索要凭证，请本人处理。",
+  "duty.reply.handed": "已转给本人，等待确认"
 }

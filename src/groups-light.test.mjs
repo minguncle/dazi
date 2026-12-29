@@ -451,7 +451,7 @@ it('一条线上的「知道了」：只有线主本人能点，记到看到的�
   expect(await code(g.lineAck({ ...a, inPerson: false }, id, closeLine, 'human'))).toBe('PANEL_SIGN_IN_NEEDED')
   await g.lineAck(a, id, closeLine, 'human')
   const saved = (await g.detail(b, id, { peek: '1' })).lineAcks[twoThread]
-  expect(saved[closeLine.lineKey].closed).toEqual({ byId: a.id, at: expect.any(Number) })
+  expect(saved[closeLine.lineKey].closed).toEqual({ seq: byCodex.seq, byId: a.id, at: expect.any(Number) })
   expect(saved[`${b.id}|claude`]?.closed).toBeFalsy()
   const reopened = await g.lineAck(a, id, { ...closeLine, closed: false }, 'human')
   expect(reopened.lineAcks[twoThread][closeLine.lineKey]).toMatchObject({ closed: null, seen: { [a.id]: { seq: byCodex.seq } } })

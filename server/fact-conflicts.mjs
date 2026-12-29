@@ -560,7 +560,9 @@ export function createFactConflictService({
   async function check(scope, input, { quiet = false, patient = false, writerId = scope.principal?.kind === 'user' ? scope.principal.id : undefined } = {}) {
     // A writer waits for the answer, so the model gets 45 seconds and the whole check a minute. Where nobody waits
     // (`patient`: a check made again afterwards, the weekly sweep) it gets the time a slow answer takes.
-    const allowed = patient ? { model: 120_000, all: 150_000 } : { model: 45_000, all: 60_000 }
+    // attempt: what one model route may take. Without it the first route could hang for the whole budget, and the
+    // fallback routes (memory-capture.mjs) were named in the log but never got any time.
+    const allowed = patient ? { model: 120_000, attempt: 45_000, all: 150_000 } : { model: 45_000, attempt: 20_000, all: 60_000 }
     if (!shouldCheck(scope, input)) return { available: false, conflicts: [], candidates: [] }
     // What the model says is put to people, so it is asked in the language of whoever the check is for: the person
     // writing, or, where nobody asked for it (the weekly sweep), the entry's author; otherwise the default.

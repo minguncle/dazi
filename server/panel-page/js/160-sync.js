@@ -564,21 +564,10 @@
     state.openReceiptKey = state.openReactionKey = state.openEmojiPickerKey = state.openAckEmojiKey = null
     state.editingGroupId = state.editingGroupField = state.drawerAvatarMenuGroupId = null
     state.current = `person:${id}`
-    const needRead = allDmMessages().filter(m => dmConvId(m) === id && isIncoming(m) && !m.pat && (!m.read || Boolean(m.receipt?.canAck)))
-    for (const m of needRead) m.read = true
+    fillDmHistory(id)
     $('app').classList.add('show-main')
     renderList(); renderDetail()
-    if (needRead.length) {
-      await Promise.all(needRead.map(m =>
-        api(`messages/${encodeURIComponent(m.id)}/read`, { method: 'POST' })
-          .then(res => {
-            const updated = res?.message || res
-            if (updated?.id) updateDmMessageInState(updated)
-          })
-          .catch(() => {})
-      ))
-      renderList(); renderDetail()
-    }
+    await Promise.all([readLoadedDm(id, { openedByUser: true }), openDmHistory(id)])
   })
 
   const openGroup = guard(async groupId => {
@@ -631,6 +620,7 @@
     const fresh = firstLoad ? [] : (msgData.inbox || []).filter(m => !state.prunedDmIds.has(m.id) && !state.seen.has(m.id) && (m.pat || !m.read))
     const reportedBefore = new Set(state.sent.filter(m => m.outcome).map(peerKey))
     const groupsBefore = firstLoad || !state.groupsOn ? null : new Map(state.groups.map(g => [g.id, { unread: g.unread, calls: g.calls, mentions: g.mentions, openForMe: g.openForMe }]))
+    absorbDmHistory(openDmPeer())
     state.inbox = (msgData.inbox || []).filter(m => !state.prunedDmIds.has(m.id))
     state.sent = (msgData.sent || []).filter(m => !state.prunedDmIds.has(m.id))
     const reports = firstLoad ? [] : state.sent.filter(m => (m.outcome === 'done' || m.outcome === 'declined') && m.outcomeSeen !== true && !reportedBefore.has(peerKey(m)))
@@ -640,6 +630,7 @@
     state.tasks = taskData.tasks || []
     applyDecisionList(decisionData)
     state.seen = new Set(state.inbox.map(m => m.id))
+    refillDmHistory(state.inbox, state.sent)
 
     if (groupData.available === false) {
       disableGroupsFeature()
@@ -659,18 +650,10 @@
       syncGroupEntries()
     }
 
-    // What arrives in the conversation that is open has been seen: it is read here as it is for the sender.
-    const openId = state.current?.startsWith('person:') && state.readHold !== state.current ? state.current.slice(7) : ''
-    if (openId && !document.hidden && $('messages').classList.contains('on')) {
-      for (const m of state.inbox.filter(x => dmConvId(x) === openId && !x.pat && (!x.read || Boolean(x.receipt?.canAck)))) {
-        m.read = true
-        api(`messages/${encodeURIComponent(m.id)}/read`, { method: 'POST' })
-          .then(res => {
-            const updated = res?.message || res
-            if (updated?.id) { updateDmMessageInState(updated); renderList(); renderDetail() }
-          })
-          .catch(() => {})
-      }
+    const openPeer = openDmPeer()
+    if (openPeer) {
+      await syncDmHistory(openPeer).catch(err => { if (err instanceof Expired) throw err })
+      readLoadedDm(openPeer, { quiet: true }).catch(() => {})
     }
     notifyArrivals(fresh, reports, groupData.available === false || groupData.transientError ? null : groupsBefore)
     if (state.current?.startsWith('group:') && state.groupsOn) {

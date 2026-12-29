@@ -344,6 +344,7 @@
   function rememberPrunedDmId(id) {
     if (!id) return
     state.prunedDmIds.delete(id)
+    dropDmHistoryRow(id)
     state.prunedDmIds.add(id)
     if (state.prunedDmIds.size > 200) state.prunedDmIds.delete(state.prunedDmIds.values().next().value)
   }

@@ -216,6 +216,8 @@
       const mentionCount = (detail.messages || []).filter(m => !m.mine && !m.recalled && ((!(group.muted && m.mentionsAll) && (m.mentions || []).some(x => x.id === state.me?.id || x.id === 'all')) || (m.task?.mine && m.task.mine !== 'cancelled'))).length
 
       tools.replaceChildren(...[
+        groupAnnouncementShortcut(group),
+        groupTurnsShortcut(group, detail.turns),
         sideCount ? el('button', { type: 'button', class: 'head-action', 'aria-expanded': String(lanesOpen), 'aria-controls': 'group-lanes',
           text: t('panel.b.lanes.count', { count: sideCount }) + (turnCount ? ' · ' + t('panel.b.lanes.myTurns', { count: turnCount }) : ''), onclick: toggleLanes }) : null,
         sideCount ? el('button', { type: 'button', class: 'head-action lane-trace group-ai-all', text: t(state.laneTraceGroups.has(gid) ? 'panel.b.lanes.hideOriginal' : 'panel.b.lanes.original'),
@@ -277,7 +279,7 @@
     // 1-on-1 or Self Conversation
     const pid = state.current.slice(7)
     const contact = contactFor(pid)
-    const rows = allDmMessages().filter(m => dmConvId(m) === pid).sort((a, b) => +new Date(a.sentAt) - +new Date(b.sentAt))
+    const rows = allDmMessages().filter(m => dmConvId(m) === pid && inDmRange(state.dmHistory.get(pid), m)).sort(compareDm)
     const isSwitch = state.detailTarget !== state.current
     state.detailTarget = state.current
 
@@ -318,7 +320,7 @@
       composerHost.replaceChildren(renderComposer({ isGroup: false, contact, target: state.current }))
     } else syncComposerExtras()
 
-    box.replaceChildren(el('div', { class: `chat-timeline${isSwitch ? ' view-enter' : ''}` }, ...renderDmItems(rows)))
+    box.replaceChildren(el('div', { class: `chat-timeline${isSwitch ? ' view-enter' : ''}` }, renderDmHistoryTop(pid, rows.length), ...renderDmItems(rows)))
     if (isSwitch) jumpToBottom()
     renderContextDrawer()
   }

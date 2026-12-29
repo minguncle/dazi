@@ -3411,13 +3411,35 @@ test('处理过的私聊也能直接转给 AI，原来的处理结果不动', as
   const ai = (slot = 'meta') => item().querySelector(`[data-agent-anchor="dm:${dm.id}|${slot}"]`)
   expect(ai()).toBeNull()
   const button = label => [...item().querySelectorAll('button')].find(b => b.textContent.trim() === label)
+  // Hold the refresh after closing. Its snapshot predates the subsequent handoff.
+  const original = page.window.fetch
+  let release, captured, resume, handingOff = false
+  const later = new Promise(resolve => { resume = resolve })
+  t.onTestFinished(() => { release(); resume() })
+  const held = new Promise(resolve => { release = resolve })
+  const ready = new Promise(resolve => { captured = resolve })
+  page.window.fetch = async (path, init) => {
+    if (String(path).includes('/handoff')) handingOff = true
+    if (!String(path).endsWith('/api/messages') || init.method !== 'GET') return original(path, init)
+    if (handingOff) { await later; return original(path, init) }
+    const response = await original(path, init)
+    captured()
+    await held
+    return response
+  }
   button('完成').click()
   await vi.waitFor(() => expect(page.$('toast-host').textContent).toContain('已结项'))
   expect(button('重开')).toBeTruthy()
+  await ready
   ai().click()
   pick(menu, 'claude')
   await vi.waitFor(() => expect(ai().textContent).toBe('再转一次'))
   expect(item().textContent).toContain('已处理')
+  const beforeRefresh = page.panel.state.inbox
+  release()
+  await vi.waitFor(() => expect(page.panel.state.inbox).not.toBe(beforeRefresh))
+  page.window.fetch = original
+  resume()
   expect(page.panel.state.inbox.find(m => m.id === dm.id)).toMatchObject({ outcome: 'done', toAgent: 'claude' })
   expect(button('重开')).toBeTruthy()
 })

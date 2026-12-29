@@ -596,7 +596,7 @@
   // already come in), so it is set aside: the later one has the newer state.
   let messagesAsked = 0, messagesTaken = 0
   async function loadMessages(quiet = false) {
-    const asked = ++messagesAsked
+    const asked = ++messagesAsked, change = dmChange
     const [msgData, taskData, groupData, decisionData] = await Promise.all([
       api('messages'),
       api('tasks'),
@@ -621,8 +621,13 @@
     const reportedBefore = new Set(state.sent.filter(m => m.outcome).map(peerKey))
     const groupsBefore = firstLoad || !state.groupsOn ? null : new Map(state.groups.map(g => [g.id, { unread: g.unread, calls: g.calls, mentions: g.mentions, openForMe: g.openForMe }]))
     absorbDmHistory(openDmPeer())
-    state.inbox = (msgData.inbox || []).filter(m => !state.prunedDmIds.has(m.id))
-    state.sent = (msgData.sent || []).filter(m => !state.prunedDmIds.has(m.id))
+    // A handoff or a read can finish while the list is in flight. Preserve only changes
+    // made since this request began, and only for messages still present on the server.
+    const changed = change === dmChange ? null : new Map([...state.inbox, ...state.sent]
+      .filter(m => dmChangedAt.get(m.id) > change).map(m => [m.id, m]))
+    const currentDm = m => changed?.get(m.id) ?? m
+    state.inbox = (msgData.inbox || []).filter(m => !state.prunedDmIds.has(m.id)).map(currentDm)
+    state.sent = (msgData.sent || []).filter(m => !state.prunedDmIds.has(m.id)).map(currentDm)
     const reports = firstLoad ? [] : state.sent.filter(m => (m.outcome === 'done' || m.outcome === 'declined') && m.outcomeSeen !== true && !reportedBefore.has(peerKey(m)))
     state.agents = msgData.agents || {}
     state.dmEmojis = allowedEmojis(msgData)

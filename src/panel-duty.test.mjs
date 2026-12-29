@@ -114,7 +114,7 @@ async function openPage(t, f, session, { shell = null, hash = '', sessionStorage
   for (const [key, value] of Object.entries(sessionStorage)) window.sessionStorage.setItem(key, value)
   if (session) window.sessionStorage.setItem('dazi-panel-session', session)
   const script = window.document.querySelector('script[nonce]').textContent
-  runPanelScript(dom, script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, loadMessages, openConversation, openGroup, refreshDuty, renderSettings, show } })\n  start()\n})()'))
+  runPanelScript(dom, script.replace('  start()\n})()', '  Object.assign(window, { __panel: { state, loadMessages, openConversation, openGroup, refreshDuty, renderSettings, show } })\n  window.__panel.started = start()\n})()'))
   const doc = window.document, $ = id => doc.getElementById(id), panel = window.__panel
   await vi.waitFor(() => expect($('app').hidden).toBe(false), { timeout: 8000 })
   // 值守问过一次、答案落到页面上了（开着，或者没开放）。
@@ -907,7 +907,7 @@ test('规则和设置：锁定的两段只读，保存只发改过的段，恢�
   await say('lin', 'groups', { name: '搭子开发', memberIds: [PEOPLE.xu.id] })
   await onDuty(f, PEOPLE.lin)
   const page = await openPage(t, f, sessions.lin)
-  await vi.waitFor(() => expect(page.panel.state.groups.some(g => g.id === tea.id)).toBe(true), { timeout: 8000 })
+  await page.panel.started
   await openDutySettings(page, 'rules')
   const rule = key => page.doc.querySelector(`textarea[data-duty-rule="${key}"]`)
   const extra = () => page.doc.querySelector('textarea[aria-label="补充说明"]')
@@ -951,9 +951,9 @@ test('规则和设置：锁定的两段只读，保存只发改过的段，恢�
   // 恢复这一段：只有这一段回到默认，补充说明这些不动。
   await vi.waitFor(() => expect(page.all('.duty-rule-head .act-link')).toHaveLength(1))
   page.doc.querySelector('.duty-rule-head .act-link').click()
-  await vi.waitFor(() => expect(page.all('.duty-rule-head .act-link')).toEqual([]))
+  await vi.waitFor(() => expect(rule('idle')?.value).toBe(idleDefault))
+  expect(page.all('.duty-rule-head .act-link')).toEqual([])
   expect(page.sent('POST', 'duty/settings/reset').map(call => call.body)).toEqual([{ key: 'idle' }])
-  expect(rule('idle').value).toBe(idleDefault)
   expect(extra().value).toBe('发版的事一律转我。')
   expect(page.button('#settings-content', '1 小时').getAttribute('aria-pressed')).toBe('true')
   // 全部恢复默认：先问一次。取消什么都不发。
@@ -1071,6 +1071,7 @@ test('同事那边：对方值守中时私信顶栏和通讯录有「AI 值守�
 
   // 陈屿看和林晓的私信：名字后面「AI 值守中」，副标题说明；直接答复带「AI 代回」，本人自己回的那条没有。
   const chen = await openPage(t, f, sessions.chen)
+  await chen.panel.started
   await chen.panel.openConversation(PEOPLE.lin.id)
   await vi.waitFor(() => expect(chen.$('message-detail').textContent).toContain('在资料索引里'))
   expect(chen.$('chat-title').textContent).toBe('林晓')
@@ -1107,6 +1108,7 @@ test('同事那边：对方值守中时私信顶栏和通讯录有「AI 值守�
     .toEqual({ 林晓: 'AI 值守中', 陈屿: null, 许安: null, 周遥: null })
   // 林晓自己看：自己这边代回的消息也带「AI 代回」（私信和群），自己没有「AI 值守中」。
   const lin = await openPage(t, f, sessions.lin)
+  await lin.panel.started
   await lin.panel.openConversation(PEOPLE.chen.id)
   await vi.waitFor(() => expect(lin.$('message-detail').textContent).toContain('在资料索引里'))
   expect(lin.$('chat-duty-tag').hidden).toBe(true)

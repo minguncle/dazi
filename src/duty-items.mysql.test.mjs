@@ -237,7 +237,8 @@ describe('值守事项 MySQL', () => {
     await expect(b.act(events[3].itemId, 'reply', { text: '四' })).rejects.toMatchObject({ code: 'DUTY_SPEECH_LIMIT' })
     const replies = await a.messages.sent(me)
     expect(replies.filter(m => m.body.startsWith('我是本人的 AI'))).toHaveLength(1)
-    expect(replies.filter(m => m.body.includes('已转告本人'))).toHaveLength(1)
+    expect(replies).toHaveLength(3)
+    expect(replies.filter(m => m.body.includes('已转告本人'))).toHaveLength(0)
     const [skipped, stopped] = await Promise.allSettled([a.act(events[4].itemId, 'skip'), b.duty.stop(me)])
     expect(stopped.status).toBe('fulfilled')
     if (skipped.status === 'rejected') expect(skipped.reason.code).toBe('DUTY_NOT_LEAD')
@@ -352,9 +353,9 @@ describe('值守事项 MySQL', () => {
     await say('第二件')
     const next = duty(await a.wait(start))
     expect(next.map(e => e.text).sort()).toEqual(['第一件', '第二件'])
-    // 刚说过「收到，已转告本人」：十分钟内再转两件，状态照改，不再说
+    // 私信转本人只更新状态，多件转交也不对外回复
     for (const e of next) await a.act(e.itemId, 'escalate', { ask: '这件呢' })
-    expect((await a.messages.sent(me)).filter(m => m.body.endsWith('收到，已转告本人。'))).toHaveLength(1)
+    expect((await a.messages.sent(me)).filter(m => m.body.endsWith('收到，已转告本人。'))).toHaveLength(0)
     expect((await pool.query("SELECT COUNT(*) AS n FROM kb_duty_items WHERE state='escalated' AND follows IS NULL AND ack_message_id IS NULL"))[0][0].n).toBe(2)
   }), 120000)
 
@@ -488,7 +489,7 @@ describe('第三轮复审 MySQL', () => {
 // 终审在库上的回归用例。
 describe('终审 MySQL', () => {
   const dutyOf = result => result.events.filter(e => e.type === 'duty')
-  const ACK = '收到，已转告本人。', DECLINED = '这件事要本人处理，已转告他。'
+  const ACK = '收到，已转告本人。', DECLINED = '我是本人的 AI，他现在不在，我先接着；要他定的我会转给他。\n这件事要本人处理，已转告他。'
 
   dbTest('终审 P0-3 两个真实连接：入站私信的事务读完候选（快照定下）、还没锁值守行时，另一个连接上本人答复了头那件、首脑「不用回」了结它；新私信不挂在已了结的头下面，照常递给 Agent、能领取', () => database(async pool => {
     const a = services(pool), b = services(pool)
@@ -528,7 +529,7 @@ describe('终审 MySQL', () => {
       WHERE f.state='escalated' AND h.state<>'escalated'`))[0][0].n)).toBe(0)
   }), 120000)
 
-  dbTest('终审 P0-2：同一个同事 10 分钟内第二件私信任务「不做」、群里同一条回复链的第二件任务转本人：不再说固定回话，原任务照样标不处理、处理中', () => database(async pool => {
+  dbTest('终审 P0-2：同一个同事 10 分钟内第二件私信任务「不做」、群里同一条回复链的第二件任务转本人：私信只回复拒绝的任务，群里标记处理中', () => database(async pool => {
     const a = services(pool)
     const start = await started(a, { ...lead, requestId: 'final-p0-2' })
     await a.send('任务一：定发版')
@@ -537,7 +538,7 @@ describe('终审 MySQL', () => {
     const [declined] = dutyOf(await a.wait(start))
     expect((await a.act(declined.itemId, 'decline', { reason: '要凭证' })).item.state).toBe('declined')
     expect(await a.dm.get(two.id)).toMatchObject({ outcome: 'declined', outcomeNote: DECLINED })
-    expect((await a.messages.sent(me)).map(m => m.body.endsWith(ACK))).toEqual([true])
+    expect((await a.messages.sent(me)).map(m => m.body)).toEqual([DECLINED])
     const g = (await a.groups.create(peer, { name: '项目群', memberIds: [me.id] })).group
     const task = (body, input = {}) => a.groups.send(peer, g.id, { body, kind: 'task', assignees: [me.id], requestId: randomUUID(), ...input }, 'human')
     const root = (await task('任务三：预算表')).message
@@ -789,7 +790,7 @@ describe('复审后的值守存储 MySQL', () => {
     expect((await pool.query('SELECT id FROM kb_duty_items WHERE duty_id=?', [first.duty.id]))[0]).toEqual([])
     const task = await a.send('重试的任务')
     const original = await a.dm.get(task.id)
-    expect(original).toMatchObject({ workingAt: expect.any(Date), workingNote: '收到，已转告本人。', outcome: null })
+    expect(original).toMatchObject({ workingAt: expect.any(Date), workingNote: '已转给本人，等待确认', outcome: null })
     await a.duty.items.capture({ source: 'dm', task: true, id: task.id, from: peer.id, to: me.id, name: peer.name, body: task.body, at: original.createdAt })
     expect(mark).toHaveBeenCalledTimes(2)
     expect((await a.duty.items.list(me)).items).toEqual([expect.objectContaining({ messageId: task.id, state: 'escalated', ask: DUTY_HELD_ASK })])

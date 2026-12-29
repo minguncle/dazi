@@ -97,7 +97,7 @@ databaseTest('serializes writes, retries, membership and competing notice claims
     const detail=await x.detail(people[0],id)
     expect(detail.group).toMatchObject({settled:true,openTotal:0})
     expect((await y.list(people[0])).groups.some(g=>g.id===id)).toBe(false)
-    expect((await y.list(people[0],{all:true})).groups.find(g=>g.id===id)).toEqual(detail.group)
+    expect((await y.list(people[0],{all:true})).groups.find(g=>g.id===id)).toEqual({ ...detail.group, replyForMe: 0 })
     expect(detail.messages.map(m=>m.seq)).toEqual([1,2,3])
     const [[settled]] = await pools[0].query('SELECT settled_at FROM kb_groups WHERE id=?',[id])
     await y.mutate(people[1],id,mid,'state',{state:'done',requestId:'answer0'})

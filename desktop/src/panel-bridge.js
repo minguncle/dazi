@@ -647,11 +647,66 @@
   // which fills the window. Heard on the way back up (not captured), so a key the page took first stays its own:
   // recording a new shortcut in that tab takes every key. A page without the tab does not listen for it.
   // Not with Alt (AltGr arrives as Ctrl+Alt, and some layouts type , with it), and not a key held down.
+  const panelApp = () => document.querySelector('body > .app#app')
+  function isPanelSignedInVisible() {
+    const app = panelApp()
+    return Boolean(app && !app.hidden)
+  }
+
+  let lastZoomReady = false
+  function reportZoomReady(force = false) {
+    const ready = isPanelSignedInVisible()
+    if (!force && lastZoomReady === ready) return
+    lastZoomReady = ready
+    invoke('panel_report_zoom_ready', { ready }).catch(() => {
+      if (lastZoomReady === ready) lastZoomReady = null
+    })
+  }
+
+  let zoomBody
+  let zoomApp
+  const zoomReadyObserver = new MutationObserver(watchZoomReadiness)
+  function watchZoomReadiness() {
+    const body = document.body
+    const app = panelApp()
+    if (body !== zoomBody || app !== zoomApp) {
+      zoomReadyObserver.disconnect()
+      zoomBody = body
+      zoomApp = app
+      if (body) zoomReadyObserver.observe(body, { childList: true })
+      if (app) zoomReadyObserver.observe(app, { attributes: true, attributeFilter: ['hidden'] })
+    }
+    reportZoomReady()
+  }
+  watchZoomReadiness()
+  if (!document.body && document.readyState === 'loading') {
+    window.addEventListener('DOMContentLoaded', watchZoomReadiness, { once: true })
+  }
+  window.addEventListener('pageshow', watchZoomReadiness)
+  // Native can reset readiness at document commit or recover a cancelled load.
+  window.addEventListener('shell-panel-zoom-probe', () => reportZoomReady(true))
+
+  const isMacHost = /Macintosh|Mac OS X|MacIntel/i.test(String(window.navigator?.userAgent || window.navigator?.platform || ''))
   document.addEventListener('keydown', event => {
-    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.repeat || event.key !== ',' || event.defaultPrevented || event.isComposing) return
+    if (event.defaultPrevented || event.isComposing || event.altKey) return
+    if ((event.ctrlKey || event.metaKey) && !event.repeat && event.key === ',') {
+      event.preventDefault()
+      window.dispatchEvent(new CustomEvent('zhiyuan-open-settings', { detail: 'client' }))
+      return
+    }
+    if (!isPanelSignedInVisible()) return
+    if (!(isMacHost ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return
+    const { key, code, shiftKey } = event
+    let action
+    if (key === '+' || key === '=' || code === 'Equal' || code === 'NumpadAdd') action = 'in'
+    else if (key === '-' || key === '_' || code === 'Minus' || code === 'NumpadSubtract') action = 'out'
+    else if (!shiftKey && (key === '0' || code === 'Digit0' || code === 'Numpad0')) action = 'reset'
+    else return
     event.preventDefault()
-    window.dispatchEvent(new CustomEvent('zhiyuan-open-settings', { detail: 'client' }))
+    event.stopImmediatePropagation()
+    invoke('panel_zoom_step', { action }).catch(() => {})
   })
+
   const island = Object.freeze({
     get: () => invoke('panel_client_settings').then(now => now?.values?.island_enabled),
     set: on => invoke('panel_set_client_setting', { key: 'island_enabled', value: String(on === true) }).then(done => { islandOn = on === true; settingsChanged(); return done }),

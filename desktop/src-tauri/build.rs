@@ -42,6 +42,8 @@ const COMMANDS: &[&str] = &[
     "panel_handoff",
     "panel_duty_start", "panel_duty_pick", "panel_duty_dispatch", "panel_duty_confirm_wide", "panel_duty_cancel",
     "panel_ready",
+    "panel_report_zoom_ready",
+    "panel_zoom_step",
     "panel_download_open",
     "panel_download_reveal",
     "boot_state",

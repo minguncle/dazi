@@ -1122,3 +1122,21 @@ test('same-page localStorage themeMode switch reports updated mode without polli
     { theme: 'light', mode: 'light' },
   ])
 })
+
+test('zoom keys affect only the visible signed-in panel and respect captured shortcuts', () => {
+  const app = { hidden: true, watchers: new Set() }
+  const page = boot({ nodes: { 'body > .app#app': app } })
+  const press = (key, mods = {}) => page.listeners.keydown({
+    key, ctrlKey: true, preventDefault() {}, stopImmediatePropagation() {}, ...mods,
+  })
+  press('+')
+  app.hidden = false
+  for (const watch of app.watchers) watch()
+  press('+', { defaultPrevented: true })
+  press('=', { altKey: true })
+  press('+')
+  press('-')
+  press('0')
+  assert.deepEqual(page.calls.filter(c => c.cmd === 'panel_zoom_step').map(c => c.args.action), ['in', 'out', 'reset'])
+  assert.ok(page.calls.some(c => c.cmd === 'panel_report_zoom_ready' && c.args.ready))
+})

@@ -7953,6 +7953,11 @@ mod tests {
         stage.write("agents-all.json", "[]");
         stage.retry(&mut worker, &mut status);
         assert!(worker.waiting_items.is_empty());
+        // The spawned CLI writes its call after retry_dispatch returns.
+        let until = Instant::now() + Duration::from_secs(5);
+        while stage.calls().len() < 6 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!(stage.calls()[4], stage.check_call(DISPATCH_TEST_ITEM));
         assert!(stage.calls()[5].contains("\u{1f}-n\u{1f}"));
     }

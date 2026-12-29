@@ -397,6 +397,8 @@ fn unix_now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time:
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
+    #[serde(default = "default_panel_zoom", deserialize_with = "deserialize_panel_zoom")]
+    panel_zoom: u16,
     language: Option<String>,
     autostart: bool,
     close_action: String,
@@ -481,6 +483,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: None,
+            panel_zoom: default_panel_zoom(),
             autostart: false,
             close_action: "tray".into(),
             theme: "system".into(),
@@ -627,6 +630,7 @@ fn load_settings_file(path: &std::path::Path) -> (Settings, bool) {
             // 「当前版本 0.5.0」 on a client that had long been updated.
             let (mut settings, mut changed) = migrate_settings(settings);
             if settings.version != env!("CARGO_PKG_VERSION") { settings.version = env!("CARGO_PKG_VERSION").into(); changed = true; }
+            settings.panel_zoom = normalize_panel_zoom(settings.panel_zoom);
             settings.icon = appearance::icon_or_default(&settings.icon).into();
             settings.poke_enter_style = strong_poke::poke_style_or_default(&settings.poke_enter_style).into();
             (settings, changed)
@@ -1435,6 +1439,132 @@ fn toggle_island(webview: Webview, app: AppHandle) -> Result<String, String> {
 }
 
 /// From the client's own script in a page of Dazi, once that page can be looked at: the start screen gives way.
+const PANEL_ZOOM_MIN: u16 = 80;
+const PANEL_ZOOM_MAX: u16 = 150;
+const PANEL_ZOOM_STEP: u16 = 10;
+
+fn default_panel_zoom() -> u16 { 100 }
+
+fn deserialize_panel_zoom<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
+    // A malformed value here should never discard the rest of the settings file.
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value.as_i64() {
+        Some(number) => number.clamp(0, i64::from(u16::MAX)) as u16,
+        None if value.is_u64() => u16::MAX,
+        None => default_panel_zoom(),
+    })
+}
+
+fn normalize_panel_zoom(zoom: u16) -> u16 {
+    let zoom = zoom.clamp(PANEL_ZOOM_MIN, PANEL_ZOOM_MAX);
+    ((zoom + PANEL_ZOOM_STEP / 2) / PANEL_ZOOM_STEP) * PANEL_ZOOM_STEP
+}
+
+fn next_panel_zoom(current: u16, action: &str) -> Result<u16, String> {
+    match action {
+        "in" => Ok((current + PANEL_ZOOM_STEP).min(PANEL_ZOOM_MAX)),
+        "out" => Ok((current - PANEL_ZOOM_STEP).max(PANEL_ZOOM_MIN)),
+        "reset" => Ok(default_panel_zoom()),
+        _ => Err(crate::i18n::t("settings.unavailable").into()),
+    }
+}
+fn panel_zoom_for_page(url: Option<&url::Url>, ready: bool, saved: u16) -> u16 {
+    if panel_zoom_allowed(url, ready) { saved } else { default_panel_zoom() }
+}
+
+fn saved_panel_zoom(app: &AppHandle) -> u16 {
+    app.state::<SharedSettings>().lock()
+        .map_or_else(|_| default_panel_zoom(), |settings| settings.panel_zoom)
+}
+
+fn apply_panel_zoom(app: &AppHandle, zoom_pct: u16) {
+    if let Some(panel) = app.get_webview("panel") {
+        let zoom = panel_zoom_for_page(panel.url().ok().as_ref(), panel_zoom_ready(), zoom_pct);
+        let _ = panel.set_zoom(f64::from(zoom) / 100.0);
+        let _ = panel.eval(format!(
+            "window.__zhiyuanPanelZoom = {zoom}; window.dispatchEvent(new CustomEvent('shell-panel-zoom', {{ detail: {{ zoom: {zoom}, min: {PANEL_ZOOM_MIN}, max: {PANEL_ZOOM_MAX}, step: {PANEL_ZOOM_STEP} }} }}));"
+        ));
+    }
+}
+
+fn store_panel_zoom(
+    state: &SharedSettings,
+    available: bool,
+    choose: impl FnOnce(u16) -> Result<u16, String>,
+    save: impl FnOnce(&Settings) -> Result<(), String>,
+) -> Result<u16, String> {
+    if !available { return Err(crate::i18n::t("settings.unavailable").into()); }
+    let mut settings = state.lock().map_err(|_| crate::i18n::t("settings.unavailable").to_string())?;
+    let zoom = choose(settings.panel_zoom)?;
+    if zoom != settings.panel_zoom {
+        let mut next = settings.clone();
+        next.panel_zoom = zoom;
+        save(&next)?;
+        *settings = next;
+    }
+    Ok(zoom)
+}
+
+// A panel URL can still be showing the sign-in screen after a session expires.
+static PANEL_ZOOM_READY: AtomicBool = AtomicBool::new(false);
+
+fn panel_zoom_ready() -> bool {
+    PANEL_ZOOM_READY.load(Ordering::SeqCst) && !WIPING.load(Ordering::SeqCst)
+}
+
+fn panel_zoom_allowed(url: Option<&url::Url>, ready: bool) -> bool {
+    ready && url.is_some_and(|u| panel::past_sign_in(panel_url(), u) && panel::panel_command_allowed(panel_url(), "panel", u))
+}
+
+fn panel_zoom_available(app: &AppHandle) -> bool {
+    let url = app.get_webview("panel").and_then(|view| view.url().ok());
+    panel_zoom_allowed(url.as_ref(), panel_zoom_ready())
+}
+
+fn set_panel_zoom_ready(app: &AppHandle, ready: bool) {
+    if PANEL_ZOOM_READY.swap(ready, Ordering::SeqCst) != ready {
+        let on_main = app.clone();
+        let _ = app.run_on_main_thread(move || apply_panel_zoom(&on_main, saved_panel_zoom(&on_main)));
+    }
+}
+
+fn request_panel_zoom_ready(app: &AppHandle) {
+    if let Some(view) = app.get_webview("panel") {
+        if view.url().is_ok_and(|url| panel::past_sign_in(panel_url(), &url)) {
+            let _ = view.eval("window.dispatchEvent(new Event('shell-panel-zoom-probe'))");
+        }
+    }
+}
+
+fn change_panel_zoom(app: &AppHandle, choose: impl FnOnce(u16) -> Result<u16, String>) -> Result<u16, String> {
+    let zoom = store_panel_zoom(
+        &app.state::<SharedSettings>(), panel_zoom_available(app), choose, |next| save_settings(app, next),
+    )?;
+    // Serialize WebView and menu updates on the UI thread. Read again there so an older
+    // queued update cannot reapply a value superseded by another shortcut or settings write.
+    let app = app.clone();
+    app.clone().run_on_main_thread(move || apply_panel_zoom(&app, saved_panel_zoom(&app)))
+        .map_err(|err| err.to_string())?;
+    Ok(zoom)
+}
+
+fn step_panel_zoom(app: &AppHandle, action: &str) -> Result<u16, String> {
+    change_panel_zoom(app, |current| next_panel_zoom(current, action))
+}
+
+#[tauri::command]
+fn panel_report_zoom_ready(webview: Webview, app: AppHandle, ready: bool) -> Result<(), String> {
+    ensure_panel(&webview)?;
+    set_panel_zoom_ready(&app, ready && !WIPING.load(Ordering::SeqCst));
+    Ok(())
+}
+
+#[tauri::command]
+fn panel_zoom_step(webview: Webview, app: AppHandle, action: String) -> Result<u16, String> {
+    ensure_panel(&webview)?;
+    step_panel_zoom(&app, &action)
+}
+
 #[tauri::command]
 fn panel_ready(webview: Webview, app: AppHandle) -> Result<(), String> {
     ensure_panel(&webview)?;
@@ -3506,6 +3636,21 @@ fn poke_should_show(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(windows)]
+fn centre_poke_under_mouse(app: &AppHandle, window: &tauri::WebviewWindow) {
+    use strong_poke::{centred_in, screen_under_mouse, Area};
+    let screens = app.available_monitors().unwrap_or_default();
+    let areas: Vec<Area> = screens.iter().map(|m| Area { x: m.position().x.into(), y: m.position().y.into(), w: m.size().width.into(), h: m.size().height.into() }).collect();
+    let mouse = app.cursor_position().ok().map(|at| (at.x, at.y));
+    if let (Some(at), Ok(size)) = (screen_under_mouse(&areas, mouse), window.outer_size()) {
+        let work = screens[at].work_area();
+        let work = Area { x: work.position.x.into(), y: work.position.y.into(), w: work.size.width.into(), h: work.size.height.into() };
+        let (x, y) = centred_in(work, (size.width.into(), size.height.into()), 0.5);
+        let _ = window.set_position(PhysicalPosition::new(x as i32, y as i32));
+    }
+    let _ = window.center();
+}
+
 fn show_poke_window(app: &AppHandle) {
     if selftest() { return }
     #[cfg(target_os = "macos")]
@@ -3525,7 +3670,7 @@ fn show_poke_window(app: &AppHandle) {
             let Some(window) = handle.get_webview_window("poke") else { return };
             let already_visible = window.is_visible().unwrap_or(false);
             if !already_visible {
-                let _ = window.center();
+                centre_poke_under_mouse(&handle, &window);
             }
             if let Ok(hwnd) = window.hwnd() {
                 unsafe {
@@ -3594,7 +3739,7 @@ fn hide_poke_window(app: &AppHandle) {
     }
 }
 
-fn build_poke_snapshot(app: &AppHandle, items: Vec<strong_poke::StrongPokeItem>, seq: u64) -> strong_poke::PokeViewSnapshot {
+fn build_poke_snapshot(app: &AppHandle, items: Vec<strong_poke::PokeViewItem>, seq: u64) -> strong_poke::PokeViewSnapshot {
     let (enter_style, sound_enabled, theme, accent) = app
         .try_state::<SharedSettings>()
         .and_then(|s| s.lock().ok().map(|s| {
@@ -3691,13 +3836,8 @@ fn panel_sync_strong_pokes(webview: Webview, app: AppHandle, items: Vec<strong_p
 #[tauri::command]
 fn panel_preview_strong_poke(webview: Webview, app: AppHandle) -> Result<(), String> {
     ensure_panel(&webview)?;
-    let style = app
-        .state::<SharedSettings>()
-        .lock()
-        .map(|s| strong_poke::poke_style_or_default(&s.poke_enter_style).to_string())
-        .unwrap_or_else(|_| strong_poke::POKE_STYLE_WIGGLE.into());
     if let Ok(mut rt) = app.state::<SharedStrongPokes>().lock() {
-        rt.trigger_preview(&style);
+        rt.trigger_preview();
     }
     reconcile_strong_pokes(&app, true, true);
     Ok(())
@@ -4060,6 +4200,7 @@ pub fn run() {
                 .on_page_load(move |webview, payload| {
                     // Another page: it has the 客户端 tab of 设置 only once it says so again.
                     if payload.event() == PageLoadEvent::Started {
+                        set_panel_zoom_ready(&panel_app, false);
                         recording::reset(&panel_app);
                         set_panel_settings(&panel_app, false);
                         let _ = set_panel_duty(&panel_app, false);
@@ -4068,6 +4209,8 @@ pub fn run() {
                         if let Ok(mut records) = panel_app.state::<Mutex<panel::Downloads>>().lock() { records.clear(); }
                     }
                     if payload.event() == PageLoadEvent::Finished {
+                        apply_panel_zoom(&panel_app, saved_panel_zoom(&panel_app));
+                        request_panel_zoom_ready(&panel_app);
                         if panel::is_blank(payload.url()) {
                             if let Ok(mut waiting) = BLANK_LOADED.lock() {
                                 if let Some(sender) = waiting.take() { let _ = sender.send(()); }
@@ -4257,7 +4400,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![panel_recording_available, panel_recording_show_window, panel_report_recording, island_recording, island_recording_action, panel_download_open, panel_download_reveal, panel_report_duty, panel_sync_strong_pokes, panel_preview_strong_poke, get_poke_state, poke_collapse, poke_snooze, poke_quick_reply, poke_handoff_ai, poke_open_chat, poke_open_url, poke_focus_input, island_open_pokes, island_set_meeting_mode, island_play_chime, ui_language, set_ui_language, server::open_server_settings, server::current_server, server::switch_server, get_update_state, update_check_now, update_install, set_update_bar, panel_report_inbox, panel_report_theme, panel_report_accent, panel_handoff, panel_duty_start, panel_duty_pick, panel_duty_dispatch, panel_duty_confirm_wide, panel_duty_cancel, get_island_state, island_hit, island_placed, island_open, island_handoff, island_ack, island_set_dnd, island_set_sound, island_set_notch_docked, island_begin_drag, island_commit_fly_top, island_open_settings, island_quit, get_wake_status, wake_check_now, get_settings, set_setting, open_settings, settings_ready, window_action, toggle_island, panel_ready, boot_state, splash_done, boot_retry, sign_out, panel_sign_out, panel_forget_sign_in, panel_open_sign_in, panel_sign_in_with_browser, panel_diagnostics, panel_client_settings, panel_set_client_setting, panel_update_check, panel_update_install, panel_wake_status, panel_wake_check_now, panel_settings_ready])
+        .invoke_handler(tauri::generate_handler![panel_recording_available, panel_recording_show_window, panel_report_recording, island_recording, island_recording_action, panel_download_open, panel_download_reveal, panel_report_duty, panel_sync_strong_pokes, panel_preview_strong_poke, get_poke_state, poke_collapse, poke_snooze, poke_quick_reply, poke_handoff_ai, poke_open_chat, poke_open_url, poke_focus_input, island_open_pokes, island_set_meeting_mode, island_play_chime, ui_language, set_ui_language, server::open_server_settings, server::current_server, server::switch_server, get_update_state, update_check_now, update_install, set_update_bar, panel_report_inbox, panel_report_theme, panel_report_accent, panel_handoff, panel_duty_start, panel_duty_pick, panel_duty_dispatch, panel_duty_confirm_wide, panel_duty_cancel, get_island_state, island_hit, island_placed, island_open, island_handoff, island_ack, island_set_dnd, island_set_sound, island_set_notch_docked, island_begin_drag, island_commit_fly_top, island_open_settings, island_quit, get_wake_status, wake_check_now, get_settings, set_setting, open_settings, settings_ready, window_action, toggle_island, panel_ready, panel_report_zoom_ready, panel_zoom_step, boot_state, splash_done, boot_retry, sign_out, panel_sign_out, panel_forget_sign_in, panel_open_sign_in, panel_sign_in_with_browser, panel_diagnostics, panel_client_settings, panel_set_client_setting, panel_update_check, panel_update_install, panel_wake_status, panel_wake_check_now, panel_settings_ready])
         .build(context)
         .expect("error while running dazi desktop application")
         .run(|_app, _event| {
@@ -4756,5 +4899,27 @@ mod tests {
         ];
         assert_eq!(pick_monitor_index(&swapped, (2300, 300), Some("display:200")), Some(0));
         assert_eq!(pick_monitor_index(&swapped, (2300, 300), Some("display:100")), Some(1));
+    }
+}
+
+#[cfg(test)]
+mod panel_zoom_tests {
+    use super::*;
+
+    #[test]
+    fn bounds_and_rollback() {
+        let state = Mutex::new(Settings::default());
+        assert_eq!(normalize_panel_zoom(146), 150);
+        assert_eq!(next_panel_zoom(150, "in"), Ok(150));
+        assert_eq!(next_panel_zoom(80, "out"), Ok(80));
+        assert_eq!(next_panel_zoom(120, "reset"), Ok(100));
+        assert!(store_panel_zoom(&state, false, |_| Ok(120), |_| Ok(())).is_err());
+        assert_eq!(state.lock().unwrap().panel_zoom, 100);
+        assert_eq!(store_panel_zoom(&state, true, |_| Ok(120), |_| Ok(())), Ok(120));
+        assert!(store_panel_zoom(&state, true, |_| Ok(90), |_| Err("write".into())).is_err());
+        assert_eq!(state.lock().unwrap().panel_zoom, 120);
+        let old: Settings = serde_json::from_str(r#"{"panel_zoom":"bad","autostart":true}"#).unwrap();
+        assert_eq!(old.panel_zoom, 100);
+        assert!(old.autostart);
     }
 }
